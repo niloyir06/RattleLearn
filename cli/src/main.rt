@@ -567,11 +567,15 @@ fn answer(line: &str) -> String {
             }
             out.join(" ")
         }
-        "tree" => {
+        name @ ("tree" | "tree-weighted") => {
             let (width, classes, depth) = (words.count(), words.count(), words.count());
             let rows = words.matrix();
             let labels = words.counts();
-            let grown = tree::fit(&rows, &labels, width, classes, depth);
+            let grown = if name == "tree" {
+                tree::fit(&rows, &labels, width, classes, depth)
+            } else {
+                tree::fit_weighted(&rows, &labels, &words.floats(), width, classes, depth)
+            };
             let mut out = Vec::new();
             for point in &words.matrix() {
                 out.push(grown.predict(point).to_string());
@@ -798,6 +802,7 @@ fn answer(line: &str) -> String {
                     likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
                 }
                 "bayes" => likely(taught_classes(GaussianNB { classes, smoothing: number(0) }, &rows, &labels, width, &by), &points),
+                "tree" => likely(taught_classes(DecisionTree { classes, depth: settings[0] }, &rows, &labels, width, &by), &points),
                 "forest" | "forest-mean" => {
                     let (trees, depth, tries) = (settings[0], settings[1], settings[2]);
                     let plan = forest::Plan { trees, depth, least: 1, tries, bins: 255, seed: 3, bootstrap: settings[3] == 1 };

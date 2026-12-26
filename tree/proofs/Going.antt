@@ -1,15 +1,15 @@
 -- One step of `rate`, and what it leaves at the end.
 
-from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.math.specs use item
 from Rattle.math.specs.Tables use length-over, over, table
-from Rattle.metrics.specs use one_if, tally
-from Rattle.neighbors.specs use label_at, labels_at
+from Rattle.tree.types use Mark
 from Rattle.math.specs.Every use All-append, All-map
 from Rattle.tree.crate.proofs.Cuts use rated_cut
 from Rattle.math.specs.Order use le_self, le_trans, lt_trans
 from Rattle.tree.specs use
-    Above, All, Going, Has, Rated, Rates, between, falls_from, purity_of, tallies
+    heft, load_in, mark_at, marks_at, mass,
+    Above, All, Going, Has, Rated, Rates, between, falls_from, purity_of, masses
 from RattleIeee.Arithmetic use add
 from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64, inf
@@ -45,72 +45,112 @@ get_over f start none k inside = absurd omega
 get_over f start (suc n) none inside = ap (λ at. some (f at)) omega
 get_over f start (suc n) (suc k) inside = get_over f (start + 1) n k omega ∙ ap (λ at. some (f at)) omega
 
--- ---- Counting one sample less, and one more
+-- ---- Weighing one sample less, and one more
 
-other_class : (class x : ℕ) (labels : List ℕ) → class ≢ x → tally class (x ∷ labels) ≡ tally class labels
-other_class class x labels differ = grind_qf
+pub mass_small : (class : ℕ) (marks : List Mark) → mass class marks < 18446744073709551616
+mass_small class [] = omega
+mass_small class (mark ∷ marks) = omega
 
-own_class : (x : ℕ) (labels : List ℕ) → tally x (x ∷ labels) ≡ suc (tally x labels)
-own_class x labels = grind_qf
+pub heft_small : (marks : List Mark) → heft marks < 18446744073709551616
+heft_small [] = omega
+heft_small (mark ∷ marks) = omega
 
-tally-append : (class : ℕ) (xs ys : List ℕ) → tally class (xs ++ ys) ≡ tally class xs + tally class ys
-tally-append class [] ys = omega
-tally-append class (x ∷ xs) ys = omega (tally-append class xs ys)
+none_first : (s : ℕ) → s < 18446744073709551616 → s ≡ (0 + s) % 18446744073709551616
+none_first s small = omega only (small)
 
-pub labels_at-append : (labels xs ys : List ℕ) → labels_at labels (xs ++ ys) ≡ labels_at labels xs ++ labels_at labels ys
-labels_at-append labels [] ys = refl
-labels_at-append labels (x ∷ xs) ys = ap (λ l. label_at x labels ∷ l) (labels_at-append labels xs ys)
+none_last : (s : ℕ) → s < 18446744073709551616 → (s + (0 + 0) % 18446744073709551616) % 18446744073709551616 ≡ s
+none_last s small = omega only (small)
 
-pub one_less : (x classes n : ℕ) (labels left : List ℕ) → left ≡ tallies (x ∷ labels) classes → x < classes →
-  get_elem? left x ≡ some n → (1 ≤ n) × (set left x (n - 1) ≡ tallies labels classes)
-one_less x classes n labels left is inside found =
-  (omega only (size),
-    ap (λ l. set l x (n - 1)) is ∙ ap (set (tallies (x ∷ labels) classes) x) less
-      ∙ set_over (λ class. tally class (x ∷ labels)) (λ class. tally class labels) 0 classes x inside
-          (λ j differ. other_class j x labels (λ e. differ (e ∙ (let z : x ≡ 0 + x = omega in z)))))
+add_later : (a s t : ℕ) → (a + (s + t) % 18446744073709551616) % 18446744073709551616 ≡ ((a + s) % 18446744073709551616 + t) % 18446744073709551616
+add_later a s t = omega
+
+pub taken : (a s : ℕ) → a < 18446744073709551616 → s < 18446744073709551616 →
+  ((a + s) % 18446744073709551616 + 18446744073709551616 - a) % 18446744073709551616 ≡ s
+taken a s small_a small_s = omega only (small_a, small_s)
+
+pub given : (s a : ℕ) → (s + (a + 0) % 18446744073709551616) % 18446744073709551616 ≡ (s + a) % 18446744073709551616
+given s a = omega
+
+other_load : (class : ℕ) (mark : Mark) → class ≢ mark.class → load_in class mark ≡ 0
+other_load class mark differ = grind_qf
+
+own_load : (mark : Mark) → load_in mark.class mark ≡ mark.load
+own_load mark = grind_qf
+
+other_class : (class : ℕ) (mark : Mark) (marks : List Mark) → class ≢ mark.class → mass class (mark ∷ marks) ≡ mass class marks
+other_class class mark marks differ =
+  ap (λ load. (load + mass class marks) % 18446744073709551616) (other_load class mark differ) ∙ sym (none_first _ (mass_small class marks))
+
+mass-append : (class : ℕ) (xs ys : List Mark) → mass class (xs ++ ys) ≡ (mass class xs + mass class ys) % 18446744073709551616
+mass-append class [] ys = none_first _ (mass_small class ys)
+mass-append class (x ∷ xs) ys =
+  ap (λ s. (load_in class x + s) % 18446744073709551616) (mass-append class xs ys) ∙ add_later (load_in class x) (mass class xs) (mass class ys)
+
+heft-append : (xs ys : List Mark) → heft (xs ++ ys) ≡ (heft xs + heft ys) % 18446744073709551616
+heft-append [] ys = none_first _ (heft_small ys)
+heft-append (x ∷ xs) ys =
+  ap (λ s. (x.load + s) % 18446744073709551616) (heft-append xs ys) ∙ add_later x.load (heft xs) (heft ys)
+
+pub heft-snoc : (xs : List Mark) (mark : Mark) → heft (xs ++ [ mark ]) ≡ (heft xs + mark.load) % 18446744073709551616
+heft-snoc xs mark = heft-append xs [ mark ] ∙ given (heft xs) mark.load
+
+pub marks_at-append : (marks : List Mark) (xs ys : List ℕ) → marks_at marks (xs ++ ys) ≡ marks_at marks xs ++ marks_at marks ys
+marks_at-append marks [] ys = refl
+marks_at-append marks (x ∷ xs) ys = ap (λ l. mark_at x marks ∷ l) (marks_at-append marks xs ys)
+
+pub one_less : (mark : Mark) (classes n : ℕ) (marks : List Mark) (left : List ℕ) → left ≡ masses (mark ∷ marks) classes → mark.class < classes →
+  mark.load < 18446744073709551616 → get_elem? left mark.class ≡ some n →
+  set left mark.class ((n + 18446744073709551616 - mark.load) % 18446744073709551616) ≡ masses marks classes
+one_less mark classes n marks left is inside small found =
+  ap (λ l. set l mark.class ((n + 18446744073709551616 - mark.load) % 18446744073709551616)) is ∙ ap (set (masses (mark ∷ marks) classes) mark.class) less
+    ∙ set_over (λ class. mass class (mark ∷ marks)) (λ class. mass class marks) 0 classes mark.class inside
+        (λ j differ. other_class j mark marks (λ e. differ (e ∙ (let z : mark.class ≡ 0 + mark.class = omega in z))))
   where
-    size : n ≡ suc (tally x labels)
-    size = grind only (found, is, get_over (λ class. tally class (x ∷ labels)) 0 classes x inside, own_class x labels,
-      (let z : 0 + x ≡ x = omega in z))
+    size : n ≡ (mark.load + mass mark.class marks) % 18446744073709551616
+    size = grind only (found, is, get_over (λ class. mass class (mark ∷ marks)) 0 classes mark.class inside, own_load mark,
+      (let z : 0 + mark.class ≡ mark.class = omega in z))
 
-    less : n - 1 ≡ tally (0 + x) labels
-    less = (let a : n - 1 ≡ tally x labels = omega only (size) in a) ∙ ap (λ at. tally at labels) omega
+    less : (n + 18446744073709551616 - mark.load) % 18446744073709551616 ≡ mass (0 + mark.class) marks
+    less = ap (λ n. (n + 18446744073709551616 - mark.load) % 18446744073709551616) size
+      ∙ taken mark.load (mass mark.class marks) small (mass_small mark.class marks) ∙ ap (λ at. mass at marks) omega
 
-pub one_more : (x classes n : ℕ) (labels right : List ℕ) → right ≡ tallies labels classes → x < classes →
-  get_elem? right x ≡ some n → set right x (n + 1) ≡ tallies (labels ++ [ x ]) classes
-one_more x classes n labels right is inside found =
-  ap (λ l. set l x (n + 1)) is ∙ ap (set (tallies labels classes) x) more
-    ∙ set_over (λ class. tally class labels) (λ class. tally class (labels ++ [ x ])) 0 classes x inside
-        (λ j differ. sym (tally-append j labels [ x ]
-          ∙ ap (λ m. tally j labels + m) (other_class j x [] (λ e. differ (e ∙ (let z : x ≡ 0 + x = omega in z))))
-          ∙ omega))
+pub one_more : (mark : Mark) (classes n : ℕ) (marks : List Mark) (right : List ℕ) → right ≡ masses marks classes → mark.class < classes →
+  get_elem? right mark.class ≡ some n → set right mark.class ((n + mark.load) % 18446744073709551616) ≡ masses (marks ++ [ mark ]) classes
+one_more mark classes n marks right is inside found =
+  ap (λ l. set l mark.class ((n + mark.load) % 18446744073709551616)) is ∙ ap (set (masses marks classes) mark.class) more
+    ∙ set_over (λ class. mass class marks) (λ class. mass class (marks ++ [ mark ])) 0 classes mark.class inside
+        (λ j differ. sym (not_there j (λ e. differ (e ∙ (let z : mark.class ≡ 0 + mark.class = omega in z)))))
   where
-    size : n ≡ tally x labels
-    size = grind only (found, is, get_over (λ class. tally class labels) 0 classes x inside, (let z : 0 + x ≡ x = omega in z))
+    not_there : (j : ℕ) → j ≢ mark.class → mass j (marks ++ [ mark ]) ≡ mass j marks
+    not_there j differ = mass-append j marks [ mark ]
+      ∙ ap (λ load. (mass j marks + (load + 0) % 18446744073709551616) % 18446744073709551616) (other_load j mark differ)
+      ∙ none_last _ (mass_small j marks)
 
-    more : n + 1 ≡ tally (0 + x) (labels ++ [ x ])
-    more = (let a : n + 1 ≡ tally x (labels ++ [ x ]) = omega only (size, tally-append x labels [ x ], own_class x []) in a)
-      ∙ ap (λ at. tally at (labels ++ [ x ])) omega
+    size : n ≡ mass mark.class marks
+    size = grind only (found, is, get_over (λ class. mass class marks) 0 classes mark.class inside, (let z : 0 + mark.class ≡ mark.class = omega in z))
+
+    more : (n + mark.load) % 18446744073709551616 ≡ mass (0 + mark.class) (marks ++ [ mark ])
+    more = ap (λ n. (n + mark.load) % 18446744073709551616) size ∙ sym (given (mass mark.class marks) mark.load)
+      ∙ ap (λ load. (mass mark.class marks + (load + 0) % 18446744073709551616) % 18446744073709551616) (sym (own_load mark))
+      ∙ sym (mass-append mark.class marks [ mark ])
+      ∙ ap (λ at. mass at (marks ++ [ mark ])) omega
 
 over_until : (f g : ℕ → ℕ) (start n : ℕ) → ((j : ℕ) → j < start + n → f j ≡ g j) → over f start n ≡ over g start n
 over_until f g start none same = refl
 over_until f g start (suc n) same =
   λ i. same start omega i ∷ over_until f g (start + 1) n (λ j before. same j omega) i
 
-pub none_less : (x classes : ℕ) (labels : List ℕ) → classes ≤ x → tallies (x ∷ labels) classes ≡ tallies labels classes
-none_less x classes labels past =
-  over_until (λ class. tally class (x ∷ labels)) (λ class. tally class labels) 0 classes
-    (λ j before. other_class j x labels (λ e. absurd (omega only (e, before, past))))
+pub none_less : (mark : Mark) (classes : ℕ) (marks : List Mark) → classes ≤ mark.class → masses (mark ∷ marks) classes ≡ masses marks classes
+none_less mark classes marks past =
+  over_until (λ class. mass class (mark ∷ marks)) (λ class. mass class marks) 0 classes
+    (λ j before. other_class j mark marks (λ e. absurd (omega only (e, before, past))))
 
-pub none_more : (x classes : ℕ) (labels : List ℕ) → classes ≤ x → tallies (labels ++ [ x ]) classes ≡ tallies labels classes
-none_more x classes labels past =
-  over_until (λ class. tally class (labels ++ [ x ])) (λ class. tally class labels) 0 classes
-    (λ j before. tally-append j labels [ x ]
-      ∙ ap (λ m. tally j labels + m) (other_class j x [] (λ e. absurd (omega only (e, before, past)))) ∙ omega)
-
-pub tally_bound : (class : ℕ) (labels : List ℕ) → tally class labels ≤ length labels
-tally_bound class [] = omega
-tally_bound class (x ∷ labels) = grind (tally_bound class labels)
+pub none_more : (mark : Mark) (classes : ℕ) (marks : List Mark) → classes ≤ mark.class → masses (marks ++ [ mark ]) classes ≡ masses marks classes
+none_more mark classes marks past =
+  over_until (λ class. mass class (marks ++ [ mark ])) (λ class. mass class marks) 0 classes
+    (λ j before. mass-append j marks [ mark ]
+      ∙ ap (λ load. (mass j marks + (load + 0) % 18446744073709551616) % 18446744073709551616) (other_load j mark (λ e. absurd (omega only (e, before, past))))
+      ∙ none_last _ (mass_small j marks))
 
 -- ---- Writing a score
 
@@ -131,18 +171,18 @@ All-item Q [] i x all found = absurd grind_qf
 All-item Q (y ∷ xs) none x all found = subst Q (let e : y ≡ x = grind_qf only (found) in e) all.0
 All-item Q (y ∷ xs) (suc i) x all found = All-item Q xs i x all.1 found
 
-written : (col : List Float) (labels : List ℕ) (classes : ℕ) (order : List ℕ) (scores : List Float) (seen : List ℕ)
-  (p : ℕ) (y : Float) → p < length scores → Rates col labels classes order (item p col) y →
-  Rated col labels classes order scores seen → Rated col labels classes order (set scores p y) seen
-written col labels classes order scores seen p y inside rates all =
+written : (col : List Float) (marks : List Mark) (classes : ℕ) (order : List ℕ) (scores : List Float) (seen : List ℕ)
+  (p : ℕ) (y : Float) → p < length scores → Rates col marks classes order (item p col) y →
+  Rated col marks classes order scores seen → Rated col marks classes order (set scores p y) seen
+written col marks classes order scores seen p y inside rates all =
   All-map _ _ seen (λ q rated. go q rated (ℕ_discrete q p)) all
   where
-    go : (q : ℕ) → Rates col labels classes order (item q col) (item q scores) → Dec (q ≡ p) →
-      Rates col labels classes order (item q col) (item q (set scores p y))
+    go : (q : ℕ) → Rates col marks classes order (item q col) (item q scores) → Dec (q ≡ p) →
+      Rates col marks classes order (item q col) (item q (set scores p y))
     go q rated (yes same) =
-      subst (λ r. Rates col labels classes order (item r col) (item r (set scores p y))) (sym same)
-        (subst (Rates col labels classes order (item p col)) (sym (item_set scores p y inside)) rates)
-    go q rated (no differ) = subst (Rates col labels classes order (item q col)) (sym (item_other scores p q y differ)) rated
+      subst (λ r. Rates col marks classes order (item r col) (item r (set scores p y))) (sym same)
+        (subst (Rates col marks classes order (item p col)) (sym (item_set scores p y inside)) rates)
+    go q rated (no differ) = subst (Rates col marks classes order (item q col)) (sym (item_other scores p q y differ)) rated
 
 -- ---- The whole step
 
@@ -158,28 +198,28 @@ falls_all col bound (place ∷ rest) falls =
   (parts.0, All-map _ _ rest (λ p under. le_trans (item p col) (item place col) bound under parts.0)
     (falls_all col (item place col) rest parts.1))
 
-abbrev pub Next : List Float → List ℕ → ℕ → (i place : ℕ) → (seen rest left right : List ℕ) → (last score last' score' : Float) → Type 0
-Next col labels classes i place seen rest left right last score last' score' =
+abbrev pub Next : List Float → List Mark → ℕ → (i place : ℕ) → (seen rest left right : List ℕ) → (last score last' score' : Float) → Type 0
+Next col marks classes i place seen rest left right last score last' score' =
   ((lt (item place col) last ≡ true) × (le (item place col) (between (item place col) last) ≡ true)
-    × (score' ≡ add binary64 (purity_of left (length (place ∷ rest))) (purity_of right (length seen)))
+    × (score' ≡ add binary64 (purity_of left (heft (marks_at marks (place ∷ rest)))) (purity_of right (heft (marks_at marks seen))))
     × (last' ≡ item place col))
   ⊎ ((i ≢ 0) × (item place col ≡ last) × (score' ≡ score) × (last' ≡ last))
 
-pub step : (col : List Float) (labels : List ℕ) (classes : ℕ) (order : List ℕ) (i place : ℕ)
+pub step : (col : List Float) (marks : List Mark) (classes : ℕ) (order : List ℕ) (i place : ℕ)
   (seen rest left right left' right' : List ℕ) (last score last' score' : Float) (scores : List Float) →
   order ≡ seen ++ place ∷ rest →
-  Going col labels classes order i seen (place ∷ rest) left right last score scores →
-  Next col labels classes i place seen rest left right last score last' score' →
+  Going col marks classes order i seen (place ∷ rest) left right last score scores →
+  Next col marks classes i place seen rest left right last score last' score' →
   place < length scores →
-  left' ≡ tallies (labels_at labels rest) classes →
-  right' ≡ tallies (labels_at labels (seen ++ [ place ])) classes →
-  Going col labels classes order (i + 1) (seen ++ [ place ]) rest left' right' last' score' (set scores place score')
-step col labels classes order i place seen rest left right left' right' last score last' score' scores split going next inside less more =
+  left' ≡ masses (marks_at marks rest) classes →
+  right' ≡ masses (marks_at marks (seen ++ [ place ])) classes →
+  Going col marks classes order (i + 1) (seen ++ [ place ]) rest left' right' last' score' (set scores place score')
+step col marks classes order i place seen rest left right left' right' last score last' score' scores split going next inside less more =
   (rw is_last falls.1, less, more, All-append _ seen [ place ] above (inl (sym is_last), tt),
     rw is_last (le_self (item place col) last falls.0), inr has, inr rates,
     All-append _ seen [ place ]
-      (written col labels classes order scores seen place score' inside own_rates going.7)
-      (subst (Rates col labels classes order (item place col)) (sym (item_set scores place score' inside)) own_rates, tt))
+      (written col marks classes order scores seen place score' inside own_rates going.7)
+      (subst (Rates col marks classes order (item place col)) (sym (item_set scores place score' inside)) own_rates, tt))
   where
     v : Float
     v = item place col
@@ -209,64 +249,63 @@ step col labels classes order i place seen rest left right left' right' last sco
         has_last [] = inl (sym is_last)
         has_last (_ ∷ xs) = inr (has_last xs)
 
-    rates : Rates col labels classes order last' score'
+    rates : Rates col marks classes order last' score'
     rates = elim next [
         inl new ↦
-          subst (λ o. Rates col labels classes o last' score') (sym split)
-            (subst (λ l. Rates col labels classes (seen ++ place ∷ rest) l score') (sym new.3)
-              (subst (Rates col labels classes (seen ++ place ∷ rest) (item place col))
-                (sym (new.2 ∙ (λ j. add binary64 (purity_of (going.1 j) (length (place ∷ rest))) (purity_of (going.2 j) (length seen)))))
-                (rated_cut col labels classes (item place col) last seen (place ∷ rest) going.4 new.0 new.1 going.3
+          subst (λ o. Rates col marks classes o last' score') (sym split)
+            (subst (λ l. Rates col marks classes (seen ++ place ∷ rest) l score') (sym new.3)
+              (subst (Rates col marks classes (seen ++ place ∷ rest) (item place col))
+                (sym (new.2 ∙ (λ j. add binary64 (purity_of (going.1 j) (heft (marks_at marks (place ∷ rest)))) (purity_of (going.2 j) (heft (marks_at marks seen))))))
+                (rated_cut col marks classes (item place col) last seen (place ∷ rest) going.4 new.0 new.1 going.3
                   (le_self (item place col) last falls.0, falls_all col (item place col) rest falls.1) going.5)))
       | inr old ↦ elim going.6 [
             inl start ↦ absurd (old.0 start)
-          | inr rates_before ↦ subst (λ l. Rates col labels classes order l score') (sym old.3)
-              (subst (Rates col labels classes order last) (sym old.2) rates_before)
+          | inr rates_before ↦ subst (λ l. Rates col marks classes order l score') (sym old.3)
+              (subst (Rates col marks classes order last) (sym old.2) rates_before)
           ]
       ]
 
-    own_rates : Rates col labels classes order (item place col) score'
-    own_rates = subst (λ l. Rates col labels classes order l score') is_last rates
+    own_rates : Rates col marks classes order (item place col) score'
+    own_rates = subst (λ l. Rates col marks classes order l score') is_last rates
 
 -- ---- The same, for the lists that the loop has: the places before `i`, and those from `i` on
 
-pub tallies_length : (labels counts : List ℕ) (classes : ℕ) → counts ≡ tallies labels classes → length counts ≡ classes
-tallies_length labels counts classes is = ap length is ∙ length-over _ 0 classes
+pub masses_length : (marks : List Mark) (counts : List ℕ) (classes : ℕ) → counts ≡ masses marks classes → length counts ≡ classes
+masses_length marks counts classes is = ap length is ∙ length-over _ 0 classes
 
-pub at_place : (col : List Float) (labels : List ℕ) (classes : ℕ) (order : List ℕ) (i place : ℕ)
+pub at_place : (col : List Float) (marks : List Mark) (classes : ℕ) (order : List ℕ) (i place : ℕ)
   (left right : List ℕ) (last score : Float) (scores : List Float) → get_elem? order i ≡ some place →
-  Going col labels classes order i (take i order) (drop i order) left right last score scores →
-  Going col labels classes order i (take i order) (place ∷ drop (i + 1) order) left right last score scores
-at_place col labels classes order i place left right last score scores found going =
-  subst (λ rest. Going col labels classes order i (take i order) rest left right last score scores) (drop_next order i found) going
+  Going col marks classes order i (take i order) (drop i order) left right last score scores →
+  Going col marks classes order i (take i order) (place ∷ drop (i + 1) order) left right last score scores
+at_place col marks classes order i place left right last score scores found going =
+  subst (λ rest. Going col marks classes order i (take i order) rest left right last score scores) (drop_next order i found) going
 
-pub onward : (col : List Float) (labels : List ℕ) (classes : ℕ) (order : List ℕ) (i place : ℕ)
+pub onward : (col : List Float) (marks : List Mark) (classes : ℕ) (order : List ℕ) (i place : ℕ)
   (left right left' right' : List ℕ) (last score last' score' : Float) (scores : List Float) →
   i < length order → get_elem? order i ≡ some place →
-  Going col labels classes order i (take i order) (drop i order) left right last score scores →
-  Next col labels classes i place (take i order) (drop (i + 1) order) left right last score last' score' →
+  Going col marks classes order i (take i order) (drop i order) left right last score scores →
+  Next col marks classes i place (take i order) (drop (i + 1) order) left right last score last' score' →
   place < length scores →
-  left' ≡ tallies (labels_at labels (drop (i + 1) order)) classes →
-  right' ≡ tallies (labels_at labels (take i order ++ [ place ])) classes →
-  Going col labels classes order (i + 1) (take (i + 1) order) (drop (i + 1) order) left' right' last' score' (set scores place score')
-onward col labels classes order i place left right left' right' last score last' score' scores before found going next inside less more =
-  subst (λ seen. Going col labels classes order (i + 1) seen (drop (i + 1) order) left' right' last' score' (set scores place score'))
+  left' ≡ masses (marks_at marks (drop (i + 1) order)) classes →
+  right' ≡ masses (marks_at marks (take i order ++ [ place ])) classes →
+  Going col marks classes order (i + 1) (take (i + 1) order) (drop (i + 1) order) left' right' last' score' (set scores place score')
+onward col marks classes order i place left right left' right' last score last' score' scores before found going next inside less more =
+  subst (λ seen. Going col marks classes order (i + 1) seen (drop (i + 1) order) left' right' last' score' (set scores place score'))
     (sym (take_next order i found))
-    (step col labels classes order i place (take i order) (drop (i + 1) order) left right left' right' last score last' score' scores
-      split (at_place col labels classes order i place left right last score scores found going) next inside less more)
+    (step col marks classes order i place (take i order) (drop (i + 1) order) left right left' right' last score last' score' scores
+      split (at_place col marks classes order i place left right last score scores found going) next inside less more)
   where
     split : order ≡ take i order ++ place ∷ drop (i + 1) order
     split = sym (take-append-drop i order) ∙ ap (λ rest. take i order ++ rest) (drop_next order i found)
 
-pub right_bound : (labels order right : List ℕ) (classes x i n : ℕ) → i ≤ length order →
-  right ≡ tallies (labels_at labels (take i order)) classes → x < classes → get_elem? right x ≡ some n → n ≤ i
-right_bound labels order right classes x i n before is inside found =
-  omega only (size, tally_bound x (labels_at labels (take i order)), labels_length (take i order), length-take_of_le i order before)
-  where
-    labels_length : (places : List ℕ) → length (labels_at labels places) ≡ length places
-    labels_length [] = refl
-    labels_length (_ ∷ places) = ap suc (labels_length places)
+-- ---- Marks
 
-    size : n ≡ tally x (labels_at labels (take i order))
-    size = grind only (found, is, get_over (λ class. tally class (labels_at labels (take i order))) 0 classes x inside,
-      (let z : 0 + x ≡ x = omega in z))
+pub mark_found : (marks : List Mark) (i : ℕ) {mark : Mark} → get_elem? marks i ≡ some mark → mark ≡ mark_at i marks
+mark_found [] i found = absurd grind_qf
+mark_found (mark ∷ marks) none found = grind_qf only (found)
+mark_found (_ ∷ marks) (suc i) found = mark_found marks i found
+
+pub mark_missing : (marks : List Mark) (i : ℕ) → length marks ≤ i → record { class = 0; load = 0 } ≡ mark_at i marks
+mark_missing [] i _ = refl
+mark_missing (_ ∷ marks) none past = absurd omega
+mark_missing (_ ∷ marks) (suc i) past = mark_missing marks i omega

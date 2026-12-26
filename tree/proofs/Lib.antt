@@ -5,17 +5,19 @@ pub mod Going
 pub mod Growing
 
 from Rattle.algebra.specs use line
-from Rattle.math.specs use count, maximum
-from Rattle.metrics.specs use tally
-from RattleIeee.Arithmetic use mul
+from Rattle.math.specs use count, item, maximum, sum
+from Rattle.tree.specs use heft, mark_at, marks_at, mass, shares
+from Rattle.neighbors.specs use label_at
+from Rattle.fixed.specs use scale_for, whole
+from RattleIeee.Arithmetic use div, mul
 from RattleIeee.Float use binary64
 from Rattle.core.specs.Lemmas.Auto use auto
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌%◌
 from Rattle.math.specs.Tables use table_done, table_step
 from Rattle.tree.crate.needs use
     cut_scores-loop-i-preserved-goal, cut_scores-returns-goal, 
     places-loop-i-preserved-goal, places-returns-goal,
-    squares-loop-class-preserved-goal, squares-returns-goal, tallies-loop-class-preserved-goal, tallies-returns-goal
+    squares-loop-class-preserved-goal, squares-returns-goal, masses-loop-class-preserved-goal, masses-returns-goal
 use Rattle.tree.specs as specs
 from RattleGenerated.Prelude use length
 from std.List use append-nil, append_assoc, map-append
@@ -25,17 +27,17 @@ from RattleGenerated.Prelude use ◌≤◌
 from Rattle.tree.crate.needs use
     all_falling-loop-col-preserved-goal, falling-loop-place-preserved-goal, falling-returns-goal,
     feature_scores-loop-j-preserved-goal, order_at-returns-goal, quick_scores-returns-goal,
-    grow_from-returns-goal, rate-in_bounds-value-2-goal, rate-in_bounds-value-3-goal, rate-loop-i-preserved-goal,
-    rate-overflow_add-deref_mut-goal, rate-overflow_sub-deref_mut-goal, rate-returns-goal
+    grow_from-returns-goal, rate-in_bounds-value-2-goal, rate-in_bounds-value-3-goal, rate-in_bounds-value-4-goal, rate-in_bounds-value-5-goal, mark_at-returns-goal, rate-loop-i-preserved-goal, rate-returns-goal,
+    plain_marks-loop-i-preserved-goal, plain_marks-returns-goal, shares-loop-class-preserved-goal, shares-returns-goal,
+    weighed_marks-loop-i-preserved-goal, weighed_marks-returns-goal
 from Rattle.tree.crate.proofs.Growing use
     gathered, length-snoc, order_found, order_missing, order_moved, orders-snoc, sorted_places
 from RattleGenerated.Prelude use Some, inl, inr, take, ℕ, ◌<◌, ◌++◌, ◌+◌, ◌-◌, ◌≡◌
-from Rattle.tree.crate.proofs.Going use Next, at_place, labels_at-append, none_less, none_more, one_less, one_more, onward, right_bound, tallies_length
+from Rattle.tree.crate.proofs.Going use Next, at_place, marks_at-append, none_less, none_more, one_less, one_more, onward, heft-snoc, heft_small, mark_found, mark_missing, masses_length, taken
 from Rattle.tree.crate.proofs.Growing use grown, orders_lower, orders_upper, length_mapped, best_inside
 from std.List use [], map, ◌∷◌
-from Rattle.neighbors.specs use label_at, labels_at, shares
 from Rattle.math.specs use argmax
-from Rattle.tree.types use Split
+from Rattle.tree.types use Mark, Split
 from RattleIeee.Arithmetic use add
 from RattleIeee.Float use binary64
 from std.Path use ap, refl, subst, ◌∙◌
@@ -46,31 +48,59 @@ pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
 pub squares-loop-class-preserved {𝓁} : squares-loop-class-preserved-goal {𝓁}
 squares-loop-class-preserved known = grind (
-  table_step (λ class. mul binary64 (count (tally class known.args.labels.now)) (count (tally class known.args.labels.now))) known.loop-class.out known.loop-class.class
+  table_step (λ class. mul binary64 (count (mass class known.args.marks.now)) (count (mass class known.args.marks.now))) known.loop-class.out known.loop-class.class
     (known.args.classes) (grind_qf))
 
 pub squares-returns {𝓁} : squares-returns-goal {𝓁}
 squares-returns known = grind (
-  table_done (λ class. mul binary64 (count (tally class known.args.labels.now)) (count (tally class known.args.labels.now))) known.loop-class.out known.loop-class.class
+  table_done (λ class. mul binary64 (count (mass class known.args.marks.now)) (count (mass class known.args.marks.now))) known.loop-class.out known.loop-class.class
     (known.args.classes) (grind))
+
+pub shares-loop-class-preserved {𝓁} : shares-loop-class-preserved-goal {𝓁}
+shares-loop-class-preserved known = grind (
+  table_step (λ class. div binary64 (count (mass class known.args.marks.now)) (count (heft known.args.marks.now))) known.loop-class.out known.loop-class.class
+    known.args.classes (grind_qf))
+
+pub shares-returns {𝓁} : shares-returns-goal {𝓁}
+shares-returns known = grind (
+  table_done (λ class. div binary64 (count (mass class known.args.marks.now)) (count (heft known.args.marks.now))) known.loop-class.out known.loop-class.class
+    known.args.classes (grind))
+
+pub plain_marks-loop-i-preserved {𝓁} : plain_marks-loop-i-preserved-goal {𝓁}
+plain_marks-loop-i-preserved known = grind (
+  table_step {A = Mark} (λ i. record { class = label_at i known.args.labels.now; load = 1 }) known.loop-i.out known.loop-i.i known.args.size (grind_qf))
+
+pub plain_marks-returns {𝓁} : plain_marks-returns-goal {𝓁}
+plain_marks-returns known = grind (
+  table_done {A = Mark} (λ i. record { class = label_at i known.args.labels.now; load = 1 }) known.loop-i.out known.loop-i.i known.args.size (grind))
+
+pub weighed_marks-loop-i-preserved {𝓁} : weighed_marks-loop-i-preserved-goal {𝓁}
+weighed_marks-loop-i-preserved known = grind (
+  table_step {A = Mark} (λ i. record { class = label_at i known.args.labels.now; load = whole (item i known.args.weights.now) (scale_for (sum known.args.weights.now)) })
+    known.loop-i.out known.loop-i.i known.args.size (grind_qf))
+
+pub weighed_marks-returns {𝓁} : weighed_marks-returns-goal {𝓁}
+weighed_marks-returns known = grind (
+  table_done {A = Mark} (λ i. record { class = label_at i known.args.labels.now; load = whole (item i known.args.weights.now) (scale_for (sum known.args.weights.now)) })
+    known.loop-i.out known.loop-i.i known.args.size (grind))
 
 pub cut_scores-loop-i-preserved {𝓁} : cut_scores-loop-i-preserved-goal {𝓁}
 cut_scores-loop-i-preserved known = grind (
-  table_step (λ i. specs.cut_score known.args.col.now known.args.labels.now known.args.places.now known.args.classes (specs.threshold_at known.args.col.now known.args.places.now i)) known.loop-i.out known.loop-i.i
+  table_step (λ i. specs.cut_score known.args.col.now known.args.marks.now known.args.places.now known.args.classes (specs.threshold_at known.args.col.now known.args.places.now i)) known.loop-i.out known.loop-i.i
     (length known.args.places.now) (grind_qf))
 
 pub cut_scores-returns {𝓁} : cut_scores-returns-goal {𝓁}
 cut_scores-returns known = grind (
-  table_done (λ i. specs.cut_score known.args.col.now known.args.labels.now known.args.places.now known.args.classes (specs.threshold_at known.args.col.now known.args.places.now i)) known.loop-i.out known.loop-i.i
+  table_done (λ i. specs.cut_score known.args.col.now known.args.marks.now known.args.places.now known.args.classes (specs.threshold_at known.args.col.now known.args.places.now i)) known.loop-i.out known.loop-i.i
     (length known.args.places.now) (grind))
 
-pub tallies-loop-class-preserved {𝓁} : tallies-loop-class-preserved-goal {𝓁}
-tallies-loop-class-preserved known = grind (
-  table_step (λ class. tally class known.args.labels.now) known.loop-class.out known.loop-class.class known.args.classes (grind_qf))
+pub masses-loop-class-preserved {𝓁} : masses-loop-class-preserved-goal {𝓁}
+masses-loop-class-preserved known = grind (
+  table_step (λ class. mass class known.args.marks.now) known.loop-class.out known.loop-class.class known.args.classes (grind_qf))
 
-pub tallies-returns {𝓁} : tallies-returns-goal {𝓁}
-tallies-returns known = grind (
-  table_done (λ class. tally class known.args.labels.now) known.loop-class.out known.loop-class.class known.args.classes (grind))
+pub masses-returns {𝓁} : masses-returns-goal {𝓁}
+masses-returns known = grind (
+  table_done (λ class. mass class known.args.marks.now) known.loop-class.out known.loop-class.class known.args.classes (grind))
 
 pub places-loop-i-preserved {𝓁} : places-loop-i-preserved-goal {𝓁}
 places-loop-i-preserved known = grind (
@@ -85,7 +115,7 @@ places-returns known = grind (
 pub quick_scores-returns {𝓁} : quick_scores-returns-goal {𝓁}
 quick_scores-returns known moves = elim known.if-rate.branch [
     inl way ↦ grind only (way.value-is, way.items_at.ensures.value, way.deref.ensures.value,
-      gathered known.args.col.now known.args.labels.now known.args.classes known.args.order.now known.args.places.now
+      gathered known.args.col.now known.args.marks.now known.args.classes known.args.order.now known.args.places.now
         known.borrow-rate.new (known.rate.ensures.value way.if-rate.is) moves)
   | inr way ↦ grind only (way.value-is, way.cut_scores.ensures.value)
   ]
@@ -102,10 +132,10 @@ feature_scores-loop-j-preserved known sorted =
   let moves = order_moved known.args.orders.now known.args.places.now known.loop-j.j sorted.0 (omega only (inside, sorted.1)) in
   let same = known.quick_scores.ensures.value
     (subst (λ o. specs.Moved o known.args.places.now) (sym known.order_at.ensures.value) moves) in
-  let step = table_step (λ j. maximum (specs.cut_scores (line j known.args.cols.now) known.args.labels.now known.args.places.now known.args.classes))
+  let step = table_step (λ j. maximum (specs.cut_scores (line j known.args.cols.now) known.args.marks.now known.args.places.now known.args.classes))
     known.loop-j.out known.loop-j.j (length known.args.cols.now) inside in
   let before = known.loop-j.invariant sorted in
-  let pushed : known.borrow-push.new ≡ known.loop-j.out ++ [ maximum (specs.cut_scores (line known.loop-j.j known.args.cols.now) known.args.labels.now known.args.places.now known.args.classes) ]
+  let pushed : known.borrow-push.new ≡ known.loop-j.out ++ [ maximum (specs.cut_scores (line known.loop-j.j known.args.cols.now) known.args.marks.now known.args.places.now known.args.classes) ]
     = grind_qf only (known.push.ensures.value, known.maximum.ensures.value, known.deref.ensures.value, same, known.line.ensures.value) in
   grind only (pushed, step, before, known.j.is, append_assoc)
 
@@ -123,129 +153,143 @@ all_falling-loop-col-preserved known =
       (orders-snoc known.loop-col.out known.falling.result known.args.places.now known.loop-col.invariant.0 known.falling.ensures.value),
     grind (length-snoc known.loop-col.out known.falling.result))
 
+pub mark_at-returns {𝓁} : mark_at-returns-goal {𝓁}
+mark_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ mark_found known.args.marks.now known.args.i way.element-marks.is
+  | inr way ↦ way.value-is ∙ mark_missing known.args.marks.now known.args.i (grind (way.if-i-len.is, known.len.ensures.value))
+  ]
+
 pub rate-in_bounds-value-2 {𝓁} : rate-in_bounds-value-2-goal {𝓁}
 rate-in_bounds-value-2 known =
-  grind_qf only (known.if-class-classes.is, known.deref_mut-then-class-classes.ensures.before,
-    tallies_length _ known.loop-i.left known.args.classes known.loop-i.invariant.1.1)
-
-pub rate-overflow_sub-deref_mut {𝓁} : rate-overflow_sub-deref_mut-goal {𝓁}
-rate-overflow_sub-deref_mut known =
-  let going = at_place known.args.col.now known.args.labels.now known.args.classes known.args.order.now known.loop-i.i known.element-order.value
-    known.loop-i.left known.loop-i.right known.loop-i.last known.loop-i.score known.loop-i.scores known.element-order.is known.loop-i.invariant.1 in
-  let left : known.loop-i.left ≡ specs.tallies (known.label_at-class.result ∷ labels_at known.args.labels.now (drop (known.loop-i.i + 1) known.args.order.now)) known.args.classes
-    = going.1 ∙ ap (λ x. specs.tallies (x ∷ labels_at known.args.labels.now (drop (known.loop-i.i + 1) known.args.order.now)) known.args.classes) (sym known.label_at-class.ensures.value) in
-  let found : get_elem? known.loop-i.left known.label_at-class.result ≡ Some known.element-value-2.value
-    = grind_qf only (known.element-value-2.is, known.deref_mut-then-class-classes.ensures.before) in
-  (one_less known.label_at-class.result known.args.classes known.element-value-2.value _ known.loop-i.left left known.if-class-classes.is found).0
+  grind_qf only (known.if-class-classes.is, known.deref-then-class-classes.ensures.value,
+    masses_length _ known.loop-i.left known.args.classes known.loop-i.invariant.1.1)
 
 pub rate-in_bounds-value-3 {𝓁} : rate-in_bounds-value-3-goal {𝓁}
 rate-in_bounds-value-3 known =
-  grind_qf only (known.if-class-classes.is, known.deref_mut-then-class-classes-2.ensures.before,
-    tallies_length _ known.loop-i.right known.args.classes known.loop-i.invariant.1.2)
+  grind_qf only (known.if-class-classes.is, known.deref_mut-then-class-classes.ensures.before,
+    masses_length _ known.loop-i.left known.args.classes known.loop-i.invariant.1.1)
 
-pub rate-overflow_add-deref_mut {𝓁} : rate-overflow_add-deref_mut-goal {𝓁}
-rate-overflow_add-deref_mut known =
-  let found : get_elem? known.loop-i.right known.label_at-class.result ≡ Some known.element-value-3.value
-    = grind_qf only (known.element-value-3.is, known.deref_mut-then-class-classes-2.ensures.before) in
-  let small = right_bound known.args.labels.now known.args.order.now known.loop-i.right known.args.classes known.label_at-class.result
-    known.loop-i.i known.element-value-3.value known.loop-i.invariant.0 known.loop-i.invariant.1.2 known.if-class-classes.is found in
-  grind_qf only (small, known.loop-i-test.is, known.len.ensures.value, known.ranges.order-length)
+pub rate-in_bounds-value-4 {𝓁} : rate-in_bounds-value-4-goal {𝓁}
+rate-in_bounds-value-4 known =
+  grind_qf only (known.if-class-classes.is, known.deref-then-class-classes-2.ensures.value,
+    masses_length _ known.loop-i.right known.args.classes known.loop-i.invariant.1.2)
+
+pub rate-in_bounds-value-5 {𝓁} : rate-in_bounds-value-5-goal {𝓁}
+rate-in_bounds-value-5 known =
+  grind_qf only (known.if-class-classes.is, known.deref_mut-then-class-classes-2.ensures.before,
+    masses_length _ known.loop-i.right known.args.classes known.loop-i.invariant.1.2)
 
 pub rate-loop-i-preserved {𝓁} : rate-loop-i-preserved-goal {𝓁}
 rate-loop-i-preserved known =
   let before : known.loop-i.i < length known.args.order.now = grind_qf only (known.loop-i-test.is, known.len.ensures.value) in
-  let going = at_place known.args.col.now known.args.labels.now known.args.classes known.args.order.now known.loop-i.i known.element-order.value
+  let going = at_place known.args.col.now known.args.marks.now known.args.classes known.args.order.now known.loop-i.i known.element-order.value
     known.loop-i.left known.loop-i.right known.loop-i.last known.loop-i.score known.loop-i.scores known.element-order.is known.loop-i.invariant.1 in
-  let rest_size : length (known.element-order.value ∷ drop (known.loop-i.i + 1) known.args.order.now) ≡ length known.args.order.now - known.loop-i.i
-    = omega only (before, length-drop (known.loop-i.i + 1) known.args.order.now) in
-  let seen_size : length (take known.loop-i.i known.args.order.now) ≡ known.loop-i.i
-    = length-take_of_le known.loop-i.i known.args.order.now known.loop-i.invariant.0 in
-  let x_is = known.label_at-class.ensures.value in
-  let split : Next known.args.col.now known.args.labels.now known.args.classes known.loop-i.i known.element-order.value
+  let seen = take known.loop-i.i known.args.order.now in
+  let rest = drop (known.loop-i.i + 1) known.args.order.now in
+  let mark = known.mark_at-mark.result in
+  let x_is : mark ≡ mark_at known.element-order.value known.args.marks.now = known.mark_at-mark.ensures.value in
+  let load_small = known.mark_at-mark.range-load in
+  let below_is : known.loop-i.below ≡ heft (marks_at known.args.marks.now (known.element-order.value ∷ rest))
+    = known.loop-i.invariant.2 ∙ ap (λ l. heft (marks_at known.args.marks.now l)) (drop_next known.args.order.now known.loop-i.i known.element-order.is) in
+  let split : Next known.args.col.now known.args.marks.now known.args.classes known.loop-i.i known.element-order.value
       (take known.loop-i.i known.args.order.now) (drop (known.loop-i.i + 1) known.args.order.now)
       known.loop-i.left known.loop-i.right known.loop-i.last known.loop-i.score known.if-value-last.last known.if-value-last.score
     = elim known.if-value-last.branch [
         inl way ↦ inl (
           grind_qf only (way.if-value-last.is, known.item-value.ensures.value),
           grind_qf only (way.if-not-value-between.is, way.between.ensures.value, known.item-value.ensures.value),
-          (let one : way.purity_of.result ≡ specs.purity_of known.loop-i.left (length (known.element-order.value ∷ drop (known.loop-i.i + 1) known.args.order.now))
-              = grind_qf only (way.purity_of.ensures.value, way.deref-then-value-last.ensures.value, way.len-then-value-last.ensures.value, rest_size) in
-           let two : way.purity_of-then-value-last.result ≡ specs.purity_of known.loop-i.right (length (take known.loop-i.i known.args.order.now))
-              = grind_qf only (way.purity_of-then-value-last.ensures.value, way.deref-then-value-last-2.ensures.value, seen_size) in
+          (let one : way.purity_of.result ≡ specs.purity_of known.loop-i.left (heft (marks_at known.args.marks.now (known.element-order.value ∷ rest)))
+              = grind_qf only (way.purity_of.ensures.value, way.deref-then-value-last.ensures.value, below_is) in
+           let two : way.purity_of-then-value-last.result ≡ specs.purity_of known.loop-i.right (heft (marks_at known.args.marks.now seen))
+              = grind_qf only (way.purity_of-then-value-last.ensures.value, way.deref-then-value-last-2.ensures.value, known.loop-i.invariant.3) in
            way.score-is ∙ way.score.is ∙ (λ j. add binary64 (one j) (two j))),
           grind_qf only (way.last-is, known.item-value.ensures.value))
       | inr way ↦ inr (way.if-i-eq0.is,
           grind_qf only (way.to_bits.ensures.value, way.to_bits-else-i-eq0.ensures.value, way.if-to_bits-to_bits.is, known.item-value.ensures.value),
           way.score-is, way.last-is)
       ] in
-  let less : known.if-class-classes.left ≡ specs.tallies (labels_at known.args.labels.now (drop (known.loop-i.i + 1) known.args.order.now)) known.args.classes
+  let left_is : known.loop-i.left ≡ specs.masses (mark ∷ marks_at known.args.marks.now rest) known.args.classes
+    = going.1 ∙ ap (λ m. specs.masses (m ∷ marks_at known.args.marks.now rest) known.args.classes) (sym x_is) in
+  let less : known.if-class-classes.left ≡ specs.masses (marks_at known.args.marks.now rest) known.args.classes
     = elim known.if-class-classes.branch [
         inl way ↦
-          (let found : get_elem? known.loop-i.left (label_at known.element-order.value known.args.labels.now) ≡ Some way.element-value-2.value
-            = grind_qf only (way.element-value-2.is, way.deref_mut-then-class-classes.ensures.before, x_is) in
-          grind_qf only (way.left-is, way.end-value-2, way.deref_mut-then-class-classes.ensures.before, way.deref_mut-then-class-classes.ensures.after, x_is,
-            (one_less (label_at known.element-order.value known.args.labels.now) known.args.classes way.element-value-2.value _ known.loop-i.left going.1
-              (grind_qf only (x_is, way.if-class-classes.is)) found).1))
-      | inr way ↦ way.left-is ∙ going.1 ∙ none_less _ known.args.classes _ (grind_qf only (x_is, way.if-class-classes.is))
+          (let found : get_elem? known.loop-i.left mark.class ≡ Some way.element-value-2.value
+            = grind_qf only (way.element-value-2.is, way.deref-then-class-classes.ensures.value) in
+          let put : known.if-class-classes.left ≡ set known.loop-i.left mark.class ((way.element-value-2.value + 18446744073709551616 - mark.load) % 18446744073709551616)
+            = grind_qf only (way.left-is, way.end-value-2, way.deref_mut-then-class-classes.ensures.before, way.deref_mut-then-class-classes.ensures.after, way.wrapping_sub-deref_mut.ensures.value) in
+          put ∙ one_less mark known.args.classes way.element-value-2.value _ known.loop-i.left left_is way.if-class-classes.is load_small found)
+      | inr way ↦ way.left-is ∙ left_is ∙ none_less mark known.args.classes _ (grind_qf only (way.if-class-classes.is))
       ] in
-  let one_label = labels_at-append known.args.labels.now (take known.loop-i.i known.args.order.now) [ known.element-order.value ] in
-  let more : known.if-class-classes.right ≡ specs.tallies (labels_at known.args.labels.now (take known.loop-i.i known.args.order.now ++ [ known.element-order.value ])) known.args.classes
+  let one_label : marks_at known.args.marks.now (seen ++ [ known.element-order.value ]) ≡ marks_at known.args.marks.now seen ++ [ mark ]
+    = marks_at-append known.args.marks.now seen [ known.element-order.value ] ∙ ap (λ m. marks_at known.args.marks.now seen ++ [ m ]) (sym x_is) in
+  let more : known.if-class-classes.right ≡ specs.masses (marks_at known.args.marks.now (seen ++ [ known.element-order.value ])) known.args.classes
     = elim known.if-class-classes.branch [
         inl way ↦
-          (let found : get_elem? known.loop-i.right (label_at known.element-order.value known.args.labels.now) ≡ Some way.element-value-3.value
-            = grind_qf only (way.element-value-3.is, way.deref_mut-then-class-classes-2.ensures.before, x_is) in
-          (let written : known.if-class-classes.right ≡ set known.loop-i.right (label_at known.element-order.value known.args.labels.now) (way.element-value-3.value + 1)
-            = grind_qf only (way.right-is, way.end-value-3, way.deref_mut-then-class-classes-2.ensures.before, way.deref_mut-then-class-classes-2.ensures.after, x_is) in
-          written
-            ∙ one_more (label_at known.element-order.value known.args.labels.now) known.args.classes way.element-value-3.value _ known.loop-i.right going.2
-              (grind_qf only (x_is, way.if-class-classes.is)) found
-            ∙ ap (λ l. specs.tallies l known.args.classes) (sym one_label)))
+          (let found : get_elem? known.loop-i.right mark.class ≡ Some way.element-value-4.value
+            = grind_qf only (way.element-value-4.is, way.deref-then-class-classes-2.ensures.value) in
+          let put : known.if-class-classes.right ≡ set known.loop-i.right mark.class ((way.element-value-4.value + mark.load) % 18446744073709551616)
+            = grind_qf only (way.right-is, way.end-value-3, way.deref_mut-then-class-classes-2.ensures.before, way.deref_mut-then-class-classes-2.ensures.after, way.wrapping_add-deref_mut.ensures.value) in
+          put ∙ one_more mark known.args.classes way.element-value-4.value _ known.loop-i.right going.2 way.if-class-classes.is found
+            ∙ ap (λ l. specs.masses l known.args.classes) (sym one_label))
       | inr way ↦ way.right-is ∙ going.2
-          ∙ sym (none_more (label_at known.element-order.value known.args.labels.now) known.args.classes _ (grind_qf only (x_is, way.if-class-classes.is)))
-          ∙ ap (λ l. specs.tallies l known.args.classes) (sym one_label)
+          ∙ sym (none_more mark known.args.classes _ (grind_qf only (way.if-class-classes.is)))
+          ∙ ap (λ l. specs.masses l known.args.classes) (sym one_label)
       ] in
-  let next = onward known.args.col.now known.args.labels.now known.args.classes known.args.order.now known.loop-i.i known.element-order.value
+  let below_next : known.wrapping_sub-below.result ≡ heft (marks_at known.args.marks.now (drop known.i.result known.args.order.now))
+    = grind only (known.wrapping_sub-below.ensures.value)
+      ∙ ap (λ n. (n + 18446744073709551616 - mark.load) % 18446744073709551616)
+          (below_is ∙ ap (λ m. (m.load + heft (marks_at known.args.marks.now rest)) % 18446744073709551616) (sym x_is))
+      ∙ taken mark.load (heft (marks_at known.args.marks.now rest)) load_small (heft_small _)
+      ∙ ap (λ i. heft (marks_at known.args.marks.now (drop i known.args.order.now))) (sym known.i.is) in
+  let above_next : known.wrapping_add-above.result ≡ heft (marks_at known.args.marks.now (take known.i.result known.args.order.now))
+    = grind only (known.wrapping_add-above.ensures.value)
+      ∙ ap (λ n. (n + mark.load) % 18446744073709551616) known.loop-i.invariant.3
+      ∙ sym (heft-snoc (marks_at known.args.marks.now seen) mark) ∙ ap heft (sym one_label)
+      ∙ ap (λ l. heft (marks_at known.args.marks.now l)) (sym (take_next known.args.order.now known.loop-i.i known.element-order.is))
+      ∙ ap (λ i. heft (marks_at known.args.marks.now (take i known.args.order.now))) (sym known.i.is) in
+  let next = onward known.args.col.now known.args.marks.now known.args.classes known.args.order.now known.loop-i.i known.element-order.value
     known.loop-i.left known.loop-i.right known.if-class-classes.left known.if-class-classes.right
     known.loop-i.last known.loop-i.score known.if-value-last.last known.if-value-last.score known.loop-i.scores
     before known.element-order.is known.loop-i.invariant.1 split
     (grind_qf only (known.if-place-len.is, known.len-2.ensures.value)) less more in
   (grind_qf only (before, known.i.is),
-    subst (λ i. specs.Going known.args.col.now known.args.labels.now known.args.classes known.args.order.now i (take i known.args.order.now) (drop i known.args.order.now)
+    subst (λ i. specs.Going known.args.col.now known.args.marks.now known.args.classes known.args.order.now i (take i known.args.order.now) (drop i known.args.order.now)
         known.if-class-classes.left known.if-class-classes.right known.if-value-last.last known.if-value-last.score known.borrow-deref_mut.new) (sym known.i.is)
-      (subst (specs.Going known.args.col.now known.args.labels.now known.args.classes known.args.order.now (known.loop-i.i + 1) (take (known.loop-i.i + 1) known.args.order.now) (drop (known.loop-i.i + 1) known.args.order.now)
+      (subst (specs.Going known.args.col.now known.args.marks.now known.args.classes known.args.order.now (known.loop-i.i + 1) (take (known.loop-i.i + 1) known.args.order.now) (drop (known.loop-i.i + 1) known.args.order.now)
           known.if-class-classes.left known.if-class-classes.right known.if-value-last.last known.if-value-last.score)
-        (grind_qf only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value)) next))
+        (grind_qf only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.end-value)) next),
+    below_next, above_next)
 
 pub rate-returns {𝓁} : rate-returns-goal {𝓁}
 rate-returns known holds =
   let done : length known.args.order.now ≤ known.loop-i.i = grind_qf only (known.loop-i-test.is, known.len.ensures.value) in
-  subst (λ scores. specs.Rated known.args.col.now known.args.labels.now known.args.classes known.args.order.now scores known.args.order.now)
+  subst (λ scores. specs.Rated known.args.col.now known.args.marks.now known.args.classes known.args.order.now scores known.args.order.now)
     (sym known.end-scores)
-    (subst (specs.Rated known.args.col.now known.args.labels.now known.args.classes known.args.order.now known.loop-i.scores)
+    (subst (specs.Rated known.args.col.now known.args.marks.now known.args.classes known.args.order.now known.loop-i.scores)
       (take_of_length-le known.args.order.now done) known.loop-i.invariant.1.7)
 
 pub grow_from-returns {𝓁} : grow_from-returns-goal {𝓁}
 grow_from-returns known sorted =
-  let feature = specs.best_feature known.args.cols.now known.args.labels.now known.args.places.now known.args.classes in
-  let cut = specs.split_threshold known.args.cols.now known.args.labels.now known.args.places.now known.args.classes in
-  let parts : known.deref-2.result.now ≡ shares (labels_at known.args.labels.now known.args.places.now) known.args.classes
-    = grind_qf only (known.deref-2.ensures.value, known.shares-parts.ensures.value, known.deref.ensures.value, known.labels_at.ensures.value) in
+  let feature = specs.best_feature known.args.cols.now known.args.marks.now known.args.places.now known.args.classes in
+  let cut = specs.split_threshold known.args.cols.now known.args.marks.now known.args.places.now known.args.classes in
+  let parts : known.deref-2.result.now ≡ shares (marks_at known.args.marks.now known.args.places.now) known.args.classes
+    = grind_qf only (known.deref-2.ensures.value, known.shares-parts.ensures.value, known.deref.ensures.value, known.marks_at.ensures.value) in
   let scores = known.feature_scores-scores.ensures.value sorted in
-  let open_node : specs.is_settled (shares (labels_at known.args.labels.now known.args.places.now) known.args.classes)
-      (specs.feature_scores known.args.cols.now known.args.labels.now known.args.places.now known.args.classes) ≡ false
+  let open_node : specs.is_settled (shares (marks_at known.args.marks.now known.args.places.now) known.args.classes)
+      (specs.feature_scores known.args.cols.now known.args.marks.now known.args.places.now known.args.classes) ≡ false
     = grind_qf only (known.if-is_settled.is, known.is_settled.ensures.value, parts, known.deref-3.ensures.value, scores) in
   let is_feature : known.argmax-feature.result ≡ feature
     = known.argmax-feature.ensures.value ∙ ap argmax (known.deref-4.ensures.value ∙ scores) in
   let is_col : known.line-col.result.now ≡ line feature known.args.cols.now
     = known.line-col.ensures.value ∙ ap (λ j. line j known.args.cols.now) is_feature in
-  let inside = best_inside known.args.cols.now known.args.labels.now known.args.places.now known.args.classes
-    (shares (labels_at known.args.labels.now known.args.places.now) known.args.classes) open_node in
+  let inside = best_inside known.args.cols.now known.args.marks.now known.args.places.now known.args.classes
+    (shares (marks_at known.args.marks.now known.args.places.now) known.args.classes) open_node in
   let moves = order_moved known.args.orders.now known.args.places.now feature sorted.0 (omega only (inside, sorted.1)) in
   let is_order : known.order_at.result.now ≡ specs.order_at feature known.args.orders.now
     = known.order_at.ensures.value ∙ ap (λ j. specs.order_at j known.args.orders.now) is_feature in
-  let cuts : known.quick_scores.result ≡ specs.cut_scores (line feature known.args.cols.now) known.args.labels.now known.args.places.now known.args.classes
+  let cuts : known.quick_scores.result ≡ specs.cut_scores (line feature known.args.cols.now) known.args.marks.now known.args.places.now known.args.classes
     = known.quick_scores.ensures.value (subst (λ o. specs.Moved o known.args.places.now) (sym is_order) moves)
-      ∙ ap (λ col. specs.cut_scores col known.args.labels.now known.args.places.now known.args.classes) is_col in
+      ∙ ap (λ col. specs.cut_scores col known.args.marks.now known.args.places.now known.args.classes) is_col in
   let is_best = known.argmax-best.ensures.value ∙ ap argmax (known.deref-5.ensures.value ∙ cuts) in
   let is_cut : known.threshold_at-threshold.result ≡ cut
     = known.threshold_at-threshold.ensures.value ∙ (λ i. specs.threshold_at (is_col i) known.args.places.now (is_best i)) in
@@ -264,8 +308,8 @@ grow_from-returns known sorted =
     (transport (λ i. specs.Orders (sym upper_orders i) (sym upper i)) (orders_upper (line feature known.args.cols.now) cut known.args.orders.now known.args.places.now sorted.0),
      ap length upper_orders ∙ length_mapped _ known.args.orders.now ∙ sorted.1) in
   (λ i. Split (is_feature i) (is_cut i) (known.new.ensures.value i) (known.new-2.ensures.value i))
-  ∙ grown known.args.cols.now known.args.labels.now known.args.places.now known.args.classes known.args.depth (known.args.depth - 1)
+  ∙ grown known.args.cols.now known.args.marks.now known.args.places.now known.args.classes known.args.depth (known.args.depth - 1)
       known.grow_from-left.result known.grow_from-right.result
       (omega only (known.if-depth-eq0.is)) open_node
-      (left ∙ ap (specs.grow known.args.cols.now known.args.labels.now known.args.classes (known.args.depth - 1)) lower)
-      (right ∙ ap (specs.grow known.args.cols.now known.args.labels.now known.args.classes (known.args.depth - 1)) upper)
+      (left ∙ ap (specs.grow known.args.cols.now known.args.marks.now known.args.classes (known.args.depth - 1)) lower)
+      (right ∙ ap (specs.grow known.args.cols.now known.args.marks.now known.args.classes (known.args.depth - 1)) upper)

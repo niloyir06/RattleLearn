@@ -4,12 +4,13 @@ from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌�
 from Rattle.algebra.specs use line
 from Rattle.math.specs use argmax, argmax_from, item, maximum
 from Rattle.math.specs.Tables use length-over, over, table
-from Rattle.neighbors.specs use items_at, label_at, labels_at, shares
+from Rattle.neighbors.specs use items_at, label_at
 from Rattle.tree.crate.proofs.Cuts use All-moves, at_most-moves, beyond-moves
 from Rattle.tree.specs use
+    marks_at, shares,
     All, Moved, Orders, Rated, at_most, best_feature, best_threshold, beyond, cut_score, cut_scores, feature_scores,
     grow, is_settled, order_at, place_of, split_threshold, threshold_after, threshold_at
-from Rattle.tree.types use Leaf, Split, Tree
+from Rattle.tree.types use Leaf, Mark, Split, Tree
 from RattleIeee.Float use Float
 from native.Bool use ltb
 from native.List use get_elem?, length
@@ -34,17 +35,17 @@ map_all : (f g : ℕ → Float) (xs : List ℕ) → All (λ x. f x ≡ g x) xs �
 map_all f g [] _ = refl
 map_all f g (x ∷ xs) (same, all) = λ i. same i ∷ map_all f g xs all i
 
-pub gathered : (col : List Float) (labels : List ℕ) (classes : ℕ) (order places : List ℕ) (scores : List Float) →
-  Rated col labels classes order scores order → Moved order places →
-  items_at scores places ≡ cut_scores col labels places classes
-gathered col labels classes order places scores rated moves =
-  sym (table_map (λ p. cut_score col labels places classes (threshold_after col places (item p col))) places
+pub gathered : (col : List Float) (marks : List Mark) (classes : ℕ) (order places : List ℕ) (scores : List Float) →
+  Rated col marks classes order scores order → Moved order places →
+  items_at scores places ≡ cut_scores col marks places classes
+gathered col marks classes order places scores rated moves =
+  sym (table_map (λ p. cut_score col marks places classes (threshold_after col places (item p col))) places
     ∙ map_all _ (λ p. item p scores) places
-        (All-moves (λ p. cut_score col labels places classes (threshold_after col places (item p col)) ≡ item p scores) moves
+        (All-moves (λ p. cut_score col marks places classes (threshold_after col places (item p col)) ≡ item p scores) moves
           (each order rated)))
   where
-    each : (seen : List ℕ) → Rated col labels classes order scores seen →
-      All (λ p. cut_score col labels places classes (threshold_after col places (item p col)) ≡ item p scores) seen
+    each : (seen : List ℕ) → Rated col marks classes order scores seen →
+      All (λ p. cut_score col marks places classes (threshold_after col places (item p col)) ≡ item p scores) seen
     each [] _ = tt
     each (p ∷ seen) (rates, all) = (rates places moves, each seen all)
 
@@ -116,20 +117,20 @@ unsettled : (parts scores : List Float) → is_settled parts scores ≡ false �
 unsettled parts [] never = absurd grind_qf
 unsettled parts (x ∷ xs) _ = omega only (argmax_inside x 0 1 xs omega)
 
-pub best_inside : (cols : List (List Float)) (labels places : List ℕ) (classes : ℕ) (parts : List Float) →
-  is_settled parts (feature_scores cols labels places classes) ≡ false → best_feature cols labels places classes < length cols
-best_inside cols labels places classes parts open_node =
-  subst (λ n. best_feature cols labels places classes < n) (length-over _ 0 (length cols)) (unsettled parts _ open_node)
+pub best_inside : (cols : List (List Float)) (marks : List Mark) (places : List ℕ) (classes : ℕ) (parts : List Float) →
+  is_settled parts (feature_scores cols marks places classes) ≡ false → best_feature cols marks places classes < length cols
+best_inside cols marks places classes parts open_node =
+  subst (λ n. best_feature cols marks places classes < n) (length-over _ 0 (length cols)) (unsettled parts _ open_node)
 
-pub grown : (cols : List (List Float)) (labels places : List ℕ) (classes depth less : ℕ) (left right : Tree) →
+pub grown : (cols : List (List Float)) (marks : List Mark) (places : List ℕ) (classes depth less : ℕ) (left right : Tree) →
   depth ≡ suc less →
-  is_settled (shares (labels_at labels places) classes) (feature_scores cols labels places classes) ≡ false →
-  left ≡ grow cols labels classes less
-    (at_most (line (best_feature cols labels places classes) cols) (split_threshold cols labels places classes) places) →
-  right ≡ grow cols labels classes less
-    (beyond (line (best_feature cols labels places classes) cols) (split_threshold cols labels places classes) places) →
-  Split (best_feature cols labels places classes) (split_threshold cols labels places classes) left right
-    ≡ grow cols labels classes depth places
-grown cols labels places classes depth less left right deeper open_node is_left is_right =
-  (λ i. Split (best_feature cols labels places classes) (split_threshold cols labels places classes) (is_left i) (is_right i))
-  ∙ sym (ap (λ d. grow cols labels classes d places) deeper ∙ rw open_node refl)
+  is_settled (shares (marks_at marks places) classes) (feature_scores cols marks places classes) ≡ false →
+  left ≡ grow cols marks classes less
+    (at_most (line (best_feature cols marks places classes) cols) (split_threshold cols marks places classes) places) →
+  right ≡ grow cols marks classes less
+    (beyond (line (best_feature cols marks places classes) cols) (split_threshold cols marks places classes) places) →
+  Split (best_feature cols marks places classes) (split_threshold cols marks places classes) left right
+    ≡ grow cols marks classes depth places
+grown cols marks places classes depth less left right deeper open_node is_left is_right =
+  (λ i. Split (best_feature cols marks places classes) (split_threshold cols marks places classes) (is_left i) (is_right i))
+  ∙ sym (ap (λ d. grow cols marks classes d places) deeper ∙ rw open_node refl)

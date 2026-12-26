@@ -153,9 +153,10 @@ def test_a_forest_of_one_whole_tree(kind, depth):
         theirs = DecisionTreeRegressor(max_depth=depth, random_state=0).fit(x, y, sample_weight=weights).predict(x)
         np.testing.assert_allclose(ours, theirs, rtol=1e-9, atol=1e-9)
         labels = np.digitize(y, [0.5])
-        _, chances = fitted("forest", x, labels, rows=weights, classes=2, settings=settings)
         theirs = DecisionTreeClassifier(max_depth=depth, random_state=0).fit(x, labels, sample_weight=weights).predict_proba(x)
-        np.testing.assert_allclose(chances, theirs, rtol=1e-9, atol=1e-9)
+        for name, plan in (("forest", settings), ("tree", [depth])):
+            _, chances = fitted(name, x, labels, rows=weights, classes=2, settings=plan)
+            np.testing.assert_allclose(chances, theirs, rtol=1e-9, atol=1e-9)
 
 
 @pytest.mark.parametrize("kind", ["ordinary", "large"])
@@ -179,7 +180,7 @@ def test_boosting(kind, classes):
 
 CLASSIFIERS = [
     ("logistic", 2, [200], [1.0, 1e-12]), ("one_vs_rest", 3, [200], [1.0, 1e-12]), ("multinomial", 3, [3000], [1.0, 1e-11]),
-    ("bayes", 3, [], [1e-6]), ("forest", 3, [5, 4, 2, 0], []), ("boosting", 2, [10, 3, 4], []), ("boosting", 3, [10, 3, 4], []),
+    ("bayes", 3, [], [1e-6]), ("tree", 3, [4], []), ("forest", 3, [5, 4, 2, 0], []), ("boosting", 2, [10, 3, 4], []), ("boosting", 3, [10, 3, 4], []),
 ]
 REGRESSORS = [
     ("ridge", 1, [], [1.0, 1e-14]), ("elastic", 1, [100000], [0.05, 0.5, 1e-13]), ("forest-mean", 1, [5, 4, 2, 0], []),
@@ -296,9 +297,10 @@ def test_class_weights(rule, scaled):
 def test_class_weights_on_trees():
     _, x, y = few_values(3)
     labels = np.digitize(y, [0.0, 1.4])
-    _, chances = fitted("forest", x, labels, rule="balanced", classes=3, settings=[1, 3, 4, 0])
     theirs = DecisionTreeClassifier(max_depth=3, class_weight="balanced", random_state=0).fit(x, labels).predict_proba(x)
-    np.testing.assert_allclose(chances, theirs, rtol=1e-9, atol=1e-9)
+    for name, settings in (("forest", [1, 3, 4, 0]), ("tree", [3])):
+        _, chances = fitted(name, x, labels, rule="balanced", classes=3, settings=settings)
+        np.testing.assert_allclose(chances, theirs, rtol=1e-9, atol=1e-9)
     _, chances = fitted("boosting", x, labels, rule="balanced", classes=3, settings=[15, 2, 4])
     options = dict(max_iter=15, max_depth=2, max_leaf_nodes=None, early_stopping=False, min_samples_leaf=1, class_weight="balanced")
     np.testing.assert_allclose(chances, HistGradientBoostingClassifier(**options).fit(x, labels).predict_proba(x), rtol=1e-5, atol=1e-5)
@@ -353,7 +355,7 @@ def test_a_search_over_balanced_estimators():
 
 @pytest.mark.parametrize("missing", [0, 1, 2])
 @pytest.mark.parametrize("name, settings, numbers", [
-    ("bayes", [], [1e-9]), ("one_vs_rest", [200], [1.0, 1e-11]), ("multinomial", [3000], [1.0, 1e-10]), ("forest", [20, 5, 2, 1], []),
+    ("bayes", [], [1e-9]), ("one_vs_rest", [200], [1.0, 1e-11]), ("multinomial", [3000], [1.0, 1e-10]), ("tree", [5], []), ("forest", [20, 5, 2, 1], []),
     ("boosting", [30, 3, 4], []),
 ])
 @pytest.mark.parametrize("rule", ["none", "rows", "balanced"])

@@ -4,14 +4,17 @@
 //! take time quadratic in the number of samples. The code instead goes through each feature's values from the greatest to
 //! the least, and moves one sample at a time to the other side of the cut. The samples are sorted once, at the root. If
 //! the values can't be put in order, as with a NaN, it falls back on the definition.
+//!
+//! What a sample weighs is a whole number. So the sums of the two sides are exact, and don't depend on the order in which
+//! the samples move.
 
 #![targets("x86_64-linux")]
 #![total]
 
 use algebra::{columns, line};
 use math::{F, argmax, count, item, maximum, sum};
-use metrics::tally;
-use neighbors::{items_at, label_at, labels_at, shares};
+use fixed::{scale_for, whole};
+use neighbors::{items_at, label_at};
 
 ghost { from std.List use map };
 
@@ -21,6 +24,66 @@ ghost { from std.List use map };
 pub enum Tree {
     Leaf(Vec<F>),
     Split(usize, F, Box<Tree>, Box<Tree>),
+}
+
+/// The class of a sample, and what it weighs.
+#[derive(Clone, Copy)]
+pub struct Mark {
+    pub class: usize,
+    pub load: u64,
+}
+
+/// The mark at a place, or class 0 without a weight past the end.
+pub fn mark_at(marks: &[Mark], i: usize) -> Mark
+    ensures { result ≡ specs.mark_at i marks.now }
+{
+    if i < marks.len() { marks[i] } else { Mark { class: 0, load: 0 } }
+}
+
+/// The marks at some places.
+pub fn marks_at(marks: &[Mark], places: &[usize]) -> Vec<Mark>
+    ensures { result ≡ specs.marks_at marks.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(mark_at(marks, place));
+    }
+    out
+}
+
+/// What the samples of a class weigh together.
+pub fn mass(marks: &[Mark], class: usize) -> u64
+    ensures { result ≡ specs.mass class marks.now }
+{
+    let mut total: u64 = 0;
+    for &mark in marks {
+        total = total.wrapping_add(if mark.class == class { mark.load } else { 0 });
+    }
+    total
+}
+
+/// What all samples weigh together.
+pub fn heft(marks: &[Mark]) -> u64
+    ensures { result ≡ specs.heft marks.now }
+{
+    let mut total: u64 = 0;
+    for &mark in marks {
+        total = total.wrapping_add(mark.load);
+    }
+    total
+}
+
+/// The share of each class in the weight of some samples.
+pub fn shares(marks: &[Mark], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.shares marks.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(count(mass(marks, class) as usize) / count(heft(marks) as usize));
+        class += 1;
+    }
+    out
 }
 
 /// The samples among `places` whose value is at most the threshold.
@@ -71,37 +134,34 @@ pub fn threshold_after(col: &[F], places: &[usize], value: F) -> F
     if middle < next { middle } else { value }
 }
 
-/// The square of the number of samples of each class.
-pub fn squares(labels: &[usize], classes: usize) -> Vec<F>
-    ensures { result ≡ specs.squares labels.now classes }
+/// The square of what each class weighs.
+pub fn squares(marks: &[Mark], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.squares marks.now classes }
 {
     let mut out = Vec::new();
     let mut class = 0;
     while class < classes {
-        let size = count(tally(labels, class));
+        let size = count(mass(marks, class) as usize);
         out.push(size * size);
         class += 1;
     }
     out
 }
 
-/// How pure one side of a cut is: its size, less its size times its Gini index. An empty side rules the cut out.
-pub fn purity(labels: &[usize], classes: usize) -> F
-    ensures { result ≡ specs.purity labels.now classes }
+/// How pure one side of a cut is: its weight, less its weight times its Gini index. A side without weight rules the cut out.
+pub fn purity(marks: &[Mark], classes: usize) -> F
+    ensures { result ≡ specs.purity marks.now classes }
 {
-    if labels.len() == 0 {
-        F::new(f64::NEG_INFINITY)
-    } else {
-        sum(&squares(labels, classes)) / count(labels.len())
-    }
+    let whole = heft(marks);
+    if whole == 0 { F::new(f64::NEG_INFINITY) } else { sum(&squares(marks, classes)) / count(whole as usize) }
 }
 
 /// How good a cut is.
-pub fn cut_score(col: &[F], labels: &[usize], places: &[usize], classes: usize, threshold: F) -> F
-    ensures { result ≡ specs.cut_score col.now labels.now places.now classes threshold }
+pub fn cut_score(col: &[F], marks: &[Mark], places: &[usize], classes: usize, threshold: F) -> F
+    ensures { result ≡ specs.cut_score col.now marks.now places.now classes threshold }
 {
-    purity(&labels_at(labels, &at_most(col, places, threshold)), classes)
-        + purity(&labels_at(labels, &beyond(col, places, threshold)), classes)
+    purity(&marks_at(marks, &at_most(col, places, threshold)), classes)
+        + purity(&marks_at(marks, &beyond(col, places, threshold)), classes)
 }
 
 /// The threshold after the value of the `i`-th sample.
@@ -112,13 +172,13 @@ pub fn threshold_at(col: &[F], places: &[usize], i: usize) -> F
 }
 
 /// The score of the cut after each sample's value.
-pub fn cut_scores(col: &[F], labels: &[usize], places: &[usize], classes: usize) -> Vec<F>
-    ensures { result ≡ specs.cut_scores col.now labels.now places.now classes }
+pub fn cut_scores(col: &[F], marks: &[Mark], places: &[usize], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.cut_scores col.now marks.now places.now classes }
 {
     let mut out = Vec::new();
     let mut i = 0;
     while i < places.len() {
-        out.push(cut_score(col, labels, places, classes, threshold_at(col, places, i)));
+        out.push(cut_score(col, marks, places, classes, threshold_at(col, places, i)));
         i += 1;
     }
     out
@@ -139,21 +199,21 @@ pub fn is_falling(col: &[F], places: &[usize], bound: F) -> bool
     true
 }
 
-/// The number of samples of each class.
-pub fn tallies(labels: &[usize], classes: usize) -> Vec<usize>
-    ensures { result ≡ specs.tallies labels.now classes }
+/// What each class weighs.
+pub fn masses(marks: &[Mark], classes: usize) -> Vec<u64>
+    ensures { result ≡ specs.masses marks.now classes }
 {
     let mut out = Vec::with_capacity(classes);
     let mut class = 0;
     while class < classes {
-        out.push(tally(labels, class));
+        out.push(mass(marks, class));
         class += 1;
     }
     out
 }
 
-/// How pure one side of a cut is, from the number of its samples of each class and of all.
-pub fn purity_of(sizes: &[usize], whole: usize) -> F
+/// How pure one side of a cut is, from what each class weighs there and what all weigh.
+pub fn purity_of(sizes: &[u64], whole: u64) -> F
     ensures { result ≡ specs.purity_of sizes.now whole }
 {
     if whole == 0 {
@@ -161,10 +221,10 @@ pub fn purity_of(sizes: &[usize], whole: usize) -> F
     }
     let mut total: F = 0.0;
     for &size in sizes {
-        let size = count(size);
+        let size = count(size as usize);
         total = total + size * size;
     }
-    total / count(whole)
+    total / count(whole as usize)
 }
 
 /// The threshold halfway between two values, or the first if there is nothing between.
@@ -178,14 +238,17 @@ pub fn between(value: F, next: F) -> F
 /// Sets `scores[place]` to the score of the cut after each place's value, for each of the places in `order`.
 ///
 /// Their values have to fall. If they don't, or if this can't tell equal values apart from others, it gives `false`.
-pub fn rate(col: &[F], labels: &[usize], order: &[usize], classes: usize, scores: &mut Vec<F>) -> bool
-    ensures { result ≡ true → specs.Rated col.now labels.now classes order.now scores.new order.now }
+pub fn rate(col: &[F], marks: &[Mark], order: &[usize], classes: usize, scores: &mut Vec<F>) -> bool
+    ensures { result ≡ true → specs.Rated col.now marks.now classes order.now scores.new order.now }
 {
     if !is_falling(col, order, F::new(f64::INFINITY)) {
         return false;
     }
-    let mut left = tallies(&labels_at(labels, order), classes);
-    let mut right = tallies(&[], classes);
+    let own = marks_at(marks, order);
+    let mut left = masses(&own, classes);
+    let mut right = masses(&[], classes);
+    let mut below = heft(&own);
+    let mut above: u64 = 0;
     let mut last = F::new(f64::INFINITY);
     let mut score: F = 0.0;
     let mut i = 0;
@@ -196,7 +259,7 @@ pub fn rate(col: &[F], labels: &[usize], order: &[usize], classes: usize, scores
             if !(value <= between(value, last)) {
                 return false;
             }
-            score = purity_of(&left, order.len() - i) + purity_of(&right, i);
+            score = purity_of(&left, below) + purity_of(&right, above);
             last = value;
         } else if i == 0 || value.to_bits() != last.to_bits() {
             return false;
@@ -205,11 +268,13 @@ pub fn rate(col: &[F], labels: &[usize], order: &[usize], classes: usize, scores
             return false;
         }
         scores[place] = score;
-        let class = label_at(labels, place);
-        if class < classes {
-            left[class] -= 1;
-            right[class] += 1;
+        let mark = mark_at(marks, place);
+        if mark.class < classes {
+            left[mark.class] = left[mark.class].wrapping_sub(mark.load);
+            right[mark.class] = right[mark.class].wrapping_add(mark.load);
         }
+        below = below.wrapping_sub(mark.load);
+        above = above.wrapping_add(mark.load);
         i += 1;
     }
     true
@@ -218,18 +283,18 @@ pub fn rate(col: &[F], labels: &[usize], order: &[usize], classes: usize, scores
 /// `cut_scores`, given the places in another order, in which their values should fall. `scratch` gets overwritten.
 pub fn quick_scores(
     col: &[F],
-    labels: &[usize],
+    marks: &[Mark],
     places: &[usize],
     order: &[usize],
     classes: usize,
     scratch: &mut Vec<F>,
 ) -> Vec<F>
-    ensures { specs.Moved order.now places.now → result ≡ specs.cut_scores col.now labels.now places.now classes }
+    ensures { specs.Moved order.now places.now → result ≡ specs.cut_scores col.now marks.now places.now classes }
 {
-    if rate(col, labels, order, classes, scratch) {
+    if rate(col, marks, order, classes, scratch) {
         items_at(scratch, places)
     } else {
-        cut_scores(col, labels, places, classes)
+        cut_scores(col, marks, places, classes)
     }
 }
 
@@ -243,7 +308,7 @@ pub fn order_at(orders: &[Vec<usize>], j: usize) -> &[usize]
 /// The best score of each feature, given the places in the order of each feature.
 pub fn feature_scores(
     cols: &[Vec<F>],
-    labels: &[usize],
+    marks: &[Mark],
     places: &[usize],
     orders: &[Vec<usize>],
     classes: usize,
@@ -251,13 +316,13 @@ pub fn feature_scores(
 ) -> Vec<F>
     ensures {
         specs.Orders orders.now places.now × (length orders.now ≡ length cols.now)
-          → result ≡ specs.feature_scores cols.now labels.now places.now classes
+          → result ≡ specs.feature_scores cols.now marks.now places.now classes
     }
 {
     let mut out = Vec::with_capacity(cols.len());
     let mut j = 0;
     while j < cols.len() {
-        out.push(maximum(&quick_scores(line(cols, j), labels, places, order_at(orders, j), classes, scratch)));
+        out.push(maximum(&quick_scores(line(cols, j), marks, places, order_at(orders, j), classes, scratch)));
         j += 1;
     }
     out
@@ -328,7 +393,7 @@ pub fn is_settled(shares: &[F], scores: &[F]) -> bool
 /// `grow`, given the places in the order of each feature. `scratch` gets overwritten.
 pub fn grow_from(
     cols: &[Vec<F>],
-    labels: &[usize],
+    marks: &[Mark],
     places: &[usize],
     orders: &[Vec<usize>],
     classes: usize,
@@ -337,34 +402,34 @@ pub fn grow_from(
 ) -> Tree
     ensures {
         specs.Orders orders.now places.now × (length orders.now ≡ length cols.now)
-          → result ≡ specs.grow cols.now labels.now classes depth places.now
+          → result ≡ specs.grow cols.now marks.now classes depth places.now
     }
 {
-    let parts = shares(&labels_at(labels, places), classes);
+    let parts = shares(&marks_at(marks, places), classes);
     if depth == 0 {
         return Tree::Leaf(parts);
     }
-    let scores = feature_scores(cols, labels, places, orders, classes, scratch);
+    let scores = feature_scores(cols, marks, places, orders, classes, scratch);
     if is_settled(&parts, &scores) {
         return Tree::Leaf(parts);
     }
     let feature = argmax(&scores);
     let col = line(cols, feature);
-    let best = argmax(&quick_scores(col, labels, places, order_at(orders, feature), classes, scratch));
+    let best = argmax(&quick_scores(col, marks, places, order_at(orders, feature), classes, scratch));
     let threshold = threshold_at(col, places, best);
     let lower = at_most(col, places, threshold);
     let upper = beyond(col, places, threshold);
-    let left = grow_from(cols, labels, &lower, &orders_at_most(col, orders, threshold), classes, depth - 1, scratch);
-    let right = grow_from(cols, labels, &upper, &orders_beyond(col, orders, threshold), classes, depth - 1, scratch);
+    let left = grow_from(cols, marks, &lower, &orders_at_most(col, orders, threshold), classes, depth - 1, scratch);
+    let right = grow_from(cols, marks, &upper, &orders_beyond(col, orders, threshold), classes, depth - 1, scratch);
     Tree::Split(feature, threshold, Box::new(left), Box::new(right))
 }
 
 /// Grows a tree of at most this depth for some samples. Of equally good cuts it takes the first feature's first one.
-pub fn grow(cols: &[Vec<F>], labels: &[usize], places: &[usize], classes: usize, depth: usize) -> Tree
-    ensures { result ≡ specs.grow cols.now labels.now classes depth places.now }
+pub fn grow(cols: &[Vec<F>], marks: &[Mark], places: &[usize], classes: usize, depth: usize) -> Tree
+    ensures { result ≡ specs.grow cols.now marks.now classes depth places.now }
 {
     let mut scratch = tidied(line(cols, 0));
-    grow_from(cols, labels, places, &all_falling(cols, places), classes, depth, &mut scratch)
+    grow_from(cols, marks, places, &all_falling(cols, places), classes, depth, &mut scratch)
 }
 
 /// The numbers below `count`.
@@ -402,11 +467,64 @@ pub fn tidy_columns(rows: &[Vec<F>], width: usize) -> Vec<Vec<F>>
     out
 }
 
+/// The places of the samples that weigh something.
+pub fn loaded(marks: &[Mark]) -> Vec<usize>
+    ensures { result ≡ specs.loaded 0 marks.now }
+{
+    let mut out = Vec::with_capacity(marks.len());
+    let mut place = 0;
+    for mark in marks {
+        if mark.load != 0 {
+            out.push(place);
+        }
+        place += 1;
+    }
+    out
+}
+
+/// The mark of each sample if all weigh the same.
+pub fn plain_marks(labels: &[usize], size: usize) -> Vec<Mark>
+    ensures { result ≡ specs.plain_marks labels.now size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(Mark { class: label_at(labels, i), load: 1 });
+        i += 1;
+    }
+    out
+}
+
+/// The mark of each sample if they have weights. These become whole numbers, whose sum is below 2⁶².
+pub fn weighed_marks(labels: &[usize], weights: &[F], size: usize) -> Vec<Mark>
+    ensures { result ≡ specs.weighed_marks labels.now weights.now size }
+{
+    let unit = scale_for(sum(weights));
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(Mark { class: label_at(labels, i), load: whole(item(weights, i), unit) });
+        i += 1;
+    }
+    out
+}
+
 /// Grows a tree of at most this depth for all samples.
 pub fn fit(rows: &[Vec<F>], labels: &[usize], width: usize, classes: usize, depth: usize) -> Tree
     ensures { result ≡ specs.fit rows.now labels.now width classes depth }
 {
-    grow(&tidy_columns(rows, width), labels, &places(rows.len()), classes, depth)
+    let marks = plain_marks(labels, rows.len());
+    grow(&tidy_columns(rows, width), &marks, &loaded(&marks), classes, depth)
+}
+
+/// The same with a weight for each sample. One that weighs nothing is as good as not there.
+///
+/// The weights should be 0 or more, with a sum that is neither 0 nor infinite, as `weighing::usable` tests.
+pub fn fit_weighted(rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize, classes: usize, depth: usize) -> Tree
+    ensures { result ≡ specs.fit_weighted rows.now labels.now weights.now width classes depth }
+{
+    let marks = weighed_marks(labels, weights, rows.len());
+    grow(&tidy_columns(rows, width), &marks, &loaded(&marks), classes, depth)
 }
 
 impl Tree {

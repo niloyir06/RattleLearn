@@ -4,37 +4,84 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 -- Most loops have filled the start of a table, and the rest of it is still to come. Recursion ends because the depth
 -- or the tree gets smaller.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌
 from Rattle.algebra.specs use line
-from Rattle.math.specs use count, maximum, zero
-from Rattle.metrics.specs use tally
-from RattleIeee.Arithmetic use mul
+from Rattle.fixed.specs use scale_for, whole
+from Rattle.math.specs use count, item, maximum, sum, zero
+from Rattle.neighbors.specs use label_at
+from RattleIeee.Arithmetic use div, mul
 from RattleIeee.Float use binary64
 from Rattle.math.specs.Tables use over, table
 from Rattle.tree.crate.given use
+    heft-given, loaded-given, marks_at-given, mass-given, plain_marks-given, shares-given, weighed_marks-given,
     all_falling-given, at_most-given, beyond-given, cut_scores-given, falling-given, feature_scores-given,
     is_falling-given, next_above-given, orders_at_most-given, orders_beyond-given, places-given,
-    purity_of-given, rate-given, squares-given, tallies-given, tidied-given, tidy_columns-given
+    purity_of-given, rate-given, squares-given, masses-given, tidied-given, tidy_columns-given
 use Rattle.tree.specs as specs
-from Rattle.tree.types use Leaf, Split, Tree
+from Rattle.tree.types use Leaf, Mark, Split, Tree
 from RattleGenerated.Prelude use List, drop, length, take, ◌++◌, ◌≡◌, ◌≤◌
 from std.List use map
 from RattleIeee.Float use Float
 from RattleOwnership.References use MutValue, RefValue
 
+abbrev pub marks_at {𝓁} : marks_at-given {𝓁, _}
+marks_at = record {
+  loop-place = λ now. now.out ++ specs.marks_at now.marks.now now.place-iterator ≡ specs.marks_at now.marks.now now.places.now;
+}
+
+abbrev pub mass {𝓁} : mass-given {𝓁, _}
+mass = record {
+  loop-mark = λ now.
+    (now.total + specs.mass now.class now.mark-iterator) % 18446744073709551616 ≡ specs.mass now.class now.marks.now;
+}
+
+abbrev pub heft {𝓁} : heft-given {𝓁, _}
+heft = record {
+  loop-mark = λ now. (now.total + specs.heft now.mark-iterator) % 18446744073709551616 ≡ specs.heft now.marks.now;
+}
+
+abbrev pub shares {𝓁} : shares-given {𝓁, _}
+shares = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. div binary64 (count (specs.mass class now.marks.now)) (count (specs.heft now.marks.now))) now.class (now.classes - now.class)
+      ≡ specs.shares now.marks.now now.classes;
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub loaded {𝓁} : loaded-given {𝓁, _}
+loaded = record {
+  loop-mark = λ now. now.out ++ specs.loaded now.place now.mark-iterator ≡ specs.loaded 0 now.marks.now
+    × (now.place + length now.mark-iterator ≡ length now.marks.now);
+}
+
+abbrev pub plain_marks {𝓁} : plain_marks-given {𝓁, _}
+plain_marks = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. record { class = label_at i now.labels.now; load = 1 }) now.i (now.size - now.i) ≡ specs.plain_marks now.labels.now now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub weighed_marks {𝓁} : weighed_marks-given {𝓁, _}
+weighed_marks = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. record { class = label_at i now.labels.now; load = whole (item i now.weights.now) (scale_for (sum now.weights.now)) }) now.i (now.size - now.i)
+      ≡ specs.weighed_marks now.labels.now now.weights.now now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
 abbrev pub squares {𝓁} : squares-given {𝓁, _}
 squares = record {
   loop-class = λ now.
-    now.out ++ over (λ class. mul binary64 (count (tally class now.labels.now)) (count (tally class now.labels.now))) now.class (now.classes - now.class)
-      ≡ table (λ class. mul binary64 (count (tally class now.labels.now)) (count (tally class now.labels.now))) (now.classes);
+    now.out ++ over (λ class. mul binary64 (count (specs.mass class now.marks.now)) (count (specs.mass class now.marks.now))) now.class (now.classes - now.class)
+      ≡ table (λ class. mul binary64 (count (specs.mass class now.marks.now)) (count (specs.mass class now.marks.now))) (now.classes);
   loop-class-measure = λ now. now.classes - now.class;
 }
 
 abbrev pub cut_scores {𝓁} : cut_scores-given {𝓁, _}
 cut_scores = record {
   loop-i = λ now.
-    now.out ++ over (λ i. specs.cut_score now.col.now now.labels.now now.places.now now.classes (specs.threshold_at now.col.now now.places.now i)) now.i (length now.places.now - now.i)
-      ≡ table (λ i. specs.cut_score now.col.now now.labels.now now.places.now now.classes (specs.threshold_at now.col.now now.places.now i)) (length now.places.now);
+    now.out ++ over (λ i. specs.cut_score now.col.now now.marks.now now.places.now now.classes (specs.threshold_at now.col.now now.places.now i)) now.i (length now.places.now - now.i)
+      ≡ table (λ i. specs.cut_score now.col.now now.marks.now now.places.now now.classes (specs.threshold_at now.col.now now.places.now i)) (length now.places.now);
   loop-i-measure = λ now. length now.places - now.i;
 }
 
@@ -43,11 +90,11 @@ is_falling = record {
   loop-place = λ now. specs.falls_from now.col.now now.last now.place-iterator ≡ specs.falls_from now.col.now now.bound now.places.now;
 }
 
-abbrev pub tallies {𝓁} : tallies-given {𝓁, _}
-tallies = record {
+abbrev pub masses {𝓁} : masses-given {𝓁, _}
+masses = record {
   loop-class = λ now.
-    now.out ++ over (λ class. tally class now.labels.now) now.class (now.classes - now.class)
-      ≡ table (λ class. tally class now.labels.now) now.classes;
+    now.out ++ over (λ class. specs.mass class now.marks.now) now.class (now.classes - now.class)
+      ≡ table (λ class. specs.mass class now.marks.now) now.classes;
   loop-class-measure = λ now. now.classes - now.class;
 }
 
@@ -60,8 +107,10 @@ abbrev pub rate {𝓁} : rate-given {𝓁, _}
 rate = record {
   loop-i = λ now.
     (now.i ≤ length now.order.now)
-    × specs.Going now.col.now now.labels.now now.classes now.order.now now.i (take now.i now.order.now) (drop now.i now.order.now)
-        now.left now.right now.last now.score now.scores.old;
+    × specs.Going now.col.now now.marks.now now.classes now.order.now now.i (take now.i now.order.now) (drop now.i now.order.now)
+        now.left now.right now.last now.score now.scores.old
+    × (now.below ≡ specs.heft (specs.marks_at now.marks.now (drop now.i now.order.now)))
+    × (now.above ≡ specs.heft (specs.marks_at now.marks.now (take now.i now.order.now)));
   loop-i-measure = λ now. length now.order - now.i;
 }
 
@@ -103,8 +152,8 @@ abbrev pub feature_scores {𝓁} : feature_scores-given {𝓁, _}
 feature_scores = record {
   loop-j = λ now.
     specs.Orders now.orders.now now.places.now × (length now.orders.now ≡ length now.cols.now) →
-      now.out ++ over (λ j. maximum (specs.cut_scores (line j now.cols.now) now.labels.now now.places.now now.classes)) now.j (length now.cols.now - now.j)
-        ≡ table (λ j. maximum (specs.cut_scores (line j now.cols.now) now.labels.now now.places.now now.classes)) (length now.cols.now);
+      now.out ++ over (λ j. maximum (specs.cut_scores (line j now.cols.now) now.marks.now now.places.now now.classes)) now.j (length now.cols.now - now.j)
+        ≡ table (λ j. maximum (specs.cut_scores (line j now.cols.now) now.marks.now now.places.now now.classes)) (length now.cols.now);
   loop-j-measure = λ now. length now.cols - now.j;
 }
 
@@ -135,7 +184,7 @@ next_above = record {
 }
 
 abbrev pub grow_from-size :
-  RefValue (List (List Float)) → (labels places : RefValue (List ℕ)) → RefValue (List (List ℕ)) → (classes depth : ℕ) →
+  RefValue (List (List Float)) → RefValue (List Mark) → (places : RefValue (List ℕ)) → RefValue (List (List ℕ)) → (classes depth : ℕ) →
   MutValue (List Float) → ℕ
 grow_from-size _ _ _ _ _ depth _ = depth
 

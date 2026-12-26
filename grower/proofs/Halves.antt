@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
 from Rattle.grower.crate.proofs.Sums use every_same, get_or_table
 from Rattle.grower.specs use
-    NONE, all_less, all_sums, best_cut, better, bin_sums, bins_at, cell_at, code_at, cut_by, cut_worth, drawn, first_from, gathered, is_empty, is_in, is_none, key_after, weigh, worth,
+    NONE, all_less, all_sums, best_cut, better, bin_sums, bins_at, cell_at, code_at, cut_by, cut_worth, drawn, first_from, gathered, heft, is_empty, is_enough, is_in, is_none, key_after, weigh, worth,
     less, load, minus, nones, one_cut, plus, scan, search, side, total_from, value, with_bin, without_bin
 from Rattle.grower.types use Cell, Cut, Limits, Sample
 from Rattle.math.specs.Tables use every_from, length-over, over, table, table_same
@@ -242,23 +242,23 @@ weigh_one cell fits = omega only fits
 
 -- What the code computes for a cut, if both sides are heavy enough, and if one isn't.
 pub heavy : (limits : Limits) (l r : Cell) (a b v u score : Float) → l.weight < 18446744073709551616 → r.weight < 18446744073709551616 →
-  (leb limits.least l.weight && leb limits.least r.weight) ≡ true → a ≡ value l.pull → b ≡ value r.pull → v ≡ value l.weight → u ≡ value r.weight →
+  (is_enough limits l.weight && is_enough limits r.weight) ≡ true → a ≡ value l.pull → b ≡ value r.pull → v ≡ value (heft limits l.weight) → u ≡ value (heft limits r.weight) →
   score ≡ add binary64 (div binary64 (mul binary64 a a) (add binary64 v limits.ridge)) (div binary64 (mul binary64 b b) (add binary64 u limits.ridge)) →
   score ≡ cut_worth limits [ l ] [ r ]
 heavy limits l r a b v u score small_l small_r test a_is b_is v_is u_is score_is =
   score_is
-    ∙ (λ k. add binary64 (div binary64 (mul binary64 (a_is k) (a_is k)) (add binary64 ((v_is ∙ ap value (sym (weigh_one l small_l))) k) limits.ridge))
-        (div binary64 (mul binary64 (b_is k) (b_is k)) (add binary64 ((u_is ∙ ap value (sym (weigh_one r small_r))) k) limits.ridge)))
-    ∙ ap (λ t. cond t (add binary64 (worth limits.ridge [ l ]) (worth limits.ridge [ r ])) (inf true))
-        (sym ((λ k. leb limits.least (weigh_one l small_l k) && leb limits.least (weigh_one r small_r k)) ∙ test))
+    ∙ (λ k. add binary64 (div binary64 (mul binary64 (a_is k) (a_is k)) (add binary64 ((v_is ∙ ap (λ w. value (heft limits w)) (sym (weigh_one l small_l))) k) limits.ridge))
+        (div binary64 (mul binary64 (b_is k) (b_is k)) (add binary64 ((u_is ∙ ap (λ w. value (heft limits w)) (sym (weigh_one r small_r))) k) limits.ridge)))
+    ∙ ap (λ t. cond t (add binary64 (worth limits [ l ]) (worth limits [ r ])) (inf true))
+        (sym ((λ k. is_enough limits (weigh_one l small_l k) && is_enough limits (weigh_one r small_r k)) ∙ test))
 
 pub light : (limits : Limits) (l r : Cell) (best : Float × ℕ) (bin : ℕ) → l.weight < 18446744073709551616 → r.weight < 18446744073709551616 →
-  (leb limits.least l.weight && leb limits.least r.weight) ≡ false →
+  (is_enough limits l.weight && is_enough limits r.weight) ≡ false →
   best ≡ cond (lt best.0 (cut_worth limits [ l ] [ r ])) (cut_worth limits [ l ] [ r ], bin) best
 light limits l r best bin small_l small_r test =
   let lowest : cut_worth limits [ l ] [ r ] ≡ inf true =
-    ap (λ t. cond t (add binary64 (worth limits.ridge [ l ]) (worth limits.ridge [ r ])) (inf true))
-      ((λ k. leb limits.least (weigh_one l small_l k) && leb limits.least (weigh_one r small_r k)) ∙ test) in
+    ap (λ t. cond t (add binary64 (worth limits [ l ]) (worth limits [ r ])) (inf true))
+      ((λ k. is_enough limits (weigh_one l small_l k) && is_enough limits (weigh_one r small_r k)) ∙ test) in
   sym (ap (λ w. cond (lt best.0 w) (w, bin) best) lowest ∙ ap (λ t. cond t (inf true, bin) best) (lt_lowest best.0))
 
 -- ---- The sums of a list that grows at its end

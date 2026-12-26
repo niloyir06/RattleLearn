@@ -19,12 +19,12 @@ This is an experiment, not a finished product. It has no Python interface: you u
 | | |
 |---|---|
 | **Linear models** | least squares, ridge, lasso, elastic net, logistic regression for two or more classes |
-| **Trees** | decision trees, random forests, histogram gradient boosting |
+| **Trees** | decision trees, random forests, histogram gradient boosting with early stopping |
 | **Other models** | nearest neighbours, Gaussian naive Bayes, k-means with k-means++ |
 | **Preparing data** | scalers, filling gaps, one-hot and ordinal encoding, polynomial features, PCA, transformers for each column |
 | **Choosing a model** | pipelines, cross-validation, grid search, permutation importance, partial dependence |
 | **Scores** | accuracy, precision, recall, F1, ROC AUC, log loss, R², MSE, MAE |
-| **Weights** | for rows and for classes, in most models and scores |
+| **Weights** | for rows and for classes, in most models and scores, and in cross-validation and grid search |
 | **Files** | reading CSV text, saving and loading models |
 
 ## Example
@@ -54,8 +54,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 525 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 272 bugs, one at a time, and checks that the build refuses each of them.
+- 672 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 300 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 

@@ -10,8 +10,8 @@ ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
 
 use math::F;
-use model::{Estimator, Score};
-use selection::cross_val_score;
+use model::{Estimator, Score, Weighted};
+use selection::{cross_val_score, cross_val_score_weighted};
 
 /// The mean of the scores on all folds. It is a NaN if there was no good model for one of them.
 pub fn mean_score(scores: &[Option<F>]) -> F
@@ -121,5 +121,63 @@ pub fn grid_search<E: Estimator, S: Score<E::Target>>(
     let means = mean_scores(candidates, score, rows, targets, width, folds, count);
     let best = best_of(&means, score.is_loss());
     let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `mean_scores`, where each row counts for the models as much as its weight says. The scores count each row alike.
+pub fn mean_scores_weighted<E: Weighted, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<F>
+    ensures {
+        result
+          ≡ map
+              (specs.weighted_mean_of E-Weighted.learned_weighted E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width folds.now count)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(mean_score(&cross_val_score_weighted(candidate, score, rows, targets, weights, width, folds, count)));
+    }
+    out
+}
+
+/// `grid_search`, where each row counts for the models as much as its weight says, while all rows count the same for the
+/// scores. This is what `GridSearchCV.fit` does with the `sample_weight` of a pipeline's step. If it gets one for the whole
+/// estimator, it weighs the scores as well.
+pub fn grid_search_weighted<E: Weighted, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Found<E::Model>
+    ensures means {
+        result.means
+          ≡ map
+              (specs.weighted_mean_of E-Weighted.learned_weighted E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ specs.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate →
+          result.model ≡ E-Weighted.learned_weighted candidate rows.now targets.now weights.now width
+    }
+{
+    let means = mean_scores_weighted(candidates, score, rows, targets, weights, width, folds, count);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit_weighted(rows, targets, weights, width) } else { None };
     Found { best, means, model }
 }

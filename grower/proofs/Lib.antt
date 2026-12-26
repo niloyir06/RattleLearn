@@ -19,7 +19,7 @@ from Rattle.grower.crate.needs use
     move_over-loop-c-preserved-goal, move_over-loop-d-preserved-goal, move_over-returns-clause-emptied-goal, totals-loop-sample-init-goal,
     bins_at-returns-goal, code_at-returns-goal, is_empty-loop-c-preserved-goal,
     is_empty-returns-then-pull-weight-goal, nones-loop-c-preserved-goal, room-loop-c-preserved-goal, room-returns-goal, squares-loop-c-preserved-goal, squares-returns-goal,
-    totals-loop-sample-preserved-goal, totals-returns-goal
+    totals-loop-sample-preserved-goal, totals-returns-goal, mask_over-returns-goal
 from Rattle.grower.crate.proofs.Scan use
     empty_nothing, empty_same, grow_is, search_next, search_stop, split_is, sweep_move, sweep_skip, swept_as, with_same, without_same
 from Rattle.grower.crate.proofs.Halves use heavy, light, one_move, one_skip, search_is_first, total_push, total_rest, without_high, without_low
@@ -477,7 +477,7 @@ grow-returns-then-not-worth-score known clear =
   let best_is : known.best_split-best.result ≡ specs.best_split limits codes samples all known.args.key =
     found.0 ∙ ap (λ a. specs.best_split limits codes samples a known.args.key) all_2 in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all known.args.key) ≡ false =
-    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (specs.worth limits.ridge) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
+    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
   (known.leaf-then-not-worth-score.ensures.value ∙ ap (specs.leaf limits) all_4
      ∙ sym (grow_is codes known.args.cuts.now slots limits known.args.depth known.args.key samples known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is)
        ∙ when_false test),
@@ -501,7 +501,7 @@ grow-returns known clear =
     found.0 ∙ ap (λ a. specs.best_split limits codes samples a key) all_2 in
   let cleared : specs.IsClear slots known.borrow-best_split.new = subst (λ n. specs.IsClear n known.borrow-best_split.new) (ap length all_2 ∙ size) found.1 in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all key) ≡ true =
-    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (specs.worth limits.ridge) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
+    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
   let bins_is : known.bins_at-bins.result.now ≡ specs.bins_at best.feature codes = known.bins_at-bins.ensures.value ∙ ap (λ b. specs.bins_at b.feature codes) best_is in
   let low : known.deref-4.result.now ≡ specs.side (specs.bins_at best.feature codes) best.bin true samples =
     grind_qf only (known.deref-4.ensures.value) ∙ known.side-low.ensures.value ∙ (λ k. specs.side (bins_is k) (best_is k).bin true samples) in
@@ -769,16 +769,20 @@ one_cut-loop-bin-preserved known =
         let small_r : way.minus-right.result.weight < 18446744073709551616 = way.minus-right.range-weight in
         let best_is : (new.best, new.at) ≡ cond (lt now.best (specs.cut_worth limits [ way.plus-left.result ] [ way.minus-right.result ]))
             (specs.cut_worth limits [ way.plus-left.result ] [ way.minus-right.result ], bin) (now.best, now.at) =
-          (λ k. (way.best-is k, way.at-is k)) ∙ elim way.if-least-least.branch [
+          let enough : (way.is_enough.result && way.is_enough-then-pull-weight.result)
+              ≡ (specs.is_enough limits way.plus-left.result.weight && specs.is_enough limits way.minus-right.result.weight) =
+            λ k. way.is_enough.ensures.value k && way.is_enough-then-pull-weight.ensures.value k in
+          (λ k. (way.best-is k, way.at-is k)) ∙ elim way.if-is_enough-is_enough.branch [
               inl go ↦
                 let score : go.score.result ≡ specs.cut_worth limits [ way.plus-left.result ] [ way.minus-right.result ] =
-                  heavy limits way.plus-left.result way.minus-right.result go.value-a.result go.value-b.result go.value.result go.value-then-least-least.result go.score.result
-                    small_l small_r go.if-least-least.is go.value-a.ensures.value go.value-b.ensures.value go.value.ensures.value go.value-then-least-least.ensures.value go.score.is in
+                  heavy limits way.plus-left.result way.minus-right.result go.value-a.result go.value-b.result go.value.result go.value-then-is_enough-is_enough.result go.score.result
+                    small_l small_r (sym enough ∙ go.if-is_enough-is_enough.is) go.value-a.ensures.value go.value-b.ensures.value (go.value.ensures.value ∙ ap specs.value go.heft.ensures.value)
+                    (go.value-then-is_enough-is_enough.ensures.value ∙ ap specs.value go.heft-then-is_enough-is_enough.ensures.value) go.score.is in
                 (λ k. (go.best-is k, go.at-is k)) ∙ elim go.if-best-score.branch [
                     inl more ↦ (λ k. (more.best-is k, more.at-is k)) ∙ ap (λ t. cond t (go.score.result, bin) (now.best, now.at)) (sym more.if-best-score.is)
                   | inr less ↦ (λ k. (less.best-is k, less.at-is k)) ∙ ap (λ t. cond t (go.score.result, bin) (now.best, now.at)) (sym less.if-best-score.is)
                   ] ∙ ap (λ w. cond (lt now.best w) (w, bin) (now.best, now.at)) score
-            | inr go ↦ (λ k. (go.best-is k, go.at-is k)) ∙ light limits way.plus-left.result way.minus-right.result (now.best, now.at) bin small_l small_r go.if-least-least.is
+            | inr go ↦ (λ k. (go.best-is k, go.at-is k)) ∙ light limits way.plus-left.result way.minus-right.result (now.best, now.at) bin small_l small_r (sym enough ∙ go.if-is_enough-is_enough.is)
             ] in
         (omega only (known.bin.is, known.loop-bin-test.is),
          subst (λ n. n < 18446744073709551616) (sym way.left-weight-is) small_l, subst (λ n. n < 18446744073709551616) (sym way.right-weight-is) small_r,
@@ -899,7 +903,7 @@ grow_one-returns-then-not-worth-score known enough all_is sums_is clear =
   let best_is : known.first_split-best.result ≡ specs.best_split limits codes samples all key =
     known.first_split-best.ensures.value ∙ one_best limits codes samples known.args.all key known.deref.result.now enough all_is (grind_qf only (known.deref.ensures.value) ∙ sums_is) in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all key) ≡ false =
-    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (λ a. specs.worth limits.ridge [ a ]) all_is) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
+    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
   (known.leaf-then-not-worth-score.ensures.value ∙ ap (λ a. specs.leaf limits [ a ]) all_is
      ∙ sym (grow_is codes known.args.cuts.now 1 limits known.args.depth key samples known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is) ∙ when_false test),
    subst (specs.IsClear 1) (sym known.end-room) clear)
@@ -907,11 +911,11 @@ grow_one-returns-then-not-worth-score known enough all_is sums_is clear =
 -- What the code knows of a node that it splits.
 one_node : (limits : _) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (key : ℕ) (sums : List (List Cell)) (best : Cut) (own : Float) → length codes ≤ limits.tries →
   all ≡ specs.total_from specs.NONE 0 samples → sums ≡ specs.all_sums codes samples → best ≡ specs.first_from limits all 0 sums specs.no_cut →
-  own ≡ specs.worth limits.ridge [ all ] → lt (add binary64 own limits.gain) best.score ≡ true →
+  own ≡ specs.worth limits [ all ] → lt (add binary64 own limits.gain) best.score ≡ true →
   (best ≡ specs.best_split limits codes samples (specs.totals 1 samples) key) × (specs.is_worth_it limits (specs.totals 1 samples) best ≡ true)
 one_node limits codes samples all key sums best own enough all_is sums_is best_is own_is test =
   (best_is ∙ one_best limits codes samples all key sums enough all_is sums_is,
-   sym (ap (λ w. lt (add binary64 w limits.gain) best.score) (own_is ∙ ap (λ a. specs.worth limits.ridge [ a ]) all_is)) ∙ test)
+   sym (ap (λ w. lt (add binary64 w limits.gain) best.score) (own_is ∙ ap (λ a. specs.worth limits [ a ]) all_is)) ∙ test)
 
 pub grow_one-returns-then-len-lt256 {𝓁} : grow_one-returns-then-len-lt256-goal {𝓁}
 grow_one-returns-then-len-lt256 known enough all_is sums_is clear =
@@ -1029,3 +1033,19 @@ halves-returns known bins bin samples low_is high_is sums_is =
             ∙ (λ k. specs.all_less (whole k) ((some ∙ ap (specs.all_sums codes) high_is) k)) ∙ without_high codes bins bin samples ∙ ap (specs.all_sums codes) (sym low_is) in
         (ap (λ v. v.0) way.value-is ∙ rest, ap (λ v. v.1) way.value-is ∙ way.all_sums-some-else-len-len.ensures.value)
     ]
+
+-- Where the search for a mask ends, there is no step left.
+mask_done : (left mask rows : ℕ) → (left ≡ 0) ⊎ ((ltb mask rows && ltb mask 4611686018427387904) ≡ false) → specs.mask_from left mask rows ≡ mask
+mask_done zero mask rows end = refl
+mask_done (suc left) mask rows (inl none) = absurd omega
+mask_done (suc left) mask rows (inr stop) = ap (λ t. cond t (specs.mask_from left (mask * 2 + 1) rows) mask) stop
+
+pub mask_over-returns {𝓁} : mask_over-returns-goal {𝓁}
+mask_over-returns known =
+  sym (mask_done known.loop-left.left known.loop-left.mask known.args.rows (elim known.not-then-left.branch [
+      inl way ↦ inl (omega only way.if-left.is)
+    | inr way ↦ inr (elim way [
+          inl past ↦ grind only (past.if-mask-rows.is)
+        | inr full ↦ grind only (full.if-mask-lt4611686018427387904.is)
+        ])
+    ])) ∙ known.loop-left.invariant

@@ -1,5 +1,7 @@
 -- How a tree grows from binned features.
 
+pub mod Counting
+
 from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Numbers.Int use signed
 from Rattle.algebra.specs use line
@@ -13,7 +15,7 @@ from RattleIeee.Arithmetic use add, div, mul, sub
 from RattleIeee.Compare use eq, lt
 from RattleIeee.Convert use of_int
 from RattleIeee.Float use Float, binary64, inf
-from RattleGenerated.Prelude use bit_xor
+from RattleGenerated.Prelude use bit_and, bit_xor
 from native.Bool use eqb, leb, ltb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -63,13 +65,32 @@ abbrev pub squares : List Cell → Float
 squares [] = zero
 squares (cell ∷ cells) = squares_from (square cell) cells
 
-abbrev pub worth : (ridge : Float) → List Cell → Float
-worth ridge cells = div binary64 (squares cells) (add binary64 (value (weigh cells)) ridge)
+-- The lowest digits of a sum of weights hold how many samples there are, and the others what they weigh.
+abbrev pub rows_in : Limits → (weight : ℕ) → ℕ
+rows_in limits weight = bit_and weight limits.mask
+
+abbrev pub heft : Limits → (weight : ℕ) → ℕ
+heft limits weight = weight - rows_in limits weight
+
+abbrev pub is_enough : Limits → (weight : ℕ) → Bool
+is_enough limits weight = leb limits.least (heft limits weight) && leb limits.rows (rows_in limits weight)
+
+-- Of the numbers from `mask` on, each twice the last plus 1, the first that isn't below `rows`.
+abbrev pub mask_from : (count mask rows : ℕ) → ℕ
+mask_from none mask rows = mask
+mask_from (suc count) mask rows =
+  cond (ltb mask rows && ltb mask 4611686018427387904) (mask_from count (mask * 2 + 1) rows) mask
+
+abbrev pub mask_over : ℕ → ℕ
+mask_over rows = mask_from 63 0 rows
+
+abbrev pub worth : Limits → List Cell → Float
+worth limits cells = div binary64 (squares cells) (add binary64 (value (heft limits (weigh cells))) limits.ridge)
 
 abbrev pub cut_worth : Limits → (left right : List Cell) → Float
 cut_worth limits left right =
-  cond (leb limits.least (weigh left) && leb limits.least (weigh right))
-    (add binary64 (worth limits.ridge left) (worth limits.ridge right)) (inf true)
+  cond (is_enough limits (weigh left) && is_enough limits (weigh right))
+    (add binary64 (worth limits left) (worth limits right)) (inf true)
 
 -- ---- The sums of the samples in a slot and a bin
 
@@ -196,8 +217,8 @@ is_pure (sample ∷ samples) = all_match sample (sample ∷ samples)
 -- Without weight there is nothing to divide by, and the answer is 0.
 abbrev pub leaf_value : Limits → List Cell → Cell → Float
 leaf_value limits all cell =
-  cond (eq (add binary64 (value (weigh all)) limits.ridge) zero) zero
-    (mul binary64 (div binary64 (value cell.pull) (add binary64 (value (weigh all)) limits.ridge)) limits.rate)
+  cond (eq (add binary64 (value (heft limits (weigh all))) limits.ridge) zero) zero
+    (mul binary64 (div binary64 (value cell.pull) (add binary64 (value (heft limits (weigh all))) limits.ridge)) limits.rate)
 
 abbrev pub leaf : Limits → List Cell → Tree
 leaf limits all =
@@ -210,7 +231,7 @@ side codes bin low (sample ∷ samples) =
     (sample ∷ side codes bin low samples) (side codes bin low samples)
 
 abbrev pub is_worth_it : Limits → List Cell → Cut → Bool
-is_worth_it limits all best = lt (add binary64 (worth limits.ridge all) limits.gain) best.score
+is_worth_it limits all best = lt (add binary64 (worth limits all) limits.gain) best.score
 
 abbrev pub grow : List (List ℕ) → List (List Float) → (slots : ℕ) → Limits → (depth key : ℕ) → List Sample → Tree
 grow codes cuts slots limits none key samples = leaf limits (totals slots samples)

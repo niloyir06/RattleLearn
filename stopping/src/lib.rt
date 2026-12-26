@@ -1,0 +1,199 @@
+//! Boosting that chooses its number of trees by itself, as `HistGradientBoosting*` does with `early_stopping=True`.
+//!
+//! A fit holds some of its rows back. The trees learn from the others, and after each round it looks at the loss on the
+//! held rows. It stops when that no longer falls. In a cross-validation the held rows are some of the training rows, so
+//! the fold that a model is tested on stays unseen.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use length };
+ghost { use Rattle.linear.specs as of_linear };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use boosting::{Held, Plan, fit_chances_until, fit_classes_until, fit_numbers_until};
+use estimators::{BoostedClasses, BoostedNumbers, Booster};
+use linear::{constant, indicators};
+use math::F;
+use model::{Estimator, Weighted};
+use random::Random;
+use selection::{held_out, picked, picked_rows, share, shuffled_stratified_folds};
+use weighing::usable;
+
+/// Which rows are held back, and when to stop.
+#[derive(Clone, Copy)]
+pub struct Stop {
+    /// One of so many parts of the rows is held back. This is 1 over the `validation_fraction`. Less than 2 counts as 2.
+    pub parts: usize,
+    /// How many rounds in a row may bring no gain, as `n_iter_no_change`. With 0, all rounds are done.
+    pub patience: usize,
+    /// How much the loss has to fall to count as a gain, as `tol`.
+    pub tolerance: F,
+    /// Which rows are held back depends on this alone.
+    pub seed: u32,
+}
+
+fn parts_of(stop: &Stop) -> usize
+    ensures { result ≡ specs.parts_of stop.now }
+{
+    if stop.parts < 2 { 2 } else { stop.parts }
+}
+
+/// 0 for each row that is held back, and another number for each one to learn from.
+pub fn sides(size: usize, stop: &Stop) -> Vec<usize>
+    ensures { result ≡ specs.sides size stop.now }
+{
+    held_out(size, share(size, parts_of(stop), 0), &mut Random::new(stop.seed))
+}
+
+/// The same, but each class has about the same share of the held rows as of all.
+pub fn sides_by_class(labels: &[usize], stop: &Stop) -> Vec<usize>
+    ensures { result ≡ specs.sides_by_class labels.now stop.now }
+{
+    shuffled_stratified_folds(labels, parts_of(stop), &mut Random::new(stop.seed))
+}
+
+/// `HistGradientBoostingRegressor` with early stopping. The plan's `rounds` are the most that it does.
+///
+/// There is no model if either side has no row that weighs something.
+#[derive(Clone, Copy)]
+pub struct StoppingRegressor {
+    pub plan: Plan,
+    pub stop: Stop,
+    pub threads: usize,
+}
+
+impl StoppingRegressor {
+    fn fitted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
+        ensures { result ≡ specs.numbers self.now rows.now targets.now weights.now width }
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        let sides = sides(targets.len(), &self.stop);
+        let (own, held) = (picked(targets, &sides, 0, false), picked(targets, &sides, 0, true));
+        let (shares, held_shares) = (picked(weights, &sides, 0, false), picked(weights, &sides, 0, true));
+        if !usable(&shares, own.len()) || !usable(&held_shares, held.len()) {
+            return None;
+        }
+        let held_rows = picked_rows(rows, &sides, 0, true);
+        let watch = Held {
+            rows: &held_rows,
+            targets: &held,
+            shares: &held_shares,
+            patience: self.stop.patience,
+            tolerance: self.stop.tolerance,
+        };
+        let model = fit_numbers_until(&picked_rows(rows, &sides, 0, false), &own, &shares, width, &self.plan, &watch, self.threads);
+        Some(BoostedNumbers { model, threads: self.threads })
+    }
+}
+
+impl Estimator for StoppingRegressor {
+    type Target = F;
+    type Model = BoostedNumbers;
+
+    ghost learned = { λ it rows targets width. specs.numbers it rows targets (of_linear.constant of_linear.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<BoostedNumbers>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        self.fitted(rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for StoppingRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.numbers it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fitted(rows, targets, weights, width)
+    }
+}
+
+/// `HistGradientBoostingClassifier` with early stopping.
+///
+/// There is no model if either side has no row that weighs something.
+#[derive(Clone, Copy)]
+pub struct StoppingClassifier {
+    pub classes: usize,
+    pub plan: Plan,
+    pub stop: Stop,
+    pub threads: usize,
+}
+
+impl StoppingClassifier {
+    fn fitted(&self, rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize) -> Option<BoostedClasses>
+        ensures { result ≡ specs.classes self.now rows.now labels.now weights.now width }
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        let sides = sides_by_class(labels, &self.stop);
+        let (own, held) = (picked(labels, &sides, 0, false), picked(labels, &sides, 0, true));
+        let (shares, held_shares) = (picked(weights, &sides, 0, false), picked(weights, &sides, 0, true));
+        if !usable(&shares, own.len()) || !usable(&held_shares, held.len()) {
+            return None;
+        }
+        let own_rows = picked_rows(rows, &sides, 0, false);
+        let held_rows = picked_rows(rows, &sides, 0, true);
+        Some(BoostedClasses { model: self.boosted(&own_rows, &own, &shares, &held_rows, &held, &held_shares, width), threads: self.threads })
+    }
+
+    fn boosted(
+        &self,
+        rows: &[Vec<F>],
+        labels: &[usize],
+        weights: &[F],
+        held_rows: &[Vec<F>],
+        held: &[usize],
+        held_weights: &[F],
+        width: usize,
+    ) -> Booster
+        ensures {
+            result ≡ specs.booster self.now rows.now labels.now weights.now held_rows.now held.now held_weights.now width
+        }
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        let (patience, tolerance) = (self.stop.patience, self.stop.tolerance);
+        if self.classes <= 2 {
+            let held_ones = indicators(held, 1);
+            let watch = Held { rows: held_rows, targets: &held_ones, shares: held_weights, patience, tolerance };
+            Booster::Two(fit_chances_until(rows, &indicators(labels, 1), weights, width, &self.plan, &watch, self.threads))
+        } else {
+            let watch = Held { rows: held_rows, targets: held, shares: held_weights, patience, tolerance };
+            Booster::Many(fit_classes_until(rows, labels, weights, width, self.classes, &self.plan, &watch, self.threads))
+        }
+    }
+}
+
+impl Estimator for StoppingClassifier {
+    type Target = usize;
+    type Model = BoostedClasses;
+
+    ghost learned = { λ it rows targets width. specs.classes it rows targets (of_linear.constant of_linear.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<BoostedClasses>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        self.fitted(rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for StoppingClassifier {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.classes it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<BoostedClasses>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fitted(rows, targets, weights, width)
+    }
+}

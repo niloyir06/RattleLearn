@@ -6,6 +6,10 @@
 //! leaf is `Σ pull² / (weight + ridge)`, summed over the slots. For classes the best cut by this is that by the Gini
 //! index, for numbers that by the squared error, and for boosting that by Newton's method.
 //!
+//! A tree can also count the samples on each side of a cut. The counts stand in the lowest digits of the sums of the
+//! weights: each sample weighs a multiple of 2ᵏ, plus 1. So they cost nothing until a cut is judged. `specs/Counting.antt`
+//! proves that they are right as long as there are fewer than 2ᵏ samples.
+//!
 //! The definition looks at each sample for each bin. The code goes through the samples once for each feature. Sums wrap
 //! at 2⁶⁴, and so the sums of one half of a cut are exactly those of the whole less those of the other half.
 
@@ -36,12 +40,16 @@ pub struct Cell {
     pub weight: u64,
 }
 
-/// How a tree grows. Each side of a cut has to weigh at least `least`. Of the features, this tries `tries` random ones,
+/// How a tree grows. Each side of a cut has to weigh at least `least`, and the samples of each side have to be at least
+/// `rows`. Their number is what `mask` leaves of the sum of the weights, and the rest is what they weigh. With a mask and
+/// `rows` of 0, nothing is counted. Of the features, this tries `tries` random ones,
 /// and then more until there is a cut. A cut has to be worth more than its node by `gain`. A leaf's values are
 /// multiplied by `rate`.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub least: u64,
+    pub rows: u64,
+    pub mask: u64,
     pub tries: usize,
     pub ridge: F,
     pub gain: F,
@@ -89,6 +97,40 @@ pub fn weigh(cells: &[Cell]) -> u64
     total
 }
 
+/// How many samples have this sum of weights, if they are counted.
+pub fn rows_in(weight: u64, limits: &Limits) -> u64
+    ensures { result ≡ specs.rows_in limits.now weight }
+{
+    weight & limits.mask
+}
+
+/// The sum of the weights without the count.
+pub fn heft(weight: u64, limits: &Limits) -> u64
+    ensures { result ≡ specs.heft limits.now weight }
+{
+    weight - (weight & limits.mask)
+}
+
+/// Whether one side of a cut is large enough.
+pub fn is_enough(weight: u64, limits: &Limits) -> bool
+    ensures { result ≡ specs.is_enough limits.now weight }
+{
+    (limits.least <= heft(weight, limits)) & (limits.rows <= rows_in(weight, limits))
+}
+
+/// The least of the numbers 0, 1, 3, 7, … that isn't below `rows`. It has room for any count up to `rows`.
+pub fn mask_over(rows: usize) -> u64
+    ensures { result ≡ specs.mask_over rows }
+{
+    let mut mask: u64 = 0;
+    let mut left: u32 = 63;
+    while 0 < left && mask < rows as u64 && mask < 4611686018427387904 {
+        mask = mask * 2 + 1;
+        left -= 1;
+    }
+    mask
+}
+
 /// The sum of the squares of what they pull.
 pub fn squares(cells: &[Cell]) -> F
     ensures { result ≡ specs.squares cells.now }
@@ -108,18 +150,18 @@ pub fn squares(cells: &[Cell]) -> F
 }
 
 /// What a leaf is worth.
-pub fn worth(cells: &[Cell], ridge: F) -> F
-    ensures { result ≡ specs.worth ridge cells.now }
+pub fn worth(cells: &[Cell], limits: &Limits) -> F
+    ensures { result ≡ specs.worth limits.now cells.now }
 {
-    squares(cells) / (value(weigh(cells)) + ridge)
+    squares(cells) / (value(heft(weigh(cells), limits)) + limits.ridge)
 }
 
-/// What a cut is worth: both its sides together, or -∞ if one is too light.
+/// What a cut is worth: both its sides together, or -∞ if one is too small.
 pub fn cut_worth(left: &[Cell], right: &[Cell], limits: &Limits) -> F
     ensures { result ≡ specs.cut_worth limits.now left.now right.now }
 {
-    if (limits.least <= weigh(left)) & (limits.least <= weigh(right)) {
-        worth(left, limits.ridge) + worth(right, limits.ridge)
+    if is_enough(weigh(left), limits) & is_enough(weigh(right), limits) {
+        worth(left, limits) + worth(right, limits)
     } else {
         F::new(f64::NEG_INFINITY)
     }
@@ -336,7 +378,7 @@ pub fn is_pure(samples: &[Sample]) -> bool
 pub fn leaf(all: &[Cell], limits: &Limits) -> Tree
     ensures { result ≡ specs.leaf limits.now all.now }
 {
-    let weight = value(weigh(all)) + limits.ridge;
+    let weight = value(heft(weigh(all), limits)) + limits.ridge;
     let mut out = Vec::with_capacity(all.len());
     for cell in all {
         out.push(if weight == F::new(0.0) { F::new(0.0) } else { value(cell.pull) / weight * limits.rate });
@@ -378,7 +420,7 @@ pub fn grow(
         return leaf(&all, limits);
     }
     let best = best_split(codes, samples, &all, limits, key, room);
-    if !(worth(&all, limits.ridge) + limits.gain < best.score) {
+    if !(worth(&all, limits) + limits.gain < best.score) {
         return leaf(&all, limits);
     }
     let bins = bins_at(codes, best.feature);
@@ -518,10 +560,10 @@ pub fn one_cut(bins: &[Cell; 256], all: Cell, limits: &Limits) -> (F, usize)
         if (cell.pull != 0) | (cell.weight != 0) {
             left = plus(left, cell);
             right = minus(right, cell);
-            if (limits.least <= left.weight) & (limits.least <= right.weight) {
+            if is_enough(left.weight, limits) & is_enough(right.weight, limits) {
                 let a = value(left.pull);
                 let b = value(right.pull);
-                let score = a * a / (value(left.weight) + limits.ridge) + b * b / (value(right.weight) + limits.ridge);
+                let score = a * a / (value(heft(left.weight, limits)) + limits.ridge) + b * b / (value(heft(right.weight, limits)) + limits.ridge);
                 if best < score {
                     best = score;
                     at = bin;
@@ -618,7 +660,7 @@ pub fn grow_one(
         return leaf(&[all], limits);
     }
     let best = first_split(&sums, all, limits);
-    if !(worth(&[all], limits.ridge) + limits.gain < best.score) {
+    if !(worth(&[all], limits) + limits.gain < best.score) {
         return leaf(&[all], limits);
     }
     let (low, high, low_all) = part(bins_at(codes, best.feature), samples, best.bin);

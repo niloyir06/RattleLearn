@@ -256,7 +256,7 @@ def boosting(d, program, kind):
 
     def theirs():
         make = HistGradientBoostingRegressor if kind == "numbers" else HistGradientBoostingClassifier
-        fit, model = timed(lambda: make(min_samples_leaf=20 if kind == "numbers" else 1, **options).fit(d.x, y))
+        fit, model = timed(lambda: make(min_samples_leaf=20, **options).fit(d.x, y))
         use, guess = timed(lambda: model.predict(d.x))
         return [fit, use], guess
 

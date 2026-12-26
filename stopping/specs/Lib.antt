@@ -1,0 +1,66 @@
+-- Which rows are held back, and what is learned from the others.
+
+from Prim.Native.Nat use ℕ
+from Rattle.boosting.specs use fit_chances_until, fit_classes_until, fit_numbers_until, watching
+from Rattle.estimators.types use BoostedClasses, BoostedNumbers, Booster, Many, Two
+from Rattle.linear.specs use indicators
+from Rattle.random.specs use seeded
+from Rattle.selection.specs use held_out, picked, share, shuffled_stratified_folds
+from Rattle.stopping.types use Stop, StoppingClassifier, StoppingRegressor
+from Rattle.weighing.specs use usable
+from RattleIeee.Float use Float
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List
+from std.Option use Option, none, some
+
+abbrev pub parts_of : Stop → ℕ
+parts_of stop = cond (ltb stop.parts 2) 2 stop.parts
+
+abbrev pub sides : (size : ℕ) → Stop → List ℕ
+sides size stop = (held_out size (share size (parts_of stop) 0) (seeded stop.seed)).0
+
+abbrev pub sides_by_class : List ℕ → Stop → List ℕ
+sides_by_class labels stop = (shuffled_stratified_folds labels (parts_of stop) (seeded stop.seed)).0
+
+-- The rows to learn from, and those that are held back.
+abbrev pub own : {A : Type 0} → List ℕ → List A → List A
+own sides xs = picked 0 false sides xs
+
+abbrev pub held : {A : Type 0} → List ℕ → List A → List A
+held sides xs = picked 0 true sides xs
+
+abbrev pub numbers_by : StoppingRegressor → (sides : List ℕ) → List (List Float) → (targets weights : List Float) → (width : ℕ) → Option BoostedNumbers
+numbers_by it sides rows targets weights width =
+  cond (usable (own sides weights) (length (own sides targets)) && usable (held sides weights) (length (held sides targets)))
+    (some (record {
+      model = fit_numbers_until (own sides rows) (own sides targets) (own sides weights) width it.plan
+        (watching (held sides rows) (held sides targets) (held sides weights) it.stop.patience it.stop.tolerance);
+      threads = it.threads;
+    }))
+    none
+
+abbrev pub numbers : StoppingRegressor → List (List Float) → (targets weights : List Float) → (width : ℕ) → Option BoostedNumbers
+numbers it rows targets weights width = numbers_by it (sides (length targets) it.stop) rows targets weights width
+
+abbrev pub booster : StoppingClassifier → (rows : List (List Float)) → (labels : List ℕ) → (weights : List Float) →
+  (held_rows : List (List Float)) → (held_labels : List ℕ) → (held_weights : List Float) → (width : ℕ) → Booster
+booster it rows labels weights held_rows held_labels held_weights width =
+  cond (leb it.classes 2)
+    (Two (fit_chances_until rows (indicators 1 labels) weights width it.plan
+      (watching held_rows (indicators 1 held_labels) held_weights it.stop.patience it.stop.tolerance)))
+    (Many (fit_classes_until rows labels weights width it.classes it.plan
+      (watching held_rows held_labels held_weights it.stop.patience it.stop.tolerance)))
+
+abbrev pub classes_by : StoppingClassifier → (sides : List ℕ) → List (List Float) → (labels : List ℕ) → (weights : List Float) → (width : ℕ) → Option BoostedClasses
+classes_by it sides rows labels weights width =
+  cond (usable (own sides weights) (length (own sides labels)) && usable (held sides weights) (length (held sides labels)))
+    (some (record {
+      model = booster it (own sides rows) (own sides labels) (own sides weights) (held sides rows) (held sides labels) (held sides weights) width;
+      threads = it.threads;
+    }))
+    none
+
+abbrev pub classes : StoppingClassifier → List (List Float) → (labels : List ℕ) → (weights : List Float) → (width : ℕ) → Option BoostedClasses
+classes it rows labels weights width = classes_by it (sides_by_class labels it.stop) rows labels weights width

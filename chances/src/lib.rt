@@ -13,8 +13,8 @@ use boosting::Boosted;
 use estimators::{BoostedClasses, Booster, ClassForest, Grown, Highest, Likeliest, Side, Softmaxed, Votes};
 use linear::sigmoids;
 use math::{F, item};
-use model::{Estimator, Piped, Transform};
-use selection::{fit_without, picked, picked_rows};
+use model::{Estimator, Piped, Transform, Weighted};
+use selection::{fit_without, fit_without_weighted, picked, picked_rows};
 use softmax::softmax;
 
 /// A model that gives each class a chance.
@@ -235,6 +235,64 @@ where
     let mut fold = 0;
     while fold < count {
         out.push(score_fold(estimator, score, rows, labels, width, folds, fold));
+        fold += 1;
+    }
+    out
+}
+
+/// `score_fold`, where each row counts for the model as much as its weight says. The score counts each row alike.
+pub fn score_fold_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<F>
+where
+    E::Model: Chances,
+    ensures {
+        result
+          ≡ specs.weighted_fold_score (E-Weighted.learned_weighted estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
+              rows.now labels.now weights.now width folds.now fold
+    }
+{
+    match fit_without_weighted(estimator, rows, labels, weights, width, folds, fold) {
+        None => None,
+        Some(model) => {
+            let chances = model.chances_all(&picked_rows(rows, folds, fold, true));
+            Some(score.score(&picked(labels, folds, fold, true), &chances))
+        }
+    }
+}
+
+/// `cross_val_score`, where each row counts for the models as much as its weight says.
+pub fn cross_val_score_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<Option<F>>
+where
+    E::Model: Chances,
+    ensures {
+        result
+          ≡ specs.table
+              (specs.weighted_fold_score (E-Weighted.learned_weighted estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
+                rows.now labels.now weights.now width folds.now)
+              count
+    }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut fold = 0;
+    while fold < count {
+        out.push(score_fold_weighted(estimator, score, rows, labels, weights, width, folds, fold));
         fold += 1;
     }
     out

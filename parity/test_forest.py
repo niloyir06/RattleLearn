@@ -16,7 +16,7 @@ import histogram as plain
 from harness import SPECIAL, close, counts, floats, matrix, of_word, run, same_bits, to_word, vector
 
 FOREST = dict(trees=3, depth=5, least=1, tries=2, bins=16, seed=0, bootstrap=True)
-BOOSTING = dict(rounds=4, depth=3, tries=3, bins=16, seed=0, least=1.0, ridge=0.0, gain=0.0, rate=0.3)
+BOOSTING = dict(rounds=4, depth=3, tries=3, bins=16, seed=0, rows=0, least=1.0, ridge=0.0, gain=0.0, rate=0.3)
 
 
 def forest_request(kind, plan, classes, x, answers, points, threads=1, weights=None):
@@ -27,7 +27,7 @@ def forest_request(kind, plan, classes, x, answers, points, threads=1, weights=N
 
 
 def boosting_request(kind, plan, classes, x, answers, points, threads=1, weights=None):
-    settings = " ".join(str(int(plan[name])) for name in ("rounds", "depth", "tries", "bins", "seed"))
+    settings = " ".join(str(int(plan[name])) for name in ("rounds", "depth", "tries", "bins", "seed", "rows"))
     settings += " " + " ".join(to_word(plan[name]) for name in ("least", "ridge", "gain", "rate"))
     shown = counts(answers) if kind == "classes" else vector(answers)
     name, last = ("boosting", "") if weights is None else ("boosting-weighted", vector(weights))
@@ -167,7 +167,7 @@ def test_boosting_by_its_definition(weighted):
         plan = dict(
             BOOSTING, depth=int(rng.integers(0, 6)), tries=int(rng.integers(1, 6)), bins=int(rng.choice([2, 7, 255])),
             seed=int(rng.integers(0, 2**32)), least=float(rng.choice([0.0, 0.01, 1.0, 3.0])), ridge=float(rng.choice([0.0, 0.7])),
-            gain=float(rng.choice([0.0, 0.05])),
+            gain=float(rng.choice([0.0, 0.05])), rows=int(rng.choice([0, 1, 2, 5, 11])),
         )
         points, threads = np.vstack([x, rng.normal(size=(5, x.shape[1]))]), 1 + index % 3
         weights = weights_for(rng, len(x)) if weighted else None

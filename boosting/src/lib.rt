@@ -10,16 +10,16 @@
 ghost { from RattleIeee.Float use Float };
 ghost { from std.List use map };
 
-use algebra::{add_to, copied};
+use algebra::{add_to, copied, line};
 use binning::{bin_all, parted};
 use fixed::{scale_for, whole};
 use flat::{Flat, ends, first, flatten};
-use forest::{farthest, pile, unit_of};
-use grower::{Limits, Sample, mix};
+use forest::{pile, unit_of};
+use grower::{Limits, Sample, mask_over, mix};
 use linear::sigmoids;
-use math::{F, argmax, column, count, item, ln, mean, weighed_mean};
+use math::{F, argmax, column, count, exp, item, ln, mean, sum, weighed_mean};
 use parallel::{Job, Rowwise};
-use softmax::softmax;
+use softmax::{log_sum, softmax};
 
 /// How the trees grow.
 #[derive(Clone, Copy)]
@@ -31,6 +31,8 @@ pub struct Plan {
     /// The least that each side of a cut has to weigh. For numbers each sample weighs 1. For classes it weighs
     /// `p (1 - p)`, where `p` is its chance so far. Both are multiplied by the weight of its row.
     pub least: F,
+    /// The least number of rows on each side of a cut, whatever they weigh. This is `min_samples_leaf`.
+    pub rows: usize,
     /// How many random features each cut may choose from.
     pub tries: usize,
     /// What is added to the weight of each leaf. More of it makes leaves more careful.
@@ -58,46 +60,65 @@ pub struct ManyBoosted {
     pub rounds: Vec<Vec<Flat>>,
 }
 
+/// Rows that no tree learns from. The loss on them shows when more trees stop helping, as `early_stopping` does.
+///
+/// It stops once none of the last `patience` rounds has brought the loss below what it was before them, less `tolerance`.
+/// The trees of those rounds stay, as in scikit-learn. A patience of 0 never stops.
+#[derive(Clone, Copy)]
+pub struct Held<'a, T: Copy> {
+    pub rows: &'a [Vec<F>],
+    pub targets: &'a [T],
+    /// How much each row counts in the loss.
+    pub shares: &'a [F],
+    pub patience: usize,
+    pub tolerance: F,
+}
+
 // ---- One tree
 
-/// Each sample with how much it pulls, and how much it weighs.
-pub fn loaded(pulls: &[F], weights: &[F], scale: F, unit: F) -> Vec<Sample>
-    ensures { result ≡ specs.loaded 0 pulls.now weights.now scale unit }
+/// Each sample with how much it pulls, and how much it weighs. If there is a mask, the digits below it count the sample.
+pub fn loaded(pulls: &[F], weights: &[F], scale: F, unit: F, mask: u64) -> Vec<Sample>
+    ensures { result ≡ specs.loaded 0 pulls.now weights.now scale unit mask }
 {
+    let span = mask.wrapping_add(1);
+    let one: u64 = if mask == 0 { 0 } else { 1 };
     let mut out = Vec::with_capacity(pulls.len());
     let mut place = 0;
     while place < pulls.len() {
-        out.push(Sample { place, slot: 0, pull: whole(pulls[place], scale), weight: whole(item(weights, place), unit) });
+        let weight = whole(item(weights, place), unit).wrapping_mul(span).wrapping_add(one);
+        out.push(Sample { place, slot: 0, pull: whole(pulls[place], scale), weight });
         place += 1;
     }
     out
 }
 
-/// The next tree. Each leaf answers with the sum of its pulls over the sum of its weights, times the rate. No weight is
-/// above `most`.
+/// The next tree. Each leaf answers with the sum of its pulls over the sum of its weights, times the rate.
 fn next_tree(
     codes: &[Vec<u8>],
     cuts: &[Vec<F>],
     pulls: &[F],
     weights: &[F],
-    most: F,
     plan: &Plan,
     key: u64,
     threads: usize,
 ) -> Flat
-    ensures { result ≡ specs.next_tree codes.now cuts.now plan.now key pulls.now weights.now most }
+    ensures { result ≡ specs.next_tree codes.now cuts.now plan.now key pulls.now weights.now }
     total_if { 1 < threads → 2 + threads < this-call.lock_limit }
 {
     let scale = unit_of(pulls);
-    let unit = scale_for(count(pulls.len()) * most);
+    let unit = scale_for(sum(weights));
+    let mask = if plan.rows == 0 { 0 } else { mask_over(pulls.len()) };
     let limits = Limits {
         least: if F::new(0.0) < plan.least { whole(plan.least, unit) } else { 0 },
+        rows: plan.rows as u64,
+        mask,
         tries: plan.tries,
         ridge: plan.ridge * unit,
         gain: plan.gain * scale / unit * scale,
         rate: plan.rate * unit / scale,
     };
-    flatten(&grower::tree(codes, cuts, 1, &limits, plan.depth, key, &loaded(pulls, weights, scale, unit), threads), 1)
+    let samples = loaded(pulls, weights, scale, unit / (count(mask as usize) + F::new(1.0)), mask);
+    flatten(&grower::tree(codes, cuts, 1, &limits, plan.depth, key, &samples, threads), 1)
 }
 
 /// What a tree answers for each row.
@@ -134,7 +155,7 @@ fn raise(tree: &Flat, rows: &[Vec<F>], sums: &mut [F], threads: usize)
     ensures { sums.new ≡ specs.piled_up tree.now rows.now sums.old }
     total_if { 1 < threads → 2 < this-call.lock_limit }
 {
-    if threads < 2 {
+    if threads < 2 || rows.is_empty() {
         pile(tree, rows, sums);
         return;
     }
@@ -190,6 +211,47 @@ fn even(x: F, size: usize) -> Vec<F>
     out
 }
 
+/// The logarithm of 1 plus the exponential.
+fn rise(x: F) -> F
+    ensures { result ≡ specs.rise x }
+{
+    if F::new(0.0) < x { x + ln(F::new(1.0) + exp(F::new(0.0) - x)) } else { ln(F::new(1.0) + exp(x)) }
+}
+
+/// The mean loss of some sums: half the squared error, or for chances the logistic loss.
+pub fn loss(targets: &[F], shares: &[F], sums: &[F], is_chance: bool) -> F
+    ensures { result ≡ specs.loss is_chance targets.now shares.now sums.now }
+{
+    let mut out = Vec::with_capacity(targets.len());
+    let mut i = 0;
+    while i < targets.len() {
+        let target = targets[i];
+        let sum = item(sums, i);
+        let gap = target - sum;
+        out.push(if is_chance { rise(sum) - target * sum } else { F::new(0.5) * (gap * gap) });
+        i += 1;
+    }
+    weighed_mean(shares, &out)
+}
+
+/// Whether none of the last `patience` losses is below the one before them by more than `tolerance`.
+pub fn stalled(losses: &[F], patience: usize, tolerance: F) -> bool
+    ensures { result ≡ specs.stalled patience tolerance losses.now }
+{
+    if patience == 0 || losses.len() <= patience {
+        return false;
+    }
+    let limit = item(losses, losses.len() - patience - 1) - tolerance;
+    let mut i = losses.len() - patience;
+    while i < losses.len() {
+        if losses[i] < limit {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// The trees of all rounds, from a start. Each row counts as much as its share says.
 fn grow(
     rows: &[Vec<F>],
@@ -199,25 +261,34 @@ fn grow(
     base: F,
     is_chance: bool,
     plan: &Plan,
+    held: &Held<'_, F>,
     threads: usize,
 ) -> Vec<Flat>
-    ensures { result ≡ specs.grown_from rows.now targets.now shares.now width base is_chance plan.now }
+    ensures {
+        result
+          ≡ specs.grown_from rows.now targets.now shares.now width base is_chance plan.now
+              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
     total_if { 2 + threads < this-call.lock_limit }
 {
     let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
-    let most = farthest(shares);
     let mut sums = even(base, targets.len());
+    let mut seen = even(base, held.targets.len());
+    let mut losses = Vec::new();
+    losses.push(loss(held.targets, held.shares, &seen, is_chance));
     let mut trees = Vec::with_capacity(plan.rounds);
     let mut round = 0;
-    while round < plan.rounds {
+    while round < plan.rounds && !stalled(&losses, held.patience, held.tolerance) {
         let key = mix((plan.seed as u64).wrapping_add(round as u64));
         let tree = if is_chance {
             let chances = sigmoids(&sums);
-            next_tree(&codes, &cuts, &gaps(targets, &chances, shares), &bends(&chances, shares), most, plan, key, threads)
+            next_tree(&codes, &cuts, &gaps(targets, &chances, shares), &bends(&chances, shares), plan, key, threads)
         } else {
-            next_tree(&codes, &cuts, &gaps(targets, &sums, shares), shares, most, plan, key, threads)
+            next_tree(&codes, &cuts, &gaps(targets, &sums, shares), shares, plan, key, threads)
         };
         raise(&tree, rows, &mut sums, threads);
+        raise(&tree, held.rows, &mut seen, threads);
+        losses.push(loss(held.targets, held.shares, &seen, is_chance));
         trees.push(tree);
         round += 1;
     }
@@ -229,8 +300,30 @@ pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize, p
     ensures { result ≡ specs.fit_numbers rows.now targets.now shares.now width plan.now }
     total_if { 2 + threads < this-call.lock_limit }
 {
+    let nobody = Held { rows: &[], targets: &[], shares: &[], patience: 0, tolerance: F::new(0.0) };
+    fit_numbers_until(rows, targets, shares, width, plan, &nobody, threads)
+}
+
+/// `fit_numbers`, but it stops when the loss on the held rows does. Its trees are the first ones of `fit_numbers`, as
+/// `specs/Stopping.antt` proves.
+pub fn fit_numbers_until(
+    rows: &[Vec<F>],
+    targets: &[F],
+    shares: &[F],
+    width: usize,
+    plan: &Plan,
+    held: &Held<'_, F>,
+    threads: usize,
+) -> Boosted
+    ensures {
+        result
+          ≡ specs.fit_numbers_until rows.now targets.now shares.now width plan.now
+              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
+    total_if { 2 + threads < this-call.lock_limit }
+{
     let base = weighed_mean(shares, targets);
-    Boosted { base, trees: grow(rows, targets, shares, width, base, false, plan, threads) }
+    Boosted { base, trees: grow(rows, targets, shares, width, base, false, plan, held, threads) }
 }
 
 /// A chance that isn't too close to 0 or 1 for its logarithm.
@@ -248,9 +341,30 @@ pub fn fit_chances(rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize, p
     ensures { result ≡ specs.fit_chances rows.now targets.now shares.now width plan.now }
     total_if { 2 + threads < this-call.lock_limit }
 {
+    let nobody = Held { rows: &[], targets: &[], shares: &[], patience: 0, tolerance: F::new(0.0) };
+    fit_chances_until(rows, targets, shares, width, plan, &nobody, threads)
+}
+
+/// `fit_chances`, but it stops when the loss on the held rows does.
+pub fn fit_chances_until(
+    rows: &[Vec<F>],
+    targets: &[F],
+    shares: &[F],
+    width: usize,
+    plan: &Plan,
+    held: &Held<'_, F>,
+    threads: usize,
+) -> Boosted
+    ensures {
+        result
+          ≡ specs.fit_chances_until rows.now targets.now shares.now width plan.now
+              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
+    total_if { 2 + threads < this-call.lock_limit }
+{
     let chance = inner(weighed_mean(shares, targets));
     let base = ln(chance / (F::new(1.0) - chance));
-    Boosted { base, trees: grow(rows, targets, shares, width, base, true, plan, threads) }
+    Boosted { base, trees: grow(rows, targets, shares, width, base, true, plan, held, threads) }
 }
 
 /// The sums of a start and all trees.
@@ -312,7 +426,6 @@ struct Round<'a> {
     cuts: &'a [Vec<F>],
     labels: &'a [usize],
     shares: &'a [F],
-    most: F,
     chances: &'a [Vec<F>],
     plan: &'a Plan,
     key: u64,
@@ -321,14 +434,14 @@ struct Round<'a> {
 impl Job for Round<'_> {
     type Out = Flat;
 
-    ghost made = { λ it k. specs.class_tree it.codes.now it.cuts.now it.labels.now it.shares.now it.most it.chances.now it.plan.now it.key k };
+    ghost made = { λ it k. specs.class_tree it.codes.now it.cuts.now it.labels.now it.shares.now it.chances.now it.plan.now it.key k };
 
     #[partial]
     fn make(&self, k: usize) -> Flat {
         let chances = column(self.chances, k);
         let key = mix(self.key.wrapping_add(k as u64));
         let pulls = gaps(&marks(self.labels, k), &chances, self.shares);
-        next_tree(self.codes, self.cuts, &pulls, &bends(&chances, self.shares), self.most, self.plan, key, 1)
+        next_tree(self.codes, self.cuts, &pulls, &bends(&chances, self.shares), self.plan, key, 1)
     }
 }
 
@@ -404,6 +517,20 @@ fn repeated(row: &[F], size: usize) -> Vec<Vec<F>>
     out
 }
 
+/// The mean loss of the softmax of some sums.
+pub fn many_loss(labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F
+    ensures { result ≡ specs.many_loss labels.now shares.now sums.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    let mut i = 0;
+    while i < labels.len() {
+        let row = line(sums, i);
+        out.push(log_sum(row) - item(row, labels[i]));
+        i += 1;
+    }
+    weighed_mean(shares, &out)
+}
+
 /// The trees of all rounds.
 fn grow_many(
     rows: &[Vec<F>],
@@ -412,23 +539,33 @@ fn grow_many(
     width: usize,
     bases: &[F],
     plan: &Plan,
+    held: &Held<'_, usize>,
     threads: usize,
 ) -> Vec<Vec<Flat>>
-    ensures { result ≡ specs.many_from rows.now labels.now shares.now width bases.now plan.now }
+    ensures {
+        result
+          ≡ specs.many_from rows.now labels.now shares.now width bases.now plan.now
+              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
     total_if { 2 + threads < this-call.lock_limit }
 {
     let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
-    let most = farthest(shares);
     let mut sums = repeated(bases, labels.len());
+    let mut seen = repeated(bases, held.targets.len());
+    let mut losses = Vec::new();
+    losses.push(many_loss(held.targets, held.shares, &seen));
     let mut rounds = Vec::with_capacity(plan.rounds);
     let mut round = 0;
-    while round < plan.rounds {
+    while round < plan.rounds && !stalled(&losses, held.patience, held.tolerance) {
         let key = mix((plan.seed as u64).wrapping_add(round as u64));
         let chances = parallel::each(&Chances, &sums, threads);
-        let work = Round { codes: &codes, cuts: &cuts, labels, shares, most, chances: &chances, plan, key };
+        let work = Round { codes: &codes, cuts: &cuts, labels, shares, chances: &chances, plan, key };
         let trees = parallel::run(&work, bases.len(), threads);
         let more = parallel::each(&Steps { trees: &trees }, rows, threads);
         add_rows(&mut sums, &more);
+        let held_more = parallel::each(&Steps { trees: &trees }, held.rows, threads);
+        add_rows(&mut seen, &held_more);
+        losses.push(many_loss(held.targets, held.shares, &seen));
         rounds.push(trees);
         round += 1;
     }
@@ -466,8 +603,30 @@ pub fn fit_classes(
     ensures { result ≡ specs.fit_classes rows.now labels.now shares.now width classes plan.now }
     total_if { 2 + threads < this-call.lock_limit }
 {
+    let nobody = Held { rows: &[], targets: &[], shares: &[], patience: 0, tolerance: F::new(0.0) };
+    fit_classes_until(rows, labels, shares, width, classes, plan, &nobody, threads)
+}
+
+/// `fit_classes`, but it stops when the loss on the held rows does.
+pub fn fit_classes_until(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    shares: &[F],
+    width: usize,
+    classes: usize,
+    plan: &Plan,
+    held: &Held<'_, usize>,
+    threads: usize,
+) -> ManyBoosted
+    ensures {
+        result
+          ≡ specs.fit_classes_until rows.now labels.now shares.now width classes plan.now
+              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
+    total_if { 2 + threads < this-call.lock_limit }
+{
     let bases = starts(labels, shares, classes);
-    let rounds = grow_many(rows, labels, shares, width, &bases, plan, threads);
+    let rounds = grow_many(rows, labels, shares, width, &bases, plan, held, threads);
     ManyBoosted { bases, rounds }
 }
 

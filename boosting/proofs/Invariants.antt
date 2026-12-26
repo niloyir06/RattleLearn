@@ -8,18 +8,18 @@ from Rattle.algebra.specs use add_to
 from Rattle.algebra.specs use line
 from Rattle.forest.specs use piled_all
 from Rattle.math.specs use column, argmax, item, ln, mean, weighed_mean
-from Rattle.math.specs.Tables use Filled, over
-from RattleGenerated.Prelude use cond, length, ltb, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from Rattle.math.specs.Tables use Filled, over, table
+from RattleGenerated.Prelude use cond, length, ltb, ℕ, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
 from RattleIeee.Arithmetic use add, mul, sub
 from RattleIeee.Float use binary64
-from native.List use drop
-from std.List use map
+from native.List use drop, get_or
+from std.List use [], map, ◌∷◌
 
 abbrev pub loaded {𝓁} : given.loaded-given {𝓁, _}
 loaded = record {
   loop-place = λ now.
-    now.out ++ specs.loaded now.place (drop now.place now.pulls.now) now.weights.now now.scale now.unit
-      ≡ specs.loaded 0 now.pulls.now now.weights.now now.scale now.unit;
+    now.out ++ specs.loaded now.place (drop now.place now.pulls.now) now.weights.now now.scale now.unit now.mask
+      ≡ specs.loaded 0 now.pulls.now now.weights.now now.scale now.unit now.mask;
   loop-place-measure = λ now. length now.pulls - now.place;
 }
 
@@ -60,8 +60,13 @@ even = record {
 abbrev pub grow {𝓁} : given.grow-given {𝓁, _}
 grow = record {
   loop-round = λ now.
-    now.trees ++ specs.grown now.codes now.cuts now.rows.now now.targets.now now.shares.now now.is_chance now.plan.now (now.plan.now.rounds - now.round) now.round now.sums
-      ≡ specs.grown now.codes now.cuts now.rows.now now.targets.now now.shares.now now.is_chance now.plan.now now.plan.now.rounds 0 (specs.even now.base (length now.targets.now));
+    now.trees ++ specs.grown now.codes now.cuts now.rows.now now.targets.now now.shares.now now.is_chance now.plan.now
+        (specs.watching now.held.now.rows.now now.held.now.targets.now now.held.now.shares.now now.held.now.patience now.held.now.tolerance)
+        (now.plan.now.rounds - now.round) now.round now.sums now.seen now.losses
+      ≡ specs.grown now.codes now.cuts now.rows.now now.targets.now now.shares.now now.is_chance now.plan.now
+        (specs.watching now.held.now.rows.now now.held.now.targets.now now.held.now.shares.now now.held.now.patience now.held.now.tolerance)
+        now.plan.now.rounds 0 (specs.even now.base (length now.targets.now)) (specs.even now.base (length now.held.now.targets.now))
+        [ specs.loss now.is_chance now.held.now.targets.now now.held.now.shares.now (specs.even now.base (length now.held.now.targets.now)) ];
   loop-round-measure = λ now. now.plan.rounds - now.round;
 }
 
@@ -106,9 +111,13 @@ repeated = record {
 abbrev pub grow_many {𝓁} : given.grow_many-given {𝓁, _}
 grow_many = record {
   loop-round = λ now.
-    now.rounds ++ specs.many_grown now.codes now.cuts now.rows.now now.labels.now now.shares.now (length now.bases.now) now.plan.now (now.plan.now.rounds - now.round) now.round now.sums
-      ≡ specs.many_grown now.codes now.cuts now.rows.now now.labels.now now.shares.now (length now.bases.now) now.plan.now now.plan.now.rounds 0
-          (specs.repeated now.bases.now (length now.labels.now));
+    now.rounds ++ specs.many_grown now.codes now.cuts now.rows.now now.labels.now now.shares.now (length now.bases.now) now.plan.now
+        (specs.watching now.held.now.rows.now now.held.now.targets.now now.held.now.shares.now now.held.now.patience now.held.now.tolerance)
+        (now.plan.now.rounds - now.round) now.round now.sums now.seen now.losses
+      ≡ specs.many_grown now.codes now.cuts now.rows.now now.labels.now now.shares.now (length now.bases.now) now.plan.now
+          (specs.watching now.held.now.rows.now now.held.now.targets.now now.held.now.shares.now now.held.now.patience now.held.now.tolerance)
+          now.plan.now.rounds 0 (specs.repeated now.bases.now (length now.labels.now)) (specs.repeated now.bases.now (length now.held.now.targets.now))
+          [ specs.many_loss now.held.now.targets.now now.held.now.shares.now (specs.repeated now.bases.now (length now.held.now.targets.now)) ];
   loop-round-measure = λ now. now.plan.rounds - now.round;
 }
 
@@ -129,3 +138,25 @@ impl-Rowwise-for-ManySums-answer_all = record {
 
 abbrev pub impl-ManyBoosted-classes {𝓁} : given.impl-ManyBoosted-classes-given {𝓁, _}
 impl-ManyBoosted-classes = record { loop-answer = λ now. now.out ++ map argmax now.answer-iterator ≡ map argmax now.answers }
+
+abbrev pub loss {𝓁} : given.loss-given {𝓁, _}
+loss = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. specs.one_loss now.is_chance (item i now.targets.now) (item i now.sums.now)) now.i (length now.targets.now - now.i)
+      ≡ table (λ i. specs.one_loss now.is_chance (item i now.targets.now) (item i now.sums.now)) (length now.targets.now);
+  loop-i-measure = λ now. length now.targets - now.i;
+}
+
+abbrev pub many_loss {𝓁} : given.many_loss-given {𝓁, _}
+many_loss = record {
+  loop-i = λ now.
+    let one = λ (i : ℕ). sub binary64 (specs.log_sum (line i now.sums.now)) (item (get_or now.labels.now i 0) (line i now.sums.now)) in
+    now.out ++ over one now.i (length now.labels.now - now.i) ≡ table one (length now.labels.now);
+  loop-i-measure = λ now. length now.labels - now.i;
+}
+
+abbrev pub stalled {𝓁} : given.stalled-given {𝓁, _}
+stalled = record {
+  loop-i = λ now. specs.none_below now.limit (drop now.i now.losses.now) ≡ specs.none_below now.limit (drop (length now.losses.now - now.patience) now.losses.now);
+  loop-i-measure = λ now. length now.losses - now.i;
+}

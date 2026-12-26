@@ -7,6 +7,7 @@
 
 mod files;
 
+use boosting::{Boosted, Held, ManyBoosted};
 use flat::Flat;
 use linear::Linear;
 use math::F;
@@ -23,6 +24,7 @@ use chances::{AreaUnder, Chances, LogLoss};
 use reduction::Principal;
 use saving::{Saved, pack, unpack};
 use std::io::{self, BufRead};
+use stopping::{Stop, StoppingClassifier, StoppingRegressor};
 use tree::Tree;
 use weighing::{Balanced, ClassWeighted};
 
@@ -203,6 +205,39 @@ fn search<E: Estimator, S: Score<E::Target>>(
     out.join(" ")
 }
 
+/// The score of the first candidate on each fold, and then what `search` shows. Only the training rows have weights.
+fn weighted_study<E: Weighted, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    show_one: fn(E::Target) -> String,
+    data: &Data,
+    targets: &[E::Target],
+    weights: &[F],
+) -> String {
+    let scores =
+        selection::cross_val_score_weighted(&candidates[0], score, &data.rows, targets, weights, data.width, &data.folds, data.count);
+    let found = tuning::grid_search_weighted(candidates, score, &data.rows, targets, weights, data.width, &data.folds, data.count);
+    let mut out: Vec<String> = scores.iter().map(|one| one.map_or("none".to_string(), show)).collect();
+    out.push(found.best.to_string());
+    out.push(show_all(&found.means));
+    match found.model {
+        None => out.push("none".to_string()),
+        Some(model) => out.extend(model.predict_all(&data.points).iter().map(|&one| show_one(one))),
+    }
+    out.join(" ")
+}
+
+/// The area under the curve on each fold, and then the log loss.
+fn weighted_chances<E: Weighted<Target = usize>>(estimator: &E, data: &Data, labels: &[usize], weights: &[F]) -> String
+where
+    E::Model: Chances,
+{
+    let (rows, folds) = (&data.rows, &data.folds);
+    let areas = chances::cross_val_score_weighted(estimator, &AreaUnder, rows, labels, weights, data.width, folds, data.count);
+    let losses = chances::cross_val_score_weighted(estimator, &LogLoss, rows, labels, weights, data.width, folds, data.count);
+    areas.iter().chain(&losses).map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ")
+}
+
 struct Data {
     width: usize,
     count: usize,
@@ -288,9 +323,23 @@ fn forest_plan(words: &mut Words) -> forest::Plan {
 
 fn boosting_plan(words: &mut Words) -> boosting::Plan {
     let (rounds, depth, tries) = (words.count(), words.count(), words.count());
-    let (bins, seed) = (words.count(), words.count() as u32);
+    let (bins, seed, rows) = (words.count(), words.count() as u32, words.count());
     let (least, ridge, gain, rate) = (words.float(), words.float(), words.float(), words.float());
-    boosting::Plan { rounds, depth, least, tries, ridge, gain, rate, bins, seed }
+    boosting::Plan { rounds, depth, least, rows, tries, ridge, gain, rate, bins, seed }
+}
+
+fn show_numbers(grown: &Boosted, points: &[Vec<F>], threads: usize) -> String {
+    format!("{} {} {}", show_all(&grown.answers(points, threads)), show(grown.base), show_trees(&grown.trees))
+}
+
+fn show_chances(grown: &Boosted, points: &[Vec<F>], threads: usize) -> String {
+    format!("{} {} {}", show_all(&grown.chances(points, threads)), show(grown.base), show_trees(&grown.trees))
+}
+
+fn show_classes(grown: &ManyBoosted, points: &[Vec<F>], threads: usize) -> String {
+    let trees: Vec<String> = grown.rounds.iter().map(|trees| show_trees(trees)).collect();
+    let (answers, chances) = (grown.classes(points, threads), grown.chances(points, threads));
+    format!("{} {} {} {}", show_counts(&answers), show_rows(&chances), show_all(&grown.bases), trees.join(" "))
 }
 
 fn show_counts(items: &[usize]) -> String {
@@ -584,24 +633,123 @@ fn answer(line: &str) -> String {
                     let labels = words.counts();
                     let points = words.matrix();
                     let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
-                    let grown = boosting::fit_classes(&rows, &labels, &weights, width, classes, &plan, threads);
-                    let trees: Vec<String> = grown.rounds.iter().map(|trees| show_trees(trees)).collect();
-                    let (answers, chances) = (grown.classes(&points, threads), grown.chances(&points, threads));
-                    format!("{} {} {} {}", show_counts(&answers), show_rows(&chances), show_all(&grown.bases), trees.join(" "))
+                    show_classes(&boosting::fit_classes(&rows, &labels, &weights, width, classes, &plan, threads), &points, threads)
                 }
                 "chances" => {
                     let targets = words.floats();
                     let points = words.matrix();
                     let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
-                    let grown = boosting::fit_chances(&rows, &targets, &weights, width, &plan, threads);
-                    format!("{} {} {}", show_all(&grown.chances(&points, threads)), show(grown.base), show_trees(&grown.trees))
+                    show_chances(&boosting::fit_chances(&rows, &targets, &weights, width, &plan, threads), &points, threads)
                 }
                 _ => {
                     let targets = words.floats();
                     let points = words.matrix();
                     let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
-                    let grown = boosting::fit_numbers(&rows, &targets, &weights, width, &plan, threads);
-                    format!("{} {} {}", show_all(&grown.answers(&points, threads)), show(grown.base), show_trees(&grown.trees))
+                    show_numbers(&boosting::fit_numbers(&rows, &targets, &weights, width, &plan, threads), &points, threads)
+                }
+            }
+        }
+        // The same, but some rows of their own tell when to stop.
+        "until" => {
+            let kind = words.text().to_string();
+            let plan = boosting_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let (patience, tolerance) = (words.count(), words.float());
+            let (rows, shares) = (words.matrix(), words.floats());
+            let (held_rows, held_shares, points) = (words.matrix(), words.floats(), words.matrix());
+            if kind == "classes" {
+                let (labels, held) = (words.counts(), words.counts());
+                let watch = Held { rows: &held_rows, targets: &held, shares: &held_shares, patience, tolerance };
+                show_classes(&boosting::fit_classes_until(&rows, &labels, &shares, width, classes, &plan, &watch, threads), &points, threads)
+            } else {
+                let (targets, held) = (words.floats(), words.floats());
+                let watch = Held { rows: &held_rows, targets: &held, shares: &held_shares, patience, tolerance };
+                if kind == "chances" {
+                    show_chances(&boosting::fit_chances_until(&rows, &targets, &shares, width, &plan, &watch, threads), &points, threads)
+                } else {
+                    show_numbers(&boosting::fit_numbers_until(&rows, &targets, &shares, width, &plan, &watch, threads), &points, threads)
+                }
+            }
+        }
+        // Which rows are held back, and what an estimator that holds them back by itself answers. Without weights, there are none.
+        "stopping" => {
+            let kind = words.text().to_string();
+            let plan = boosting_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let stop = Stop { parts: words.count(), patience: words.count(), tolerance: words.float(), seed: words.count() as u32 };
+            let (rows, weights, points) = (words.matrix(), words.floats(), words.matrix());
+            if kind == "classes" {
+                let labels = words.counts();
+                let estimator = StoppingClassifier { classes, plan, stop, threads };
+                let model = if weights.is_empty() {
+                    estimator.fit(&rows, &labels, width)
+                } else {
+                    estimator.fit_weighted(&rows, &labels, &weights, width)
+                };
+                format!("{} {}", show_counts(&stopping::sides_by_class(&labels, &stop)), likely(model, &points))
+            } else {
+                let targets = words.floats();
+                let estimator = StoppingRegressor { plan, stop, threads };
+                let model = if weights.is_empty() {
+                    estimator.fit(&rows, &targets, width)
+                } else {
+                    estimator.fit_weighted(&rows, &targets, &weights, width)
+                };
+                let shown = model.map_or("none".to_string(), |model| show_all(&model.predict_all(&points)));
+                format!("{} {}", show_counts(&stopping::sides(targets.len(), &stop)), shown)
+            }
+        }
+        // Scores on each fold of models whose training rows have weights, then a search over the same candidates.
+        "weighted_study" => {
+            let name = words.text().to_string();
+            let (settings, others) = (words.counts(), words.floats());
+            let (width, count, folds) = (words.count(), words.count(), words.counts());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let data = Data { width, count, folds, rows, points };
+            let (labels, targets, weights) = (words.counts(), words.floats(), words.floats());
+            let show_class: fn(usize) -> String = |class| class.to_string();
+            let tolerance = F::new(1e-11);
+            match name.as_str() {
+                "ridge" => {
+                    let all: Vec<Ridge> = others.iter().map(|&alpha| Ridge { alpha, tolerance, threads: 2 }).collect();
+                    weighted_study(&all, &R2, show, &data, &targets, &weights)
+                }
+                "ridge-scaled" => {
+                    let one = |&alpha: &F| Pipeline { transformer: Standardize, estimator: Ridge { alpha, tolerance, threads: 2 } };
+                    let all: Vec<Pipeline<Standardize, Ridge>> = others.iter().map(one).collect();
+                    weighted_study(&all, &MeanSquaredError, show, &data, &targets, &weights)
+                }
+                "bayes" => {
+                    let all: Vec<GaussianNB> = others.iter().map(|&smoothing| GaussianNB { classes: settings[0], smoothing }).collect();
+                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights);
+                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights))
+                }
+                "logistic" => {
+                    let one = |&c: &F| Pipeline { transformer: Standardize, estimator: Logistic { c, rounds: 100, tolerance } };
+                    let all: Vec<Pipeline<Standardize, Logistic>> = others.iter().map(one).collect();
+                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights);
+                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights))
+                }
+                _ => {
+                    let zero = F::new(0.0);
+                    let one = |&rate: &F| {
+                        let plan = boosting::Plan {
+                            rounds: settings[1],
+                            depth: settings[2],
+                            least: F::new(1e-3),
+                            rows: settings[3],
+                            tries: width,
+                            ridge: zero,
+                            gain: zero,
+                            rate,
+                            bins: 255,
+                            seed: 3,
+                        };
+                        BoostingClassifier { classes: settings[0], plan, threads: 2 }
+                    };
+                    let all: Vec<BoostingClassifier> = others.iter().map(one).collect();
+                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights);
+                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights))
                 }
             }
         }
@@ -666,6 +814,7 @@ fn answer(line: &str) -> String {
                         rounds: settings[0],
                         depth: settings[1],
                         least: F::new(1e-3),
+                        rows: if settings.len() > 3 { settings[3] } else { 0 },
                         tries: settings[2],
                         ridge: zero,
                         gain: zero,
@@ -930,6 +1079,7 @@ fn answer(line: &str) -> String {
                 rounds: count_at(2),
                 depth: count_at(3),
                 least: F::new(1e-3),
+                rows: count_at(6),
                 tries: count_at(5),
                 ridge: F::new(0.0),
                 gain: F::new(0.0),
@@ -1078,6 +1228,7 @@ fn answer(line: &str) -> String {
                         rounds: settings[1],
                         depth: settings[2],
                         least: F::new(1e-3),
+                        rows: 0,
                         tries: 1000,
                         ridge: F::new(0.0),
                         gain: F::new(0.0),

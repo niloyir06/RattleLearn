@@ -1,0 +1,156 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.algebra.specs.Sums use item_found
+from Rattle.linear.specs use constant, first_inverse, grown, logistic_penalties
+from Rattle.math.specs use count, exp, item, one, zero
+from Rattle.math.specs.Tables use length-over, table_push, table_push_four
+from Rattle.multinomial.crate.needs use
+    bends-loop-i-preserved-goal, fit-loop-go-init-goal, fit-loop-go-preserved-goal, fit-returns-goal, risen-fours-preserved-goal,
+    risen-ones-preserved-goal, shared-loop-i-preserved-goal, steered-returns-then-len-before-goal
+use Rattle.multinomial.specs as specs
+from Rattle.multinomial.types use Place, Problem
+from RattleGenerated.Prelude use Bool, None, ℕ, Some, cond, false, inl, inr, length, true, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use div, mul, sub
+from RattleIeee.Float use Float, binary64
+from native.List use get_elem?, get_elem?-eq-none, length-append
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Loops that fill a list
+
+pub risen-fours-preserved {𝓁} : risen-fours-preserved-goal {𝓁}
+risen-fours-preserved known =
+  let xs = known.args.xs.now in
+  let tops = known.args.tops.now in
+  let room : 4 ≤ length tops - known.fours.i = grind_qf only (known.fours-test.is, known.len-2.ensures.value) in
+  let risen : (a x t : Float) (i : ℕ) → a ≡ exp (sub binary64 x t) → x ≡ item i xs → t ≡ item i tops → a ≡ exp (sub binary64 (item i xs) (item i tops)) =
+    λ a x t i a_is x_is t_is. a_is ∙ (λ k. exp (sub binary64 (x_is k) (t_is k))) in
+  (omega only (known.i.is, room),
+   table_push_four (λ i. exp (sub binary64 (item i xs) (item i tops))) known.fours.out known.borrow-push.new known.borrow-push-2.new known.borrow-push-3.new known.borrow-push-4.new
+     known.fours.i known.i.result (length tops) _ _ _ _ room known.i.is
+     known.push.ensures.value known.push-2.ensures.value known.push-3.ensures.value known.push-4.ensures.value
+     (risen _ _ _ known.fours.i known.four_exps-a.ensures.first known.item.ensures.value (item_found tops known.fours.i known.element-tops.is))
+     (risen _ _ _ (known.fours.i + 1) known.four_exps-a.ensures.second known.item-2.ensures.value (item_found tops (known.fours.i + 1) known.element-tops-2.is))
+     (risen _ _ _ (known.fours.i + 2) known.four_exps-a.ensures.third known.item-3.ensures.value (item_found tops (known.fours.i + 2) known.element-tops-3.is))
+     (risen _ _ _ (known.fours.i + 3) known.four_exps-a.ensures.fourth known.item-4.ensures.value (item_found tops (known.fours.i + 3) known.element-tops-4.is))
+     known.fours.invariant.1)
+
+pub risen-ones-preserved {𝓁} : risen-ones-preserved-goal {𝓁}
+risen-ones-preserved known =
+  let xs = known.args.xs.now in
+  let tops = known.args.tops.now in
+  let inside : known.ones.i < length tops = grind_qf only (known.ones-test.is, known.len-3.ensures.value) in
+  (omega only (known.i.is, inside),
+   table_push (λ i. exp (sub binary64 (item i xs) (item i tops))) known.ones.out known.borrow-push-5.new known.ones.i known.i.result (length tops) known.exp.result inside known.i.is
+     known.push-5.ensures.value
+     (known.exp.ensures.value ∙ (λ k. exp (sub binary64 (known.item-5.ensures.value k) (item_found tops known.ones.i known.element-tops.is k)))) known.ones.invariant.1)
+
+pub shared-loop-i-preserved {𝓁} : shared-loop-i-preserved-goal {𝓁}
+shared-loop-i-preserved known =
+  let xs = known.args.xs.now in
+  let totals = known.args.totals.now in
+  let inside : known.loop-i.i < length totals = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (λ i. div binary64 (item i xs) (item i totals)) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result (length totals) _ inside known.i.is
+    known.push.ensures.value (λ k. div binary64 (known.item.ensures.value k) (item_found totals known.loop-i.i known.element-totals.is k)) known.loop-i.invariant
+
+pub bends-loop-i-preserved {𝓁} : bends-loop-i-preserved-goal {𝓁}
+bends-loop-i-preserved known =
+  let chances = known.args.chances.now in
+  let along = known.args.along.now in
+  let means = known.args.means.now in
+  let scales = known.args.scales.now in
+  let inside : known.loop-i.i < length means = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (λ i. mul binary64 (item i scales) (mul binary64 (item i chances) (sub binary64 (item i along) (item i means)))) known.loop-i.out known.borrow-push.new
+    known.loop-i.i known.i.result (length means) _ inside known.i.is known.push.ensures.value
+    (λ k. mul binary64 (known.item.ensures.value k) (mul binary64 (known.item-2.ensures.value k) (sub binary64 (known.item-3.ensures.value k) (item_found means known.loop-i.i known.element-means.is k))))
+    known.loop-i.invariant
+
+-- ---- A pair that isn't there
+
+pub steered-returns-then-len-before {𝓁} : steered-returns-then-len-before-goal {𝓁}
+steered-returns-then-len-before known =
+  let inverse = known.args.inverse.now in
+  let pairs = known.args.pairs.now in
+  let slopes = known.args.slopes.now in
+  let before = known.before-2.result in
+  let known_is : known.args.known ≡ suc before = omega only (known.before-2.is, known.if-known-eq0.is) in
+  known.steered.ensures.value
+    ∙ ap (λ one. specs.through (specs.steered inverse pairs before) one slopes) (sym (get_elem?-eq-none pairs (omega only (known.if-len-before.is, known.len-2.ensures.value))))
+    ∙ ap (λ n. specs.steered inverse pairs n slopes) (sym known_is)
+
+-- ---- The fit
+
+mod _ (problem : Problem) (inverse : List (List Float)) (rounds : ℕ) where
+  tries_open : (n next : ℕ) (weights : List (List Float)) (at : Place) → n ≡ suc next → at ≡ specs.fresh problem weights →
+    specs.all_flat problem.bounds at.slopes ≡ false →
+    specs.tries problem inverse rounds n weights ≡ specs.tries problem inverse rounds next (specs.climb problem inverse rounds [] at).weights
+  tries_open n next weights at n_is at_is steep =
+    ap (λ m. specs.tries problem inverse rounds m weights) n_is
+      ∙ (λ k. cond (specs.all_flat problem.bounds (sym at_is k).slopes) weights (specs.tries problem inverse rounds next (specs.climb problem inverse rounds [] (sym at_is k)).weights))
+      ∙ ap (λ test. cond test weights (specs.tries problem inverse rounds next (specs.climb problem inverse rounds [] at).weights)) steep
+
+  tries_flat : (n : ℕ) (weights : List (List Float)) (at : Place) → at ≡ specs.fresh problem weights → specs.all_flat problem.bounds at.slopes ≡ true →
+    specs.tries problem inverse rounds n weights ≡ weights
+  tries_flat none weights at at_is flat = refl
+  tries_flat (suc n) weights at at_is flat =
+    ap (λ test. cond test weights (specs.tries problem inverse rounds n (specs.climb problem inverse rounds [] (specs.fresh problem weights)).weights))
+      (ap (λ there. specs.all_flat problem.bounds there.slopes) (sym at_is) ∙ flat)
+
+logistic_size : (width : ℕ) → length (logistic_penalties width) ≡ width + 1
+logistic_size width = length-append (constant one width) [ zero ] ∙ ap (λ n. n + 1) (length-over (λ _. one) 0 width)
+
+pub fit-loop-go-preserved {𝓁} : fit-loop-go-preserved-goal {𝓁}
+fit-loop-go-preserved known =
+  let problem = known.problem-problem.result in
+  let inverse = known.first_inverse-inverse.result in
+  let rounds = known.args.rounds in
+  let at = known.loop-go.at in
+  let there = specs.climb problem inverse rounds [] at in
+  let steep : specs.all_flat problem.bounds at.slopes ≡ false =
+    sym (known.all_flat.ensures.value ∙ (λ k. specs.all_flat (known.deref-then-go-lt4-2.ensures.value k) (known.deref-then-go-lt4.ensures.value k))) ∙ known.if-not-all_flat.is in
+  let there_is : known.climb-there.result ≡ there =
+    known.climb-there.ensures.value ∙ ap (λ turned. specs.climb problem turned rounds [] at) known.deref-then-not-all_flat.ensures.value in
+  let next_is : known.fresh-at-then-not-all_flat.result ≡ specs.fresh problem known.climb-there.result.weights = known.fresh-at-then-not-all_flat.ensures.value in
+  let weights_are : known.fresh-at-then-not-all_flat.result.weights ≡ known.climb-there.result.weights = ap (λ place. place.weights) next_is in
+  (next_is ∙ ap (specs.fresh problem) (sym weights_are),
+   ap (specs.tries problem inverse rounds (4 - known.go.result)) (weights_are ∙ ap (λ place. place.weights) there_is)
+     ∙ sym (tries_open problem inverse rounds (4 - known.loop-go.go) (4 - known.go.result) at.weights at (omega only (known.go.is, known.if-go-lt4.is)) known.loop-go.invariant.0 steep)
+     ∙ known.loop-go.invariant.1)
+
+pub fit-returns {𝓁} : fit-returns-goal {𝓁}
+fit-returns known =
+  let problem = known.problem-problem.result in
+  let inverse = known.first_inverse-inverse.result in
+  let rounds = known.args.rounds in
+  let at = known.loop-go.at in
+  let flat_is : known.all_flat-2.result ≡ specs.all_flat problem.bounds at.slopes =
+    known.all_flat-2.ensures.value ∙ (λ k. specs.all_flat (known.deref-5.ensures.value k) (known.deref-4.ensures.value k)) in
+  let same : problem ≡ specs.problem known.args.rows known.args.labels.now known.args.width known.args.classes known.args.scales known.args.tolerance known.args.threads =
+    known.problem-problem.ensures.value in
+  let ended : specs.tries problem inverse rounds (4 - known.loop-go.go) at.weights ≡ at.weights = elim known.not-then-go-lt4.branch [
+      inl way ↦ ap (λ n. specs.tries problem inverse rounds n at.weights) (let none_left : 4 - known.loop-go.go ≡ 0 = omega only (way.if-go-lt4.is) in none_left)
+    | inr way ↦ tries_flat problem inverse rounds (4 - known.loop-go.go) at.weights at known.loop-go.invariant.0
+        (sym (way.all_flat.ensures.value ∙ (λ k. specs.all_flat (way.deref-then-go-lt4-2.ensures.value k) (way.deref-then-go-lt4.ensures.value k))) ∙ way.if-not-all_flat.is)
+    ] in
+  let rows = known.args.rows.now in
+  let given_are : known.deref-3.result.now ≡ logistic_penalties known.args.width = known.deref-3.ensures.value ∙ ap (λ one. one.penalties) same in
+  let inverse_is : inverse ≡ specs.start_inverse problem known.args.classes =
+    known.first_inverse-inverse.ensures.value (ap length given_are ∙ logistic_size known.args.width)
+      ∙ (λ k. first_inverse rows known.args.width ((known.deref-2.ensures.value ∙ known.grown.ensures.value ∙ (λ k. grown (div binary64 (known.new.ensures.value k) (known.count.ensures.value k)) ((known.deref.ensures.value ∙ ap (λ one. one.scales) same) k))) k) (given_are k))
+      ∙ ap (λ one. specs.start_inverse one known.args.classes) (sym same) in
+  let settled : (test : Bool) → known.all_flat-2.result ≡ test → test ≡ specs.is_optimal problem at.weights =
+    λ test is. sym is ∙ flat_is ∙ ap (λ place. specs.all_flat problem.bounds place.slopes) known.loop-go.invariant.0 in
+  let answer : known.if-all_flat.value ≡ specs.if_optimal problem at.weights = elim known.if-all_flat.branch [
+      inl way ↦ way.value-is ∙ ap Some (way.lines_of.ensures.value ∙ (λ k. map (specs.line_of known.args.width) (way.deref-then-all_flat.ensures.value k)))
+        ∙ (λ k. cond (settled true way.if-all_flat.is k) (Some (map (specs.line_of (ap (λ one. one.width) (sym same) k)) at.weights)) None)
+    | inr way ↦ way.value-is ∙ (λ k. cond (settled false way.if-all_flat.is k) (Some (map (specs.line_of problem.width) at.weights)) None)
+    ] in
+  answer
+    ∙ ap (specs.if_optimal problem) (sym ended ∙ known.loop-go.invariant.1)
+    ∙ ap (λ turned. specs.if_optimal problem (specs.tries problem turned rounds 4 (specs.nothing (length problem.penalties) known.args.classes))) inverse_is
+    ∙ ap (λ one. specs.fit one known.args.classes rounds) same

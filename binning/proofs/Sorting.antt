@@ -1,0 +1,49 @@
+-- A sorted list with the same numbers is the one that `sorted` gives.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use InOrder, inserted, sorted
+from Rattle.core.specs.Traits.Cmp use Greater, IsSorted, Ordering, by_tests
+from native.Bool use leb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], ◌∷◌
+use std.List.Permᴰ as Permᴰ
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Starts : ℕ → List ℕ → Type 0
+Starts x [] = Unit
+Starts x (y ∷ _) = x ≤ y
+
+abbrev pub Rising : List ℕ → Type 0
+Rising [] = Unit
+Rising (x ∷ xs) = Starts x xs × Rising xs
+
+inserted_first : (x : ℕ) (xs : List ℕ) → Starts x xs → inserted x xs ≡ x ∷ xs
+inserted_first x [] _ = refl
+inserted_first x (y ∷ xs) below = grind
+
+inserted_swap : (x y : ℕ) (xs : List ℕ) → inserted x (inserted y xs) ≡ inserted y (inserted x xs)
+inserted_swap x y [] =
+  let cases : (x < y) ⊎ (x ≡ y) ⊎ (y < x) = omega in
+  elim cases [ inl _ ↦ grind | inr rest ↦ elim rest [ inl _ ↦ grind | inr _ ↦ grind ] ]
+inserted_swap x y (z ∷ xs) =
+  let cases : (x < y) ⊎ (x ≡ y) ⊎ (y < x) = omega in
+  elim cases [ inl _ ↦ grind (inserted_swap x y xs) | inr rest ↦ elim rest [ inl _ ↦ grind (inserted_swap x y xs) | inr _ ↦ grind (inserted_swap x y xs) ] ]
+
+pub sorted_moves : {xs ys : List ℕ} → Permᴰ xs ys → sorted xs ≡ sorted ys
+sorted_moves Permᴰ.nil = refl
+sorted_moves (Permᴰ.cons same rest) = λ i. inserted (same i) (sorted_moves rest i)
+sorted_moves (Permᴰ.swap {a} {b} {a'} {b'} {l} one other) =
+  inserted_swap a b (sorted l) ∙ (λ i. inserted (other i) (inserted (one i) (sorted l)))
+sorted_moves (Permᴰ.trans first second) = sorted_moves first ∙ sorted_moves second
+
+pub sorted_rising : (xs : List ℕ) → Rising xs → sorted xs ≡ xs
+sorted_rising [] _ = refl
+sorted_rising (x ∷ xs) (starts, rising) = ap (inserted x) (sorted_rising xs rising) ∙ inserted_first x xs starts
+
+pub rising : (xs : List ℕ) → InOrder xs → Rising xs
+rising [] _ = tt
+rising (x ∷ []) _ = (tt, tt)
+rising (x ∷ y ∷ xs) order = (order 0 1 x y omega refl refl, rising (y ∷ xs) (λ i j a b less at_i at_j. order (suc i) (suc j) a b omega at_i at_j))

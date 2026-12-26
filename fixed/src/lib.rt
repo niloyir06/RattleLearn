@@ -1,0 +1,32 @@
+//! Numbers as whole multiples of a small unit, whose sums are exact.
+//!
+//! A sum of floats depends on their order, since each addition rounds. So it can't be shared out among threads, or
+//! taken apart again, without a change of the result. A sum of whole numbers can.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use math::{F, plain};
+use std::num::casts::FloatCast;
+
+/// The greatest power of two that takes a number of this size to less than 2⁶², or 2¹⁰²³ if that is less.
+///
+/// The sign doesn't matter. If the size is that of all numbers together, then no sum of some of them overflows.
+pub fn scale_for(size: F) -> F
+    ensures { result ≡ specs.scale_for size }
+{
+    if size.is_nan() {
+        return F::new(1.0);
+    }
+    let exponent = plain(size).to_bits() % 9223372036854775808 / 4503599627370496;
+    let wanted = if 61 < exponent && exponent < 2108 { 2107 - exponent } else { 2046 };
+    F::new(f64::from_bits(wanted * 4503599627370496))
+}
+
+/// A number times the scale, without what is behind the point. A negative one wraps around at 2⁶⁴. A NaN counts as 0.
+pub fn whole(x: F, scale: F) -> u64
+    ensures { result ≡ specs.whole x scale }
+{
+    let near: i64 = (x * scale).cast();
+    near.cast_unsigned()
+}

@@ -1,0 +1,139 @@
+-- The scores by their definitions. The weight of a sample is the item at its place.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌
+from Rattle.algebra.specs use line
+from Rattle.binning.specs use key_of, sorted
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use column, dot, item, ln, mean, one, sum, two, weighed_mean
+from Rattle.math.specs.Tables use table
+from Rattle.metrics.specs use constant
+from Rattle.neighbors.specs use label_at
+from Rattle.scores.specs use below, chosen, clipped
+from Rattle.tree.specs use tidied
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use length, set
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+pub from Rattle.algebra.specs use zeros
+pub from Rattle.math.specs use zero
+
+abbrev pub hit : (truth guess : List ℕ) → ℕ → Float
+hit truth guess i = cond (ltb i (length guess) && eqb (label_at i truth) (label_at i guess)) one zero
+
+abbrev pub hits : (truth guess : List ℕ) → List Float
+hits truth guess = table (hit truth guess) (length truth)
+
+abbrev pub accuracy : (truth guess : List ℕ) → (weights : List Float) → Float
+accuracy truth guess weights = weighed_mean weights (hits truth guess)
+
+abbrev pub square : Float → Float
+square x = mul binary64 x x
+
+abbrev pub squares : (xs ys : List Float) → List Float
+squares xs ys = table (λ i. square (sub binary64 (item i xs) (item i ys))) (length xs)
+
+abbrev pub mean_squared_error : (truth guess weights : List Float) → Float
+mean_squared_error truth guess weights = weighed_mean weights (squares truth guess)
+
+abbrev pub distances : (xs ys : List Float) → List Float
+distances xs ys = table (λ i. abs (sub binary64 (item i xs) (item i ys))) (length xs)
+
+abbrev pub mean_absolute_error : (truth guess weights : List Float) → Float
+mean_absolute_error truth guess weights = weighed_mean weights (distances truth guess)
+
+abbrev pub squares_to : List Float → (center : Float) → List Float
+squares_to xs center = table (λ i. square (sub binary64 (item i xs) center)) (length xs)
+
+-- The numbers whose weight is above 0.
+abbrev pub present : (i : ℕ) → (xs weights : List Float) → List Float
+present i [] weights = []
+present i (x ∷ xs) weights = cond (lt zero (item i weights)) [ x ] [] ++ present (i + 1) xs weights
+
+abbrev pub r2 : (truth guess weights : List Float) → Float
+r2 truth guess weights =
+  cond (constant (present 0 truth weights) || eq (dot weights (squares_to truth (weighed_mean weights truth))) zero)
+    (cond (eq (dot weights (squares truth guess)) zero) one zero)
+    (sub binary64 one (div binary64 (dot weights (squares truth guess)) (dot weights (squares_to truth (weighed_mean weights truth)))))
+
+abbrev pub loss : (truth : List ℕ) → (chances : List (List Float)) → ℕ → Float
+loss truth chances i = sub binary64 zero (ln (clipped (item (label_at i truth) (line i chances))))
+
+abbrev pub losses : (truth : List ℕ) → (chances : List (List Float)) → List Float
+losses truth chances = table (loss truth chances) (length truth)
+
+abbrev pub log_loss : (truth : List ℕ) → (chances : List (List Float)) → (weights : List Float) → Float
+log_loss truth chances weights = weighed_mean weights (losses truth chances)
+
+-- ---- Counts of classes
+
+abbrev pub added_at : List Float → (at : ℕ) → (x : Float) → List Float
+added_at sums at x = set sums at (add binary64 (item at sums) x)
+
+abbrev pub blanks : ℕ → List (List Float)
+blanks classes = table (λ _. zeros classes) classes
+
+-- The samples from the number `i` on, poured into the cells of their classes.
+abbrev pub poured : (weights : List Float) → (i : ℕ) → (cells : List (List Float)) → (truth guess : List ℕ) → List (List Float)
+poured weights i cells [] _ = cells
+poured weights i cells (_ ∷ _) [] = cells
+poured weights i cells (actual ∷ truth) (guessed ∷ guess) =
+  poured weights (i + 1) (set cells actual (added_at (line actual cells) guessed (item i weights))) truth guess
+
+abbrev pub confusion : (truth guess : List ℕ) → (weights : List Float) → (classes : ℕ) → List (List Float)
+confusion truth guess weights classes = poured weights 0 (blanks classes) truth guess
+
+abbrev pub share : (part whole : Float) → Float
+share part whole = cond (eq whole zero) zero (div binary64 part whole)
+
+abbrev pub precision : List (List Float) → ℕ → Float
+precision cells class = share (item class (line class cells)) (sum (column class cells))
+
+abbrev pub recall : List (List Float) → ℕ → Float
+recall cells class = share (item class (line class cells)) (sum (line class cells))
+
+abbrev pub f1 : List (List Float) → ℕ → Float
+f1 cells class = share (mul binary64 two (item class (line class cells))) (add binary64 (sum (line class cells)) (sum (column class cells)))
+
+abbrev pub macro_f1 : List (List Float) → Float
+macro_f1 cells = mean (table (f1 cells) (length cells))
+
+-- Those of the first `count` classes, the last one first.
+abbrev pub recalls : List (List Float) → (count : ℕ) → List Float
+recalls cells none = []
+recalls cells (suc class) = cond (lt zero (sum (line class cells))) [ recall cells class ] [] ++ recalls cells class
+
+abbrev pub balanced_accuracy : List (List Float) → Float
+balanced_accuracy cells = mean (recalls cells (length cells))
+
+-- ---- The area under the ROC curve
+
+abbrev pub stacked : (keys : List ℕ) → (i : ℕ) → (sums xs weights : List Float) → List Float
+stacked keys i sums [] weights = sums
+stacked keys i sums (x ∷ xs) weights = stacked keys (i + 1) (added_at sums (below false (key_of x) keys) (item i weights)) xs weights
+
+abbrev pub running : (total : Float) → List Float → List Float
+running total [] = [ total ]
+running total (x ∷ xs) = total ∷ running (add binary64 total x) xs
+
+abbrev pub win : (keys : List ℕ) → (before : List Float) → Float → Float
+win keys before x = add binary64 (item (below false (key_of x) keys) before) (item (below true (key_of x) keys) before)
+
+abbrev pub wins : (keys : List ℕ) → (before xs : List Float) → List Float
+wins keys before xs = map (win keys before) xs
+
+-- How much each sample of class 1 beats, from the others and what they weigh.
+abbrev pub area : (ups gains downs costs : List Float) → Float
+area ups gains downs costs =
+  div binary64
+    (dot gains
+      (wins (sorted (map key_of downs))
+        (running zero (stacked (sorted (map key_of downs)) 0 (zeros (length (sorted (map key_of downs)))) downs costs)) ups))
+    (mul binary64 two (mul binary64 (sum gains) (sum costs)))
+
+abbrev pub roc_auc : (truth : List ℕ) → (scores weights : List Float) → Float
+roc_auc truth scores weights =
+  area (tidied (chosen 1 true truth scores)) (chosen 1 true truth weights) (tidied (chosen 1 false truth scores)) (chosen 1 false truth weights)

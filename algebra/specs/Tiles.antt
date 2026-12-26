@@ -1,0 +1,234 @@
+-- Why the moments may be summed tile by tile: some neighbouring sums of a line at a time, each from all rows.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use SameFrom, add_scaled, line, parts, plain_items, row_all, scale_all, tiled, times, written
+from Rattle.math.specs.Reading use item_found
+from Rattle.algebra.specs.Sums use item_table, row_all_is, scale_all_is
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, drop_next
+from Rattle.core.specs.Numbers.Simd use zip_with, zip_with3
+from Rattle.math.specs use column, dot_from, fused, forget_nan_bits, item, zero
+from Rattle.math.specs.Reading use item_over, item_plain, map_at, over_from
+from Rattle.math.specs.Lanes use clean_mul, lanes_scaled, on_lanes, splat_is
+from Rattle.math.specs.Tables use Filled, fill_done, fill_length, fill_next, length-over, over, over_same, over_shift, table, table_same
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Float use Float, binary64
+from native.Bool use ltb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-map, length-set, map-set, replicate, set, set-set, set_comm, set_of_length-le
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Writing into a list
+
+pub written_length : (xs : List Float) (at : ℕ) (from : List Float) → length (written xs at from) ≡ length xs
+written_length xs at [] = refl
+written_length xs at (x ∷ from) = written_length (set xs at x) (at + 1) from ∙ length-set xs at x
+
+pub written_past : (xs : List Float) (at : ℕ) (from : List Float) → length xs ≤ at → written xs at from ≡ xs
+written_past xs at [] past = refl
+written_past xs at (x ∷ from) past =
+  ap (λ l. written l (at + 1) from) (set_of_length-le xs at x past) ∙ written_past xs (at + 1) from omega
+
+pub written_next : (xs : List Float) (at i : ℕ) (from : List Float) {x : Float} → get_elem? from i ≡ some x →
+  written (set xs (at + i) x) (at + (i + 1)) (drop (i + 1) from) ≡ written xs (at + i) (drop i from)
+written_next xs at i from {x} found =
+  sym (ap (written xs (at + i)) (drop_next from i found)
+    ∙ ap (λ n. written (set xs (at + i) x) n (drop (i + 1) from)) (let e : at + i + 1 ≡ at + (i + 1) = omega in e))
+
+-- What a loop from the front has not reached is still old.
+pub fill_later : {A : Type 0} (f : ℕ → A) (now old : List A) (i j : ℕ) → Filled f now old i → i ≤ j → get_elem? now j ≡ get_elem? old j
+fill_later f now old i j filled order =
+  ap (λ l. get_elem? l j) filled.0 ∙ later f 0 i old j filled.1 order
+  where
+    later : {A : Type 0} (f : ℕ → A) (start i : ℕ) (old : List A) (j : ℕ) → i ≤ length old → i ≤ j →
+      get_elem? (over f start i ++ drop i old) j ≡ get_elem? old j
+    later f start none old j inside order = refl
+    later f start (suc i) [] j inside order = absurd omega
+    later f start (suc i) (x ∷ old) none inside order = absurd omega
+    later f start (suc i) (x ∷ old) (suc j) inside order = later f (start + 1) i old j omega omega
+
+pub item_past : (xs : List Float) (j : ℕ) → length xs ≤ j → item j xs ≡ zero
+item_past [] j past = refl
+item_past (x ∷ xs) none past = absurd omega
+item_past (x ∷ xs) (suc j) past = item_past xs j omega
+
+pub item_same : (xs ys : List Float) (j : ℕ) → get_elem? xs j ≡ get_elem? ys j → item j xs ≡ item j ys
+item_same [] [] j same = refl
+item_same [] (y ∷ ys) none same = absurd grind_qf
+item_same [] (y ∷ ys) (suc j) same = item_same [] ys j same
+item_same (x ∷ xs) [] none same = absurd grind_qf
+item_same (x ∷ xs) [] (suc j) same = item_same xs [] j same
+item_same (x ∷ xs) (y ∷ ys) none same = grind_qf only (same)
+item_same (x ∷ xs) (y ∷ ys) (suc j) same = item_same xs ys j same
+
+pub written_fills : (f : ℕ → Float) (now old : List Float) (j count : ℕ) → Filled f now old j → j + count ≤ length old →
+  Filled f (written now j (over f j count)) old (j + count)
+written_fills f now old j none filled inside = subst (Filled f now old) (let e : j ≡ j + 0 = omega in e) filled
+written_fills f now old j (suc count) filled inside =
+  subst (Filled f (written (set now j (f j)) (j + 1) (over f (j + 1) count)) old) (let e : j + 1 + count ≡ j + suc count = omega in e)
+    (written_fills f (set now j (f j)) old (j + 1) count
+      (fill_next f now old j (j + 1) (f j) filled omega refl refl) omega)
+
+-- ---- One line of a tile
+
+abbrev pub sum_of : (sums factors : List Float) (rows : List (List Float)) → ℕ → Float
+sum_of sums factors rows c = dot_from (item c sums) factors (column c rows)
+
+-- After `k` rows, the lanes of `p` are sums that become the right ones with the other rows.
+abbrev pub Tiling : (sums p factors : List Float) (rows : List (List Float)) (j count k : ℕ) → Type 0
+Tiling sums p factors rows j count k =
+  (g : ℕ → Float) × (plain_items p ≡ over g j count)
+    × ((c : ℕ) → dot_from (g c) (drop k factors) (column c (drop k rows)) ≡ sum_of sums factors rows c)
+
+pub tiling_next : (sums p : List Float) (t : ℕ) (by : List (List Float)) (rows : List (List Float)) (j count k next : ℕ)
+  (four : List Float) (w : Float) (row read ws r : List Float) →
+  Tiling sums p (parts t by) rows j count k → next ≡ k + 1 →
+  get_elem? by k ≡ some four → get_elem? four t ≡ some w → get_elem? rows k ≡ some row →
+  plain_items read ≡ over (λ c. item c row) j count → ws ≡ replicate count w →
+  plain_items r ≡ zip_with3 fused ws read p →
+  Tiling sums r (parts t by) rows j count next
+tiling_next sums p t by rows j count k next four w row read ws r tiling step at_by at_four at_rows read_is ws_is r_is =
+  let b : Float = forget_nan_bits w in
+  let at_factors : get_elem? (parts t by) k ≡ some b = map_at (λ four. forget_nan_bits (item t four)) by k at_by
+        ∙ ap (λ x. some (forget_nan_bits x)) (sym (item_found four t at_four)) in
+  (λ c. fused b (item c row) (tiling.0 c),
+   lanes_scaled tiling.0 (λ c. item c row) j count w p read ws r tiling.1 read_is ws_is r_is,
+   λ c.
+     ap (λ n. dot_from (fused b (item c row) (tiling.0 c)) (drop n (parts t by)) (column c (drop n rows))) step
+       ∙ sym (λ i. dot_from (tiling.0 c) (drop_next (parts t by) k at_factors i) (column c (drop_next rows k at_rows i)))
+       ∙ tiling.2 c)
+
+pub tiling_done : (sums p factors : List Float) (rows : List (List Float)) (j count k : ℕ) →
+  Tiling sums p factors rows j count k → (length factors ≤ k) ⊎ (length rows ≤ k) →
+  written sums j (plain_items p) ≡ tiled sums factors rows j count
+tiling_done sums p factors rows j count k tiling past =
+  ap (written sums j) (tiling.1 ∙ over_same tiling.0 (sum_of sums factors rows) j count (λ c _ _. sym (ended c past) ∙ tiling.2 c))
+  where
+    ended : (c : ℕ) → (length factors ≤ k) ⊎ (length rows ≤ k) →
+      dot_from (tiling.0 c) (drop k factors) (column c (drop k rows)) ≡ tiling.0 c
+    ended c (inl past) = ap (λ l. dot_from (tiling.0 c) l (column c (drop k rows))) (drop_of_length-le factors past)
+    ended c (inr past) = ap (λ l. dot_from (tiling.0 c) (drop k factors) (column c l)) (drop_of_length-le rows past) ∙ nothing (tiling.0 c) (drop k factors)
+      where
+        nothing : (x : Float) (factors : List Float) → dot_from x factors [] ≡ x
+        nothing x [] = refl
+        nothing x (_ ∷ _) = refl
+
+-- ---- One line, tile by tile
+
+pub tile_fills : (f : ℕ → Float) (now old factors : List Float) (rows : List (List Float)) (j count : ℕ) →
+  ((c : ℕ) → j ≤ c → f c ≡ sum_of old factors rows c) → Filled f now old j → j + count ≤ length old →
+  Filled f (tiled now factors rows j count) old (j + count)
+tile_fills f now old factors rows j count is_sum filled inside =
+  subst (λ l. Filled f (written now j l) old (j + count))
+    (over_same f (sum_of now factors rows) j count (λ c low _.
+      is_sum c low ∙ ap (λ x. dot_from x factors (column c rows))
+        (sym (item_same now old c (fill_later f now old j c filled low)))))
+    (written_fills f now old j count filled inside)
+
+-- What a line holds in the end: the old items, and the sums from `from` on.
+abbrev pub kept : (from : ℕ) (old factors : List Float) (rows : List (List Float)) → ℕ → Float
+kept from old factors rows c = cond (ltb c from) (item c old) (sum_of old factors rows c)
+
+pub kept_sum : (from : ℕ) (old factors : List Float) (rows : List (List Float)) (c : ℕ) → from ≤ c → kept from old factors rows c ≡ sum_of old factors rows c
+kept_sum from old factors rows c low =
+  ap (λ test. cond test (item c old) (sum_of old factors rows c)) (let e : ltb c from ≡ false = grind in e)
+
+pub untouched : (f : ℕ → Float) (old : List Float) (n : ℕ) → n ≤ length old → ((c : ℕ) → c < n → f c ≡ item c old) → over f 0 n ++ drop n old ≡ old
+untouched f old none inside same = refl
+untouched f [] (suc n) inside same = absurd omega
+untouched f (x ∷ old) (suc n) inside same =
+  λ i. same 0 omega i ∷ (ap (λ l. l ++ drop n old) (over_shift f 0 n) ∙ untouched (λ c. f (suc c)) old n omega (λ c below. same (suc c) omega)) i
+
+pub kept_start : (from : ℕ) (old factors : List Float) (rows : List (List Float)) → from ≤ length old → Filled (kept from old factors rows) old old from
+kept_start from old factors rows inside =
+  (sym (untouched (kept from old factors rows) old from inside
+     (λ c below. ap (λ test. cond test (item c old) (sum_of old factors rows c)) (let e : ltb c from ≡ true = grind in e))),
+   inside)
+
+pub tiles_done : (now old factors : List Float) (rows : List (List Float)) (from i j : ℕ) → from ≤ i →
+  Filled (kept from old factors rows) now old j → length old ≤ j → SameFrom i now (scale_all old factors rows)
+tiles_done now old factors rows from i j order filled past =
+  let is_table : now ≡ table (kept from old factors rows) (length old) = fill_done (kept from old factors rows) now old j filled past in
+  let long : length now ≡ length old = ap length is_table ∙ length-over (kept from old factors rows) 0 (length old) in
+  let sums : scale_all old factors rows ≡ table (sum_of old factors rows) (length old) = scale_all_is old factors rows in
+  let long' : length (scale_all old factors rows) ≡ length old = ap length sums ∙ length-over (sum_of old factors rows) 0 (length old) in
+  (long ∙ sym long',
+   λ c low. let cases : (c < length old) ⊎ (length old ≤ c) = omega in elim cases [
+       inl inside ↦ ap (item c) is_table ∙ item_table (kept from old factors rows) (length old) c inside ∙ kept_sum from old factors rows c (omega only (order, low))
+         ∙ sym (ap (item c) sums ∙ item_table (sum_of old factors rows) (length old) c inside)
+     | inr outside ↦ item_past now c (omega only (outside, long)) ∙ sym (item_past (scale_all old factors rows) c (omega only (outside, long'))) ])
+
+-- ---- Four lines
+
+abbrev pub line_of : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) → ℕ → List Float
+line_of first sums factors rows i = scale_all (line i sums) (times factors (column (first + i) rows)) rows
+
+pub tile_next : (from : ℕ) (now new old factors : List Float) (rows : List (List Float)) (j next count width : ℕ) → from ≤ j →
+  Filled (kept from old factors rows) now old j → j ≤ width → count ≤ width - j → next ≡ j + count → length old ≡ width →
+  new ≡ tiled now factors rows j count → Filled (kept from old factors rows) new old next
+tile_next from now new old factors rows j next count width order filled low inside step size is =
+  subst (λ l. Filled (kept from old factors rows) l old next) (sym is)
+    (subst (Filled (kept from old factors rows) (tiled now factors rows j count) old) (sym step)
+      (tile_fills (kept from old factors rows) now old factors rows j count (λ c past. kept_sum from old factors rows c (omega only (order, past))) filled (omega only (low, inside, size))))
+
+-- ---- Four lines that are taken out and put back
+
+pub four_sets : {A : Type 0} (l : List A) (i : ℕ) (d0 d1 d2 d3 a b c d : A) →
+  set (set (set (set (set (set (set (set l i d0) (i + 1) d1) (i + 2) d2) (i + 3) d3) i a) (i + 1) b) (i + 2) c) (i + 3) d
+    ≡ set (set (set (set l i a) (i + 1) b) (i + 2) c) (i + 3) d
+four_sets l i d0 d1 d2 d3 a b c d =
+  ap (λ x. set (set (set x (i + 1) b) (i + 2) c) (i + 3) d)
+      (set_comm (set (set (set l i d0) (i + 1) d1) (i + 2) d2) (i + 3) i d3 a (apart (i + 3) i omega)
+        ∙ ap (λ x. set x (i + 3) d3) (set_comm (set (set l i d0) (i + 1) d1) (i + 2) i d2 a (apart (i + 2) i omega)
+          ∙ ap (λ x. set x (i + 2) d2) (set_comm (set l i d0) (i + 1) i d1 a (apart (i + 1) i omega)
+            ∙ ap (λ x. set x (i + 1) d1) (set-set l i d0 a))))
+    ∙ ap (λ x. set (set x (i + 2) c) (i + 3) d)
+      (set_comm (set (set (set l i a) (i + 1) d1) (i + 2) d2) (i + 3) (i + 1) d3 b (apart (i + 3) (i + 1) omega)
+        ∙ ap (λ x. set x (i + 3) d3) (set_comm (set (set l i a) (i + 1) d1) (i + 2) (i + 1) d2 b (apart (i + 2) (i + 1) omega)
+          ∙ ap (λ x. set x (i + 2) d2) (set-set (set l i a) (i + 1) d1 b)))
+    ∙ ap (λ x. set x (i + 3) d)
+      (set_comm (set (set (set l i a) (i + 1) b) (i + 2) d2) (i + 3) (i + 2) d3 c (apart (i + 3) (i + 2) omega)
+        ∙ ap (λ x. set x (i + 3) d3) (set-set (set (set l i a) (i + 1) b) (i + 2) d2 c))
+    ∙ set-set (set (set (set l i a) (i + 1) b) (i + 2) c) (i + 3) d3 d
+  where
+    apart : (m n : ℕ) → n < m → m ≢ n
+    apart m n below same = absurd (omega only (below, same))
+
+-- ---- The factors
+
+pub times_next : (factors : List Float) (rows : List (List Float)) (j k : ℕ) {factor : Float} {row : List Float} →
+  get_elem? factors k ≡ some factor → get_elem? rows k ≡ some row →
+  times (drop k factors) (column j (drop k rows)) ≡ mul binary64 factor (item j row) ∷ times (drop (k + 1) factors) (column j (drop (k + 1) rows))
+times_next factors rows j k one other = λ i. times (drop_next factors k one i) (column j (drop_next rows k other i))
+
+pub times_end : (factors : List Float) (rows : List (List Float)) (j k : ℕ) → (length factors ≤ k) ⊎ (length rows ≤ k) →
+  times (drop k factors) (column j (drop k rows)) ≡ []
+times_end factors rows j k (inl past) = ap (λ l. times l (column j (drop k rows))) (drop_of_length-le factors past)
+times_end factors rows j k (inr past) = ap (λ l. times (drop k factors) (column j l)) (drop_of_length-le rows past) ∙ nothing (drop k factors)
+  where
+    nothing : (factors : List Float) → times factors [] ≡ []
+    nothing [] = refl
+    nothing (_ ∷ _) = refl
+
+-- A loop that pushes one more factor.
+pub push_times : (done new : List Float) (x factor : Float) (row : List Float) (factors : List Float) (rows : List (List Float)) (j k next : ℕ) {all : List Float} →
+  get_elem? factors k ≡ some factor → get_elem? rows k ≡ some row → next ≡ k + 1 → new ≡ done ++ [ x ] → x ≡ mul binary64 factor (item j row) →
+  done ++ times (drop k factors) (column j (drop k rows)) ≡ all → new ++ times (drop next factors) (column j (drop next rows)) ≡ all
+push_times done new x factor row factors rows j k next one other step pushed is so_far =
+  (λ i. (pushed ∙ ap (λ y. done ++ [ y ]) is) i ++ times (drop (step i) factors) (column j (drop (step i) rows)))
+    ∙ append_assoc done [ mul binary64 factor (item j row) ] _ ∙ ap (λ l. done ++ l) (sym (times_next factors rows j k one other)) ∙ so_far
+
+pub parts_push : (t : ℕ) (done : List (List Float)) (four : List Float) → parts t (done ++ [ four ]) ≡ parts t done ++ [ forget_nan_bits (item t four) ]
+parts_push t [] four = refl
+parts_push t (x ∷ done) four = ap (λ l. forget_nan_bits (item t x) ∷ l) (parts_push t done four)
+
+-- One of the four products that a row's factor and four of its items give.
+pub part_of : (four ws read : List Float) (w : Float) (row : List Float) (i t : ℕ) → t < 4 →
+  ws ≡ replicate 4 w → plain_items read ≡ over (λ c. item c row) i 4 → plain_items four ≡ zip_with (mul binary64) ws read →
+  forget_nan_bits (item t four) ≡ mul binary64 (forget_nan_bits w) (item (i + t) row)
+part_of four ws read w row i t inside ws_is read_is is =
+  sym (item_plain t four)
+    ∙ ap (item t) (on_lanes (mul binary64) clean_mul (λ _. forget_nan_bits w) (λ c. item c row) i 4 ws read four (ap plain_items ws_is ∙ splat_is w i 4) read_is is)
+    ∙ item_over (λ c. mul binary64 (forget_nan_bits w) (item c row)) i 4 t inside

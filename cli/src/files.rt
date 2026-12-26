@@ -1,0 +1,160 @@
+//! Learning from a CSV file, keeping the model in a file, and predicting with it in another run.
+
+use columns::{Chain, OnColumns};
+use estimators::{BoostingClassifier, ElasticNet, Logistic, RandomForestClassifier, Ridge, Standardize};
+use math::F;
+use model::{Estimator, Pipeline, Predictor};
+use preparing::{Fill, Filler, OneHot};
+use saving::{Saved, pack, unpack};
+use sheets::{Raw, Sheet, Trouble, Value};
+
+fn hex(text: &[u8]) -> String {
+    let digits: Vec<String> = text.iter().map(|byte| format!("{:02x}", byte)).collect();
+    format!("t{}", digits.join(""))
+}
+
+fn open(path: &str, comma: u8, has_names: bool) -> Result<Sheet, String> {
+    let bytes = std::fs::read(path).unwrap();
+    match sheets::read(&bytes, comma, has_names, 4) {
+        Err(Trouble::Quote) => Err("quote".to_string()),
+        Err(Trouble::Width(row)) => Err(format!("width {}", row)),
+        Ok(sheet) => Ok(sheet),
+    }
+}
+
+/// The names, and then each cell: a number as its bits, or `t` and a text's bytes. Last come the texts of each column.
+pub fn show_sheet(path: &str, comma: u8, has_names: bool) -> String {
+    let sheet = match open(path, comma, has_names) {
+        Err(why) => return why,
+        Ok(sheet) => sheet,
+    };
+    let mut out = vec![sheet.width.to_string(), sheet.names.len().to_string(), sheet.rows.len().to_string()];
+    out.extend(sheet.names.iter().map(|name| hex(&name.text)));
+    for row in &sheet.rows {
+        for value in row {
+            out.push(match value {
+                Value::Number(x) => super::show(*x),
+                Value::Text(text) => hex(text),
+            });
+        }
+    }
+    let levels = sheets::all_levels(&sheet);
+    for column in &levels {
+        out.push(column.len().to_string());
+        out.extend(column.iter().map(|one| hex(&one.text)));
+    }
+    for row in &sheets::numbers(&sheet.rows, &levels) {
+        out.push(super::show_all(row));
+    }
+    out.join(" ")
+}
+
+/// How long it takes to read a file, how many rows there are, and the sum of the numbers in them.
+pub fn time_sheet(path: &str, threads: usize) -> String {
+    let bytes = std::fs::read(path).unwrap();
+    let start = std::time::Instant::now();
+    let sheet = sheets::read(&bytes, b',', true, threads);
+    let took = start.elapsed();
+    match sheet {
+        Err(_) => "trouble".to_string(),
+        Ok(sheet) => {
+            let levels = sheets::all_levels(&sheet);
+            let table = sheets::numbers(&sheet.rows, &levels);
+            let all = start.elapsed();
+            let mut total = F::new(0.0);
+            for row in &table {
+                total += math::sum(row);
+            }
+            format!("{} {} {} {}", took.as_nanos(), all.as_nanos(), table.len(), super::show(total))
+        }
+    }
+}
+
+/// Texts become columns of zeros and ones. Numbers are filled in with the median, and scaled.
+fn mixed<E: Estimator>(texts: Vec<usize>, estimator: E) -> Pipeline<OnColumns<OneHot, Chain<Fill, Standardize>>, E> {
+    let numbers = Chain { first: Fill { filler: Filler::Median }, second: Standardize };
+    Pipeline { transformer: OnColumns { columns: texts, chosen: OneHot { drops_first: false }, rest: numbers }, estimator }
+}
+
+fn keep<E: Estimator>(estimator: &E, path: &str, levels: Vec<Vec<Raw>>, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> String
+where
+    E::Model: Saved,
+{
+    match estimator.fit(rows, targets, width) {
+        None => "none".to_string(),
+        Some(model) => {
+            let bytes = pack(&(levels, model));
+            std::fs::write(path, &bytes).unwrap();
+            format!("kept {}", bytes.len())
+        }
+    }
+}
+
+/// Reads a kept model of this estimator's kind, and predicts.
+fn recall<E: Estimator>(_kind: &E, path: &str, sheet: &Sheet, target: usize, show_one: fn(E::Target) -> String) -> String
+where
+    E::Model: Saved,
+{
+    let bytes = std::fs::read(path).unwrap();
+    match unpack::<(Vec<Vec<Raw>>, E::Model)>(&bytes) {
+        None => "refused".to_string(),
+        Some((levels, model)) => {
+            let table = sheets::without(&sheets::numbers(&sheet.rows, &levels), target);
+            let words: Vec<String> = model.predict_all(&table).iter().map(|&one| show_one(one)).collect();
+            words.join(" ")
+        }
+    }
+}
+
+/// With `learns`, learns the column `target` from the others and keeps the model. Otherwise predicts it by the kept model.
+pub fn table_model(learns: bool, kind: &str, csv: &str, target: &str, kept: &str) -> String {
+    let sheet = match open(csv, b',', true) {
+        Err(why) => return why,
+        Ok(sheet) => sheet,
+    };
+    let target = sheets::find(&sheet.names, target.as_bytes()).unwrap();
+    let levels = sheets::all_levels(&sheet);
+    let table = sheets::numbers(&sheet.rows, &levels);
+    let targets = math::column(&table, target);
+    let labels: Vec<usize> = targets.iter().map(|&x| math::plain(x) as usize).collect();
+    let rows = sheets::without(&table, target);
+    let texts: Vec<usize> =
+        (0..sheet.width).filter(|&j| j != target && !levels[j].is_empty()).map(|j| if j < target { j } else { j - 1 }).collect();
+    let width = sheet.width - 1;
+    let show_class: fn(usize) -> String = |class| class.to_string();
+    match kind {
+        "ridge" => {
+            let estimator = mixed(texts, Ridge { alpha: F::new(1.0), tolerance: F::new(1e-10), threads: 4 });
+            if learns { keep(&estimator, kept, levels, &rows, &targets, width) } else { recall(&estimator, kept, &sheet, target, super::show) }
+        }
+        "elastic" => {
+            let line = ElasticNet { alpha: F::new(0.1), share: F::new(0.5), tolerance: F::new(1e-10), rounds: 10000, threads: 4 };
+            let estimator = mixed(texts, line);
+            if learns { keep(&estimator, kept, levels, &rows, &targets, width) } else { recall(&estimator, kept, &sheet, target, super::show) }
+        }
+        "logistic" => {
+            let estimator = mixed(texts, Logistic { c: F::new(1.0), rounds: 100, tolerance: F::new(1e-10) });
+            if learns { keep(&estimator, kept, levels, &rows, &labels, width) } else { recall(&estimator, kept, &sheet, target, show_class) }
+        }
+        "forest" => {
+            let plan = forest::Plan { trees: 200, depth: 30, least: 1, tries: 4, bins: 255, seed: 3, bootstrap: true };
+            let estimator = mixed(texts, RandomForestClassifier { classes: 2, plan, threads: 8 });
+            if learns { keep(&estimator, kept, levels, &rows, &labels, width) } else { recall(&estimator, kept, &sheet, target, show_class) }
+        }
+        _ => {
+            let plan = boosting::Plan {
+                rounds: 100,
+                depth: 4,
+                least: F::new(1e-3),
+                tries: 100,
+                ridge: F::new(1.0),
+                gain: F::new(0.0),
+                rate: F::new(0.1),
+                bins: 255,
+                seed: 3,
+            };
+            let estimator = mixed(texts, BoostingClassifier { classes: 2, plan, threads: 4 });
+            if learns { keep(&estimator, kept, levels, &rows, &labels, width) } else { recall(&estimator, kept, &sheet, target, show_class) }
+        }
+    }
+}

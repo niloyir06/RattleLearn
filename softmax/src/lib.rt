@@ -1,0 +1,41 @@
+//! Turns numbers into chances that add up to about 1.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use math::{F, exp, four_exps, maximum, sum};
+
+/// The exponential of how far each number is above another.
+fn exps(xs: &[F], from: F) -> Vec<F>
+    ensures { result ≡ specs.exps xs.now from }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    'fours: while 4 <= xs.len() - i {
+        let (a, b, c, d) = four_exps(xs[i] - from, xs[i + 1] - from, xs[i + 2] - from, xs[i + 3] - from);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < xs.len() {
+        out.push(exp(xs[i] - from));
+        i += 1;
+    }
+    out
+}
+
+/// The share of each number's exponential in the sum of all. The greatest number is taken off first, so that nothing
+/// overflows.
+pub fn softmax(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.softmax xs.now }
+{
+    let exps = exps(xs, maximum(xs));
+    let all = sum(&exps);
+    let mut out = Vec::with_capacity(xs.len());
+    for &one in &exps {
+        out.push(one / all);
+    }
+    out
+}

@@ -1,0 +1,210 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.algebra.specs use add_to, line, quotients
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.forest.crate.needs use
+    drawn_counts-loop-left-init-goal, drawn_counts-loop-left-preserved-goal, impl-Rowwise-for-Classes-answer_all-returns-goal,
+    impl-Rowwise-for-Numbers-answer_all-returns-goal, impl-Rowwise-for-Shares-answer_all-returns-goal, pile-loop-i-preserved-goal,
+    pile-returns-goal, sampled-loop-place-preserved-goal, sums_of-loop-i-preserved-goal, sums_of-loop-tree-preserved-goal,
+    sums_of-returns-goal
+use Rattle.forest.specs as specs
+from Rattle.forest.specs use leaf_of
+from Rattle.flat.specs use end_of, values_at
+from Rattle.forest.specs.Lemmas use all_items, all_lines, fill_skip, get_or_at, get_or_past, inside_of, item_at, item_in, line_at, length-mapped, line_in, mapped_at, mapped_twice, piled_is, piled_rows, piled_step, same_for_all, set_same, shared_is, shared_rows, shared_step, when_false, when_true
+from Rattle.forest.types use Mark
+from Rattle.grower.types use Sample
+from Rattle.math.specs use argmax, count, item, zero as none
+from Rattle.math.specs.Tables use Filled, fill_done, fill_length, fill_next, fill_reads, length-over, over, over_same, over_shift, table, table_same
+from Rattle.flat.types use Flat
+from RattleGenerated.Prelude use Some, cond, false, inl, inr, length, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌%◌, ◌*◌
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length-set, set
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- The code
+
+pub drawn_counts-loop-left-init {𝓁} : drawn_counts-loop-left-init-goal {𝓁}
+drawn_counts-loop-left-init known =
+  (ap length known.copies-counts.ensures.value ∙ length-over (λ _. 0) 0 known.args.size, omega only,
+   (λ k. specs.drawn_counts known.args.size known.args.size (known.new-random.ensures.value k) (known.copies-counts.ensures.value k)))
+
+pub drawn_counts-loop-left-preserved {𝓁} : drawn_counts-loop-left-preserved-goal {𝓁}
+drawn_counts-loop-left-preserved known =
+  let size : ℕ = known.args.size in
+  let old : List ℕ = known.loop-left.counts in
+  let so_far = known.loop-left.invariant in
+  let i : ℕ = known.below-i.result in
+  let read : get_elem? old i ≡ Some known.element-value.value = grind_qf only (known.deref.ensures.value, known.element-value.is) in
+  let new : known.borrow-deref_mut.new ≡ specs.bumped old i =
+    grind_qf only (known.deref_mut.ensures, known.end-value)
+      ∙ ap (set old i) (known.wrapping_add-deref_mut.ensures.value ∙ ap (λ x. (x + 1) % 18446744073709551616) (sym (get_or_at old i known.element-value.value 0 read))) in
+  let one : known.loop-left.left ≡ suc known.left.result = omega only (known.left.is, known.loop-left-test.is) in
+  (ap length new ∙ length-set old i _ ∙ so_far.0, omega only (one, so_far.1),
+   (λ k. specs.drawn_counts known.left.result size (known.below-i.ensures.rest k) ((new ∙ ap (specs.bumped old) known.below-i.ensures.value) k))
+     ∙ ap (λ n. specs.drawn_counts n size known.loop-left.random old) (sym one) ∙ so_far.2)
+
+sampled_next : (marks : List Mark) (counts : List ℕ) (out new : List Sample) (place next often weight : ℕ) (mark : Mark) → get_elem? marks place ≡ Some mark →
+  get_or counts place 0 ≡ often → weight ≡ mark.weight * often % 18446744073709551616 → next ≡ place + 1 →
+  new ≡ cond (eqb weight 0) out (out ++ [ specs.sample_of mark place often ]) →
+  new ++ specs.sampled next (drop next marks) counts ≡ out ++ specs.sampled place (drop place marks) counts
+sampled_next marks counts out new place next often weight mark at often_is weight_is next_is new_is =
+  let rest : List Sample = specs.sampled (place + 1) (drop (place + 1) marks) counts in
+  (λ k. new_is k ++ specs.sampled (next_is k) (drop (next_is k) marks) counts)
+    ∙ either (eqb weight 0) out (specs.sample_of mark place often) rest
+    ∙ sym ((λ k. out ++ specs.sampled place (drop_next marks place at k) counts)
+        ∙ ap (λ w. out ++ cond (eqb (mark.weight * w % 18446744073709551616) 0) rest (specs.sample_of mark place w ∷ rest)) often_is
+        ∙ ap (λ w. out ++ cond (eqb w 0) rest (specs.sample_of mark place often ∷ rest)) (sym weight_is))
+  where
+    either : (t : _) (out : List Sample) (x : Sample) (rest : List Sample) → cond t out (out ++ [ x ]) ++ rest ≡ out ++ cond t rest (x ∷ rest)
+    either true out x rest = refl
+    either false out x rest = append_assoc out [ x ] rest
+
+pub sampled-loop-place-preserved {𝓁} : sampled-loop-place-preserved-goal {𝓁}
+sampled-loop-place-preserved known =
+  let place : ℕ = known.loop-place.place in
+  let counts : List ℕ = known.args.counts.now in
+  let often : ℕ = known.if-place-len.often in
+  let weight : ℕ = known.wrapping_mul-weight.result in
+  let often_is : get_or counts place 0 ≡ often =
+    elim known.if-place-len.branch [
+        inl way ↦ get_or_at counts place way.element-counts.value 0 way.element-counts.is ∙ sym way.often-is
+      | inr way ↦ get_or_past counts place 0 (grind only (way.if-place-len.is, known.len-3.ensures.value)) ∙ sym way.often-is
+      ] in
+  sampled_next known.args.marks.now counts known.loop-place.out known.if-weight-ne0.out place known.place.result often weight known.element-marks.value known.element-marks.is often_is
+    known.wrapping_mul-weight.ensures.value known.place.is
+    (elim known.if-weight-ne0.branch [
+        inl way ↦ way.out-is ∙ way.push.ensures.value
+          ∙ (λ k. known.loop-place.out ++ [ record { place = place; slot = known.element-marks.value.slot; pull = way.wrapping_mul.ensures.value k; weight = known.wrapping_mul-weight.ensures.value k } ])
+          ∙ sym (when_false _ _ (let e : eqb weight 0 ≡ false = grind only (way.if-weight-ne0.is) in e))
+      | inr way ↦ way.out-is ∙ sym (when_true _ _ (let e : eqb weight 0 ≡ true = grind only (way.if-weight-ne0.is) in e))
+      ]) ∙ known.loop-place.invariant
+
+pub pile-loop-i-preserved {𝓁} : pile-loop-i-preserved-goal {𝓁}
+pile-loop-i-preserved known =
+  let old : List Float = known.args.sums.old in
+  let rows : List (List Float) = known.args.rows.now in
+  let i : ℕ = known.loop-i.i in
+  let f : ℕ → Float = λ i. cond (ltb i (length rows)) (add binary64 (item i old) (specs.first_share (line i rows) known.args.tree.now)) (item i old) in
+  let inside : i < length old = grind only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.sums-keeps_length) in
+  let size : known.len-2.result ≡ length rows = known.len-2.ensures.value ∙ ap length known.loop-i.invariant.0 ∙ length-mapped (end_of known.args.tree.now) rows in
+  let filled = known.loop-i.invariant.1 in
+  (known.loop-i.invariant.0,
+   elim known.if-i-len.branch [
+      inl way ↦
+        let first : item i old ≡ way.element-sums.value =
+          item_at old i way.element-sums.value (sym (fill_reads f known.loop-i.sums old i filled inside) ∙ way.element-sums.is) in
+        let end : way.element-value.value ≡ end_of known.args.tree.now (line i rows) =
+          mapped_at (end_of known.args.tree.now) rows i way.element-value.value (ap (λ l. get_elem? l i) (sym (grind_qf only (way.deref.ensures.value) ∙ known.loop-i.invariant.0)) ∙ way.element-value.is) in
+        let test : ltb i (length rows) ≡ true = grind only (way.if-i-len.is, size) in
+        subst (λ l. Filled f l old known.i.result) (sym way.sums-is)
+          (fill_next f known.loop-i.sums old i known.i.result _ filled inside
+            ((λ k. add binary64 (sym first k) ((way.first.ensures.value ∙ ap (λ at. item 0 (values_at known.args.tree.now at)) end) k))
+              ∙ sym (when_true _ _ test)) known.i.is)
+    | inr way ↦
+        let test : ltb i (length rows) ≡ false = grind only (way.if-i-len.is, size) in
+        subst (λ l. Filled f l old known.i.result) (sym way.sums-is)
+          (fill_skip f known.loop-i.sums old i known.i.result (item i old) filled inside (item_in old i inside) (sym (when_false _ _ test)) known.i.is)
+    ])
+
+pub pile-returns {𝓁} : pile-returns-goal {𝓁}
+pile-returns known =
+  let old : List Float = known.args.sums.old in
+  let rows : List (List Float) = known.args.rows.now in
+  known.end-sums
+    ∙ fill_done (λ i. cond (ltb i (length rows)) (add binary64 (item i old) (specs.first_share (line i rows) known.args.tree.now)) (item i old)) known.loop-i.sums old known.loop-i.i
+        known.loop-i.invariant.1 (grind only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.sums-keeps_length))
+    ∙ piled_is known.args.tree.now rows old
+
+pub sums_of-loop-i-preserved {𝓁} : sums_of-loop-i-preserved-goal {𝓁}
+sums_of-loop-i-preserved known =
+  let old : List (List Float) = known.loop-tree.sums in
+  let rows : List (List Float) = known.args.rows.now in
+  let tree : Flat = known.in-Some-next.field-0.now in
+  let i : ℕ = known.loop-i.i in
+  let f : ℕ → List Float = λ i. cond (ltb i (length rows)) (add_to (line i old) (leaf_of tree (line i rows))) (line i old) in
+  let filled = known.loop-i.invariant.1 in
+  let size : length known.loop-i.sums ≡ length old = fill_length f known.loop-i.sums old i filled in
+  let inside : i < length old = grind only (known.loop-i-test.is, known.len-2.ensures.value, size) in
+  let many : known.len-3.result ≡ length rows = known.len-3.ensures.value ∙ ap length known.loop-i.invariant.0 ∙ length-mapped (end_of tree) rows in
+  (known.loop-i.invariant.0,
+   elim known.if-i-len.branch [
+      inl way ↦
+        let before : way.deref_mut.result.old ≡ known.loop-i.sums = grind_qf only (way.deref_mut.ensures) in
+        let first : line i old ≡ way.element-value.value =
+          line_at old i way.element-value.value (sym (fill_reads f known.loop-i.sums old i filled inside) ∙ ap (λ l. get_elem? l i) (sym before) ∙ way.element-value.is) in
+        let end : way.element-value-2.value ≡ end_of tree (line i rows) =
+          mapped_at (end_of tree) rows i way.element-value-2.value (ap (λ l. get_elem? l i) (sym (grind_qf only (way.deref.ensures.value) ∙ known.loop-i.invariant.0)) ∙ way.element-value-2.is) in
+        let test : ltb i (length rows) ≡ true = grind only (way.if-i-len.is, many) in
+        let new : way.borrow-deref_mut-then-i-len.new ≡ f i =
+          grind_qf only (way.deref_mut-then-i-len.ensures) ∙ way.add_to.ensures.value
+            ∙ (λ k. add_to ((let e : way.deref_mut-then-i-len.result.old ≡ way.element-value.value = grind_qf only (way.deref_mut-then-i-len.ensures) in e ∙ sym first) k)
+                 ((way.values_at.ensures.value ∙ ap (values_at tree) end) k))
+            ∙ sym (when_true _ _ test) in
+        let stored : known.if-i-len.sums ≡ set known.loop-i.sums i way.borrow-deref_mut-then-i-len.new =
+          way.sums-is ∙ grind_qf only (way.deref_mut.ensures) ∙ way.end-value ∙ ap (λ l. set l i way.borrow-deref_mut-then-i-len.new) before in
+        subst (λ l. Filled f l old known.i.result) (sym stored)
+          (fill_next f known.loop-i.sums old i known.i.result way.borrow-deref_mut-then-i-len.new filled inside new known.i.is)
+    | inr way ↦
+        let test : ltb i (length rows) ≡ false = grind only (way.if-i-len.is, many) in
+        subst (λ l. Filled f l old known.i.result) (sym way.sums-is)
+          (fill_skip f known.loop-i.sums old i known.i.result (line i old) filled inside (line_in old i inside) (sym (when_false _ _ test)) known.i.is)
+    ])
+
+pub sums_of-loop-tree-preserved {𝓁} : sums_of-loop-tree-preserved-goal {𝓁}
+sums_of-loop-tree-preserved known =
+  let old : List (List Float) = known.loop-tree.sums in
+  let rows : List (List Float) = known.args.rows.now in
+  let tree : Flat = known.in-Some-next.field-0.now in
+  let f : ℕ → List Float = λ i. cond (ltb i (length rows)) (add_to (line i old) (leaf_of tree (line i rows))) (line i old) in
+  let next : known.loop-tree.tree-iterator ≡ tree ∷ known.borrow-next-2.new = grind_qf only (known.next-2.ensures.value, known.in-Some-next.is) in
+  let size : length known.loop-i.sums ≡ length old = fill_length f known.loop-i.sums old known.loop-i.i known.loop-i.invariant.1 in
+  let done : known.loop-i.sums ≡ specs.shared_up tree rows old =
+    fill_done f known.loop-i.sums old known.loop-i.i known.loop-i.invariant.1 (grind only (known.loop-i-test.is, known.len-2.ensures.value, size)) ∙ shared_is tree rows old in
+  ap (specs.shared_all known.borrow-next-2.new rows) done ∙ ap (λ trees. specs.shared_all trees rows old) (sym next) ∙ known.loop-tree.invariant
+
+pub sums_of-returns {𝓁} : sums_of-returns-goal {𝓁}
+sums_of-returns known =
+  let rest : known.loop-tree.tree-iterator ≡ [] = grind_qf only (known.next-2.ensures.value, known.in-None-next.is) in
+  ap (λ trees. specs.shared_all trees known.args.rows.now known.loop-tree.sums) (sym rest) ∙ known.loop-tree.invariant
+    ∙ shared_rows known.args.trees.now known.args.rows.now (λ _. specs.zeros known.args.slots)
+
+pub impl-Rowwise-for-Classes-answer_all-returns {𝓁} : impl-Rowwise-for-Classes-answer_all-returns-goal {𝓁}
+impl-Rowwise-for-Classes-answer_all-returns known =
+  let forest = known.args.self.now.forest.now in
+  let trees_are : known.deref.result.now ≡ forest.trees = grind_qf only (known.deref.ensures.value) in
+  let done : known.loop-row.out ≡ map argmax known.sums_of-sums.result = grind (auto, append-nil, append_assoc) in
+  done ∙ ap (map argmax) (known.sums_of-sums.ensures.value
+        ∙ ap (λ trees. map (specs.shares_from (specs.zeros forest.slots) trees) known.args.rows.now) trees_are)
+    ∙ mapped_twice (specs.shares_from (specs.zeros forest.slots) forest.trees) argmax known.args.rows.now
+
+pub impl-Rowwise-for-Shares-answer_all-returns {𝓁} : impl-Rowwise-for-Shares-answer_all-returns-goal {𝓁}
+impl-Rowwise-for-Shares-answer_all-returns known =
+  let forest = known.args.self.now.forest.now in
+  let over_size : List Float → List Float = λ sums. quotients sums (length forest.trees) in
+  let trees_are : known.deref.result.now ≡ forest.trees = grind_qf only (known.deref.ensures.value) in
+  let done : known.loop-row.out ≡ map over_size known.sums_of-sums.result = grind (auto, append-nil, append_assoc) in
+  done ∙ ap (map over_size) (known.sums_of-sums.ensures.value
+        ∙ ap (λ trees. map (specs.shares_from (specs.zeros forest.slots) trees) known.args.rows.now) trees_are)
+    ∙ mapped_twice (specs.shares_from (specs.zeros forest.slots) forest.trees) over_size known.args.rows.now
+
+pub impl-Rowwise-for-Numbers-answer_all-returns {𝓁} : impl-Rowwise-for-Numbers-answer_all-returns-goal {𝓁}
+impl-Rowwise-for-Numbers-answer_all-returns known =
+  let forest = known.args.self.now.forest.now in
+  let rows : List (List Float) = known.args.rows.now in
+  let end : Float → Float = λ sum. add binary64 forest.base (div binary64 sum known.count-size.result) in
+  let done : known.loop-sum.out ≡ map end known.loop-tree.sums = grind (auto, append-nil, append_assoc) in
+  let rest : known.loop-tree.tree-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  let sums : known.loop-tree.sums ≡ map (λ row. specs.piled none forest.trees row) rows =
+    ap (λ trees. specs.piled_all trees rows known.loop-tree.sums) (sym rest) ∙ known.loop-tree.invariant
+      ∙ ap (specs.piled_all forest.trees rows) (same_for_all none rows 0) ∙ piled_rows forest.trees rows (λ _. none) in
+  done ∙ ap (map end) sums ∙ mapped_twice (λ row. specs.piled none forest.trees row) end rows
+    ∙ ap (λ size. map (λ row. add binary64 forest.base (div binary64 (specs.piled none forest.trees row) size)) rows)
+        (known.count-size.ensures.value ∙ ap count known.len-2.ensures.value)

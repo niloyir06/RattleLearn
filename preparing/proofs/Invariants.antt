@@ -1,0 +1,184 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.binning.specs use of_key
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use column, item, one, zero
+from Rattle.math.specs.Tables use over
+from Rattle.preparing.crate.given use
+    add_marks-given, chosen_keys-given, impl-Filled-change-given, impl-Marked-change-given, impl-Normalize-change-given, impl-Ordered-change-given,
+    impl-Polynomial-change-given, impl-Threshold-change-given, impl-Transformer-for-Fill-fit-given, impl-Transformer-for-MaxAbs-fit-given,
+    impl-Transformer-for-OneHot-fit-given, impl-Transformer-for-Ordinal-fit-given, impl-Transformer-for-Robust-fit-given, most_common-given,
+    ordered-given, place-given, present-given, products-given, products-size-type, put_scaled-given, sizes-given,
+    impl-Transform-for-Filled-transform_all-given, impl-Transform-for-Normalize-transform_all-given, impl-Transform-for-Threshold-transform_all-given, impl-Transform-for-Ordered-transform_all-given, impl-Transform-for-Marked-transform_all-given, impl-Transform-for-Polynomial-transform_all-given
+use Rattle.preparing.specs as specs
+from RattleGenerated.Prelude use cond, length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use div, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use binary64
+from std.List use map
+
+abbrev pub present {𝓁} : present-given {𝓁, _}
+present = record { loop-x = λ now. now.out ++ specs.present now.x-iterator ≡ specs.present now.col.now }
+
+abbrev pub ordered {𝓁} : ordered-given {𝓁, _}
+ordered = record { loop-key = λ now. now.out ++ map of_key now.key-iterator ≡ map of_key now.keys }
+
+abbrev pub most_common {𝓁} : most_common-given {𝓁, _}
+most_common = record {
+  loop-x = λ now.
+    (now.run + length now.x-iterator ≤ length now.xs.now)
+    × (specs.common_after now.best now.most now.last now.run now.x-iterator ≡ specs.most_common now.xs.now);
+}
+
+abbrev pub impl-Filled-change {𝓁} : impl-Filled-change-given {𝓁, _}
+impl-Filled-change = record {
+  loop-j = λ now.
+    now.out ++ over (specs.filled_item now.self.now.fills now.row.now) now.j (length now.row.now - now.j) ≡ specs.filled now.self.now.fills now.row.now;
+  loop-j-measure = λ now. length now.row - now.j;
+}
+
+abbrev pub impl-Transformer-for-Fill-fit {𝓁} : impl-Transformer-for-Fill-fit-given {𝓁, _}
+impl-Transformer-for-Fill-fit = record {
+  loop-j = λ now.
+    now.fills ++ over (λ j. specs.fill_of now.self.now.filler (column j now.rows.now)) now.j (now.width - now.j)
+      ≡ specs.fills now.rows.now now.width now.self.now.filler;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub impl-Transformer-for-Robust-fit {𝓁} : impl-Transformer-for-Robust-fit-given {𝓁, _}
+impl-Transformer-for-Robust-fit = record {
+  loop-j = λ now.
+    (now.means ++ over (λ j. specs.median (specs.ordered (column j now.rows.now))) now.j (now.width - now.j) ≡ (specs.robust now.rows.now now.width).means)
+    × (now.scales ++ over (λ j. specs.quartiles_apart (specs.ordered (column j now.rows.now))) now.j (now.width - now.j)
+        ≡ (specs.robust now.rows.now now.width).scales);
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub sizes {𝓁} : sizes-given {𝓁, _}
+sizes = record { loop-x = λ now. now.out ++ map abs now.x-iterator ≡ map abs now.xs.now }
+
+abbrev pub impl-Transformer-for-MaxAbs-fit {𝓁} : impl-Transformer-for-MaxAbs-fit-given {𝓁, _}
+impl-Transformer-for-MaxAbs-fit = record {
+  loop-j = λ now.
+    (now.means ++ over (λ _. zero) now.j (now.width - now.j) ≡ (specs.max_abs now.rows.now now.width).means)
+    × (now.scales ++ over (λ j. specs.size_of_column (column j now.rows.now)) now.j (now.width - now.j)
+        ≡ (specs.max_abs now.rows.now now.width).scales);
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub impl-Normalize-change {𝓁} : impl-Normalize-change-given {𝓁, _}
+impl-Normalize-change = record {
+  loop-x = λ now. now.out ++ map (λ x. div binary64 x now.scale) now.x-iterator ≡ map (λ x. div binary64 x now.scale) now.row.now;
+}
+
+abbrev pub impl-Threshold-change {𝓁} : impl-Threshold-change-given {𝓁, _}
+impl-Threshold-change = record {
+  loop-x = λ now. now.out ++ specs.cut_at now.self.now.limit now.x-iterator ≡ specs.cut_at now.self.now.limit now.row.now;
+}
+
+abbrev pub place {𝓁} : place-given {𝓁, _}
+place = record {
+  loop-one = λ now.
+    (now.i + length now.one-iterator ≡ length now.keys.now)
+    × (specs.place_from now.i now.key now.one-iterator ≡ specs.place_from 0 now.key now.keys.now);
+}
+
+abbrev pub impl-Ordered-change {𝓁} : impl-Ordered-change-given {𝓁, _}
+impl-Ordered-change = record {
+  loop-keys = λ now.
+    (now.j + length now.keys-iterator ≡ length now.self.now.keys)
+    × (now.out ++ specs.places now.j now.keys-iterator now.row.now ≡ specs.places 0 now.self.now.keys now.row.now);
+}
+
+abbrev pub impl-Transformer-for-Ordinal-fit {𝓁} : impl-Transformer-for-Ordinal-fit-given {𝓁, _}
+impl-Transformer-for-Ordinal-fit = record {
+  loop-j = λ now.
+    now.keys ++ over (λ j. specs.known_keys (column j now.rows.now)) now.j (now.width - now.j) ≡ specs.all_keys now.rows.now now.width;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub add_marks {𝓁} : add_marks-given {𝓁, _}
+add_marks = record {
+  loop-one = λ now. now.out.old ++ map (specs.mark now.key) now.one-iterator ≡ now.args.out.old ++ map (specs.mark now.key) now.keys.now;
+}
+
+abbrev pub impl-Marked-change {𝓁} : impl-Marked-change-given {𝓁, _}
+impl-Marked-change = record {
+  loop-keys = λ now.
+    (now.j + length now.keys-iterator ≡ length now.self.now.keys)
+    × (now.out ++ specs.marks now.j now.keys-iterator now.row.now ≡ specs.marks 0 now.self.now.keys now.row.now);
+}
+
+abbrev pub chosen_keys {𝓁} : chosen_keys-given {𝓁, _}
+chosen_keys = record {
+  loop-key = λ now. now.out ++ specs.chosen_keys now.skips now.key-iterator ≡ specs.chosen_keys now.drops_first now.keys.now;
+}
+
+abbrev pub impl-Transformer-for-OneHot-fit {𝓁} : impl-Transformer-for-OneHot-fit-given {𝓁, _}
+impl-Transformer-for-OneHot-fit = record {
+  loop-one = λ now.
+    let choose = specs.chosen_keys now.self.now.drops_first in now.keys ++ map choose now.one-iterator ≡ map choose now.all.keys;
+}
+
+abbrev pub products-size {𝓁} : products-size-type {𝓁}
+products-size row crosses_only degree from = degree
+
+abbrev pub products {𝓁} : products-given {𝓁, _}
+products = record {
+  ones = λ now.
+    now.out ++ specs.gathered (specs.products_with now.row.now now.crosses_only 0) now.i (length now.row.now - now.i)
+      ≡ specs.products now.row.now now.crosses_only 1 now.from;
+  ones-measure = λ now. length now.row - now.i;
+  twos = λ now.
+    now.out ++ specs.gathered (specs.products_with now.row.now now.crosses_only 1) now.i (length now.row.now - now.i)
+      ≡ specs.products now.row.now now.crosses_only 2 now.from;
+  twos-measure = λ now. length now.ones - now.i;
+  loop-i = λ now.
+    now.out ++ specs.gathered (specs.products_with now.row.now now.crosses_only (now.degree - 1)) now.i (length now.row.now - now.i)
+      ≡ specs.products now.row.now now.crosses_only now.degree now.from;
+  loop-i-measure = λ now. length now.row - now.i;
+  loop-rest = λ now. now.out ++ map (mul binary64 now.x) now.rest-iterator ≡ now.out-initial ++ map (mul binary64 now.x) now.rest-iterator-initial;
+}
+
+abbrev pub impl-Polynomial-change {𝓁} : impl-Polynomial-change-given {𝓁, _}
+impl-Polynomial-change = record {
+  loop-degree = λ now.
+    (now.degree ≤ now.self.now.degree)
+    × (now.out ++ specs.gathered (λ degree. specs.products now.row.now now.self.now.crosses_only degree 0) (now.degree + 1) (now.self.now.degree - now.degree)
+        ≡ specs.polynomial now.self.now now.row.now);
+  loop-degree-measure = λ now. now.self.degree - now.degree;
+}
+
+abbrev pub impl-Transform-for-Filled-transform_all {𝓁} : impl-Transform-for-Filled-transform_all-given {𝓁, _}
+impl-Transform-for-Filled-transform_all = record {
+  loop-row = λ now. let change = specs.filled now.self.now.fills in now.out ++ map change now.row-iterator ≡ map change now.rows.now;
+}
+
+abbrev pub impl-Transform-for-Normalize-transform_all {𝓁} : impl-Transform-for-Normalize-transform_all-given {𝓁, _}
+impl-Transform-for-Normalize-transform_all = record {
+  loop-row = λ now. let change = specs.normalized now.self.now.norm in now.out ++ map change now.row-iterator ≡ map change now.rows.now;
+}
+
+abbrev pub impl-Transform-for-Threshold-transform_all {𝓁} : impl-Transform-for-Threshold-transform_all-given {𝓁, _}
+impl-Transform-for-Threshold-transform_all = record {
+  loop-row = λ now. let change = specs.cut_at now.self.now.limit in now.out ++ map change now.row-iterator ≡ map change now.rows.now;
+}
+
+abbrev pub impl-Transform-for-Ordered-transform_all {𝓁} : impl-Transform-for-Ordered-transform_all-given {𝓁, _}
+impl-Transform-for-Ordered-transform_all = record {
+  loop-row = λ now. let change = specs.places 0 now.self.now.keys in now.out ++ map change now.row-iterator ≡ map change now.rows.now;
+}
+
+abbrev pub impl-Transform-for-Marked-transform_all {𝓁} : impl-Transform-for-Marked-transform_all-given {𝓁, _}
+impl-Transform-for-Marked-transform_all = record {
+  loop-row = λ now. let change = specs.marks 0 now.self.now.keys in now.out ++ map change now.row-iterator ≡ map change now.rows.now;
+}
+
+abbrev pub impl-Transform-for-Polynomial-transform_all {𝓁} : impl-Transform-for-Polynomial-transform_all-given {𝓁, _}
+impl-Transform-for-Polynomial-transform_all = record {
+  loop-row = λ now. let change = specs.polynomial now.self.now in now.out ++ map change now.row-iterator ≡ map change now.rows.now;
+}
+
+abbrev pub put_scaled {𝓁} : put_scaled-given {𝓁, _}
+put_scaled = record { loop-other = λ now. now.out.old ++ map (mul binary64 now.x) now.other-iterator ≡ now.args.out.old ++ map (mul binary64 now.x) now.others.now }

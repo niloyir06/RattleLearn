@@ -1,0 +1,570 @@
+//! Logistic regression for any number of classes at once, as `LogisticRegression` fits more than two.
+//!
+//! Each class has a line, and the chances of the classes are the softmax of the lines' heights. The fit minimizes the
+//! sum of the losses, each times its row's number in `scales`, plus half the sum of the squared weights. The intercepts
+//! have no penalty.
+//!
+//! This is a convex problem, so a fit is right where the slope is 0. A fit is returned only if its slope is computed anew
+//! and is within the tolerance.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use algebra::{column_sums, is_flat, line, plus_scaled, product, times};
+use linear::{Linear, constant, first_inverse, front, grown, indicators, residuals, slope_of};
+use math::{F, count, dot, exp, four_exps, item, sum};
+use parallel::Job;
+
+/// The fit starts over so many times from where it is, if it isn't there yet.
+pub const GOES: usize = 4;
+
+/// From how many rows on more than one thread is worth it.
+const MANY: usize = 20000;
+
+/// What the fit is about. All that is done for each class is in lists with an item for each class.
+#[derive(Drop)]
+pub struct Problem<'a> {
+    pub rows: &'a [Vec<F>],
+    pub width: usize,
+    /// 1 for each sample of the class, and 0 for the others.
+    pub marks: Vec<Vec<F>>,
+    /// How often the loss of each row counts.
+    pub scales: Vec<F>,
+    pub penalties: Vec<F>,
+    pub bounds: Vec<F>,
+    pub threads: usize,
+}
+
+/// Some weights, and what follows from them. The last weight of a class is its intercept.
+#[derive(Drop)]
+pub struct Place {
+    pub weights: Vec<Vec<F>>,
+    /// How high the line of each class is at each row.
+    pub points: Vec<Vec<F>>,
+    pub chances: Vec<Vec<F>>,
+    pub slopes: Vec<Vec<F>>,
+}
+
+/// How far the fit went at once, how the slope changed, and the product of the two.
+#[derive(Drop)]
+pub struct Pair {
+    pub moved: Vec<Vec<F>>,
+    pub change: Vec<Vec<F>>,
+    pub worth: F,
+}
+
+impl Problem<'_> {
+    /// How many threads to go through the rows with. The answers don't depend on it.
+    fn crew(&self) -> usize {
+        if self.rows.len() < MANY { 1 } else { self.threads }
+    }
+}
+
+// ---- Chances
+
+/// The greatest item at each index.
+pub fn tops(points: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.tops points.now size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        let mut best: F = F::new(f64::NEG_INFINITY);
+        for xs in points {
+            best = item(xs, i).max(best);
+        }
+        out.push(best);
+        i += 1;
+    }
+    out
+}
+
+/// The exponential of how far each item is above the greatest one there.
+pub fn risen(xs: &[F], tops: &[F]) -> Vec<F>
+    ensures { result ≡ specs.risen tops.now xs.now }
+{
+    let mut out = Vec::with_capacity(tops.len());
+    let mut i = 0;
+    'fours: while 4 <= tops.len() - i {
+        let (a, b, c, d) = four_exps(
+            item(xs, i) - tops[i],
+            item(xs, i + 1) - tops[i + 1],
+            item(xs, i + 2) - tops[i + 2],
+            item(xs, i + 3) - tops[i + 3],
+        );
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < tops.len() {
+        out.push(exp(item(xs, i) - tops[i]));
+        i += 1;
+    }
+    out
+}
+
+/// Each item over the total there.
+pub fn shared(xs: &[F], totals: &[F]) -> Vec<F>
+    ensures { result ≡ specs.shared totals.now xs.now }
+{
+    let mut out = Vec::with_capacity(totals.len());
+    let mut i = 0;
+    while i < totals.len() {
+        out.push(item(xs, i) / totals[i]);
+        i += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Rising<'a> {
+    points: &'a [Vec<F>],
+    tops: &'a [F],
+}
+
+impl Job for Rising<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.risen it.tops.now (specs.line k it.points.now) };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        risen(line(self.points, k), self.tops)
+    }
+}
+
+#[derive(Drop)]
+struct Sharing<'a> {
+    risen: &'a [Vec<F>],
+    totals: &'a [F],
+}
+
+impl Job for Sharing<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.shared it.totals.now (specs.line k it.risen.now) };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        shared(line(self.risen, k), self.totals)
+    }
+}
+
+/// The chances of each class at each row, which are the softmax of the points there.
+pub fn chances(points: &[Vec<F>], size: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.chances points.now size }
+    total_if { 2 < this-call.lock_limit }
+{
+    let tops = tops(points, size);
+    let risen = parallel::run(&Rising { points, tops: &tops }, points.len(), threads);
+    let totals = column_sums(&risen, size);
+    parallel::run(&Sharing { risen: &risen, totals: &totals }, points.len(), threads)
+}
+
+// ---- Weights of all classes
+
+#[derive(Drop)]
+struct Adding<'a> {
+    xs: &'a [Vec<F>],
+    factor: F,
+    ys: &'a [Vec<F>],
+}
+
+impl Job for Adding<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.add_scaled (specs.line k it.xs.now) it.factor (specs.line k it.ys.now) };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        plus_scaled(line(self.xs, k), self.factor, line(self.ys, k))
+    }
+}
+
+/// `xs`, plus some times `ys`.
+pub fn all_plus(xs: &[Vec<F>], factor: F, ys: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_plus xs.now factor ys.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    parallel::run(&Adding { xs, factor, ys }, xs.len(), threads)
+}
+
+/// The sum of all products.
+pub fn all_dot(xs: &[Vec<F>], ys: &[Vec<F>]) -> F
+    ensures { result ≡ specs.all_dot xs.now ys.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut k = 0;
+    while k < xs.len() {
+        out.push(dot(line(xs, k), line(ys, k)));
+        k += 1;
+    }
+    sum(&out)
+}
+
+#[derive(Drop)]
+struct Scoring<'a> {
+    rows: &'a [Vec<F>],
+    weights: &'a [Vec<F>],
+    width: usize,
+}
+
+impl Job for Scoring<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.scores it.rows.now (specs.line k it.weights.now) it.width };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        linear::scores(self.rows, line(self.weights, k), self.width)
+    }
+}
+
+/// How high the line of each class is at each row.
+pub fn heights(rows: &[Vec<F>], weights: &[Vec<F>], width: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.heights rows.now weights.now width }
+    total_if { 2 < this-call.lock_limit }
+{
+    parallel::run(&Scoring { rows, weights, width }, weights.len(), threads)
+}
+
+#[derive(Drop)]
+struct Turning<'a> {
+    inverse: &'a [Vec<F>],
+    slopes: &'a [Vec<F>],
+}
+
+impl Job for Turning<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.product it.inverse.now (specs.line k it.slopes.now) };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        product(self.inverse, line(self.slopes, k))
+    }
+}
+
+/// Where to go from a slope, by what the first `known` pairs tell about the second derivatives.
+pub fn steered(inverse: &[Vec<F>], pairs: &[Pair], known: usize, slopes: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.steered inverse.now pairs.now known slopes.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if known == 0 {
+        return parallel::run(&Turning { inverse, slopes }, slopes.len(), threads);
+    }
+    let before = known - 1;
+    if pairs.len() <= before {
+        return steered(inverse, pairs, before, slopes, threads);
+    }
+    let pair = &pairs[before];
+    let far = all_dot(&pair.moved, slopes) / pair.worth;
+    let rest = all_plus(slopes, F::new(0.0) - far, &pair.change, threads);
+    let step = steered(inverse, pairs, before, &rest, threads);
+    let back = all_dot(&pair.change, &step) / pair.worth;
+    all_plus(&step, far - back, &pair.moved, threads)
+}
+
+// ---- The slope, and how it changes
+
+#[derive(Drop)]
+struct Sloping<'a> {
+    problem: &'a Problem<'a>,
+    chances: &'a [Vec<F>],
+    weights: &'a [Vec<F>],
+}
+
+impl Job for Sloping<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.slope_for it.problem.now it.chances.now it.weights.now k };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        let problem = self.problem;
+        let left = residuals(line(&problem.marks, k), line(self.chances, k), &problem.scales);
+        slope_of(problem.rows, problem.width, &left, &problem.penalties, line(self.weights, k))
+    }
+}
+
+/// The place that these weights are at, with the points that they lead to.
+pub fn place(problem: &Problem<'_>, weights: Vec<Vec<F>>, points: Vec<Vec<F>>) -> Place
+    ensures { result ≡ specs.place problem.now weights points }
+    total_if { 2 < this-call.lock_limit }
+{
+    let chances = chances(&points, problem.rows.len(), problem.crew());
+    let slopes = parallel::run(&Sloping { problem, chances: &chances, weights: &weights }, weights.len(), problem.crew());
+    Place { weights, points, chances, slopes }
+}
+
+/// The place that these weights are at.
+pub fn fresh(problem: &Problem<'_>, weights: Vec<Vec<F>>) -> Place
+    ensures { result ≡ specs.fresh problem.now weights }
+    total_if { 2 < this-call.lock_limit }
+{
+    let points = heights(problem.rows, &weights, problem.width, problem.crew());
+    place(problem, weights, points)
+}
+
+#[derive(Drop)]
+struct Waving<'a> {
+    chances: &'a [Vec<F>],
+    along: &'a [Vec<F>],
+}
+
+impl Job for Waving<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.times (specs.line k it.chances.now) (specs.line k it.along.now) };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        times(line(self.chances, k), line(self.along, k))
+    }
+}
+
+/// How fast the slope of a class changes along a step, for each row.
+pub fn bends(chances: &[F], along: &[F], means: &[F], scales: &[F]) -> Vec<F>
+    ensures { result ≡ specs.bends chances.now along.now means.now scales.now }
+{
+    let mut out = Vec::with_capacity(means.len());
+    let mut i = 0;
+    while i < means.len() {
+        out.push(item(scales, i) * (item(chances, i) * (item(along, i) - means[i])));
+        i += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Pulling<'a> {
+    problem: &'a Problem<'a>,
+    chances: &'a [Vec<F>],
+    step: &'a [Vec<F>],
+    along: &'a [Vec<F>],
+    means: &'a [F],
+}
+
+impl Job for Pulling<'_> {
+    type Out = F;
+
+    ghost made = { λ it k. specs.pull_of it.problem.now it.chances.now it.step.now it.along.now it.means.now k };
+
+    #[partial]
+    fn make(&self, k: usize) -> F {
+        let along = line(self.along, k);
+        let step = line(self.step, k);
+        dot(&bends(line(self.chances, k), along, self.means, &self.problem.scales), along)
+            + dot(&times(&self.problem.penalties, step), step)
+    }
+}
+
+/// How fast the slope along a step changes. `along` has what the step adds to each point.
+pub fn pull(problem: &Problem<'_>, chances: &[Vec<F>], step: &[Vec<F>], along: &[Vec<F>]) -> F
+    ensures { result ≡ specs.pull problem.now chances.now step.now along.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let waves = parallel::run(&Waving { chances, along }, chances.len(), problem.crew());
+    let means = column_sums(&waves, problem.rows.len());
+    sum(&parallel::run(&Pulling { problem, chances, step, along, means: &means }, chances.len(), problem.crew()))
+}
+
+#[derive(Drop)]
+struct Lasting<'a> {
+    problem: &'a Problem<'a>,
+    chances: &'a [Vec<F>],
+    weights: &'a [Vec<F>],
+    step: &'a [Vec<F>],
+    along: &'a [Vec<F>],
+}
+
+impl Job for Lasting<'_> {
+    type Out = F;
+
+    ghost made = { λ it k. specs.still_of it.problem.now it.chances.now it.weights.now it.step.now it.along.now k };
+
+    #[partial]
+    fn make(&self, k: usize) -> F {
+        let problem = self.problem;
+        let left = residuals(line(&problem.marks, k), line(self.chances, k), &problem.scales);
+        dot(line(self.along, k), &left)
+            - dot(&times(&problem.penalties, line(self.weights, k)), line(self.step, k))
+    }
+}
+
+/// How far to go along a step, by two steps of Newton's method.
+pub fn reach(problem: &Problem<'_>, at: &Place, step: &[Vec<F>], along: &[Vec<F>]) -> F
+    ensures { result ≡ specs.reach problem.now at.now step.now along.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let near = all_dot(&at.slopes, step) / pull(problem, &at.chances, step, along);
+    let points = all_plus(&at.points, near, along, problem.crew());
+    let some = chances(&points, problem.rows.len(), problem.crew());
+    let weights = all_plus(&at.weights, near, step, 1);
+    let job = Lasting { problem, chances: &some, weights: &weights, step, along };
+    let still = sum(&parallel::run(&job, weights.len(), problem.crew()));
+    near + still / pull(problem, &some, step, along)
+}
+
+// ---- The fit
+
+#[derive(Drop)]
+struct Moving<'a> {
+    factor: F,
+    ys: &'a [Vec<F>],
+}
+
+impl Job for Moving<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it k. specs.scaled_line it.factor (specs.line k it.ys.now) };
+
+    #[partial]
+    fn make(&self, k: usize) -> Vec<F> {
+        let ys = line(self.ys, k);
+        plus_scaled(&constant(0.0, ys.len()), self.factor, ys)
+    }
+}
+
+/// Goes one step on. The pair says what that step tells.
+pub fn advance(problem: &Problem<'_>, inverse: &[Vec<F>], pairs: &[Pair], at: &Place) -> (Place, Pair)
+    ensures { result ≡ specs.advance problem.now inverse.now pairs.now at.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let threads = problem.crew();
+    let step = steered(inverse, pairs, pairs.len(), &at.slopes, 1);
+    let along = heights(problem.rows, &step, problem.width, threads);
+    let far = reach(problem, at, &step, &along);
+    let weights = all_plus(&at.weights, far, &step, 1);
+    let points = all_plus(&at.points, far, &along, threads);
+    let next = place(problem, weights, points);
+    let moved = parallel::run(&Moving { factor: far, ys: &step }, step.len(), 1);
+    let change = all_plus(&at.slopes, -1.0, &next.slopes, 1);
+    let worth = all_dot(&moved, &change);
+    (next, Pair { moved, change, worth })
+}
+
+/// Whether the slope is within the bounds for all classes.
+pub fn all_flat(slopes: &[Vec<F>], bounds: &[F]) -> bool
+    ensures { result ≡ specs.all_flat bounds.now slopes.now }
+{
+    for one in slopes {
+        if !is_flat(one, bounds) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Goes on up to a flat place, for at most this many rounds. It also ends where the slope didn't fall along a step.
+pub fn climb(problem: &Problem<'_>, inverse: &[Vec<F>], start: Place, rounds: usize) -> Place
+    ensures { result ≡ specs.climb problem.now inverse.now rounds [] start }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut at = start;
+    let mut pairs = Vec::new();
+    let mut round = 0;
+    let none: F = 0.0;
+    while (round < rounds) && !all_flat(&at.slopes, &problem.bounds) {
+        let (next, pair) = advance(problem, inverse, &pairs, &at);
+        if !(none < pair.worth) {
+            return next;
+        }
+        pairs.push(pair);
+        at = next;
+        round += 1;
+    }
+    at
+}
+
+/// The line of each class.
+pub fn lines_of(weights: &[Vec<F>], width: usize) -> Vec<Linear>
+    ensures { result ≡ map (specs.line_of width) weights.now }
+{
+    let mut out = Vec::with_capacity(weights.len());
+    for one in weights {
+        out.push(Linear { weights: front(one, width), intercept: item(one, width) });
+    }
+    out
+}
+
+/// 1 for each sample of the class and 0 for the others, for each class.
+pub fn all_marks(labels: &[usize], classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_marks labels.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut k = 0;
+    while k < classes {
+        out.push(indicators(labels, k));
+        k += 1;
+    }
+    out
+}
+
+/// The problem that `fit` solves.
+pub fn problem<'a>(
+    rows: &'a [Vec<F>],
+    labels: &[usize],
+    width: usize,
+    classes: usize,
+    scales: Vec<F>,
+    tolerance: F,
+    threads: usize,
+) -> Problem<'a>
+    ensures { result ≡ specs.problem rows labels.now width classes scales tolerance threads }
+{
+    let mut penalties = constant(1.0, width);
+    penalties.push(0.0);
+    let bounds = constant(tolerance, penalties.len());
+    Problem { rows, width, marks: all_marks(labels, classes), scales, penalties, bounds, threads }
+}
+
+/// Weights that are all 0.
+pub fn nothing(size: usize, classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.nothing size classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut k = 0;
+    while k < classes {
+        out.push(constant(0.0, size));
+        k += 1;
+    }
+    out
+}
+
+/// Fits the lines of all classes, on at most this many threads. It gives `None` if the slope isn't within `tolerance`.
+pub fn fit(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    width: usize,
+    classes: usize,
+    scales: Vec<F>,
+    rounds: usize,
+    tolerance: F,
+    threads: usize,
+) -> Option<Vec<Linear>>
+    ensures {
+        result
+          ≡ specs.fit (specs.problem rows labels.now width classes scales tolerance threads) classes rounds
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let problem = problem(rows, labels, width, classes, scales, tolerance, threads);
+    let inverse = first_inverse(rows, width, &grown(F::new(4.0) / count(classes), &problem.scales), &problem.penalties);
+    let mut at = fresh(&problem, nothing(problem.penalties.len(), classes));
+    let mut go = 0;
+    while (go < GOES) && !all_flat(&at.slopes, &problem.bounds) {
+        let there = climb(&problem, &inverse, at, rounds);
+        at = fresh(&problem, there.weights);
+        go += 1;
+    }
+    if all_flat(&at.slopes, &problem.bounds) {
+        Some(lines_of(&at.weights, width))
+    } else {
+        None
+    }
+}

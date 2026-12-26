@@ -1,0 +1,1228 @@
+//! Models as bytes, so that they can be kept in a file.
+//!
+//! `pack` writes any fitted model or pipeline, and `unpack` reads it. The contracts say that what `unpack` reads of a
+//! model's bytes is that model. The bytes begin with a mark of the format, the model's kind and a checksum, so that
+//! `unpack` refuses another kind of model, and most bytes that were damaged.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use drop };
+ghost { use Rattle.tree.types as of_tree };
+
+use bayes::Gaussian;
+use boosting::{Boosted, ManyBoosted};
+use columns::{Chained, Divided, Nothing, Unchanged};
+use estimators::{
+    BoostedClasses, BoostedNumbers, Booster, Centers, ClassForest, Grown, Highest, KNeighborsClassifier, KNeighborsRegressor,
+    Likeliest, Means, NumberForest, Regression, Rescaled, Side, Softmaxed, Standardized, Votes,
+};
+use flat::{Flat, Node};
+use forest::Forest;
+use linear::Linear;
+use math::F;
+use model::Piped;
+use preparing::{Filled, Marked, Norm, Normalize, Ordered, Polynomial, Threshold};
+use preprocessing::{MinMaxScaler, StandardScaler};
+use reduction::Projection;
+use sheets::Raw;
+use tree::Tree;
+
+/// Something that can be written as words and read again.
+///
+/// `Means` says which words stand for which value. The contracts say that `save` writes such words, and that `load`
+/// makes the value of them again, whatever comes after them. Of other words, `load` makes nothing or any value.
+pub trait Saved {
+    ghost Means: { List ℕ → Self → Type 0 };
+    /// A number for the type.
+    ghost kind: { ℕ };
+
+    fn mark() -> u64
+        ensures { result ≡ kind };
+
+    fn save(&self, out: &mut Vec<u64>)
+        ensures { (words : List ℕ) × (out.new ≡ out.old ++ words) × Means words self.now };
+
+    /// The value from the place `at` on, and the place after it.
+    fn load(from: &[u64], at: usize) -> Option<(Self, usize)>
+        ensures {
+            (words rest : List ℕ) (value : Self) → drop at from.now ≡ words ++ rest → Means words value →
+              (end : ℕ) × (result ≡ Some (value, end)) × (drop end from.now ≡ rest)
+        };
+}
+
+// ---- Bytes
+
+/// The first word of a file.
+const FORMAT: u64 = 0x314c5245_4c545452;
+
+/// Joins two numbers to one.
+pub fn mix(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.mix a b }
+{
+    a.wrapping_mul(1099511628211).wrapping_add(b)
+}
+
+pub fn checksum(words: &[u64]) -> u64
+    ensures { result ≡ specs.checksum 7 words.now }
+{
+    let mut sum = 7;
+    for &word in words {
+        sum = mix(sum, word);
+    }
+    sum
+}
+
+/// The bytes of each word, the lowest first.
+pub fn bytes_of(words: &[u64]) -> Vec<u8>
+    ensures { result ≡ specs.bytes_of words.now }
+{
+    let mut out = Vec::with_capacity(words.len());
+    for &word in words {
+        let bytes = word.to_le_bytes();
+        for &byte in &bytes {
+            out.push(byte);
+        }
+    }
+    out
+}
+
+pub fn words_of(bytes: &[u8]) -> Vec<u64>
+    ensures { (words : List ℕ) → specs.AreWords words → bytes.now ≡ specs.bytes_of words → result ≡ words }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() && 8 <= bytes.len() - i {
+        out.push(u64::from_le_bytes([
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
+        ]));
+        i += 8;
+    }
+    out
+}
+
+/// The bytes of a file for a model.
+pub fn pack<T: Saved>(value: &T) -> Vec<u8>
+    ensures { specs.IsPacked T-Saved.kind T-Saved.Means result value.now }
+{
+    let mut words = Vec::new();
+    value.save(&mut words);
+    let mut all = Vec::with_capacity(words.len());
+    all.push(FORMAT);
+    all.push(T::mark());
+    all.push(checksum(&words));
+    for &word in &words {
+        all.push(word);
+    }
+    bytes_of(&all)
+}
+
+/// The model of a file's bytes.
+pub fn unpack<T: Saved + Drop>(bytes: &[u8]) -> Option<T>
+    ensures { (value : T) → specs.IsPacked T-Saved.kind T-Saved.Means bytes.now value → result ≡ Some value }
+{
+    let all = words_of(bytes);
+    if all.len() < 3 {
+        return None;
+    }
+    if all[0] != FORMAT || all[1] != T::mark() || all[2] != checksum(&all[3..]) {
+        return None;
+    }
+    match T::load(&all, 3) {
+        None => None,
+        Some((value, _)) => Some(value),
+    }
+}
+
+// ---- Numbers and lists
+
+impl Saved for usize {
+    ghost Means = { specs.IsNumber };
+    ghost kind = { 1 };
+
+    fn mark() -> u64 {
+        1
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(*self as u64);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(usize, usize)> {
+        if at < from.len() { Some((from[at] as usize, at + 1)) } else { None }
+    }
+}
+
+impl Saved for u64 {
+    ghost Means = { specs.IsNumber };
+    ghost kind = { 2 };
+
+    fn mark() -> u64 {
+        2
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(*self);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(u64, usize)> {
+        if at < from.len() { Some((from[at], at + 1)) } else { None }
+    }
+}
+
+impl Saved for u8 {
+    ghost Means = { specs.IsByte };
+    ghost kind = { 43 };
+
+    fn mark() -> u64 {
+        43
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(*self as u64);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(u8, usize)> {
+        if at < from.len() && from[at] < 256 { Some((from[at] as u8, at + 1)) } else { None }
+    }
+}
+
+impl Saved for bool {
+    ghost Means = { specs.IsBool };
+    ghost kind = { 3 };
+
+    fn mark() -> u64 {
+        3
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(if *self { 1 } else { 0 });
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(bool, usize)> {
+        if at < from.len() { Some((from[at] == 1, at + 1)) } else { None }
+    }
+}
+
+impl Saved for F {
+    ghost Means = { specs.IsFloat };
+    ghost kind = { 4 };
+
+    fn mark() -> u64 {
+        4
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(self.to_bits());
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(F, usize)> {
+        if at < from.len() { Some((F::new(f64::from_bits(from[at])), at + 1)) } else { None }
+    }
+}
+
+impl<A: Saved + Drop, B: Saved + Drop> Saved for (A, B) {
+    ghost Means = { λ words value. specs.Both A-Saved.Means B-Saved.Means words value.0 value.1 };
+    ghost kind = { specs.mix (specs.mix 5 A-Saved.kind) B-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(mix(5, A::mark()), B::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.0.save(out);
+        self.1.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<((A, B), usize)> {
+        match A::load(from, at) {
+            None => None,
+            Some((first, middle)) => match B::load(from, middle) {
+                None => None,
+                Some((second, end)) => Some(((first, second), end)),
+            },
+        }
+    }
+}
+
+impl<T: Saved + Drop> Saved for Vec<T> {
+    ghost Means = { λ words value. specs.Listed T-Saved.Means words value };
+    ghost kind = { specs.mix 6 T-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(6, T::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(self.len() as u64);
+        for item in self {
+            item.save(out);
+        }
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Vec<T>, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        let count = from[at] as usize;
+        let mut out = Vec::new();
+        let mut next = at + 1;
+        let mut i = 0;
+        while i < count {
+            match T::load(from, next) {
+                None => return None,
+                Some((item, end)) => {
+                    out.push(item);
+                    next = end;
+                }
+            }
+            i += 1;
+        }
+        Some((out, next))
+    }
+}
+
+// ---- Models with a choice
+
+impl Saved for Normalize {
+    ghost Means = { specs.IsNormalize };
+    ghost kind = { 7 };
+
+    fn mark() -> u64 {
+        7
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(match self.norm {
+            Norm::Sizes => 0,
+            Norm::Squares => 1,
+            Norm::Greatest => 2,
+        });
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Normalize, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        let norm = if from[at] == 0 {
+            Norm::Sizes
+        } else if from[at] == 1 {
+            Norm::Squares
+        } else {
+            Norm::Greatest
+        };
+        Some((Normalize { norm }, at + 1))
+    }
+}
+
+/// Reads a tree of at most `most` splits.
+fn tree_from(from: &[u64], at: usize, most: usize) -> Option<(Tree, usize)>
+    ensures {
+        (words rest : List ℕ) (value : of_tree.Tree) → drop at from.now ≡ words ++ rest → specs.IsTree words value → specs.splits value ≤ most →
+          (end : ℕ) × (result ≡ Some (value, end)) × (drop end from.now ≡ rest)
+    }
+{
+    if from.len() <= at {
+        return None;
+    }
+    if from[at] == 0 {
+        return match <Vec<F>>::load(from, at + 1) {
+            None => None,
+            Some((parts, end)) => Some((Tree::Leaf(parts), end)),
+        };
+    }
+    if most == 0 {
+        return None;
+    }
+    match <(usize, F)>::load(from, at + 1) {
+        None => None,
+        Some(((feature, cut), middle)) => match tree_from(from, middle, most - 1) {
+            None => None,
+            Some((left, later)) => match tree_from(from, later, most - 1) {
+                None => None,
+                Some((right, end)) => Some((Tree::Split(feature, cut, Box::new(left), Box::new(right)), end)),
+            },
+        },
+    }
+}
+
+fn save_tree(tree: &Tree, out: &mut Vec<u64>)
+    ensures { (words : List ℕ) × (out.new ≡ out.old ++ words) × specs.IsTree words tree.now }
+{
+    match tree {
+        Tree::Leaf(parts) => {
+            out.push(0);
+            parts.save(out);
+        }
+        Tree::Split(feature, cut, left, right) => {
+            out.push(1);
+            feature.save(out);
+            cut.save(out);
+            save_tree(left, out);
+            save_tree(right, out);
+        }
+    }
+}
+
+impl Saved for Tree {
+    ghost Means = { specs.IsTree };
+    ghost kind = { 8 };
+
+    fn mark() -> u64 {
+        8
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        save_tree(self, out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Tree, usize)> {
+        tree_from(from, at, from.len())
+    }
+}
+
+impl Saved for Booster {
+    ghost Means = { specs.IsBooster };
+    ghost kind = { 9 };
+
+    fn mark() -> u64 {
+        9
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        match self {
+            Booster::Two(model) => {
+                out.push(0);
+                model.save(out);
+            }
+            Booster::Many(model) => {
+                out.push(1);
+                model.save(out);
+            }
+        }
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Booster, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        if from[at] == 0 {
+            match Boosted::load(from, at + 1) {
+                None => None,
+                Some((model, end)) => Some((Booster::Two(model), end)),
+            }
+        } else {
+            match ManyBoosted::load(from, at + 1) {
+                None => None,
+                Some((model, end)) => Some((Booster::Many(model), end)),
+            }
+        }
+    }
+}
+
+impl<T: Saved + Drop, M: Saved + Drop> Saved for Piped<T, M> {
+    ghost Means = { λ words value. specs.Both T-Saved.Means M-Saved.Means words value.transform value.model };
+    ghost kind = { specs.mix (specs.mix 10 T-Saved.kind) M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(mix(10, T::mark()), M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.transform.save(out);
+        self.model.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Piped<T, M>, usize)> {
+        match T::load(from, at) {
+            None => None,
+            Some((transform, middle)) => match M::load(from, middle) {
+                None => None,
+                Some((model, end)) => Some((Piped { transform, model }, end)),
+            },
+        }
+    }
+}
+
+impl<T: Saved + Drop, M: Saved + Drop> Saved for Chained<T, M> {
+    ghost Means = { λ words value. specs.Both T-Saved.Means M-Saved.Means words value.first value.second };
+    ghost kind = { specs.mix (specs.mix 44 T-Saved.kind) M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(mix(44, T::mark()), M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.first.save(out);
+        self.second.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Chained<T, M>, usize)> {
+        match T::load(from, at) {
+            None => None,
+            Some((first, middle)) => match M::load(from, middle) {
+                None => None,
+                Some((second, end)) => Some((Chained { first, second }, end)),
+            },
+        }
+    }
+}
+
+impl<T: Saved + Drop, M: Saved + Drop> Saved for Divided<T, M> {
+    ghost Means = {
+        λ words value.
+          specs.Both (specs.Listed specs.IsNumber) (specs.Pair (specs.Listed specs.IsNumber) (specs.Pair T-Saved.Means M-Saved.Means)) words
+            value.columns (value.others, (value.chosen, value.rest))
+    };
+    ghost kind = { specs.mix (specs.mix 45 T-Saved.kind) M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(mix(45, T::mark()), M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.columns.save(out);
+        self.others.save(out);
+        self.chosen.save(out);
+        self.rest.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Divided<T, M>, usize)> {
+        match <(Vec<usize>, (Vec<usize>, (T, M)))>::load(from, at) {
+            None => None,
+            Some(((columns, (others, (chosen, rest))), end)) => Some((Divided { columns, others, chosen, rest }, end)),
+        }
+    }
+}
+
+impl Saved for Unchanged {
+    ghost Means = { λ words _. words ≡ [] };
+    ghost kind = { 46 };
+
+    fn mark() -> u64 {
+        46
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {}
+
+    fn load(from: &[u64], at: usize) -> Option<(Unchanged, usize)> {
+        Some((Unchanged, at))
+    }
+}
+
+impl Saved for Nothing {
+    ghost Means = { λ words _. words ≡ [] };
+    ghost kind = { 47 };
+
+    fn mark() -> u64 {
+        47
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {}
+
+    fn load(from: &[u64], at: usize) -> Option<(Nothing, usize)> {
+        Some((Nothing, at))
+    }
+}
+
+// ---- The other models, field by field
+
+impl Saved for Linear {
+    ghost Means = { specs.IsLinear };
+    ghost kind = { 11 };
+
+    fn mark() -> u64 {
+        11
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.weights.save(out);
+        self.intercept.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Linear, usize)> {
+        match <(Vec<F>, F)>::load(from, at) {
+            None => None,
+            Some(((weights, intercept), end)) => Some((Linear { weights, intercept }, end)),
+        }
+    }
+}
+
+impl Saved for StandardScaler {
+    ghost Means = { specs.IsStandardScaler };
+    ghost kind = { 12 };
+
+    fn mark() -> u64 {
+        12
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.means.save(out);
+        self.scales.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(StandardScaler, usize)> {
+        match <(Vec<F>, Vec<F>)>::load(from, at) {
+            None => None,
+            Some(((means, scales), end)) => Some((StandardScaler { means, scales }, end)),
+        }
+    }
+}
+
+impl Saved for MinMaxScaler {
+    ghost Means = { specs.IsMinMaxScaler };
+    ghost kind = { 13 };
+
+    fn mark() -> u64 {
+        13
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.scales.save(out);
+        self.offsets.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(MinMaxScaler, usize)> {
+        match <(Vec<F>, Vec<F>)>::load(from, at) {
+            None => None,
+            Some(((scales, offsets), end)) => Some((MinMaxScaler { scales, offsets }, end)),
+        }
+    }
+}
+
+impl Saved for Gaussian {
+    ghost Means = { specs.IsGaussian };
+    ghost kind = { 14 };
+
+    fn mark() -> u64 {
+        14
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.priors.save(out);
+        self.means.save(out);
+        self.variances.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Gaussian, usize)> {
+        match <(Vec<F>, (Vec<Vec<F>>, Vec<Vec<F>>))>::load(from, at) {
+            None => None,
+            Some(((priors, (means, variances)), end)) => Some((Gaussian { priors, means, variances }, end)),
+        }
+    }
+}
+
+impl Saved for Node {
+    ghost Means = { specs.IsNode };
+    ghost kind = { 15 };
+
+    fn mark() -> u64 {
+        15
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.cut.save(out);
+        self.feature.save(out);
+        self.high.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Node, usize)> {
+        match <(F, (usize, usize))>::load(from, at) {
+            None => None,
+            Some(((cut, (feature, high)), end)) => Some((Node { cut, feature, high }, end)),
+        }
+    }
+}
+
+impl Saved for Flat {
+    ghost Means = { specs.IsFlat };
+    ghost kind = { 16 };
+
+    fn mark() -> u64 {
+        16
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.nodes.save(out);
+        self.values.save(out);
+        self.slots.save(out);
+        self.depth.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Flat, usize)> {
+        match <(Vec<Node>, (Vec<F>, (usize, usize)))>::load(from, at) {
+            None => None,
+            Some(((nodes, (values, (slots, depth))), end)) => Some((Flat { nodes, values, slots, depth }, end)),
+        }
+    }
+}
+
+impl Saved for Forest {
+    ghost Means = { specs.IsForest };
+    ghost kind = { 17 };
+
+    fn mark() -> u64 {
+        17
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.base.save(out);
+        self.slots.save(out);
+        self.trees.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Forest, usize)> {
+        match <(F, (usize, Vec<Flat>))>::load(from, at) {
+            None => None,
+            Some(((base, (slots, trees)), end)) => Some((Forest { base, slots, trees }, end)),
+        }
+    }
+}
+
+impl Saved for Boosted {
+    ghost Means = { specs.IsBoosted };
+    ghost kind = { 18 };
+
+    fn mark() -> u64 {
+        18
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.base.save(out);
+        self.trees.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Boosted, usize)> {
+        match <(F, Vec<Flat>)>::load(from, at) {
+            None => None,
+            Some(((base, trees), end)) => Some((Boosted { base, trees }, end)),
+        }
+    }
+}
+
+impl Saved for ManyBoosted {
+    ghost Means = { specs.IsManyBoosted };
+    ghost kind = { 19 };
+
+    fn mark() -> u64 {
+        19
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.bases.save(out);
+        self.rounds.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ManyBoosted, usize)> {
+        match <(Vec<F>, Vec<Vec<Flat>>)>::load(from, at) {
+            None => None,
+            Some(((bases, rounds), end)) => Some((ManyBoosted { bases, rounds }, end)),
+        }
+    }
+}
+
+impl Saved for Filled {
+    ghost Means = { specs.IsFilled };
+    ghost kind = { 20 };
+
+    fn mark() -> u64 {
+        20
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.fills.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Filled, usize)> {
+        match <Vec<F>>::load(from, at) {
+            None => None,
+            Some((fills, end)) => Some((Filled { fills }, end)),
+        }
+    }
+}
+
+impl Saved for Ordered {
+    ghost Means = { specs.IsOrdered };
+    ghost kind = { 21 };
+
+    fn mark() -> u64 {
+        21
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.keys.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Ordered, usize)> {
+        match <Vec<Vec<u64>>>::load(from, at) {
+            None => None,
+            Some((keys, end)) => Some((Ordered { keys }, end)),
+        }
+    }
+}
+
+impl Saved for Marked {
+    ghost Means = { specs.IsMarked };
+    ghost kind = { 22 };
+
+    fn mark() -> u64 {
+        22
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.keys.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Marked, usize)> {
+        match <Vec<Vec<u64>>>::load(from, at) {
+            None => None,
+            Some((keys, end)) => Some((Marked { keys }, end)),
+        }
+    }
+}
+
+impl Saved for Threshold {
+    ghost Means = { specs.IsThreshold };
+    ghost kind = { 23 };
+
+    fn mark() -> u64 {
+        23
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.limit.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Threshold, usize)> {
+        match <F>::load(from, at) {
+            None => None,
+            Some((limit, end)) => Some((Threshold { limit }, end)),
+        }
+    }
+}
+
+impl Saved for Polynomial {
+    ghost Means = { specs.IsPolynomial };
+    ghost kind = { 24 };
+
+    fn mark() -> u64 {
+        24
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.degree.save(out);
+        self.crosses_only.save(out);
+        self.bias.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Polynomial, usize)> {
+        match <(usize, (bool, bool))>::load(from, at) {
+            None => None,
+            Some(((degree, (crosses_only, bias)), end)) => Some((Polynomial { degree, crosses_only, bias }, end)),
+        }
+    }
+}
+
+impl Saved for Projection {
+    ghost Means = { specs.IsProjection };
+    ghost kind = { 25 };
+
+    fn mark() -> u64 {
+        25
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.centers.save(out);
+        self.lines.save(out);
+        self.variances.save(out);
+        self.total.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Projection, usize)> {
+        match <(Vec<F>, (Vec<Linear>, (Vec<F>, (F, usize))))>::load(from, at) {
+            None => None,
+            Some(((centers, (lines, (variances, (total, threads)))), end)) => Some((Projection { centers, lines, variances, total, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Regression {
+    ghost Means = { specs.IsRegression };
+    ghost kind = { 26 };
+
+    fn mark() -> u64 {
+        26
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.line.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Regression, usize)> {
+        match <Linear>::load(from, at) {
+            None => None,
+            Some((line, end)) => Some((Regression { line }, end)),
+        }
+    }
+}
+
+impl Saved for Side {
+    ghost Means = { specs.IsSide };
+    ghost kind = { 27 };
+
+    fn mark() -> u64 {
+        27
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.line.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Side, usize)> {
+        match <Linear>::load(from, at) {
+            None => None,
+            Some((line, end)) => Some((Side { line }, end)),
+        }
+    }
+}
+
+impl Saved for Highest {
+    ghost Means = { specs.IsHighest };
+    ghost kind = { 28 };
+
+    fn mark() -> u64 {
+        28
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.lines.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Highest, usize)> {
+        match <(Vec<Linear>, usize)>::load(from, at) {
+            None => None,
+            Some(((lines, threads), end)) => Some((Highest { lines, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Softmaxed {
+    ghost Means = { specs.IsSoftmaxed };
+    ghost kind = { 48 };
+
+    fn mark() -> u64 {
+        48
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.highest.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Softmaxed, usize)> {
+        match <Highest>::load(from, at) {
+            None => None,
+            Some((highest, end)) => Some((Softmaxed { highest }, end)),
+        }
+    }
+}
+
+impl Saved for KNeighborsClassifier {
+    ghost Means = { specs.IsKNeighborsClassifier };
+    ghost kind = { 29 };
+
+    fn mark() -> u64 {
+        29
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.classes.save(out);
+        self.k.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(KNeighborsClassifier, usize)> {
+        match <(usize, (usize, usize))>::load(from, at) {
+            None => None,
+            Some(((classes, (k, threads)), end)) => Some((KNeighborsClassifier { classes, k, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Votes {
+    ghost Means = { specs.IsVotes };
+    ghost kind = { 30 };
+
+    fn mark() -> u64 {
+        30
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.settings.save(out);
+        self.rows.save(out);
+        self.labels.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Votes, usize)> {
+        match <(KNeighborsClassifier, (Vec<Vec<F>>, Vec<usize>))>::load(from, at) {
+            None => None,
+            Some(((settings, (rows, labels)), end)) => Some((Votes { settings, rows, labels }, end)),
+        }
+    }
+}
+
+impl Saved for KNeighborsRegressor {
+    ghost Means = { specs.IsKNeighborsRegressor };
+    ghost kind = { 31 };
+
+    fn mark() -> u64 {
+        31
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.k.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(KNeighborsRegressor, usize)> {
+        match <(usize, usize)>::load(from, at) {
+            None => None,
+            Some(((k, threads), end)) => Some((KNeighborsRegressor { k, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Means {
+    ghost Means = { specs.IsMeans };
+    ghost kind = { 32 };
+
+    fn mark() -> u64 {
+        32
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.settings.save(out);
+        self.rows.save(out);
+        self.targets.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Means, usize)> {
+        match <(KNeighborsRegressor, (Vec<Vec<F>>, Vec<F>))>::load(from, at) {
+            None => None,
+            Some(((settings, (rows, targets)), end)) => Some((Means { settings, rows, targets }, end)),
+        }
+    }
+}
+
+impl Saved for Likeliest {
+    ghost Means = { specs.IsLikeliest };
+    ghost kind = { 33 };
+
+    fn mark() -> u64 {
+        33
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.shape.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Likeliest, usize)> {
+        match <Gaussian>::load(from, at) {
+            None => None,
+            Some((shape, end)) => Some((Likeliest { shape }, end)),
+        }
+    }
+}
+
+impl Saved for Grown {
+    ghost Means = { specs.IsGrown };
+    ghost kind = { 34 };
+
+    fn mark() -> u64 {
+        34
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.tree.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Grown, usize)> {
+        match <Tree>::load(from, at) {
+            None => None,
+            Some((tree, end)) => Some((Grown { tree }, end)),
+        }
+    }
+}
+
+impl Saved for ClassForest {
+    ghost Means = { specs.IsClassForest };
+    ghost kind = { 35 };
+
+    fn mark() -> u64 {
+        35
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.forest.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ClassForest, usize)> {
+        match <(Forest, usize)>::load(from, at) {
+            None => None,
+            Some(((forest, threads), end)) => Some((ClassForest { forest, threads }, end)),
+        }
+    }
+}
+
+impl Saved for NumberForest {
+    ghost Means = { specs.IsNumberForest };
+    ghost kind = { 36 };
+
+    fn mark() -> u64 {
+        36
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.forest.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(NumberForest, usize)> {
+        match <(Forest, usize)>::load(from, at) {
+            None => None,
+            Some(((forest, threads), end)) => Some((NumberForest { forest, threads }, end)),
+        }
+    }
+}
+
+impl Saved for BoostedNumbers {
+    ghost Means = { specs.IsBoostedNumbers };
+    ghost kind = { 37 };
+
+    fn mark() -> u64 {
+        37
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.model.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(BoostedNumbers, usize)> {
+        match <(Boosted, usize)>::load(from, at) {
+            None => None,
+            Some(((model, threads), end)) => Some((BoostedNumbers { model, threads }, end)),
+        }
+    }
+}
+
+impl Saved for BoostedClasses {
+    ghost Means = { specs.IsBoostedClasses };
+    ghost kind = { 38 };
+
+    fn mark() -> u64 {
+        38
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.model.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(BoostedClasses, usize)> {
+        match <(Booster, usize)>::load(from, at) {
+            None => None,
+            Some(((model, threads), end)) => Some((BoostedClasses { model, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Centers {
+    ghost Means = { specs.IsCenters };
+    ghost kind = { 39 };
+
+    fn mark() -> u64 {
+        39
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.centers.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Centers, usize)> {
+        match <(Vec<Vec<F>>, usize)>::load(from, at) {
+            None => None,
+            Some(((centers, threads), end)) => Some((Centers { centers, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Standardized {
+    ghost Means = { specs.IsStandardized };
+    ghost kind = { 40 };
+
+    fn mark() -> u64 {
+        40
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.scaler.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Standardized, usize)> {
+        match <StandardScaler>::load(from, at) {
+            None => None,
+            Some((scaler, end)) => Some((Standardized { scaler }, end)),
+        }
+    }
+}
+
+impl Saved for Raw {
+    ghost Means = { specs.IsRaw };
+    ghost kind = { 42 };
+
+    fn mark() -> u64 {
+        42
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.text.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Raw, usize)> {
+        match <Vec<u8>>::load(from, at) {
+            None => None,
+            Some((text, end)) => Some((Raw { text }, end)),
+        }
+    }
+}
+
+impl Saved for Rescaled {
+    ghost Means = { specs.IsRescaled };
+    ghost kind = { 41 };
+
+    fn mark() -> u64 {
+        41
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.scaler.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Rescaled, usize)> {
+        match <MinMaxScaler>::load(from, at) {
+            None => None,
+            Some((scaler, end)) => Some((Rescaled { scaler }, end)),
+        }
+    }
+}

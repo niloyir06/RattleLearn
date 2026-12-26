@@ -1,0 +1,111 @@
+-- The least distance of each of four rows from the centers.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line, parts
+from Rattle.math.specs.Reading use map_at
+from Rattle.cluster.specs use ArePacked, assigned, is_full, label_at
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.math.specs use argmin, argmin_from, distance_from, forget_nan_bits, item, squared_distance, zero
+from Rattle.math.specs.Lanes use clean_lt
+from Rattle.math.specs.Tables use length-over, over, over_shift, table, table_done, table_push, table_same
+from Rattle.neighbors.specs.Packing use floats_table, parts_take, reaches_are
+from Rattle.neighbors.specs use all_reaches
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from RattleOwnership.Slice.Masks use select_lanes
+from native.Bool use eqb
+from native.List use
+    drop, drop_of_length-le, get_elem?, length, length-append, length-drop, map-take, replicate, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, map, zip_with, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The least distance in each of four lanes
+
+-- What the lanes have after the first `c` centers: each row's best distance, and where it is.
+abbrev pub Leasts : (near : List (List Float)) (best : List Float) (at : List ℕ) (c : ℕ) → Type 0
+Leasts near best at c =
+  (b : ℕ → Float) × (a : ℕ → ℕ) × (floats best ≡ over b 0 4) × (at ≡ over a 0 4)
+  × ((t : ℕ) → argmin_from (b t) (a t) c (drop c (parts t near)) ≡ argmin (parts t near))
+
+select_over : {A : Type 0} (m : ℕ → Bool) (f g : ℕ → A) (j n : ℕ) → select_lanes (over m j n) (over f j n) (over g j n) ≡ over (λ t. cond (m t) (f t) (g t)) j n
+unfolding select_lanes
+select_over m f g j none = refl
+select_over m f g j (suc n) = ap (λ l. cond (m j) (f j) (g j) ∷ l) (select_over m f g (j + 1) n)
+
+floats_select : (mask : List Bool) (p q : List Float) → floats (select_lanes mask p q) ≡ select_lanes mask (floats p) (floats q)
+unfolding select_lanes
+floats_select [] p q = refl
+floats_select (_ ∷ _) [] q = refl
+floats_select (_ ∷ _) (_ ∷ _) [] = refl
+floats_select (true ∷ mask) (x ∷ p) (y ∷ q) = ap (λ l. forget_nan_bits x ∷ l) (floats_select mask p q)
+floats_select (false ∷ mask) (x ∷ p) (y ∷ q) = ap (λ l. forget_nan_bits y ∷ l) (floats_select mask p q)
+
+less_over : (f g : ℕ → Float) (j n : ℕ) (p q : List Float) → floats p ≡ over f j n → floats q ≡ over g j n → zip_with lt p q ≡ over (λ t. lt (f t) (g t)) j n
+unfolding zip_with
+less_over f g j n p q p_is q_is = sym (clean p q) ∙ (λ i. zip_with lt (p_is i) (q_is i)) ∙ zipped j n
+  where
+    clean : (p q : List Float) → zip_with lt (floats p) (floats q) ≡ zip_with lt p q
+    clean [] q = refl
+    clean (a ∷ p) [] = refl
+    clean (a ∷ p) (b ∷ q) = λ i. clean_lt a b i ∷ clean p q i
+    zipped : (j n : ℕ) → zip_with lt (over f j n) (over g j n) ≡ over (λ t. lt (f t) (g t)) j n
+    zipped j none = refl
+    zipped j (suc n) = ap (λ l. lt (f j) (g j) ∷ l) (zipped (j + 1) n)
+
+copies_over : (c j n : ℕ) → replicate n c ≡ over (λ _. c) j n
+unfolding replicate
+copies_over c j none = refl
+copies_over c j (suc n) = ap (λ l. c ∷ l) (copies_over c (j + 1) n)
+
+pub leasts_first : (near : List (List Float)) (first best : List Float) (at : List ℕ) → get_elem? near 0 ≡ some first → length first ≡ 4 →
+  best ≡ first → at ≡ replicate 4 0 → Leasts near best at 1
+leasts_first [] first best at found four best_is at_is = absurd grind_qf
+leasts_first (row ∷ near) first best at found four best_is at_is =
+  let same : row ≡ first = grind_qf only (found) in
+  (λ t. forget_nan_bits (item t first), λ _. 0, ap floats best_is ∙ floats_table first ∙ ap (table (λ t. forget_nan_bits (item t first))) four,
+   at_is ∙ copies_over 0 0 4,
+   λ t. ap (λ r. argmin_from (forget_nan_bits (item t r)) 0 1 (parts t near)) (sym same))
+
+choose : (test : Bool) (x b : Float) (c a k : ℕ) (rest : List Float) →
+  argmin_from (cond test x b) (cond test c a) k rest ≡ cond test (argmin_from x c k rest) (argmin_from b a k rest)
+choose true x b c a k rest = refl
+choose false x b c a k rest = refl
+
+pub leasts_next : (near : List (List Float)) (best : List Float) (at : List ℕ) (c next : ℕ) (row lanes : List Float) (mask : List Bool) (best' : List Float) (ws at' : List ℕ) →
+  Leasts near best at c → get_elem? near c ≡ some row → length lanes ≡ 4 → lanes ≡ row → mask ≡ zip_with lt lanes best →
+  best' ≡ select_lanes mask lanes best → ws ≡ replicate 4 c → at' ≡ select_lanes mask ws at → next ≡ c + 1 → Leasts near best' at' next
+leasts_next near best at c next row lanes mask best' ws at' so_far at_c four lanes_are mask_is best_is ws_is at_is step =
+  let b = so_far.0 in
+  let a = so_far.1 in
+  let n : (ℕ → Float) = λ t. forget_nan_bits (item t row) in
+  let lanes_over : floats lanes ≡ over n 0 4 =
+    ap floats lanes_are ∙ floats_table row ∙ ap (table n) (ap length (sym lanes_are) ∙ four) in
+  let test : (ℕ → Bool) = λ t. lt (n t) (b t) in
+  let mask_over : mask ≡ over test 0 4 = mask_is ∙ less_over n b 0 4 lanes best lanes_over so_far.2 in
+  (λ t. cond (test t) (n t) (b t), λ t. cond (test t) c (a t),
+   ap floats best_is ∙ floats_select mask lanes best ∙ (λ k. select_lanes (mask_over k) (lanes_over k) (so_far.2 k)) ∙ select_over test n b 0 4,
+   at_is ∙ (λ k. select_lanes (mask_over k) ((ws_is ∙ copies_over c 0 4) k) (so_far.3 k)) ∙ select_over test (λ _. c) a 0 4,
+   λ t.
+     choose (test t) (n t) (b t) c (a t) next (drop next (parts t near))
+       ∙ (λ k. cond (test t) (argmin_from (n t) c (step k) (drop (step k) (parts t near))) (argmin_from (b t) (a t) (step k) (drop (step k) (parts t near))))
+       ∙ sym (ap (argmin_from (b t) (a t) c) (drop_next (parts t near) c (map_at (λ four. forget_nan_bits (item t four)) near c at_c)))
+       ∙ so_far.4 t)
+
+-- One of four labels, once all distances are there.
+pub label_is : (t : ℕ) (near some : List (List Float)) (labels : List ℕ) (centers : List (List Float)) (groups : List (List (List Float))) (x : List Float) →
+  label_at t labels ≡ argmin (parts t some) → some ≡ take (length centers) near → parts t near ≡ all_reaches groups x →
+  ArePacked (length x) centers groups → is_full centers (length x) ≡ true → label_at t labels ≡ assigned centers x
+label_is t near first labels centers groups x least some_is all packed full =
+  least ∙ ap argmin (ap (parts t) some_is ∙ parts_take t (length centers) near ∙ ap (take (length centers)) all ∙ reaches_are centers groups x packed full)
+
+pub four_labels_are : (labels : List ℕ) → length labels ≡ 4 → labels ≡ [ label_at 0 labels, label_at 1 labels, label_at 2 labels, label_at 3 labels ]
+four_labels_are [] size = absurd omega
+four_labels_are (_ ∷ []) size = absurd omega
+four_labels_are (_ ∷ _ ∷ []) size = absurd omega
+four_labels_are (_ ∷ _ ∷ _ ∷ []) size = absurd omega
+four_labels_are (_ ∷ _ ∷ _ ∷ _ ∷ []) size = refl
+four_labels_are (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) size = absurd omega

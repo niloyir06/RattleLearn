@@ -1,0 +1,241 @@
+//! How likely a model finds each class, as `predict_proba` says it, and scores that compare that with the truth.
+//!
+//! Every classifier of `estimators` has these chances, and so does a pipeline that ends in one.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::copied;
+use boosting::Boosted;
+use estimators::{BoostedClasses, Booster, ClassForest, Grown, Highest, Likeliest, Side, Softmaxed, Votes};
+use linear::sigmoids;
+use math::{F, item};
+use model::{Estimator, Piped, Transform};
+use selection::{fit_without, picked, picked_rows};
+use softmax::softmax;
+
+/// A model that gives each class a chance.
+pub trait Chances {
+    ghost chances: { Self → List Float → List Float };
+
+    /// The chances of all classes for each row, from class 0 on.
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (chances self.now) rows.now };
+}
+
+/// The chances of class 0 and of class 1, if these are the ones of class 1.
+fn both(ones: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.both ones.now }
+{
+    let mut out = Vec::with_capacity(ones.len());
+    for &one in ones {
+        let mut two = Vec::with_capacity(2);
+        two.push(F::new(1.0) - one);
+        two.push(one);
+        out.push(two);
+    }
+    out
+}
+
+impl Chances for Side {
+    ghost chances = { λ it row. specs.side_chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        both(&sigmoids(&self.line.predict_all(rows)))
+    }
+}
+
+/// Each class is as likely as its line says, but that all of them have to add up to 1.
+impl Chances for Highest {
+    ghost chances = { λ it row. specs.highest_chances it.lines row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(bayes::normalized(&sigmoids(&self.heights(row))));
+        }
+        out
+    }
+}
+
+impl Chances for Softmaxed {
+    ghost chances = { λ it row. specs.softmaxed_chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(softmax(&self.highest.heights(row)));
+        }
+        out
+    }
+}
+
+impl Chances for Votes {
+    ghost chances = { λ it row. specs.votes_chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        neighbors::class_shares_all(&self.rows, &self.labels, self.settings.classes, self.settings.k, rows, self.settings.threads)
+    }
+}
+
+impl Chances for Likeliest {
+    ghost chances = { λ it row. specs.likeliest_chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.shape.probabilities_all(rows)
+    }
+}
+
+impl Chances for Grown {
+    ghost chances = { λ it row. specs.grown_chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(copied(self.tree.probabilities(row)));
+        }
+        out
+    }
+}
+
+impl Chances for ClassForest {
+    ghost chances = { λ it row. specs.forest_chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.forest.shares(rows, self.threads)
+    }
+}
+
+fn two_chances(model: &Boosted, rows: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.two_chances model.now) rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    both(&model.chances(rows, threads))
+}
+
+impl Chances for BoostedClasses {
+    ghost chances = { λ it row. specs.boosted_chances it.model row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        match &self.model {
+            Booster::Two(model) => two_chances(model, rows, self.threads),
+            Booster::Many(model) => model.chances(rows, self.threads),
+        }
+    }
+}
+
+impl<T: Transform + Drop, M: Chances + Drop> Chances for Piped<T, M> {
+    ghost chances = { λ it row. M-Chances.chances it.model (T-Transform.changed it.transform row) };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.model.chances_all(&self.transform.transform_all(rows))
+    }
+}
+
+/// How good chances are.
+pub trait ChanceScore {
+    ghost worth: { Self → (truth : List ℕ) → (chances : List (List Float)) → Float };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F
+        ensures { result ≡ worth self.now truth.now chances.now };
+}
+
+/// The chances of one class.
+pub fn chances_of(chances: &[Vec<F>], class: usize) -> Vec<F>
+    ensures { result ≡ map (specs.chance_of class) chances.now }
+{
+    let mut out = Vec::with_capacity(chances.len());
+    for row in chances {
+        out.push(item(row, class));
+    }
+    out
+}
+
+/// `roc_auc_score` of the chances of class 1. More is better.
+#[derive(Clone, Copy)]
+pub struct AreaUnder;
+
+impl ChanceScore for AreaUnder {
+    ghost worth = { λ _ truth chances. specs.area_under truth chances };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
+        scores::roc_auc_score(truth, &chances_of(chances, 1))
+    }
+}
+
+/// `log_loss`. Less is better.
+#[derive(Clone, Copy)]
+pub struct LogLoss;
+
+impl ChanceScore for LogLoss {
+    ghost worth = { λ _ truth chances. specs.loss truth chances };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
+        scores::log_loss(truth, chances)
+    }
+}
+
+/// The score on one fold of the model that learns from the others, or `None` if that finds no good model.
+pub fn score_fold<E: Estimator<Target = usize>, S: ChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    labels: &[usize],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<F>
+where
+    E::Model: Chances,
+    ensures {
+        result
+          ≡ specs.fold_score (E-Estimator.learned estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
+              rows.now labels.now width folds.now fold
+    }
+{
+    match fit_without(estimator, rows, labels, width, folds, fold) {
+        None => None,
+        Some(model) => {
+            let chances = model.chances_all(&picked_rows(rows, folds, fold, true));
+            Some(score.score(&picked(labels, folds, fold, true), &chances))
+        }
+    }
+}
+
+/// `cross_val_score` with a score of chances: one for each of the first `count` folds.
+pub fn cross_val_score<E: Estimator<Target = usize>, S: ChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    labels: &[usize],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<Option<F>>
+where
+    E::Model: Chances,
+    ensures {
+        result
+          ≡ specs.table
+              (specs.fold_score (E-Estimator.learned estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
+                rows.now labels.now width folds.now)
+              count
+    }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut fold = 0;
+    while fold < count {
+        out.push(score_fold(estimator, score, rows, labels, width, folds, fold));
+        fold += 1;
+    }
+    out
+}

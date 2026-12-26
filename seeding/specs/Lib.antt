@@ -1,0 +1,80 @@
+-- How the first centers are chosen.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs use squared_distance, zero
+pub from Rattle.math.specs use sum
+pub from Rattle.random.specs use step
+from Rattle.random.specs use below, seeded, uniform
+from Rattle.seeding.types use Trial
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List, [], map, ◌∷◌
+
+-- The words that the random numbers are made of.
+abbrev pub Random : Type 0
+Random = List ℕ
+
+abbrev pub gap : (center row : List Float) → Float
+gap center row = squared_distance row center
+
+abbrev pub Four : Type 0
+Four = Float × Float × Float × Float
+
+abbrev pub four_gaps : (a b c d row : List Float) → Four
+four_gaps a b c d row = (gap a row, gap b row, gap c row, gap d row)
+
+abbrev pub part : ℕ → Four → Float
+part which four = cond (eqb which 0) four.0 (cond (eqb which 1) four.1 (cond (eqb which 2) four.2 four.3))
+
+abbrev pub lesser_all : (xs ys : List Float) → List Float
+lesser_all [] _ = []
+lesser_all (_ ∷ _) [] = []
+lesser_all (x ∷ xs) (y ∷ ys) = cond (lt y x) y x ∷ lesser_all xs ys
+
+-- `at` is the place before `i`, or 0 if there is none.
+abbrev pub picked_from : (limit total : Float) (at i : ℕ) → List Float → ℕ
+picked_from limit total at i [] = at
+picked_from limit total at i (x ∷ xs) = cond (lt limit (add binary64 total x)) i (picked_from limit (add binary64 total x) i (i + 1) xs)
+
+abbrev pub picked : (limit : Float) → List Float → ℕ
+picked limit xs = picked_from limit zero 0 0 xs
+
+abbrev pub near_with : List (List Float) → (near : List Float) → (place : ℕ) → List Float
+near_with rows near place = lesser_all near (map (gap (line place rows)) rows)
+
+abbrev pub trial_at : List (List Float) → (near : List Float) → (place : ℕ) → Trial
+trial_at rows near place = record { place = place; near = near_with rows near place; total = sum (near_with rows near place) }
+
+abbrev pub tried : List (List Float) → (near : List Float) → Random → Trial
+tried rows near random = trial_at rows near (picked (mul binary64 (uniform random) (sum near)) near)
+
+abbrev pub better : (best next : Trial) → Trial
+better best next = cond (lt next.total best.total) next best
+
+-- `count` more trials.
+abbrev pub more_tried : List (List Float) → (near : List Float) → (count : ℕ) → Trial → Random → Trial × Random
+more_tried rows near none best random = (best, random)
+more_tried rows near (suc count) best random = more_tried rows near count (better best (tried rows near random)) (step (step random))
+
+abbrev pub best_tried : List (List Float) → (near : List Float) → (tries : ℕ) → Random → Trial × Random
+best_tried rows near tries random = more_tried rows near (tries - 1) (tried rows near random) (step (step random))
+
+-- `count` more centers.
+abbrev pub more_centers : List (List Float) → (tries count : ℕ) → (near : List Float) → Random → List (List Float)
+more_centers rows tries none near random = []
+more_centers rows tries (suc count) near random =
+  line (best_tried rows near tries random).0.place rows
+    ∷ more_centers rows tries count (best_tried rows near tries random).0.near (best_tried rows near tries random).1
+
+abbrev pub starts_from : List (List Float) → (tries count first : ℕ) → Random → List (List Float)
+starts_from rows tries count first random = line first rows ∷ more_centers rows tries count (map (gap (line first rows)) rows) random
+
+abbrev pub spread_starts : List (List Float) → (clusters tries seed : ℕ) → List (List Float)
+spread_starts rows clusters tries seed =
+  cond (eqb (length rows) 0 || eqb clusters 0) []
+    (starts_from rows tries (clusters - 1) (below (length rows) (seeded seed)).0 (below (length rows) (seeded seed)).1)

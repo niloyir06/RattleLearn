@@ -1,0 +1,185 @@
+-- How boosted trees grow, and what they answer.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌%◌
+from Rattle.algebra.specs use add_to
+from Rattle.binning.specs use bin_all
+from Rattle.boosting.types use Boosted, ManyBoosted, Plan
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits
+from Rattle.fixed.specs use scale_for, whole
+from Rattle.forest.specs use farthest, piled, scale_of
+from Rattle.grower.specs use grow
+from Rattle.grower.types use Limits, Sample
+from Rattle.linear.specs use sigmoid, sigmoids
+from Rattle.math.specs use argmax, column, count, item, ln, mean, weighed_mean, zero
+from Rattle.math.specs.Tables use table
+from Rattle.flat.specs use flatten
+from Rattle.flat.types use Flat
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+
+pub from Rattle.forest.specs use first_share, piled_all, piled_up
+pub from Rattle.algebra.specs use add_all
+pub from Rattle.grower.specs use key_after, mix
+pub from Rattle.math.specs use one
+pub from Rattle.softmax.specs use softmax
+
+-- ---- One tree
+
+abbrev pub loaded : (place : ℕ) → (pulls weights : List Float) → (scale unit : Float) → List Sample
+loaded place [] weights scale unit = []
+loaded place (pull ∷ pulls) weights scale unit =
+  (record { place = place; slot = 0; pull = whole pull scale; weight = whole (item place weights) unit })
+    ∷ loaded (place + 1) pulls weights scale unit
+
+abbrev pub limits_for : Plan → (scale unit : Float) → Limits
+limits_for plan scale unit = record {
+  least = cond (lt zero plan.least) (whole plan.least unit) 0;
+  tries = plan.tries;
+  ridge = mul binary64 plan.ridge unit;
+  gain = mul binary64 (div binary64 (mul binary64 plan.gain scale) unit) scale;
+  rate = div binary64 (mul binary64 plan.rate unit) scale;
+}
+
+abbrev pub next_tree : List (List ℕ) → List (List Float) → Plan → (key : ℕ) → (pulls weights : List Float) → (most : Float) → Flat
+next_tree codes cuts plan key pulls weights most = flatten 1 (
+  grow codes cuts 1 (limits_for plan (scale_of pulls) (scale_for (mul binary64 (count (length pulls)) most))) plan.depth key
+    (loaded 0 pulls weights (scale_of pulls) (scale_for (mul binary64 (count (length pulls)) most))))
+
+-- ---- Numbers, and two classes
+
+abbrev pub gaps : (xs ys shares : List Float) → List Float
+gaps xs ys shares = table (λ i. mul binary64 (item i shares) (sub binary64 (item i xs) (item i ys))) (length xs)
+
+abbrev pub bend : Float → Float
+bend chance = mul binary64 chance (sub binary64 one chance)
+
+abbrev pub bends : (chances shares : List Float) → List Float
+bends chances shares = table (λ i. mul binary64 (item i shares) (bend (item i chances))) (length chances)
+
+abbrev pub even : Float → ℕ → List Float
+even x size = table (λ _. x) size
+
+abbrev pub tree_after :
+  List (List ℕ) → List (List Float) → (targets shares : List Float) → (is_chance : Bool) → Plan → (key : ℕ) → (sums : List Float) → Flat
+tree_after codes cuts targets shares is_chance plan key sums =
+  cond is_chance (next_tree codes cuts plan key (gaps targets (sigmoids sums) shares) (bends (sigmoids sums) shares) (farthest shares))
+    (next_tree codes cuts plan key (gaps targets sums shares) shares (farthest shares))
+
+-- The trees of `count` rounds from this one on. Each sees the sums with all trees before it.
+abbrev pub grown :
+  List (List ℕ) → List (List Float) → (rows : List (List Float)) → (targets shares : List Float) → (is_chance : Bool) → Plan → (count round : ℕ) →
+  (sums : List Float) → List Flat
+grown codes cuts rows targets shares is_chance plan none round sums = []
+grown codes cuts rows targets shares is_chance plan (suc count) round sums =
+  tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums
+    ∷ grown codes cuts rows targets shares is_chance plan count (round + 1)
+        (piled_up (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) rows sums)
+
+abbrev pub codes_of : List (List Float) → (width : ℕ) → Plan → List (List ℕ)
+codes_of rows width plan = map (λ column. column.codes) (bin_all rows width plan.bins)
+
+abbrev pub cuts_of : List (List Float) → (width : ℕ) → Plan → List (List Float)
+cuts_of rows width plan = map (λ column. column.cuts) (bin_all rows width plan.bins)
+
+abbrev pub grown_from : List (List Float) → (targets shares : List Float) → (width : ℕ) → (base : Float) → (is_chance : Bool) → Plan → List Flat
+grown_from rows targets shares width base is_chance plan =
+  grown (codes_of rows width plan) (cuts_of rows width plan) rows targets shares is_chance plan plan.rounds 0 (even base (length targets))
+
+abbrev pub fit_numbers : List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Boosted
+fit_numbers rows targets shares width plan = record {
+  base = weighed_mean shares targets;
+  trees = grown_from rows targets shares width (weighed_mean shares targets) false plan;
+}
+
+-- 10 times the distance of 1 to the next float.
+abbrev pub edge : Float
+edge = forget_nan_bits (from_bits 4387631936965705728)
+
+abbrev pub inner : Float → Float
+inner chance = cond (lt chance edge) edge (cond (lt (sub binary64 one edge) chance) (sub binary64 one edge) chance)
+
+abbrev pub log_odds : Float → Float
+log_odds chance = ln (div binary64 chance (sub binary64 one chance))
+
+abbrev pub fit_chances : List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Boosted
+fit_chances rows targets shares width plan = record {
+  base = log_odds (inner (weighed_mean shares targets));
+  trees = grown_from rows targets shares width (log_odds (inner (weighed_mean shares targets))) true plan;
+}
+
+abbrev pub answer : Boosted → List Float → Float
+answer model row = piled model.base model.trees row
+
+abbrev pub chance : Boosted → List Float → Float
+chance model row = sigmoid (answer model row)
+
+-- ---- Any number of classes
+
+abbrev pub marks : List ℕ → (class : ℕ) → List Float
+marks labels class = map (λ label. cond (eqb label class) one zero) labels
+
+abbrev pub class_tree :
+  List (List ℕ) → List (List Float) → (labels : List ℕ) → (shares : List Float) → (most : Float) → (chances : List (List Float)) → Plan → (key k : ℕ) → Flat
+class_tree codes cuts labels shares most chances plan key k =
+  next_tree codes cuts plan (key_after key k) (gaps (marks labels k) (column k chances) shares) (bends (column k chances) shares) most
+
+abbrev pub round_trees :
+  List (List ℕ) → List (List Float) → (labels : List ℕ) → (shares : List Float) → (classes : ℕ) → Plan → (key : ℕ) → (sums : List (List Float)) → List Flat
+round_trees codes cuts labels shares classes plan key sums =
+  table (class_tree codes cuts labels shares (farthest shares) (map softmax sums) plan key) classes
+
+abbrev pub steps : List Flat → List Float → List Float
+steps trees row = map (first_share row) trees
+
+abbrev pub added : (rows sums : List (List Float)) → List (List Float)
+added _ [] = []
+added [] (sum ∷ sums) = sum ∷ sums
+added (row ∷ rows) (sum ∷ sums) = add_to sum row ∷ added rows sums
+
+abbrev pub repeated : List Float → ℕ → List (List Float)
+repeated row size = table (λ _. row) size
+
+abbrev pub many_grown :
+  List (List ℕ) → List (List Float) → (rows : List (List Float)) → (labels : List ℕ) → (shares : List Float) → (classes : ℕ) → Plan → (count round : ℕ) →
+  (sums : List (List Float)) → List (List Flat)
+many_grown codes cuts rows labels shares classes plan none round sums = []
+many_grown codes cuts rows labels shares classes plan (suc count) round sums =
+  round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums
+    ∷ many_grown codes cuts rows labels shares classes plan count (round + 1)
+        (added (map (steps (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums)) rows) sums)
+
+abbrev pub many_from : List (List Float) → List ℕ → (shares : List Float) → (width : ℕ) → (bases : List Float) → Plan → List (List Flat)
+many_from rows labels shares width bases plan =
+  many_grown (codes_of rows width plan) (cuts_of rows width plan) rows labels shares (length bases) plan plan.rounds 0
+    (repeated bases (length labels))
+
+abbrev pub logs : List ℕ → (shares : List Float) → (classes : ℕ) → List Float
+logs labels shares classes = table (λ k. ln (inner (weighed_mean shares (marks labels k)))) classes
+
+abbrev pub starts : List ℕ → (shares : List Float) → (classes : ℕ) → List Float
+starts labels shares classes = map (λ log. sub binary64 log (mean (logs labels shares classes))) (logs labels shares classes)
+
+abbrev pub fit_classes : List (List Float) → List ℕ → (shares : List Float) → (width classes : ℕ) → Plan → ManyBoosted
+fit_classes rows labels shares width classes plan = record {
+  bases = starts labels shares classes;
+  rounds = many_from rows labels shares width (starts labels shares classes) plan;
+}
+
+abbrev pub many_answers : ManyBoosted → List Float → List Float
+many_answers model row = add_all model.bases (map (λ trees. steps trees row) model.rounds)
+
+abbrev pub many_chances : ManyBoosted → List Float → List Float
+many_chances model row = softmax (many_answers model row)
+
+abbrev pub class_of : ManyBoosted → List Float → ℕ
+class_of model row = argmax (many_answers model row)
+
+-- The same for all rows at once, a round at a time.
+abbrev pub added_all : List (List Flat) → (rows sums : List (List Float)) → List (List Float)
+added_all [] rows sums = sums
+added_all (trees ∷ rounds) rows sums = added_all rounds rows (added (map (steps trees) rows) sums)

@@ -1,0 +1,238 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come. The two fits have rounds to go.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌-◌
+from Rattle.linear.crate.closures use square_split-closure-2-Value
+from RattleOwnership.References use RefValue
+from Rattle.linear.crate.given use
+    lowered-given, weighed_means-given, sampled_items-given, grown-given, constant-given, copy_block-given, copy_into-given, curvatures-given, fit_logistic-given, fit_ridge-given, front-given, grains-given, impl-Linear-predict_all-given,
+    indicators-given, lines-given, logistic_pass-given, means-given, penalized-given, residuals-given, shift_block-given,
+    shift_into-given, sampled-given, sigmoids-given, quick_logistic-given, slope_bounds-given, square_pass-given
+from Rattle.algebra.specs use line, row_all, scale_all, zeros
+from Rattle.math.specs.Tables use Filled
+use Rattle.linear.specs as specs
+from Rattle.math.specs use column, item, mean, one, zero
+from Rattle.math.specs.Tables use over, table
+from RattleGenerated.Prelude use cond, drop, length, ltb, take, ◌+◌, ◌++◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use div, mul, sub
+from RattleIeee.Float use Float, binary64
+from std.List use List, map
+
+abbrev pub constant {𝓁} : constant-given {𝓁, _}
+constant = record {
+  loop-i = λ now.
+    now.out ++ over (λ _. now.value) now.i (now.count - now.i)
+      ≡ table (λ _. now.value) (now.count);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub front {𝓁} : front-given {𝓁, _}
+front = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. item i now.xs.now) now.i (now.count - now.i)
+      ≡ table (λ i. item i now.xs.now) (now.count);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub means {𝓁} : means-given {𝓁, _}
+means = record {
+  loop-j = λ now.
+    now.out ++ over (λ j. mean (column j now.rows.now)) now.j (now.width - now.j)
+      ≡ table (λ j. mean (column j now.rows.now)) now.width;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub lowered {𝓁} : lowered-given {𝓁, _}
+lowered = record {
+  loop-x = λ now. now.out ++ specs.lowered now.x-iterator now.height ≡ specs.lowered now.xs.now now.height;
+}
+
+abbrev pub weighed_means {𝓁} : weighed_means-given {𝓁, _}
+weighed_means = record {
+  loop-j = λ now. now.out ++ over (λ j. div binary64 (item j now.sums) now.total) now.j (now.width - now.j) ≡ table (λ j. div binary64 (item j now.sums) now.total) now.width;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub sampled_items {𝓁} : sampled_items-given {𝓁, _}
+sampled_items = record {
+  loop-i = λ now. (now.i ≤ length now.xs.now) × (now.out ++ specs.sampled now.step 0 (drop now.i now.xs.now) ≡ specs.sampled now.step 0 now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub grown {𝓁} : grown-given {𝓁, _}
+grown = record {
+  loop-x = λ now. now.out ++ specs.grown now.factor now.x-iterator ≡ specs.grown now.factor now.xs.now;
+}
+
+abbrev pub residuals {𝓁} : residuals-given {𝓁, _}
+residuals = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. mul binary64 (item i now.scales.now) (sub binary64 (item i now.targets.now) (item i now.guesses.now))) now.i (length now.targets.now - now.i)
+      ≡ table (λ i. mul binary64 (item i now.scales.now) (sub binary64 (item i now.targets.now) (item i now.guesses.now))) (length now.targets.now);
+  loop-i-measure = λ now. length now.targets - now.i;
+}
+
+abbrev pub grains {𝓁} : grains-given {𝓁, _}
+grains = record {
+  loop-weight = λ now. now.out ++ specs.grains now.weight-iterator ≡ specs.grains now.weights.now;
+}
+
+abbrev pub slope_bounds {𝓁} : slope_bounds-given {𝓁, _}
+slope_bounds = record {
+  loop-j = λ now.
+    now.out ++ over (specs.slope_bound now.bends.now now.targets.now now.shares.now now.tolerance) now.j (length now.bends.now - now.j)
+      ≡ table (specs.slope_bound now.bends.now now.targets.now now.shares.now now.tolerance) (length now.bends.now);
+  loop-j-measure = λ now. length now.bends - now.j;
+}
+
+abbrev pub curvatures {𝓁} : curvatures-given {𝓁, _}
+curvatures = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. mul binary64 (item i now.scales.now) (mul binary64 (item i now.chances.now) (sub binary64 one (item i now.chances.now)))) now.i (length now.chances.now - now.i)
+      ≡ table (λ i. mul binary64 (item i now.scales.now) (mul binary64 (item i now.chances.now) (sub binary64 one (item i now.chances.now)))) (length now.chances.now);
+  loop-i-measure = λ now. length now.chances - now.i;
+}
+
+abbrev pub indicators {𝓁} : indicators-given {𝓁, _}
+indicators = record {
+  loop-label = λ now. now.out ++ specs.indicators now.class now.label-iterator ≡ specs.indicators now.class now.labels.now;
+}
+
+
+abbrev pub shift_into {𝓁} : shift_into-given {𝓁, _}
+shift_into = record {
+  short = λ now. Filled (λ j. sub binary64 (item j now.row.now) (item j now.centers.now)) now.out.old now.args.out.old now.j × (now.size ≡ length now.args.out.old);
+  short-measure = λ now. now.size - now.j;
+  long = λ now. Filled (λ j. sub binary64 (item j now.row.now) (item j now.centers.now)) now.out.old now.args.out.old now.j × (now.size ≡ length now.args.out.old);
+  long-measure = λ now. now.size - now.j;
+}
+
+abbrev pub shift_block {𝓁} : shift_block-given {𝓁, _}
+shift_block = record {
+  loop-i = λ now. specs.Wide (length now.centers.now) now.args.near.old →
+    Filled (λ i. specs.shifted now.centers.now (line i now.rows.now)) now.near.old now.args.near.old now.i × (now.i ≤ length now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub copy_into {𝓁} : copy_into-given {𝓁, _}
+copy_into = record {
+  short = λ now. Filled (λ j. cond (ltb j (length now.args.out.old - 1)) (item j now.row.now) one) now.out.old now.args.out.old now.j × (now.j ≤ now.size);
+  short-measure = λ now. now.size - now.j;
+  long = λ now. Filled (λ j. cond (ltb j (length now.args.out.old - 1)) (item j now.row.now) one) now.out.old now.args.out.old now.j × (now.j ≤ now.size);
+  long-measure = λ now. now.size - now.j;
+}
+
+abbrev pub copy_block {𝓁} : copy_block-given {𝓁, _}
+copy_block = record {
+  loop-i = λ now. specs.Wide (now.width + 1) now.args.near.old →
+    Filled (λ i. specs.with_one now.width (line i now.rows.now)) now.near.old now.args.near.old now.i × (now.i ≤ length now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub lines {𝓁} : lines-given {𝓁, _}
+lines = record {
+  loop-i = λ now. now.out ++ over (λ _. zeros now.width) now.i (now.count - now.i) ≡ specs.lines now.count now.width;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+-- The sums and the moments are those of the first `at` rows.
+abbrev pub square_pass {𝓁} : square_pass-given {𝓁, _}
+square_pass = record {
+  loop-at = λ now. (now.at ≤ length now.rows.now) × (length now.near ≡ now.block) × specs.Wide (length now.centers.now) now.near
+    × (now.sums ≡ scale_all (zeros (length now.centers.now))
+        (take now.at (specs.residuals now.aims.now (specs.product (specs.shifted_rows now.centers.now now.rows.now) now.weights.now) now.shares.now))
+        (take now.at (specs.shifted_rows now.centers.now now.rows.now)))
+    × specs.SameUpper now.first now.bends
+        (row_all now.first (specs.lines (now.last - now.first) (length now.centers.now)) (take now.at now.shares.now)
+          (take now.at (specs.shifted_rows now.centers.now now.rows.now)));
+  loop-at-measure = λ now. length now.rows - now.at;
+}
+
+-- A thread that is left runs the rest, each time one less.
+abbrev pub square_split-size : RefValue (List (List Float)) → RefValue (List Float) → RefValue (List Float) → RefValue (List Float) → RefValue (List Float) → ℕ → ℕ → ℕ → ℕ
+square_split-size _ _ _ _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub square_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} →
+  square_split-closure-2-Value (RefValue (List (List Float))) (RefValue (List Float)) (RefValue (List Float)) (RefValue (List Float)) (RefValue (List Float)) ℕ ℕ ℕ → Unit {0} → ℕ
+square_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2
+
+abbrev pub sampled {𝓁} : sampled-given {𝓁, _}
+sampled = record {
+  loop-i = λ now. (now.i ≤ length now.rows.now) × (now.out ++ specs.sampled now.step 0 (drop now.i now.rows.now) ≡ specs.sampled now.step 0 now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub quick_logistic {𝓁} : quick_logistic-given {𝓁, _}
+quick_logistic = record {
+  loop-round = λ now. (length now.weights ≡ now.width + 1) ×
+    (specs.quick_rounds now.rows.now now.targets.now now.width now.scales.now now.penalties now.bounds (now.rounds - now.round) now.inverse now.weights now.points now.chances now.slopes
+      ≡ specs.quick_fit now.rows.now now.targets.now now.width now.scales.now now.rounds now.tolerance);
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+abbrev pub logistic_pass {𝓁} : logistic_pass-given {𝓁, _}
+logistic_pass = record {
+  loop-at = λ now. (now.at ≤ length now.rows.now) × (length now.near ≡ now.block) × (length now.weights.now ≡ now.width + 1 →
+    specs.Wide (now.width + 1) now.near
+    × (now.sums ≡ scale_all (zeros (now.width + 1))
+        (take now.at (specs.residuals now.targets.now (specs.chances (specs.with_ones now.rows.now now.width) now.weights.now) now.scales.now))
+        (take now.at (specs.with_ones now.rows.now now.width)))
+    × specs.SameUpper 0 now.bends.old (row_all 0 now.args.bends.old
+        (take now.at (specs.curvatures (specs.chances (specs.with_ones now.rows.now now.width) now.weights.now) now.scales.now))
+        (take now.at (specs.with_ones now.rows.now now.width))));
+  loop-at-measure = λ now. length now.rows - now.at;
+}
+
+abbrev pub penalized {𝓁} : penalized-given {𝓁, _}
+penalized = record {
+  loop-j = λ now.
+    now.out ++ over (λ j. sub binary64 (item j now.sums.now) (mul binary64 (item j now.penalties.now) (item j now.weights.now))) now.j (length now.sums.now - now.j)
+      ≡ specs.penalized now.sums.now now.penalties.now now.weights.now;
+  loop-j-measure = λ now. length now.sums - now.j;
+}
+
+abbrev pub sigmoids {𝓁} : sigmoids-given {𝓁, _}
+sigmoids = record {
+  fours = λ now. (now.i ≤ length now.xs.now) ×
+    (now.out ++ over (λ i. specs.sigmoid (item i now.xs.now)) now.i (length now.xs.now - now.i)
+      ≡ table (λ i. specs.sigmoid (item i now.xs.now)) (length now.xs.now));
+  fours-measure = λ now. length now.xs - now.i;
+  ones = λ now. (now.i ≤ length now.xs.now) ×
+    (now.out ++ over (λ i. specs.sigmoid (item i now.xs.now)) now.i (length now.xs.now - now.i)
+      ≡ table (λ i. specs.sigmoid (item i now.xs.now)) (length now.xs.now));
+  ones-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub fit_ridge {𝓁} : fit_ridge-given {𝓁, _}
+fit_ridge = record {
+  loop-round = λ now.
+    (now.slopes ≡ specs.slope_at now.rows.now now.targets.now now.by.now now.alpha now.weights)
+    × (now.step ≡ specs.square_step (specs.shifted_rows now.by.now.centers now.rows.now) (specs.lowered now.targets.now now.by.now.height) now.by.now.shares
+        (specs.constant now.alpha (length now.by.now.centers)) now.weights (length now.by.now.centers))
+    × (specs.square_rounds (specs.shifted_rows now.by.now.centers now.rows.now) (specs.lowered now.targets.now now.by.now.height) now.by.now.shares
+        (specs.constant now.alpha (length now.by.now.centers)) (length now.by.now.centers) (3 - now.round) now.weights
+      ≡ specs.ridge_weights now.rows.now now.targets.now now.by.now now.alpha);
+  loop-round-measure = λ now. 3 - now.round;
+}
+
+abbrev pub fit_logistic {𝓁} : fit_logistic-given {𝓁, _}
+fit_logistic = record {
+  loop-round = λ now. (length now.weights ≡ now.size) ×
+    (specs.logistic_rounds (specs.with_ones now.rows.now now.width) now.targets.now (specs.logistic_penalties now.width) now.scales.now now.size (now.rounds - now.round) now.weights
+      ≡ specs.newton_fit now.rows.now now.targets.now now.width now.scales.now now.rounds);
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+abbrev pub impl-Linear-predict_all {𝓁} : impl-Linear-predict_all-given {𝓁, _}
+impl-Linear-predict_all = record {
+  fours = λ now. (now.i ≤ length now.rows.now) ×
+    (now.out ++ over (λ i. specs.prediction now.self.now.weights now.self.now.intercept (line i now.rows.now)) now.i (length now.rows.now - now.i)
+      ≡ table (λ i. specs.prediction now.self.now.weights now.self.now.intercept (line i now.rows.now)) (length now.rows.now));
+  fours-measure = λ now. length now.rows - now.i;
+  ones = λ now. (now.i ≤ length now.rows.now) ×
+    (now.out ++ over (λ i. specs.prediction now.self.now.weights now.self.now.intercept (line i now.rows.now)) now.i (length now.rows.now - now.i)
+      ≡ table (λ i. specs.prediction now.self.now.weights now.self.now.intercept (line i now.rows.now)) (length now.rows.now));
+  ones-measure = λ now. length now.rows - now.i;
+}

@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs.Tables use table_push
+from Rattle.weighing.crate.needs use balanced-loop-class-preserved-goal
+use Rattle.weighing.specs as specs
+from RattleGenerated.Prelude use cond, eqb, false, inl, inr, true, ◌≡◌
+from Rattle.math.specs use count, zero
+from RattleIeee.Arithmetic use div, mul
+from RattleIeee.Float use binary64
+from Rattle.metrics.specs use tally
+from std.List use append-nil, append_assoc
+from native.List use length
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub balanced-loop-class-preserved {𝓁} : balanced-loop-class-preserved-goal {𝓁}
+balanced-loop-class-preserved known =
+  let labels = known.args.labels.now in
+  let classes = known.args.classes in
+  let class = known.loop-class.class in
+  let rest = div binary64 (count (length labels)) (mul binary64 (count (specs.present labels classes)) (count (tally class labels))) in
+  let size_is = known.tally-size.ensures.value in
+  let value : known.if-size-eq0.value ≡ specs.balanced_weight labels classes class = elim known.if-size-eq0.branch [
+      inl way ↦ way.value-is ∙ way.new.ensures.value
+        ∙ ap (λ t. cond t zero rest) (sym (let e : eqb (tally class labels) 0 ≡ true = grind only (way.if-size-eq0.is, size_is) in e))
+    | inr way ↦ way.value-is
+        ∙ (λ k. div binary64 ((way.count.ensures.value ∙ ap count way.len.ensures.value) k)
+            (mul binary64 ((known.count-present.ensures.value ∙ ap count known.present.ensures.value) k) ((way.count-else-size-eq0.ensures.value ∙ ap count size_is) k)))
+        ∙ ap (λ t. cond t zero rest) (sym (let e : eqb (tally class labels) 0 ≡ false = grind only (way.if-size-eq0.is, size_is) in e))
+    ] in
+  table_push (specs.balanced_weight labels classes) known.loop-class.out known.borrow-push.new class known.class.result classes _
+    known.loop-class-test.is known.class.is known.push.ensures.value value known.loop-class.invariant

@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Order
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.tuning.crate.needs use best_of-loop-i-preserved-goal, best_of-returns-clause-best-goal
+from Rattle.tuning.crate.proofs.Order use best_step, never, stays
+use Rattle.tuning.specs as specs
+from RattleGenerated.Prelude use Bool, Some, cond, false, inl, inr, length, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, get_elem?-eq-none
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+within : (xs : List Float) (i : ℕ) (x : Float) → get_elem? xs i ≡ Some x → i < length xs
+within xs i x at =
+  let cases : (i < length xs) ⊎ (length xs ≤ i) = omega in
+  elim cases [ inl less ↦ less | inr past ↦ absurd (grind (get_elem?-eq-none, past, at)) ]
+
+pub best_of-loop-i-preserved {𝓁} : best_of-loop-i-preserved-goal {𝓁}
+best_of-loop-i-preserved known =
+  let means : List Float = known.args.means.now in
+  let is_loss : Bool = known.args.is_loss in
+  let old : Float = known.loop-i.best in
+  let x : Float = known.element-means-2.value in
+  let i : ℕ = known.loop-i.i in
+  let next : known.i.result ≡ i + 1 = known.i.is in
+  let before = known.loop-i.invariant in
+  let step = best_step is_loss means old x known.loop-i.at i known.element-means-2.is in
+  let short : known.i.result ≤ length means = grind only (known.loop-i-test.is, known.len-2.ensures.value, known.i.is) in
+  let test : known.is_better.result ≡ specs.is_better is_loss x old = known.is_better.ensures.value in
+  let split : (j : ℕ) → j < known.i.result → (j < i) ⊎ (j ≡ i) = λ j less. omega only (less, next) in
+  elim known.if-is_better.branch [
+      inl way ↦
+        let won : specs.is_better is_loss x old ≡ true = sym test ∙ way.if-is_better.is in
+        (grind only (way.at-is, next), short, grind only (way.at-is, way.best-is, known.element-means-2.is),
+         (λ k. specs.best_from is_loss (way.best-is k) (way.at-is k) (next k) (drop (next k) means))
+           ∙ grind_qf only (step, won) ∙ before.3,
+         λ j mean less at. ap (specs.is_better is_loss mean) way.best-is ∙ elim (split j less) [
+             inl early ↦ stays is_loss mean old x won (before.4 j mean early at)
+           | inr same ↦ (let is : mean ≡ x = grind only (same, at, known.element-means-2.is) in ap (λ m. specs.is_better is_loss m x) is ∙ never is_loss x)
+           ])
+    | inr way ↦
+        let lost : specs.is_better is_loss x old ≡ false = sym test ∙ way.if-is_better.is in
+        (grind only (way.at-is, next, before.0), short, grind only (way.at-is, way.best-is, before.2),
+         (λ k. specs.best_from is_loss (way.best-is k) (way.at-is k) (next k) (drop (next k) means))
+           ∙ grind_qf only (step, lost) ∙ before.3,
+         λ j mean less at. ap (specs.is_better is_loss mean) way.best-is ∙ elim (split j less) [
+             inl early ↦ before.4 j mean early at
+           | inr same ↦ (let is : mean ≡ x = grind only (same, at, known.element-means-2.is) in ap (λ m. specs.is_better is_loss m old) is ∙ lost)
+           ])
+    ]
+
+pub best_of-returns-clause-best {𝓁} : best_of-returns-clause-best-goal {𝓁}
+best_of-returns-clause-best known i mean best at_i at_best =
+  let before = known.loop-i.invariant in
+  let same : best ≡ known.loop-i.best = grind only (at_best, before.2) in
+  let inside : i < length known.args.means.now = within known.args.means.now i mean at_i in
+  ap (specs.is_better known.args.is_loss mean) same
+    ∙ before.4 i mean (grind only (inside, known.loop-i-test.is, known.len-2.ensures.value)) at_i

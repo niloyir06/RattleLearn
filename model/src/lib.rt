@@ -1,0 +1,227 @@
+//! What the models have in common, so that code can work with any of them.
+//!
+//! An `Estimator` holds the settings, and `fit` makes a `Predictor` from rows and their targets. A `Transformer` makes a
+//! `Transform`, which changes rows, and a `Pipeline` puts one in front of an estimator. A `Score` compares predictions
+//! with the truth.
+//!
+//! Each trait has a ghost function that says what an implementation computes. So the contract of generic code can say
+//! exactly what comes out, whichever model it is given.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.metrics.specs as metrics };
+
+use math::F;
+
+/// A model that has learned something, and has an answer for each row: a class or a number.
+pub trait Predictor {
+    type Answer: Copy;
+
+    ghost answer: { Self → List Float → Self-Answer };
+
+    /// The answer for each row.
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<Self::Answer>
+        ensures { result ≡ map (answer self.now) rows.now };
+}
+
+/// The settings of a model that learns from rows and their targets.
+pub trait Estimator {
+    type Target: Copy;
+    type Model: Predictor<Answer = Self::Target> + Drop;
+
+    ghost learned: { Self → List (List Float) → List Self-Target → ℕ → Option Self-Model };
+
+    /// The model for these rows of `width` columns. It is `None` if there is no good one.
+    fn fit(&self, rows: &[Vec<F>], targets: &[Self::Target], width: usize) -> Option<Self::Model>
+        ensures { result ≡ learned self.now rows.now targets.now width };
+}
+
+/// An estimator that can count some rows more than others.
+pub trait Weighted: Estimator {
+    ghost learned_weighted: { Self → List (List Float) → List Self-Target → (weights : List Float) → ℕ → Option Self-Model };
+
+    /// The model for these rows, where each counts as much as its weight says. A row of weight 2 counts as if it were
+    /// there twice.
+    ///
+    /// It is `None` if there is no good one, and also if the weights aren't usable: there has to be one for each row, and
+    /// none may be negative or a NaN, and their sum may be neither 0 nor infinite.
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[Self::Target], weights: &[F], width: usize) -> Option<Self::Model>
+        ensures { result ≡ learned_weighted self.now rows.now targets.now weights.now width };
+}
+
+/// The settings of a model that finds groups of rows by itself.
+pub trait Clusterer {
+    type Model: Predictor<Answer = usize> + Drop;
+
+    ghost grouped: { Self → List (List Float) → ℕ → Self-Model };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Self::Model
+        ensures { result ≡ grouped self.now rows.now width };
+}
+
+/// Something that has learned how to change a row.
+pub trait Transform {
+    ghost changed: { Self → List Float → List Float };
+    ghost new_width: { Self → ℕ → ℕ };
+
+    /// Each row, changed.
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (changed self.now) rows.now };
+
+    /// How many columns come out if `width` of them go in.
+    fn width_after(&self, width: usize) -> usize
+        ensures { result ≡ new_width self.now width };
+}
+
+/// The settings of something that learns from rows how to change them.
+pub trait Transformer {
+    type Fitted: Transform + Drop;
+
+    ghost prepared: { Self → List (List Float) → ℕ → Self-Fitted };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Self::Fitted
+        ensures { result ≡ prepared self.now rows.now width };
+}
+
+/// How good predictions are.
+pub trait Score<T: Copy> {
+    ghost worth: { Self → (truth guess : List T) → Float };
+    ghost is_less_better: { Self → Bool };
+
+    fn score(&self, truth: &[T], guess: &[T]) -> F
+        ensures { result ≡ worth self.now truth.now guess.now };
+
+    /// Whether a lower score is a better one, as it is for errors.
+    fn is_loss(&self) -> bool
+        ensures { result ≡ is_less_better self.now };
+}
+
+/// An estimator that sees only what a transformer makes of the rows.
+///
+/// The transformer learns from the rows that the estimator is fitted to, and from no others.
+#[derive(Drop)]
+pub struct Pipeline<T: Drop, E: Drop> {
+    pub transformer: T,
+    pub estimator: E,
+}
+
+/// What a `Pipeline` learns.
+#[derive(Drop)]
+pub struct Piped<T: Drop, M: Drop> {
+    pub transform: T,
+    pub model: M,
+}
+
+impl<T: Transform + Drop, M: Predictor + Drop> Predictor for Piped<T, M> {
+    type Answer = M::Answer;
+
+    ghost answer = { λ it row. M-Predictor.answer it.model (T-Transform.changed it.transform row) };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<M::Answer> {
+        self.model.predict_all(&self.transform.transform_all(rows))
+    }
+}
+
+impl<T: Transformer + Drop, E: Estimator + Drop> Estimator for Pipeline<T, E> {
+    type Target = E::Target;
+    type Model = Piped<T::Fitted, E::Model>;
+
+    ghost learned = {
+        λ it rows targets width.
+          specs.joined
+            (λ transform model. record { transform = transform; model = model })
+            T-Fitted-Transform.changed T-Fitted-Transform.new_width
+            (T-Transformer.prepared it.transformer rows width)
+            (E-Estimator.learned it.estimator) rows targets width
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> Option<Piped<T::Fitted, E::Model>> {
+        let transform = self.transformer.fit(rows, width);
+        let changed = transform.transform_all(rows);
+        match self.estimator.fit(&changed, targets, transform.width_after(width)) {
+            None => None,
+            Some(model) => Some(Piped { transform, model }),
+        }
+    }
+}
+
+/// The weights go to the estimator. The transformer learns from all rows alike.
+impl<T: Transformer + Drop, E: Weighted + Drop> Weighted for Pipeline<T, E> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          specs.joined
+            (λ transform model. record { transform = transform; model = model })
+            T-Fitted-Transform.changed T-Fitted-Transform.new_width
+            (T-Transformer.prepared it.transformer rows width)
+            (λ rows targets width. E-Weighted.learned_weighted it.estimator rows targets weights width) rows targets width
+    };
+
+    fn fit_weighted(
+        &self,
+        rows: &[Vec<F>],
+        targets: &[E::Target],
+        weights: &[F],
+        width: usize,
+    ) -> Option<Piped<T::Fitted, E::Model>> {
+        let transform = self.transformer.fit(rows, width);
+        let changed = transform.transform_all(rows);
+        match self.estimator.fit_weighted(&changed, targets, weights, transform.width_after(width)) {
+            None => None,
+            Some(model) => Some(Piped { transform, model }),
+        }
+    }
+}
+
+/// The share of right answers.
+#[derive(Clone, Copy)]
+pub struct Accuracy;
+
+impl Score<usize> for Accuracy {
+    ghost worth = { λ _. metrics.accuracy };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[usize], guess: &[usize]) -> F {
+        metrics::accuracy_score(truth, guess)
+    }
+}
+
+/// How much of the targets' variance the predictions explain. The best is 1.
+#[derive(Clone, Copy)]
+pub struct R2;
+
+impl Score<F> for R2 {
+    ghost worth = { λ _. metrics.r2 };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[F], guess: &[F]) -> F {
+        metrics::r2_score(truth, guess)
+    }
+}
+
+/// The mean of the squared differences. Here less is better.
+#[derive(Clone, Copy)]
+pub struct MeanSquaredError;
+
+impl Score<F> for MeanSquaredError {
+    ghost worth = { λ _. metrics.mean_squared_error };
+    ghost is_less_better = { λ _. true };
+
+    fn is_loss(&self) -> bool {
+        true
+    }
+
+    fn score(&self, truth: &[F], guess: &[F]) -> F {
+        metrics::mean_squared_error(truth, guess)
+    }
+}

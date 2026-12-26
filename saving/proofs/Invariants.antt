@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.saving.crate.given use
+    bytes_of-given, checksum-given, impl-Saved-for-Vec-T-load-given, impl-Saved-for-Vec-T-save-given, pack-given, save_tree-size-type,
+    tree_from-size-type, words_of-given
+use Rattle.saving.specs as specs
+from RattleGenerated.Prelude use drop, length, ◌+◌, ◌++◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from std.List use List
+
+abbrev pub impl-Saved-for-Vec-T-save {𝓁} : (generics : _) → impl-Saved-for-Vec-T-save-given {𝓁, _} generics
+impl-Saved-for-Vec-T-save generics = record {
+  loop-item = λ now.
+    (words : List ℕ) × (now.out.old ≡ now.args.out.old ++ (length now.self.now ∷ words))
+    × ((later : List ℕ) → specs.EachIn generics.T-Saved.Means later now.item-iterator → specs.EachIn generics.T-Saved.Means (words ++ later) now.self.now);
+}
+
+abbrev pub impl-Saved-for-Vec-T-load {𝓁} : (generics : _) → impl-Saved-for-Vec-T-load-given {𝓁, _} generics
+impl-Saved-for-Vec-T-load generics = record {
+  loop-i = λ now.
+    (words rest : List ℕ) (value : List generics.T.Value) → drop now.at now.from.now ≡ words ++ rest → specs.Listed generics.T-Saved.Means words value →
+      (left : List generics.T.Value) × (later : List ℕ) × (now.out ++ left ≡ value) × (now.i + length left ≡ now.count) × (drop now.next now.from.now ≡ later ++ rest)
+        × specs.EachIn generics.T-Saved.Means later left;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub checksum {𝓁} : checksum-given {𝓁, _}
+checksum = record {
+  loop-word = λ now. specs.checksum now.sum now.word-iterator ≡ specs.checksum 7 now.words.now;
+}
+
+abbrev pub bytes_of {𝓁} : bytes_of-given {𝓁, _}
+bytes_of = record {
+  loop-word = λ now. now.out ++ specs.bytes_of now.word-iterator ≡ specs.bytes_of now.words.now;
+  loop-byte = λ now. now.out ++ now.byte-iterator ≡ now.out-initial ++ little_endian 8 now.word;
+}
+
+abbrev pub words_of {𝓁} : words_of-given {𝓁, _}
+words_of = record {
+  loop-i = λ now.
+    (words : List ℕ) → specs.AreWords words → now.bytes.now ≡ specs.bytes_of words →
+      (left : List ℕ) × (now.out ++ left ≡ words) × (drop now.i now.bytes.now ≡ specs.bytes_of left);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub pack {𝓁} : (generics : _) → pack-given {𝓁, _} generics
+pack generics = record {
+  loop-word = λ now. now.all ++ now.word-iterator ≡ now.all-initial ++ now.words;
+}
+
+abbrev pub tree_from-size {𝓁} : tree_from-size-type {𝓁}
+tree_from-size _ _ most = most
+
+abbrev pub save_tree-size {𝓁} : save_tree-size-type {𝓁}
+save_tree-size tree _ = specs.splits tree.now

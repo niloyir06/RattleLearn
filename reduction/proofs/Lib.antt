@@ -1,0 +1,384 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_scaled, line, product, zeros
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs use argmax, fused, item
+use Rattle.math.specs as math
+from Rattle.math.specs.Reading use item_found
+from Rattle.algebra.specs.Sums use scale_all
+from Rattle.math.specs.Tables use Filled, fill_done, fill_length, fill_next, fill_reads, length-over, over, table_push
+from Rattle.reduction.crate.needs use
+    impl-Projection-change-fours-preserved-goal, impl-Projection-change-ones-preserved-goal,
+    greatest-loop-k-preserved-goal, mixed-in_bounds-value-2-goal, mixed-in_bounds-value-goal, mixed-long-preserved-goal, mixed-returns-goal,
+    mixed-returns-then-len-size-goal, mixed-short-preserved-goal, put-returns-goal, turn_both-loop-j-preserved-goal, turn-returns-then-len-len-goal, put_item-returns-goal, front_of-returns-goal, add_front-returns-goal, strike-loop-i-preserved-goal, strike-returns-goal, flip-loop-i-preserved-goal, flip-returns-goal, bent-loop-k-preserved-goal, chase-loop-first-preserved-goal
+use Rattle.reduction.specs as specs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.linear.types use Linear
+from native.List use drop, get_elem?
+from RattleGenerated.Prelude use Some, Bool, [], cond, false, inl, inr, length, refl, true, ◌++◌, ◌∷◌, ◌≡◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from native.Bool use leb
+from RattleGenerated.Prelude use ◌⊎◌
+from RattleIeee.Float use Float, binary64, inf
+from native.List use drop_of_length-le, set, set_of_length-le, take, take_of_length-le
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+line_found : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ Some row → line i rows ≡ row
+line_found [] i found = grind
+line_found (y ∷ rows) zero found = grind
+line_found (y ∷ rows) (suc i) found = line_found rows i found
+
+-- Two rows are written, each in its half.
+set_past : (rows : List (List Float)) (q : ℕ) (b : List Float) → q < length rows → set rows q b ≡ take q rows ++ set (drop q rows) 0 b
+set_past [] q b inside = absurd omega
+set_past (r ∷ rows) zero b inside = refl
+set_past (r ∷ rows) (suc q) b inside = ap (λ l. r ∷ l) (set_past rows q b omega)
+
+set_halves : (rows : List (List Float)) (p q : ℕ) (a b : List Float) → p < q → q < length rows →
+  set (take q rows) p a ++ set (drop q rows) 0 b ≡ set (set rows p a) q b
+set_halves [] p q a b before inside = absurd omega
+set_halves (r ∷ rows) p zero a b before inside = absurd omega
+set_halves (r ∷ rows) zero (suc q) a b before inside = ap (λ l. a ∷ l) (sym (set_past rows q b omega))
+set_halves (r ∷ rows) (suc p) (suc q) a b before inside = ap (λ l. r ∷ l) (set_halves rows p q a b omega omega)
+
+in_front : (rows : List (List Float)) (p q : ℕ) → p < q → get_elem? (take q rows) p ≡ get_elem? rows p
+in_front rows p zero before = absurd omega
+in_front [] p (suc q) before = refl
+in_front (r ∷ rows) zero (suc q) before = refl
+in_front (r ∷ rows) (suc p) (suc q) before = in_front rows p q omega
+
+at_first : (rows : List (List Float)) (q : ℕ) → get_elem? (drop q rows) 0 ≡ get_elem? rows q
+at_first [] zero = refl
+at_first [] (suc q) = refl
+at_first (r ∷ rows) zero = refl
+at_first (r ∷ rows) (suc q) = at_first rows q
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- The next item of a list that starts with zeros.
+mixed_next : (a : Float) (xs : List Float) (b : Float) (ys now before new : List Float) (j next : ℕ) (x : Float) →
+  Filled (specs.mixed_item a xs b ys) now (zeros (length xs)) j → j < length xs → before ≡ now → new ≡ set before j x →
+  x ≡ specs.mixed_item a xs b ys j → next ≡ j + 1 → Filled (specs.mixed_item a xs b ys) new (zeros (length xs)) next
+mixed_next a xs b ys now before new j next x filled inside same wrote is step =
+  subst (λ l. Filled (specs.mixed_item a xs b ys) l (zeros (length xs)) next) (sym (wrote ∙ ap (λ l. set l j x) same))
+    (fill_next (specs.mixed_item a xs b ys) now (zeros (length xs)) j next x filled
+      (let size : length (zeros (length xs)) ≡ length xs = length-over (λ _. math.zero) 0 (length xs) in omega only (size, inside)) is step)
+
+mixed_inside : (a : Float) (xs : List Float) (b : Float) (ys now before : List Float) (j : ℕ) →
+  Filled (specs.mixed_item a xs b ys) now (zeros (length xs)) j → j < length xs → before ≡ now → j < length before
+mixed_inside a xs b ys now before j filled inside same =
+  let size : length (zeros (length xs)) ≡ length xs = length-over (λ _. math.zero) 0 (length xs) in
+  let long : length before ≡ length (zeros (length xs)) = ap length same ∙ fill_length (specs.mixed_item a xs b ys) now (zeros (length xs)) j filled in
+  omega only (long, size, inside)
+
+mixed_all : (a : Float) (xs : List Float) (b : Float) (ys now : List Float) (j : ℕ) →
+  Filled (specs.mixed_item a xs b ys) now (zeros (length xs)) j → length xs ≤ j → now ≡ specs.mixed a xs b ys
+mixed_all a xs b ys now j filled past =
+  let size : length (zeros (length xs)) ≡ length xs = length-over (λ _. math.zero) 0 (length xs) in
+  fill_done (specs.mixed_item a xs b ys) now (zeros (length xs)) j filled (omega only (size, past)) ∙ ap (over (specs.mixed_item a xs b ys) 0) size
+
+pub mixed-in_bounds-value {𝓁} : mixed-in_bounds-value-goal {𝓁}
+mixed-in_bounds-value known =
+  mixed_inside known.args.a known.args.xs.now known.args.b known.args.ys.now known.short.out known.deref_mut.result.old known.short.j known.short.invariant
+    (omega only (known.short-test.is, known.len-size.ensures.value)) (grind_qf only (known.deref_mut.ensures.before))
+
+pub mixed-short-preserved {𝓁} : mixed-short-preserved-goal {𝓁}
+mixed-short-preserved known =
+  mixed_next known.args.a known.args.xs.now known.args.b known.args.ys.now known.short.out known.deref_mut.result.old known.borrow-deref_mut.new known.short.j known.j.result
+    known.fused-deref_mut.result known.short.invariant (omega only (known.short-test.is, known.len-size.ensures.value))
+    (grind_qf only (known.deref_mut.ensures.before))
+    (let same : known.borrow-deref_mut.new ≡ known.deref_mut.result.new = grind_qf only (known.deref_mut.ensures.after) in same ∙ known.end-value)
+    (known.fused-deref_mut.ensures.value ∙ (λ k. fused known.args.b (known.item.ensures.value k) (mul binary64 known.args.a (known.item-then-len-size.ensures.value k))))
+    known.j.is
+
+pub mixed-returns-then-len-size {𝓁} : mixed-returns-then-len-size-goal {𝓁}
+mixed-returns-then-len-size known =
+  mixed_all known.args.a known.args.xs.now known.args.b known.args.ys.now known.short.out known.short.j known.short.invariant
+    (omega only (known.short-test.is, known.len-size.ensures.value))
+
+pub mixed-in_bounds-value-2 {𝓁} : mixed-in_bounds-value-2-goal {𝓁}
+mixed-in_bounds-value-2 known =
+  mixed_inside known.args.a known.args.xs.now known.args.b known.args.ys.now known.long.out known.deref_mut-2.result.old known.long.j known.long.invariant
+    (omega only (known.long-test.is, known.len-size.ensures.value)) (grind_qf only (known.deref_mut-2.ensures.before))
+
+pub mixed-long-preserved {𝓁} : mixed-long-preserved-goal {𝓁}
+mixed-long-preserved known =
+  mixed_next known.args.a known.args.xs.now known.args.b known.args.ys.now known.long.out known.deref_mut-2.result.old known.borrow-deref_mut-2.new known.long.j known.j.result
+    known.fused-deref_mut-2.result known.long.invariant (omega only (known.long-test.is, known.len-size.ensures.value))
+    (grind_qf only (known.deref_mut-2.ensures.before))
+    (let same : known.borrow-deref_mut-2.new ≡ known.deref_mut-2.result.new = grind_qf only (known.deref_mut-2.ensures.after) in same ∙ known.end-value)
+    (known.fused-deref_mut-2.ensures.value
+      ∙ (λ k. fused known.args.b (item_found known.args.ys.now known.long.j known.element-ys.is k)
+          (mul binary64 known.args.a (item_found known.args.xs.now known.long.j known.element-xs.is k))))
+    known.j.is
+
+pub mixed-returns {𝓁} : mixed-returns-goal {𝓁}
+mixed-returns known =
+  mixed_all known.args.a known.args.xs.now known.args.b known.args.ys.now known.long.out known.long.j known.long.invariant
+    (omega only (known.long-test.is, known.len-size.ensures.value))
+
+pub put-returns {𝓁} : put-returns-goal {𝓁}
+put-returns known = grind (set_of_length-le known.args.rows.old known.args.i known.args.row)
+
+greatest_next : (out new : List ℕ) (xs before after : List Float) (at i next all : ℕ) → i < all → next ≡ i + 1 → at ≡ argmax before → new ≡ out ++ [ at ] →
+  after ≡ set before at (inf true) → new ++ specs.greatest_from (all - next) after ≡ out ++ specs.greatest_from (all - i) before
+greatest_next out new xs before after at i next all inside step is pushed wrote =
+  (λ k. (pushed ∙ ap (λ a. out ++ [ a ]) is) k ++ specs.greatest_from (all - step k) ((wrote ∙ ap (λ a. set before a (inf true)) is) k))
+    ∙ append_assoc out [ argmax before ] (specs.greatest_from (all - (i + 1)) (set before (argmax before) (inf true)))
+    ∙ ap (λ n. out ++ specs.greatest_from n before) (let e : suc (all - (i + 1)) ≡ all - i = omega in e)
+
+pub greatest-loop-k-preserved {𝓁} : greatest-loop-k-preserved-goal {𝓁}
+greatest-loop-k-preserved known =
+  let left : List Float = known.loop-k.left in
+  let at : ℕ = known.argmax-at.result in
+  let wrote : known.if-at-len.left ≡ set left at (inf true) = elim known.if-at-len.branch [
+      inl way ↦ grind only (way.left-is, way.end-value, way.deref_mut.ensures.before, way.deref_mut.ensures.after, way.new-deref_mut.ensures.value)
+    | inr way ↦ way.left-is ∙ sym (set_of_length-le left at (inf true) (grind only (way.if-at-len.is, known.len-then-k-len.ensures.value)))
+    ] in
+  greatest_next known.loop-k.out known.borrow-push.new known.args.xs.now left known.if-at-len.left at known.loop-k.k known.k.result
+    (specs.lesser known.args.most (length known.args.xs.now))
+    (grind only (known.if-k-most.is, known.if-k-len.is, known.len.ensures.value)) known.k.is
+    (known.argmax-at.ensures.value ∙ ap argmax (let same : known.deref.result.now ≡ left = grind_qf only (known.deref.ensures.value) in same))
+    known.push.ensures.value wrote ∙ known.loop-k.invariant
+
+-- One more line is done.
+line_next : (row : List Float) (lines : List Linear) (k next : ℕ) (line : Linear) (out new : List Float) (value : Float) {all : List Float} →
+  get_elem? lines k ≡ Some line → next ≡ k + 1 → new ≡ out ++ [ value ] → value ≡ specs.along row line →
+  out ++ specs.projected (drop k lines) row ≡ all → new ++ specs.projected (drop next lines) row ≡ all
+line_next row lines k next line out new value at step pushed is so_far =
+  (λ i. (pushed ∙ ap (λ v. out ++ [ v ]) is) i ++ specs.projected (drop (step i) lines) row)
+    ∙ append_assoc out [ specs.along row line ] (specs.projected (drop (k + 1) lines) row)
+    ∙ ap (λ l. out ++ specs.projected l row) (sym (drop_next lines k at)) ∙ so_far
+
+pub impl-Projection-change-fours-preserved {𝓁} : impl-Projection-change-fours-preserved-goal {𝓁}
+impl-Projection-change-fours-preserved known =
+  let row : List Float = known.args.row.now in
+  let lines : List Linear = known.index-lines.result.now in
+  let k : ℕ = known.fours.k in
+  let four = known.four_dots-p in
+  let value : (line : Linear) (weights : List Float) (sum : Float) → weights ≡ line.weights → sum ≡ math.dot weights row →
+      add binary64 sum line.intercept ≡ specs.along row line =
+    λ line weights sum same is. ap (λ s. add binary64 s line.intercept) (is ∙ ap (λ w. math.dot w row) same) in
+  (omega only (known.k.is, known.fours-test.is, known.len-2.ensures.value), known.fours.invariant.1,
+   line_next row lines (k + 3) known.k.result known.element-lines-4.value _ _ _ known.element-lines-4.is (omega only (known.k.is)) known.push-4.ensures.value
+     (value known.element-lines-4.value known.deref-5.result.now four.result.3 known.deref-5.ensures.value four.ensures.fourth)
+     (line_next row lines (k + 2) (k + 3) known.element-lines-3.value _ _ _ known.element-lines-3.is omega known.push-3.ensures.value
+       (value known.element-lines-3.value known.deref-4.result.now four.result.2 known.deref-4.ensures.value four.ensures.third)
+       (line_next row lines (k + 1) (k + 2) known.element-lines-2.value _ _ _ known.element-lines-2.is omega known.push-2.ensures.value
+         (value known.element-lines-2.value known.deref-3.result.now four.result.1 known.deref-3.ensures.value four.ensures.second)
+         (line_next row lines k (k + 1) known.element-lines.value _ _ _ known.element-lines.is refl known.push.ensures.value
+           (value known.element-lines.value known.deref-2.result.now four.result.0 known.deref-2.ensures.value four.ensures.first) known.fours.invariant.2))))
+
+pub impl-Projection-change-ones-preserved {𝓁} : impl-Projection-change-ones-preserved-goal {𝓁}
+impl-Projection-change-ones-preserved known =
+  let row : List Float = known.args.row.now in
+  let line : Linear = known.element-lines.value in
+  (known.ones.invariant.0,
+   line_next row known.index-lines.result.now known.ones.k known.k.result line _ _ _ known.element-lines.is known.k.is known.push-5.ensures.value
+     (ap (λ s. add binary64 s line.intercept) (known.dot.ensures.value ∙ ap (λ w. math.dot w row) known.deref-6.ensures.value)) known.ones.invariant.1)
+
+pub turn_both-loop-j-preserved {𝓁} : turn_both-loop-j-preserved-goal {𝓁}
+turn_both-loop-j-preserved known =
+  let xs : List Float = known.args.xs.old in
+  let ys : List Float = known.args.ys.old in
+  let j : ℕ = known.loop-j.j in
+  let f = specs.mixed_item known.args.cosine xs known.back.result ys in
+  let g = specs.mixed_item known.args.sine xs known.args.cosine ys in
+  let in_xs : j < length xs = omega only (known.loop-j-test.is, known.len-size.ensures.value) in
+  let in_ys : j < length ys = omega only (known.loop-j-test.is, known.len.ensures.value, known.if-len-size.is) in
+  let x : known.element-xs.value ≡ item j xs = item_found xs j (sym (fill_reads f known.loop-j.xs xs j known.loop-j.invariant.0 in_xs) ∙ known.element-xs.is) in
+  let y : known.element-ys.value ≡ item j ys = item_found ys j (sym (fill_reads g known.loop-j.ys ys j known.loop-j.invariant.1 in_ys) ∙ known.element-ys.is) in
+  (fill_next f known.loop-j.xs xs j known.j.result _ known.loop-j.invariant.0 in_xs
+     (known.fused-xs.ensures.value ∙ (λ k. fused known.back.result (y k) (mul binary64 known.args.cosine (x k)))) known.j.is,
+   fill_next g known.loop-j.ys ys j known.j.result _ known.loop-j.invariant.1 in_ys
+     (known.fused-ys.ensures.value ∙ (λ k. fused known.args.cosine (y k) (mul binary64 known.args.sine (x k)))) known.j.is)
+
+pub turn-returns-then-len-len {𝓁} : turn-returns-then-len-len-goal {𝓁}
+turn-returns-then-len-len known =
+  let rows : List (List Float) = known.args.rows.old in
+  let p : ℕ = known.args.p in
+  let q : ℕ = known.args.q in
+  let before : p < q = grind only (known.if-p-q.is) in
+  let inside : q < length rows = grind only (known.if-p-q.is, known.len.ensures.value) in
+  let halves = known.split_at_mut-front in
+  let front : line p rows ≡ known.element-front.value =
+    line_found rows p (sym (in_front rows p q before) ∙ sym (ap (λ l. get_elem? l p) halves.ensures.front) ∙ known.element-front.is) in
+  let rest : line q rows ≡ known.element-rest.value =
+    line_found rows q (sym (at_first rows q) ∙ sym (ap (λ l. get_elem? l 0) halves.ensures.rest) ∙ known.element-rest.is) in
+  let x : known.deref_mut.result.old ≡ line p rows = known.deref_mut.ensures.before ∙ sym front in
+  let y : known.deref_mut-then-len-len.result.old ≡ line q rows = known.deref_mut-then-len-len.ensures.before ∙ sym rest in
+  let long : length known.deref_mut.result.old ≡ length known.deref_mut-then-len-len.result.old =
+    ap length (x ∙ line_found rows p known.element-rows.is) ∙ sym known.len-then-p-q.ensures.value ∙ known.if-len-len.is ∙ known.len-then-p-q-2.ensures.value
+      ∙ sym (ap length (y ∙ line_found rows q known.element-rows-2.is)) in
+  let a : known.borrow-deref_mut.new ≡ specs.mixed known.args.cosine (line p rows) (specs.minus known.args.sine) (line q rows) =
+    sym known.deref_mut.ensures.after ∙ known.turn_both.ensures.first long ∙ (λ k. specs.mixed known.args.cosine (x k) (specs.minus known.args.sine) (y k)) in
+  let b : known.borrow-deref_mut-then-len-len.new ≡ specs.mixed known.args.sine (line p rows) known.args.cosine (line q rows) =
+    sym known.deref_mut-then-len-len.ensures.after ∙ known.turn_both.ensures.second long ∙ (λ k. specs.mixed known.args.sine (x k) known.args.cosine (y k)) in
+  known.end-rows ∙ halves.ensures.writes_back
+    ∙ (λ k. known.end-front k ++ known.end-rest k)
+    ∙ (λ k. set (halves.ensures.front k) p (a k) ++ set (halves.ensures.rest k) 0 (b k))
+    ∙ set_halves rows p q _ _ before inside
+
+pub put_item-returns {𝓁} : put_item-returns-goal {𝓁}
+put_item-returns known = grind (set_of_length-le known.args.xs.old known.args.i known.args.x)
+
+pub front_of-returns {𝓁} : front_of-returns-goal {𝓁}
+front_of-returns _ known = elim known.if-count-len.branch [
+    inl way ↦ ap (λ v. v.now) way.value-is ∙ way.index.ensures.value
+  | inr way ↦ ap (λ v. v.now) way.value-is
+      ∙ sym (take_of_length-le known.args.items.now {i = known.args.count} (omega only (way.if-count-len.is, known.len.ensures.value)))
+  ]
+
+pub add_front-returns {𝓁} : add_front-returns-goal {𝓁}
+add_front-returns known =
+  let row : List Float = known.args.row.old in
+  let count : ℕ = known.args.count in
+  let added : List Float → List Float = λ l. add_scaled (add_scaled l known.args.factor known.args.xs.now) known.args.other known.args.ys.now in
+  elim known.if-count-len.branch [
+    inl way ↦ known.end-row ∙ way.row-is ∙ way.index.ensures.value.1
+      ∙ ap (λ l. l ++ drop count row) (way.end-value ∙ way.add_both.ensures.value ∙ ap added way.index.ensures.value.0)
+  | inr way ↦
+      let past : length row ≤ count = omega only (way.if-count-len.is, known.len.ensures.value) in
+      known.end-row ∙ way.row-is ∙ way.add_both-else-count-len.ensures.value ∙ sym (append-nil (added row))
+        ∙ (λ k. added (sym (take_of_length-le row {i = count} past) k) ++ sym (drop_of_length-le row {i = count} past) k)
+  ]
+
+front_done : (f : ℕ → List Float) (count i : ℕ) (now old : List (List Float)) → i ≤ count → Filled f now old i →
+  (count ≤ i) ⊎ (length old ≤ i) → now ≡ specs.front_changed f count old
+front_done f count i now old low filled past =
+  let all : i ≡ specs.lesser count (length old) = grind only (low, filled.1, past) in
+  filled.0 ∙ (λ k. over f 0 (all k) ++ drop (all k) old)
+
+pub strike-loop-i-preserved {𝓁} : strike-loop-i-preserved-goal {𝓁}
+strike-loop-i-preserved known =
+  let square : List (List Float) = known.args.square.old in
+  let across : List Float = known.args.across.now in
+  let other : List Float = known.mixed-other.result in
+  let i : ℕ = known.loop-i.i in
+  let f = specs.struck_line across other square in
+  let before : i < known.len-count.result = grind only (known.loop-i-test.is) in
+  let within : i < known.len.result = grind only (known.loop-i-test.is) in
+  let inside : i < length square = omega only (within, known.len.ensures.value, known.loop-i.square-keeps_length) in
+  let filled : Filled f known.loop-i.square square i = known.loop-i.invariant.1 in
+  let old : line i square ≡ known.element-square.value =
+    line_found square i (sym (fill_reads f known.loop-i.square square i filled inside) ∙ known.element-square.is) in
+  (omega only (before, known.i.is),
+   fill_next f known.loop-i.square square i known.i.result _ filled inside
+    (sym known.deref_mut.ensures.after ∙ known.add_front.ensures.value
+      ∙ (λ k. specs.front_added (known.len-count.ensures.value k) (sub binary64 (known.new-3.ensures.value k) (known.item.ensures.value k)) (known.deref-4.ensures.value k)
+          (sub binary64 (known.new-4.ensures.value k) ((known.item-2.ensures.value ∙ ap (item i) known.deref-3.ensures.value) k)) across
+          ((known.deref_mut.ensures.before ∙ sym old) k)))
+    known.i.is)
+
+pub strike-returns {𝓁} : strike-returns-goal {𝓁}
+strike-returns known =
+  let square : List (List Float) = known.args.square.old in
+  let across : List Float = known.args.across.now in
+  let by : Float = known.args.by in
+  let count : known.len-count.result ≡ length across = known.len-count.ensures.value in
+  let there : known.product-there.result ≡ product (take (length across) square) across =
+    known.product-there.ensures.value ∙ (λ k. product ((known.front_of.ensures.value ∙ ap (λ n. take n square) count) k) across) in
+  let pull : known.pull.result ≡ specs.pull across known.product-there.result by =
+    known.pull.is
+      ∙ (λ k. sub binary64 (known.new.ensures.value k)
+          (div binary64 (mul binary64 (mul binary64 by by) ((known.dot.ensures.value ∙ ap (math.dot across) known.deref.ensures.value) k)) (known.new-2.ensures.value k))) in
+  let other : known.mixed-other.result ≡ specs.mixed by (product (take (length across) square) across) (specs.pull across (product (take (length across) square) across) by) across =
+    known.mixed-other.ensures.value ∙ (λ k. specs.mixed by (known.deref-2.ensures.value k) (pull k) across)
+      ∙ (λ k. specs.mixed by (there k) (specs.pull across (there k) by) across) in
+  let past : (known.len-count.result ≤ known.loop-i.i) ⊎ (length square ≤ known.loop-i.i) =
+    grind only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.square-keeps_length) in
+  known.end-square
+    ∙ front_done (specs.struck_line across known.mixed-other.result square) known.len-count.result known.loop-i.i known.loop-i.square square
+        known.loop-i.invariant.0 known.loop-i.invariant.1 past
+    ∙ (λ k. specs.front_changed (specs.struck_line across (other k) square) (count k) square)
+
+pub flip-loop-i-preserved {𝓁} : flip-loop-i-preserved-goal {𝓁}
+flip-loop-i-preserved known =
+  let turns : List (List Float) = known.args.turns.old in
+  let across : List Float = known.args.across.now in
+  let i : ℕ = known.loop-i.i in
+  let f = specs.flipped_line across known.borrow-deref_mut.new known.args.by turns in
+  let before : i < known.len-2.result = grind only (known.loop-i-test.is) in
+  let within : i < known.len.result = grind only (known.loop-i-test.is) in
+  let inside : i < length turns = omega only (within, known.len.ensures.value, known.loop-i.turns-keeps_length) in
+  let filled : Filled f known.loop-i.turns turns i = known.loop-i.invariant.1 in
+  let old : line i turns ≡ known.element-turns.value =
+    line_found turns i (sym (fill_reads f known.loop-i.turns turns i filled inside) ∙ known.element-turns.is) in
+  (omega only (before, known.i.is, known.len-2.ensures.value),
+   fill_next f known.loop-i.turns turns i known.i.result _ filled inside
+    (sym known.deref_mut-2.ensures.after ∙ known.add_scaled.ensures.value
+      ∙ (λ k. add_scaled ((known.deref_mut-2.ensures.before ∙ sym old) k)
+          ((known.factor.is ∙ (λ j. sub binary64 (known.new.ensures.value j) (mul binary64 known.args.by (known.item.ensures.value j)))) k) (known.deref.ensures.value k)))
+    known.i.is)
+
+pub flip-returns {𝓁} : flip-returns-goal {𝓁}
+flip-returns known =
+  let turns : List (List Float) = known.args.turns.old in
+  let across : List Float = known.args.across.now in
+  let there : known.borrow-deref_mut.new ≡ scale_all (zeros known.args.width) across turns =
+    sym known.deref_mut.ensures.after ∙ known.add_combination.ensures.value
+      ∙ ap (λ l. scale_all l across turns) (known.deref_mut.ensures.before ∙ known.zeros-there.ensures.value) in
+  let past : (length across ≤ known.loop-i.i) ⊎ (length turns ≤ known.loop-i.i) =
+    grind only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value, known.loop-i.turns-keeps_length) in
+  known.end-turns
+    ∙ front_done (specs.flipped_line across known.borrow-deref_mut.new known.args.by turns) (length across) known.loop-i.i known.loop-i.turns turns
+        known.loop-i.invariant.0 known.loop-i.invariant.1 past
+    ∙ (λ k. specs.front_changed (specs.flipped_line across (there k) known.args.by turns) (length across) turns)
+
+pub bent-loop-k-preserved {𝓁} : bent-loop-k-preserved-goal {𝓁}
+bent-loop-k-preserved known =
+  let size : ℕ = known.args.size in
+  let k : ℕ = known.k.result in
+  let at : ℕ = known.loop-k.k - 2 in
+  let square : List (List Float) = known.loop-k.square in
+  let turns : List (List Float) = known.loop-k.turns in
+  let sides : List Float = known.loop-k.sides in
+  let k_is : k ≡ at + 1 = omega only (known.loop-k-test.is, known.k.is) in
+  let made : known.mirror-across.result ≡ specs.mirror (line (at + 1) square) (at + 1) =
+    known.mirror-across.ensures.value ∙ (λ i. specs.mirror ((known.line.ensures.value ∙ ap (line k) known.deref.ensures.value) i) k)
+      ∙ (λ i. specs.mirror (line (k_is i) square) (k_is i)) in
+  let across : List Float = known.mirror-across.result.0 in
+  let long : known.dot-long.result ≡ math.dot across across = known.dot-long.ensures.value ∙ (λ i. math.dot (known.deref-2.ensures.value i) (known.deref-3.ensures.value i)) in
+  let test : lt known.new.result known.dot-long.result ≡ lt math.zero (math.dot across across) = λ i. lt (known.new.ensures.value i) (long i) in
+  let both : (known.if-new-long.square, sides, known.if-new-long.turns) ≡ specs.mirrored size across (square, sides, turns) = elim known.if-new-long.branch [
+      inl way ↦
+        let by : way.by.result ≡ div binary64 math.two (math.dot across across) = way.by.is ∙ (λ i. div binary64 (way.new-then-new-long.ensures.value i) (long i)) in
+        let struck : known.if-new-long.square ≡ specs.struck across (div binary64 math.two (math.dot across across)) square =
+          way.square-is ∙ sym way.deref_mut.ensures.after ∙ way.strike.ensures.value
+            ∙ (λ i. specs.struck (way.deref-then-new-long.ensures.value i) (by i) (way.deref_mut.ensures.before i)) in
+        let flipped : known.if-new-long.turns ≡ specs.flipped size across (div binary64 math.two (math.dot across across)) turns =
+          way.turns-is ∙ sym way.deref_mut-then-new-long.ensures.after ∙ way.flip.ensures.value
+            ∙ (λ i. specs.flipped size (way.deref-then-new-long-2.ensures.value i) (by i) (way.deref_mut-then-new-long.ensures.before i)) in
+        (λ i. (struck i, sides, flipped i))
+          ∙ sym (ap (λ t. cond t (specs.struck across (div binary64 math.two (math.dot across across)) square, sides, specs.flipped size across (div binary64 math.two (math.dot across across)) turns) (square, sides, turns))
+            (sym test ∙ way.if-new-long.is))
+    | inr way ↦ (λ i. (way.square-is i, sides, way.turns-is i))
+        ∙ sym (ap (λ t. cond t (specs.struck across (div binary64 math.two (math.dot across across)) square, sides, specs.flipped size across (div binary64 math.two (math.dot across across)) turns) (square, sides, turns))
+          (sym test ∙ way.if-new-long.is))
+    ] in
+  let placed : known.borrow-deref_mut-2.new ≡ set sides at known.mirror-across.result.1 =
+    sym known.deref_mut-2.ensures.after ∙ known.put_item.ensures.value
+      ∙ (λ i. set (known.deref_mut-2.ensures.before i) ((let e : k - 1 ≡ at = omega only (k_is) in e) i) known.mirror-across.result.1) in
+  (λ i. specs.bent_down size ((let e : k - 1 ≡ at = omega only (k_is) in e) i) ((both i).0, placed i, (both i).2))
+    ∙ (λ i. specs.bent_down size at ((specs.mirrored size (made i).0 (square, sides, turns)).0, set sides at (made i).1, (specs.mirrored size (made i).0 (square, sides, turns)).2))
+    ∙ ap (λ n. specs.bent_down size n (square, sides, turns)) (let e : suc at ≡ known.loop-k.k - 1 = omega only (known.loop-k-test.is) in e)
+    ∙ known.loop-k.invariant
+
+pub chase-loop-first-preserved {𝓁} : chase-loop-first-preserved-goal {𝓁}
+chase-loop-first-preserved known =
+  let first : ℕ = known.args.first in
+  let now : ℕ = known.i.result in
+  let next : ℕ = known.loop-first.i in
+  let low : first ≤ now = omega only (known.loop-first-test.is, known.i.is) in
+  (low,
+   ap (specs.waves first (now - first)) (λ k. (known.wave_on-wave.ensures.at k, known.wave_on-wave.ensures.wave k))
+     ∙ (λ k. specs.waves first (now - first)
+         (specs.wave_on ((let e : now ≡ first + (now - first) = omega only (low) in e) k)
+           ((let e : next ≡ first + (now - first) + 1 = omega only (low, known.loop-first-test.is, known.i.is) in e) k) known.loop-first.at known.loop-first.wave))
+     ∙ ap (λ n. specs.waves first n (known.loop-first.at, known.loop-first.wave))
+         (let e : suc (now - first) ≡ next - first = omega only (low, known.loop-first-test.is, known.i.is) in e)
+     ∙ known.loop-first.invariant.1)

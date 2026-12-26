@@ -1,0 +1,198 @@
+-- The sweep over the bins, and the search over the features.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from Rattle.grower.crate.proofs.Sums use alike, apart, every_same, every_true
+from Rattle.grower.specs use
+    Emptied, IsClear, NONE, Swept, best_cut, better, cell_at, cut_worth, drawn, goes_on, grow, is_empty, is_none, is_pure, is_seen,
+    is_worth_it, best_split, bins_at, key_after, leaf, minus, plus, scan, search, side, sums_at, totals, with_bin, without_bin
+from Rattle.grower.types use Cell, Cut, Limits, Sample
+from Rattle.algebra.specs use line
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use every_from, length-over, table_same
+from Rattle.tree.types use Split, Tree
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub swept_as : (limits : Limits) (all : List Cell) (sums : ℕ → ℕ → Cell) (c c' : List (List Cell)) (s s' : List Bool)
+  (l l' r r' : List Cell) (b b' : Float × ℕ) (n : ℕ) → c ≡ c' → s ≡ s' → l ≡ l' → r ≡ r' → b ≡ b' →
+  Swept limits all sums c s l r b n → Swept limits all sums c' s' l' r' b' n
+swept_as limits all sums c c' s s' l l' r r' b b' n pc ps pl pr pb =
+  subst (λ T. T) (λ k. Swept limits all sums (pc k) (ps k) (pl k) (pr k) (pb k) n)
+
+scan_next : (limits : Limits) (bin : ℕ) (sums : ℕ → ℕ → Cell) (left right : List Cell) (best : Float × ℕ) → bin < 256 →
+  scan limits (256 - bin) bin sums left right best ≡ scan limits (suc (256 - (bin + 1))) bin sums left right best
+scan_next limits bin sums left right best inside = ap (λ n. scan limits n bin sums left right best) (let e : 256 - bin ≡ suc (256 - (bin + 1)) = omega in e)
+
+-- What is left of a condition on the bins from `bin` on.
+pub sweep_skip : (limits : Limits) (all : List Cell) (sums : ℕ → ℕ → Cell) (cells : List (List Cell)) (seen seen' : List Bool)
+  (left right : List Cell) (best : Float × ℕ) (bin next : ℕ) → bin < 256 → next ≡ bin + 1 →
+  is_empty (length all) (sums bin) ≡ true → ((slot : ℕ) → slot < length all → sums bin slot ≡ NONE) →
+  ((b : ℕ) → is_seen b seen' ≡ cond (eqb bin b) false (is_seen b seen)) →
+  Swept limits all sums cells seen left right best bin → Swept limits all sums cells seen' left right best next
+sweep_skip limits all sums cells seen seen' left right best bin next inside is_next empty nothing seen_is swept =
+  subst (Swept limits all sums cells seen' left right best) (sym is_next)
+    (swept.0, swept.1, swept.2,
+     (λ slot b in_slot in_bin from.
+       let other : eqb bin b ≡ false = apart bin b (omega only from) in
+       ((swept.3 slot b in_slot in_bin omega).0,
+        λ unseen. (swept.3 slot b in_slot in_bin omega).1 (sym (seen_is b ∙ ap (λ t. cond t false (is_seen b seen)) other) ∙ unseen))),
+     (λ slot b in_slot before.
+       let cases : (b < bin) ⊎ (b ≡ bin) = omega in
+       elim cases [
+           inl less ↦ swept.4 slot b in_slot less
+         | inr same ↦ ap (λ b. sums_at slot b cells) same ∙ (swept.3 slot bin in_slot inside omega).0 ∙ nothing slot in_slot
+         ]),
+     (λ b before.
+       let cases : (b < bin) ⊎ (b ≡ bin) = omega in
+       elim cases [
+           inl less ↦ seen_is b ∙ ap (λ t. cond (eqb bin b) false t) (swept.5 b less) ∙ both_false (eqb bin b)
+         | inr same ↦ seen_is b ∙ ap (λ t. cond t false (is_seen b seen)) (alike bin b same)
+         ]),
+     sym (scan_next limits bin sums left right best inside
+       ∙ ap (λ t. cond t (scan limits (256 - (bin + 1)) (bin + 1) sums left right best)
+           (scan limits (256 - (bin + 1)) (bin + 1) sums (with_bin left (sums bin)) (without_bin right (sums bin))
+             (cond (lt best.0 (cut_worth limits (with_bin left (sums bin)) (without_bin right (sums bin))))
+               (cut_worth limits (with_bin left (sums bin)) (without_bin right (sums bin)), bin) best)))
+           (ap (λ n. is_empty n (sums bin)) swept.1 ∙ empty))
+       ∙ swept.6)
+  where
+    both_false : (t : Bool) → cond t false false ≡ false
+    both_false true = refl
+    both_false false = refl
+
+pub sweep_move : (limits : Limits) (all : List Cell) (sums : ℕ → ℕ → Cell) (cells cells' : List (List Cell)) (seen seen' : List Bool)
+  (left right left' right' : List Cell) (best best' : Float × ℕ) (bin next : ℕ) → bin < 256 → next ≡ bin + 1 →
+  is_empty (length all) (sums bin) ≡ false →
+  ((b : ℕ) → is_seen b seen' ≡ cond (eqb bin b) false (is_seen b seen)) → Emptied bin cells cells' →
+  left' ≡ with_bin left (sums bin) → right' ≡ without_bin right (sums bin) →
+  best' ≡ cond (lt best.0 (cut_worth limits left' right')) (cut_worth limits left' right', bin) best →
+  Swept limits all sums cells seen left right best bin → Swept limits all sums cells' seen' left' right' best' next
+sweep_move limits all sums cells cells' seen seen' left right left' right' best best' bin next inside is_next full seen_is emptied left_is right_is best_is swept =
+  subst (Swept limits all sums cells' seen' left' right' best') (sym is_next)
+    (emptied.0 ∙ swept.0,
+     ap length left_is ∙ length-over (λ slot. plus (cell_at slot left) (sums bin slot)) 0 (length left) ∙ swept.1,
+     ap length right_is ∙ length-over (λ slot. minus (cell_at slot right) (sums bin slot)) 0 (length right) ∙ swept.2,
+     (λ slot b in_slot in_bin from.
+       let other : eqb bin b ≡ false = apart bin b (omega only from) in
+       (emptied.1 slot b (omega only (in_slot, swept.0)) ∙ ap (λ t. cond t NONE (sums_at slot b cells)) other ∙ (swept.3 slot b in_slot in_bin omega).0,
+        λ unseen. (swept.3 slot b in_slot in_bin omega).1 (sym (seen_is b ∙ ap (λ t. cond t false (is_seen b seen)) other) ∙ unseen))),
+     (λ slot b in_slot before.
+       let cases : (b < bin) ⊎ (b ≡ bin) = omega in
+       emptied.1 slot b (omega only (in_slot, swept.0)) ∙ elim cases [
+           inl less ↦ ap (λ c. cond (eqb bin b) NONE c) (swept.4 slot b in_slot less) ∙ both_same (eqb bin b) NONE
+         | inr same ↦ ap (λ t. cond t NONE (sums_at slot b cells)) (alike bin b same)
+         ]),
+     (λ b before.
+       let cases : (b < bin) ⊎ (b ≡ bin) = omega in
+       elim cases [
+           inl less ↦ seen_is b ∙ ap (λ t. cond (eqb bin b) false t) (swept.5 b less) ∙ both_same (eqb bin b) false
+         | inr same ↦ seen_is b ∙ ap (λ t. cond t false (is_seen b seen)) (alike bin b same)
+         ]),
+     (λ k. scan limits (256 - (bin + 1)) (bin + 1) sums (left_is k) (right_is k)
+        ((best_is ∙ (λ j. cond (lt best.0 (cut_worth limits (left_is j) (right_is j))) (cut_worth limits (left_is j) (right_is j), bin) best)) k))
+       ∙ sym (scan_next limits bin sums left right best inside
+         ∙ ap (λ t. cond t (scan limits (256 - (bin + 1)) (bin + 1) sums left right best)
+             (scan limits (256 - (bin + 1)) (bin + 1) sums (with_bin left (sums bin)) (without_bin right (sums bin))
+               (cond (lt best.0 (cut_worth limits (with_bin left (sums bin)) (without_bin right (sums bin))))
+                 (cut_worth limits (with_bin left (sums bin)) (without_bin right (sums bin)), bin) best)))
+             (ap (λ n. is_empty n (sums bin)) swept.1 ∙ full))
+       ∙ swept.6)
+  where
+    both_same : {A : Type 0} (t : Bool) (x : A) → cond t x x ≡ x
+    both_same true x = refl
+    both_same false x = refl
+
+-- What the code reads from the table is what the definition sums up.
+pub empty_same : (slots bin : ℕ) (cells : List (List Cell)) (sums : ℕ → Cell) → length cells ≡ slots →
+  ((slot : ℕ) → slot < slots → sums_at slot bin cells ≡ sums slot) → is_empty (length cells) (λ c. sums_at c bin cells) ≡ is_empty slots sums
+empty_same slots bin cells sums size same =
+  ap (λ n. is_empty n (λ c. sums_at c bin cells)) size
+    ∙ every_same (λ c. is_none (sums_at c bin cells)) (λ c. is_none (sums c)) 0 slots (λ i _ to. ap is_none (same i omega))
+
+pub empty_nothing : (slots : ℕ) (sums : ℕ → Cell) → ((slot : ℕ) → slot < slots → sums slot ≡ NONE) → is_empty slots sums ≡ true
+empty_nothing slots sums nothing = every_same (λ c. is_none (sums c)) (λ _. true) 0 slots (λ i _ to. ap is_none (nothing i omega)) ∙ every_true 0 slots
+
+pub with_same : (left : List Cell) (f g : ℕ → Cell) → ((slot : ℕ) → slot < length left → f slot ≡ g slot) → with_bin left f ≡ with_bin left g
+with_same left f g same = table_same _ _ (length left) (λ i inside. ap (plus (cell_at i left)) (same i inside))
+
+pub without_same : (right : List Cell) (f g : ℕ → Cell) → ((slot : ℕ) → slot < length right → f slot ≡ g slot) → without_bin right f ≡ without_bin right g
+without_same right f g same = table_same _ _ (length right) (λ i inside. ap (minus (cell_at i right)) (same i inside))
+
+-- ---- The search over the features
+
+pub search_next : (limits : Limits) (cut_of : ℕ → Float × ℕ) (base count i : ℕ) (order : List ℕ) (best : Cut) → i < count →
+  goes_on limits.tries i best ≡ true →
+  search limits cut_of base (count - i) i order best
+    ≡ search limits cut_of base (count - (i + 1)) (i + 1) (drawn limits.tries base i order)
+        (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0)))
+search_next limits cut_of base count i order best inside goes =
+  ap (λ n. search limits cut_of base n i order best) (let e : count - i ≡ suc (count - (i + 1)) = omega in e)
+    ∙ ap (λ t. cond t (search limits cut_of base (count - (i + 1)) (i + 1) (drawn limits.tries base i order)
+        (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0)))) best) goes
+
+pub search_stop : (limits : Limits) (cut_of : ℕ → Float × ℕ) (base left i : ℕ) (order : List ℕ) (best : Cut) →
+  (left ≡ 0) ⊎ (goes_on limits.tries i best ≡ false) → search limits cut_of base left i order best ≡ best
+search_stop limits cut_of base zero i order best why = refl
+search_stop limits cut_of base (suc left) i order best why = elim why [
+    inl none ↦ absurd (omega only none)
+  | inr stops ↦ ap (λ t. cond t (search limits cut_of base left (i + 1) (drawn limits.tries base i order)
+        (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0)))) best) stops
+  ]
+
+-- ---- The tree
+
+pub grow_is : (codes : List (List ℕ)) (cuts : List (List Float)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) →
+  depth ≢ 0 → is_pure samples ≡ false →
+  grow codes cuts slots limits depth key samples
+    ≡ cond (is_worth_it limits (totals slots samples) (best_split limits codes samples (totals slots samples) key))
+        (Split (best_split limits codes samples (totals slots samples) key).feature
+          (item (best_split limits codes samples (totals slots samples) key).bin (line (best_split limits codes samples (totals slots samples) key).feature cuts))
+          (grow codes cuts slots limits (depth - 1) (key_after key 1)
+            (side (bins_at (best_split limits codes samples (totals slots samples) key).feature codes) (best_split limits codes samples (totals slots samples) key).bin true samples))
+          (grow codes cuts slots limits (depth - 1) (key_after key 2)
+            (side (bins_at (best_split limits codes samples (totals slots samples) key).feature codes) (best_split limits codes samples (totals slots samples) key).bin false samples)))
+        (leaf limits (totals slots samples))
+grow_is codes cuts slots limits zero key samples deep mixed = absurd (deep refl)
+grow_is codes cuts slots limits (suc depth) key samples deep mixed =
+  let next : depth ≡ suc depth - 1 = omega in
+  let best : Cut = best_split limits codes samples (totals slots samples) key in
+  ap (λ t. cond t (leaf limits (totals slots samples))
+      (cond (is_worth_it limits (totals slots samples) best)
+        (Split best.feature (item best.bin (line best.feature cuts))
+          (grow codes cuts slots limits depth (key_after key 1) (side (bins_at best.feature codes) best.bin true samples))
+          (grow codes cuts slots limits depth (key_after key 2) (side (bins_at best.feature codes) best.bin false samples)))
+        (leaf limits (totals slots samples)))) mixed
+    ∙ ap (λ d. cond (is_worth_it limits (totals slots samples) best)
+        (Split best.feature (item best.bin (line best.feature cuts))
+          (grow codes cuts slots limits d (key_after key 1) (side (bins_at best.feature codes) best.bin true samples))
+          (grow codes cuts slots limits d (key_after key 2) (side (bins_at best.feature codes) best.bin false samples)))
+        (leaf limits (totals slots samples))) next
+
+-- A node that splits, and one that doesn't.
+pub split_is : (codes : List (List ℕ)) (cuts : List (List Float)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) (best : Cut) (cut : Float) (left right : Tree) →
+  depth ≢ 0 → is_pure samples ≡ false → best ≡ best_split limits codes samples (totals slots samples) key → cut ≡ item best.bin (line best.feature cuts) →
+  is_worth_it limits (totals slots samples) best ≡ true →
+  left ≡ grow codes cuts slots limits (depth - 1) (key_after key 1) (side (bins_at best.feature codes) best.bin true samples) →
+  right ≡ grow codes cuts slots limits (depth - 1) (key_after key 2) (side (bins_at best.feature codes) best.bin false samples) →
+  Split best.feature cut left right ≡ grow codes cuts slots limits depth key samples
+split_is codes cuts slots limits depth key samples best cut left right deep mixed best_is cut_is worth left_is right_is =
+  (λ k. Split best.feature (cut_is k) (left_is k) (right_is k))
+    ∙ sym (grow_is codes cuts slots limits depth key samples deep mixed
+      ∙ (λ k. chosen (sym best_is k))
+      ∙ ap (λ t. cond t (Split best.feature (item best.bin (line best.feature cuts))
+          (grow codes cuts slots limits (depth - 1) (key_after key 1) (side (bins_at best.feature codes) best.bin true samples))
+          (grow codes cuts slots limits (depth - 1) (key_after key 2) (side (bins_at best.feature codes) best.bin false samples)))
+        (leaf limits (totals slots samples))) worth)
+  where
+    chosen : Cut → Tree
+    chosen b = cond (is_worth_it limits (totals slots samples) b)
+      (Split b.feature (item b.bin (line b.feature cuts))
+        (grow codes cuts slots limits (depth - 1) (key_after key 1) (side (bins_at b.feature codes) b.bin true samples))
+        (grow codes cuts slots limits (depth - 1) (key_after key 2) (side (bins_at b.feature codes) b.bin false samples)))
+      (leaf limits (totals slots samples))

@@ -1,0 +1,82 @@
+-- What the scores are.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use count, mean, one, squared_distance, squared_gaps, two, zero
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub one_if : Bool → ℕ
+one_if test = cond test 1 0
+
+abbrev pub matches : (truth guess : List ℕ) → ℕ
+matches [] _ = 0
+matches (_ ∷ _) [] = 0
+matches (t ∷ ts) (g ∷ gs) = one_if (eqb t g) + matches ts gs
+
+abbrev pub confused : (actual guessed : ℕ) (truth guess : List ℕ) → ℕ
+confused a b [] _ = 0
+confused a b (_ ∷ _) [] = 0
+confused a b (t ∷ ts) (g ∷ gs) = one_if (eqb t a && eqb g b) + confused a b ts gs
+
+abbrev pub tally : ℕ → List ℕ → ℕ
+tally class [] = 0
+tally class (x ∷ xs) = one_if (eqb x class) + tally class xs
+
+abbrev pub accuracy : (truth guess : List ℕ) → Float
+accuracy truth guess = div binary64 (count (matches truth guess)) (count (length truth))
+
+abbrev pub confusion_row : (truth guess : List ℕ) (classes actual : ℕ) → List ℕ
+confusion_row truth guess classes a = table (λ b. confused a b truth guess) classes
+
+abbrev pub confusion : (truth guess : List ℕ) → ℕ → List (List ℕ)
+confusion truth guess classes = table (confusion_row truth guess classes) classes
+
+abbrev pub share : (part whole : ℕ) → Float
+share part whole = cond (eqb whole 0) zero (div binary64 (count part) (count whole))
+
+abbrev pub precision : (truth guess : List ℕ) → ℕ → Float
+precision truth guess class = share (confused class class truth guess) (tally class guess)
+
+abbrev pub recall : (truth guess : List ℕ) → ℕ → Float
+recall truth guess class = share (confused class class truth guess) (tally class truth)
+
+abbrev pub f1 : (truth guess : List ℕ) → ℕ → Float
+f1 truth guess class =
+  cond (eq (add binary64 (count (tally class truth)) (count (tally class guess))) zero) zero
+    (div binary64 (mul binary64 two (count (confused class class truth guess)))
+      (add binary64 (count (tally class truth)) (count (tally class guess))))
+
+abbrev pub mean_squared_error : (truth guess : List Float) → Float
+mean_squared_error truth guess = div binary64 (squared_distance truth guess) (count (length truth))
+
+abbrev pub absolute_from : Float → (xs ys : List Float) → Float
+absolute_from total [] _ = total
+absolute_from total (_ ∷ _) [] = total
+absolute_from total (x ∷ xs) (y ∷ ys) = absolute_from (add binary64 total (abs (sub binary64 x y))) xs ys
+
+abbrev pub absolute_distance : (xs ys : List Float) → Float
+absolute_distance xs ys = absolute_from zero xs ys
+
+abbrev pub mean_absolute_error : (truth guess : List Float) → Float
+mean_absolute_error truth guess = div binary64 (absolute_distance truth guess) (count (length truth))
+
+abbrev pub all_same : Float → List Float → Bool
+all_same x [] = true
+all_same x (y ∷ ys) = cond (eq x y) (all_same x ys) false
+
+abbrev pub constant : List Float → Bool
+constant [] = false
+constant (x ∷ xs) = all_same x (x ∷ xs)
+
+abbrev pub r2 : (truth guess : List Float) → Float
+r2 truth guess =
+  cond (constant truth || eq (squared_gaps (mean truth) truth) zero)
+    (cond (eq (squared_distance truth guess) zero) one zero)
+    (sub binary64 one (div binary64 (squared_distance truth guess) (squared_gaps (mean truth) truth)))

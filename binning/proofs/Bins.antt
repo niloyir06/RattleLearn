@@ -1,0 +1,55 @@
+-- That halving finds the bin of a value, if the cuts rise.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use bin_of, is_rising, is_rising_after
+from Rattle.math.specs.Order use le_trans
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The cuts after one are at least that one.
+after : (last : Float) (cuts : List Float) (j : ℕ) (cut : Float) → is_rising_after last cuts ≡ true → get_elem? cuts j ≡ some cut → le last cut ≡ true
+after last [] j cut rises at = absurd grind
+after last (c ∷ cuts) none cut rises at = grind
+after last (c ∷ cuts) (suc j) cut rises at =
+  let first : le last c ≡ true = grind_qf in
+  let rest : is_rising_after c cuts ≡ true = grind_qf in
+  le_trans last c cut first (after c cuts j cut rest at)
+
+tail_rises : (cut : Float) (cuts : List Float) → is_rising (cut ∷ cuts) ≡ true → is_rising cuts ≡ true
+tail_rises cut [] _ = refl
+tail_rises cut (c ∷ cuts) rises = grind_qf
+
+pub passes_on : (x : Float) (cuts : List Float) (i j : ℕ) (a b : Float) → is_rising cuts ≡ true → i ≤ j →
+  get_elem? cuts i ≡ some a → get_elem? cuts j ≡ some b → le x a ≡ true → le x b ≡ true
+passes_on x [] i j a b rises order at_i at_j passes = absurd grind
+passes_on x (c ∷ cuts) none none a b rises order at_i at_j passes = grind
+passes_on x (c ∷ cuts) none (suc j) a b rises order at_i at_j passes =
+  let same : c ≡ a = grind_qf in
+  le_trans x c b (ap (le x) same ∙ passes) (after c cuts j b rises at_j)
+passes_on x (c ∷ cuts) (suc i) none a b rises order at_i at_j passes = absurd omega
+passes_on x (c ∷ cuts) (suc i) (suc j) a b rises order at_i at_j passes = passes_on x cuts i j a b (tail_rises c cuts rises) omega at_i at_j passes
+
+-- A value that isn't at most one cut isn't at most an earlier one either.
+pub not_yet : (x : Float) (cuts : List Float) (i j : ℕ) (a b : Float) → is_rising cuts ≡ true → i < j + 1 →
+  get_elem? cuts i ≡ some a → get_elem? cuts j ≡ some b → le x b ≡ false → le x a ≡ false
+not_yet x cuts i j a b rises order at_i at_j fails = go (le x a) refl
+  where
+    go : (test : Bool) → le x a ≡ test → test ≡ false
+    go false _ = refl
+    go true passes = absurd (grind_qf only (passes_on x cuts i j a b rises omega at_i at_j passes, fails))
+
+-- The first cut that isn't below the value is at `low`.
+pub bin_is : (x : Float) (cuts : List Float) (low : ℕ) → low ≤ length cuts →
+  ((j : ℕ) (cut : Float) → j < low → get_elem? cuts j ≡ some cut → le x cut ≡ false) →
+  ((j : ℕ) (cut : Float) → j ≡ low → get_elem? cuts j ≡ some cut → le x cut ≡ true) → low ≡ bin_of x cuts
+bin_is x [] low inside below at = omega
+bin_is x (c ∷ cuts) none inside below at = let holds : le x c ≡ true = at 0 c refl refl in grind_qf only (holds)
+bin_is x (c ∷ cuts) (suc low) inside below at =
+  let fails : le x c ≡ false = below 0 c omega refl in
+  let rest = bin_is x cuts low omega (λ j cut less at_j. below (suc j) cut omega at_j) (λ j cut same at_j. at (suc j) cut (ap suc same) at_j) in
+  ap suc rest ∙ grind_qf only (fails)

@@ -1,0 +1,98 @@
+-- The Mersenne Twister, MT19937, as a list of its last 624 words, and what NumPy's `RandomState` makes of its output.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from Rattle.math.specs use count
+pub from Rattle.math.specs.Tables use over, table
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use pos
+from RattleGenerated.Prelude use bit_and, bit_xor, false
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, get_or, length, set, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- What a ring holds, from the oldest word to the newest.
+abbrev pub window : List ℕ → ℕ → List ℕ
+window state at = drop at state ++ take at state
+
+-- ---- The generator.
+
+abbrev pub twisted : ℕ → ℕ
+twisted y = cond (eqb (y % 2) 0) (y / 2) (bit_xor (y / 2) 2567483615)
+
+-- The highest bit of one word and the other bits of the next one.
+abbrev pub joined : (x y : ℕ) → ℕ
+joined x y = x / 2 ^ 31 * 2 ^ 31 + y % 2 ^ 31
+
+-- The word after these 624: the 398th, and a twist of the first two.
+abbrev pub fresh : List ℕ → ℕ
+fresh words = bit_xor (get_or words 397 0) (twisted (joined (get_or words 0 0) (get_or words 1 0)))
+
+abbrev pub step : List ℕ → List ℕ
+step words = drop 1 words ++ [ fresh words ]
+
+abbrev pub shifted_left : (y places mask : ℕ) → ℕ
+shifted_left y places mask = bit_xor y (bit_and (y * 2 ^ places % 2 ^ 32) mask)
+
+abbrev pub shifted_right : (y places : ℕ) → ℕ
+shifted_right y places = bit_xor y (y / 2 ^ places)
+
+abbrev pub tempered : ℕ → ℕ
+tempered y = shifted_right (shifted_left (shifted_left (shifted_right y 11) 7 2636928640) 15 4022730752) 18
+
+abbrev pub output : List ℕ → ℕ
+output words = tempered (fresh words)
+
+-- `count` words, where the one at `i` is `word`.
+abbrev pub seeds : (count i word : ℕ) → List ℕ
+seeds zero _ _ = []
+seeds (suc count) i word =
+  word ∷ seeds count (i + 1) ((1812433253 * bit_xor word (word / 2 ^ 30) + (i + 1)) % 4294967296)
+
+abbrev pub seeded : ℕ → List ℕ
+seeded seed = seeds 624 0 seed
+
+-- ---- What is made of its output.
+
+abbrev pub mask_from : (fuel mask top : ℕ) → ℕ
+mask_from zero mask _ = mask
+mask_from (suc fuel) mask top = cond (ltb mask top) (mask_from fuel (mask * 2 + 1) top) mask
+
+abbrev pub mask : ℕ → ℕ
+mask top = mask_from 32 0 top
+
+-- The first output that isn't above `top` once it is masked, or 0 if none of the next ones is that. And what is left.
+abbrev pub drawn : (tries mask top : ℕ) → List ℕ → ℕ × List ℕ
+drawn zero _ _ words = (0, words)
+drawn (suc tries) mask top words =
+  cond (leb (bit_and (output words) mask) top) (bit_and (output words) mask, step words) (drawn tries mask top (step words))
+
+abbrev pub top_of : ℕ → ℕ
+top_of limit = cond (leb limit 4294967296) (limit - 1) 4294967295
+
+abbrev pub below : ℕ → List ℕ → ℕ × List ℕ
+below limit words = cond (leb limit 1) (0, words) (drawn 100 (mask (top_of limit)) (top_of limit) words)
+
+abbrev pub uniform : List ℕ → Float
+uniform words =
+  div binary64 (count (output words / 32 * 67108864 + output (step words) / 64)) (fin false 1 (pos 53))
+
+abbrev pub swapped_values : {A : Type 0} → List A → (i j : ℕ) → (x y : Option A) → List A
+swapped_values xs i j (some x) (some y) = set (set xs i y) j x
+swapped_values xs i j (some _) none = xs
+swapped_values xs i j none _ = xs
+
+abbrev pub swapped : {A : Type 0} → List A → (i j : ℕ) → List A
+swapped xs i j = swapped_values xs i j (get_elem? xs i) (get_elem? xs j)
+
+-- From the last place to the second, each item is swapped with one that isn't behind it. `left` places are still to do.
+abbrev pub shuffled_from : {A : Type 0} → (left : ℕ) → List A → List ℕ → List A × List ℕ
+shuffled_from zero xs words = (xs, words)
+shuffled_from (suc zero) xs words = (xs, words)
+shuffled_from (suc (suc n)) xs words =
+  shuffled_from (suc n) (swapped xs (suc n) (below (suc (suc n)) words).0) (below (suc (suc n)) words).1
+
+abbrev pub shuffled : {A : Type 0} → List A → List ℕ → List A × List ℕ
+shuffled xs words = shuffled_from (length xs) xs words

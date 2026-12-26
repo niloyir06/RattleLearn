@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.cluster.specs.Gather use set_past
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some
+from Rattle.math.specs use item, ln
+from Rattle.math.specs.Tables use table_push
+from Rattle.scores.specs use clipped
+from Rattle.weighed_scores.crate.needs use add_at-returns-goal, confusion_matrix-loop-i-preserved-goal, losses-loop-i-preserved-goal
+use Rattle.weighed_scores.specs as specs
+from RattleGenerated.Prelude use Some, drop, inl, inr, length, ◌≡◌
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use Float, binary64
+from native.List use get_elem?, set, set_of_length-le
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub losses-loop-i-preserved {𝓁} : losses-loop-i-preserved-goal {𝓁}
+losses-loop-i-preserved known =
+  let truth = known.args.truth.now in
+  let i = known.loop-i.i in
+  table_push (specs.loss truth known.args.chances.now) known.loop-i.out known.borrow-push.new i known.i.result (length truth) _
+    (grind only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value
+    (λ k. sub binary64 (known.new.ensures.value k)
+        ((known.ln.ensures.value ∙ ap ln (known.clipped.ensures.value
+          ∙ ap clipped (known.item.ensures.value ∙ (λ k. item (known.label_at.ensures.value k) (known.line.ensures.value k))))) k)) known.loop-i.invariant
+
+pub add_at-returns {𝓁} : add_at-returns-goal {𝓁}
+add_at-returns known =
+  let old = known.args.sums.old in
+  let at = known.args.at in
+  known.end-sums ∙ elim known.if-at-len.branch [
+      inl way ↦ way.sums-is ∙ ap (λ x. set old at (add binary64 x known.args.x)) way.item.ensures.value
+    | inr way ↦ way.sums-is ∙ sym (set_of_length-le old at _ (grind only (way.if-at-len.is, known.len.ensures.value)))
+    ]
+
+poured_next : (weights : List Float) (cells : List (List Float)) (truth guess : List ℕ) (i next : ℕ) {actual guessed : ℕ} →
+  get_elem? truth i ≡ Some actual → get_elem? guess i ≡ Some guessed → next ≡ i + 1 →
+  specs.poured weights next (set cells actual (specs.added_at (line actual cells) guessed (item i weights))) (drop next truth) (drop next guess)
+    ≡ specs.poured weights i cells (drop i truth) (drop i guess)
+poured_next weights cells truth guess i next {actual} {guessed} one other step =
+  (λ k. specs.poured weights (step k) (set cells actual (specs.added_at (line actual cells) guessed (item i weights))) (drop (step k) truth) (drop (step k) guess))
+    ∙ (λ k. specs.poured weights i cells (sym (drop_next truth i one) k) (sym (drop_next guess i other) k))
+
+pub confusion_matrix-loop-i-preserved {𝓁} : confusion_matrix-loop-i-preserved-goal {𝓁}
+confusion_matrix-loop-i-preserved known =
+  let truth = known.args.truth.now in
+  let guess = known.args.guess.now in
+  let weights = known.args.weights.now in
+  let cells = known.loop-i.cells in
+  let i = known.loop-i.i in
+  let actual = known.element-truth.value in
+  let guessed = known.element-guess.value in
+  let next : known.if-actual-len.cells ≡ set cells actual (specs.added_at (line actual cells) guessed (item i weights)) = elim known.if-actual-len.branch [
+      inl way ↦ way.cells-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+        ∙ (λ k. set (way.deref_mut.ensures.before k) actual
+            ((sym way.deref_mut-then-actual-len.ensures.after ∙ way.add_at.ensures.value
+              ∙ (λ k. specs.added_at ((way.deref_mut-then-actual-len.ensures.before ∙ line_found cells actual (sym (ap (λ l. get_elem? l actual) way.deref_mut.ensures.before) ∙ way.element-value.is)) k)
+                  guessed (way.item.ensures.value k))) k))
+    | inr way ↦ way.cells-is ∙ sym (set_past cells actual _ (omega only (way.if-actual-len.is, known.len-3.ensures.value)))
+    ] in
+  ap (λ l. specs.poured weights known.i.result l (drop known.i.result truth) (drop known.i.result guess)) next
+    ∙ poured_next weights cells truth guess i known.i.result known.element-truth.is known.element-guess.is known.i.is ∙ known.loop-i.invariant

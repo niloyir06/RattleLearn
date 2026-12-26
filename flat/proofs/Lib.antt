@@ -1,0 +1,284 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.algebra.specs use line
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.flat.crate.needs use
+    ends-loop-i-preserved-goal, ends-loop-rest-preserved-goal, first-returns-goal, flatten-returns-clause-follows-goal, next-returns-then-len-at-goal,
+    sink-loop-i-preserved-goal, sink-returns-then-not-moved-goal, values_at-returns-goal, values_at-returns-then-len-at-goal,
+    write-returns-clause-depth-goal, write-returns-clause-nodes-goal
+use Rattle.flat.specs as specs
+from Rattle.flat.specs.Following use follows, height_below, length-nodes, stays
+from Rattle.flat.types use Node
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use over, over_same, over_shift, table, table_done, table_push
+from Rattle.tree.types use Tree
+from RattleGenerated.Prelude use None, Some, cond, false, inl, inr, length, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌*◌, ◌/◌, ◌≢◌, ◌⊎◌
+from RattleIeee.Float use Float
+from native.List use drop, drop_of_length-le, get_elem?, get_or, get_or-set-ne, get_or-set_same, length-append, length-replicate, length-set, length-take_of_le, replicate, set, take, take-append-drop, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Reading lists
+
+past : {A : Type 0} (l : List A) (i : ℕ) → length l ≤ i → get_elem? l i ≡ None
+past [] i beyond = refl
+past (x ∷ l) zero beyond = absurd omega
+past (x ∷ l) (suc i) beyond = past l i omega
+
+at_of : {A : Type 0} (l : List A) (i : ℕ) (x d : A) → get_elem? l i ≡ Some x → get_or l i d ≡ x
+at_of [] i x d at = absurd grind
+at_of (y ∷ l) zero x d at = grind
+at_of (y ∷ l) (suc i) x d at = at_of l i x d at
+
+line_at : (l : List (List Float)) (i : ℕ) (x : List Float) → get_elem? l i ≡ Some x → line i l ≡ x
+line_at [] i x at = absurd grind
+line_at (y ∷ l) zero x at = grind
+line_at (y ∷ l) (suc i) x at = line_at l i x at
+
+-- ---- From a tree
+
+replaced : {A : Type 0} (old : List A) (x y : A) (low : List A) → set ((old ++ [ x ]) ++ low) (length old) y ≡ (old ++ [ y ]) ++ low
+replaced [] x y low = refl
+replaced (z ∷ old) x y low = ap (λ l. z ∷ l) (replaced old x y low)
+
+pub write-returns-clause-nodes {𝓁} : write-returns-clause-nodes-goal {𝓁}
+write-returns-clause-nodes known =
+  let old : List Node = known.args.nodes.old in
+  let slots : ℕ = known.args.slots in
+  elim known.match-tree.branch [
+      inl way ↦
+        way.push.ensures.value
+          ∙ ap (λ node. old ++ [ node ]) (λ k. record { cut = way.new.ensures.value k; feature = 0; high = known.len-at.ensures.value k })
+          ∙ ap (λ tree. old ++ specs.nodes_from (length old) tree) (sym way.in-Leaf.is)
+    | inr way ↦
+        let at : ℕ = length old in
+        let left : Tree = way.in-Split.field-2 in
+        let right : Tree = way.in-Split.field-3 in
+        let left_is : way.deref-left.result.now ≡ left = grind_qf only (way.deref-left.ensures.value) in
+        let right_is : way.deref-right.result.now ≡ right = grind_qf only (way.deref-right.ensures.value) in
+        let before : Node = record { cut = way.in-Split.field-1; feature = way.in-Split.field-0; high = 0 } in
+        let after : Node = record { cut = way.in-Split.field-1; feature = way.in-Split.field-0; high = at + 1 + specs.size left } in
+        let first : way.borrow-push-in-Split.new ≡ old ++ [ before ] = way.push-in-Split.ensures.value in
+        let one : length way.borrow-push-in-Split.new ≡ at + 1 = ap length first ∙ length-append old [ before ] in
+        let low : List Node = specs.nodes_from (at + 1) left in
+        let second : way.borrow-write-in-Split.new ≡ (old ++ [ before ]) ++ low =
+          way.write-low.ensures.nodes ∙ (λ k. first k ++ specs.nodes_from (one k) (left_is k)) in
+        let high : way.len-high.result ≡ at + 1 + specs.size left =
+          way.len-high.ensures.value ∙ ap length second ∙ length-append (old ++ [ before ]) low
+            ∙ (λ k. length-append old [ before ] k + length-nodes (at + 1) left k) in
+        let third : way.borrow-deref_mut.new ≡ (old ++ [ after ]) ++ low =
+          grind_qf only (way.deref_mut.ensures, way.end-value)
+            ∙ (λ k. set ((let e : way.deref_mut.result.old ≡ way.borrow-write-in-Split.new = grind_qf only (way.deref_mut.ensures) in e ∙ second) k) (known.len-at.ensures.value k)
+                 (record { cut = way.in-Split.field-1; feature = way.in-Split.field-0; high = high k }))
+            ∙ replaced old before after low in
+        let two : length way.borrow-deref_mut.new ≡ at + 1 + specs.size left =
+          ap length third ∙ length-append (old ++ [ after ]) low ∙ (λ k. length-append old [ after ] k + length-nodes (at + 1) left k) in
+        let up : List Node = specs.nodes_from (at + 1 + specs.size left) right in
+        way.end-nodes ∙ way.write-up.ensures.nodes ∙ (λ k. third k ++ specs.nodes_from (two k) (right_is k))
+          ∙ append_assoc (old ++ [ after ]) low up ∙ append_assoc old [ after ] (low ++ up)
+          ∙ ap (λ tree. old ++ specs.nodes_from at tree) (sym way.in-Split.is)
+    ]
+
+pub write-returns-clause-depth {𝓁} : write-returns-clause-depth-goal {𝓁}
+write-returns-clause-depth known =
+  elim known.match-tree.branch [
+      inl way ↦ way.value-is ∙ ap specs.height (sym way.in-Leaf.is)
+    | inr way ↦
+        let left : Tree = way.in-Split.field-2 in
+        let right : Tree = way.in-Split.field-3 in
+        let left_is : way.deref-left.result.now ≡ left = grind_qf only (way.deref-left.ensures.value) in
+        let right_is : way.deref-right.result.now ≡ right = grind_qf only (way.deref-right.ensures.value) in
+        let a : way.write-low.result ≡ specs.height left = way.write-low.ensures.depth ∙ ap specs.height left_is in
+        let b : way.write-up.result ≡ specs.height right = way.write-up.ensures.depth ∙ ap specs.height right_is in
+        let most : way.if-low-up.most ≡ specs.higher (specs.height left) (specs.height right) = grind only (a, b, way.if-low-up.branch) in
+        let up_size : length way.borrow-write-in-Split-3.new ≡ length way.borrow-deref_mut.new + specs.size right =
+          ap length way.write-up.ensures.nodes ∙ length-append way.borrow-deref_mut.new _
+            ∙ ap (λ n. length way.borrow-deref_mut.new + n) (length-nodes _ way.deref-right.result.now ∙ ap specs.size right_is) in
+        let low_size : length way.borrow-deref_mut.new ≡ length way.borrow-push-in-Split.new + specs.size left =
+          ap length (let e : way.borrow-deref_mut.new ≡ set way.borrow-write-in-Split.new known.len-at.result (record { cut = way.in-Split.field-1; feature = way.in-Split.field-0; high = way.len-high.result }) = grind_qf only (way.deref_mut.ensures, way.end-value) in e)
+            ∙ length-set way.borrow-write-in-Split.new known.len-at.result _
+            ∙ ap length way.write-low.ensures.nodes ∙ length-append way.borrow-push-in-Split.new _
+            ∙ ap (λ n. length way.borrow-push-in-Split.new + n) (length-nodes _ way.deref-left.result.now ∙ ap specs.size left_is) in
+        let fits : way.if-low-up.most < way.len-size.result =
+          grind only (most, height_below left, height_below right, up_size, low_size, way.len-size.ensures.value) in
+        let sum : way.if-most-size.value ≡ way.if-low-up.most + 1 = elim way.if-most-size.branch [ inl fine ↦ fine.value-is | inr wrong ↦ absurd (omega only (fits, wrong.if-most-size.is)) ] in
+        way.value-is ∙ sum ∙ ap (λ n. n + 1) most ∙ (let e : specs.higher (specs.height left) (specs.height right) + 1 ≡ suc (specs.higher (specs.height left) (specs.height right)) = omega in e)
+          ∙ ap specs.height (sym way.in-Split.is)
+    ]
+
+pub flatten-returns-clause-follows {𝓁} : flatten-returns-clause-follows-goal {𝓁}
+flatten-returns-clause-follows known row =
+  ap (λ flat. specs.leaf_of flat row)
+    (λ k. record {
+       nodes = (known.write-depth.ensures.nodes ∙ (λ k. known.new-nodes.ensures.value k ++ specs.nodes_from (length (known.new-nodes.ensures.value k)) known.args.tree.now)) k;
+       values = (known.write-depth.ensures.values ∙ ap (λ l. l ++ specs.values_of known.args.slots known.args.tree.now) known.new-values.ensures.value) k; slots = known.args.slots; depth = known.write-depth.ensures.depth k })
+    ∙ follows known.args.slots known.args.tree.now row
+
+-- ---- Down the tree
+
+pub next-returns-then-len-at {𝓁} : next-returns-then-len-at-goal {𝓁}
+next-returns-then-len-at known =
+  let row : List Float = known.args.row.now in
+  ap (λ node. specs.from_node known.args.at node row) (sym (past known.args.nodes.now known.args.at (grind only (known.len.ensures.value, known.if-len-at.is))))
+
+pub sink-loop-i-preserved {𝓁} : sink-loop-i-preserved-goal {𝓁}
+sink-loop-i-preserved known =
+  let so_far = known.loop-i.invariant in
+  let before : List ℕ = known.loop-left.places in
+  let places : List ℕ = known.loop-i.places in
+  let i : ℕ = known.loop-i.i in
+  let to : ℕ = known.next-to.result in
+  let nodes : List Node = known.args.nodes.now in
+  let rows : List (List Float) = known.args.rows.now in
+  let inside : i < length places = grind only (known.if-i-len.is, known.len.ensures.value) in
+  let read : get_or places i 0 ≡ known.element-places.value = at_of places i _ 0 known.element-places.is in
+  let was : known.element-places.value ≡ get_or before i 0 = sym read ∙ so_far.1 i omega in
+  let row : known.deref.result.now ≡ line i rows = grind_qf only (known.deref.ensures.value) ∙ sym (line_at rows i _ known.element-rows.is) in
+  let new : to ≡ specs.step nodes (line i rows) (get_or before i 0) = known.next-to.ensures.value ∙ (λ k. specs.step nodes (row k) (was k)) in
+  let next : known.i.result ≡ i + 1 = known.i.is in
+  let other : (j : ℕ) → i ≢ j → get_or (set places i to) j 0 ≡ get_or places j 0 = λ j apart. get_or-set-ne places i j to 0 apart in
+  (length-set places i to ∙ so_far.0,
+   (λ j beyond. other j (λ same. omega only (same, beyond, next)) ∙ so_far.1 j (omega only (beyond, next))),
+   (λ j below.
+      let cases : (j < i) ⊎ (i ≡ j) = omega only (below, next) in
+      elim cases [
+          inl lt ↦ other j (λ same. omega only (same, lt)) ∙ so_far.2 j lt
+        | inr same ↦ ap (λ n. get_or (set places i to) n 0) (sym same) ∙ get_or-set_same places i to 0 inside ∙ new
+            ∙ ap (λ n. specs.step nodes (line n rows) (get_or before n 0)) same
+        ]),
+   (λ still j below.
+      let none : known.loop-i.moved ≡ false = grind_qf only (known.moved.is, still) in
+      let kept : to ≡ known.element-places.value = grind only (known.moved.is, still) in
+      let cases : (j < i) ⊎ (i ≡ j) = omega only (below, next) in
+      elim cases [
+          inl lt ↦ other j (λ same. omega only (same, lt)) ∙ so_far.3 none j lt
+        | inr same ↦ ap (λ n. get_or (set places i to) n 0) (sym same) ∙ get_or-set_same places i to 0 inside ∙ kept ∙ was ∙ ap (λ n. get_or before n 0) same
+        ]))
+
+pub sink-returns-then-not-moved {𝓁} : sink-returns-then-not-moved-goal {𝓁}
+sink-returns-then-not-moved known fits =
+  let so_far = known.loop-left.invariant fits in
+  let nodes : List Node = known.args.nodes.now in
+  let rows : List (List Float) = known.args.rows.now in
+  let before : List ℕ = known.loop-left.places in
+  let places : List ℕ = known.loop-i.places in
+  let all : length rows ≤ known.loop-i.i =
+    elim known.not-then-i-len.branch [
+        inl way ↦ omega only (way.if-i-len.is, known.len.ensures.value, known.loop-i.invariant.0, so_far.0, fits)
+      | inr way ↦ omega only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value)
+      ] in
+  (ap length known.end-places ∙ known.loop-i.invariant.0 ∙ so_far.0,
+   (λ i _ inside.
+      let below : i < known.loop-i.i = omega only (inside, all) in
+      let same : get_or places i 0 ≡ get_or before i 0 = known.loop-i.invariant.3 known.if-not-moved.is i below in
+      let still : specs.step nodes (line i rows) (get_or before i 0) ≡ get_or before i 0 = sym (known.loop-i.invariant.2 i below) ∙ same in
+      ap (λ l. get_or l i 0) known.end-places ∙ same ∙ sym (stays nodes (line i rows) known.loop-left.left (get_or before i 0) still) ∙ so_far.1 i inside))
+
+pub ends-loop-i-preserved {𝓁} : ends-loop-i-preserved-goal {𝓁}
+ends-loop-i-preserved known =
+  let places : List ℕ = known.borrow-sink.new in
+  table_push (λ i. get_or places i 0) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result known.if-len.size known.element-places.value
+    known.if-i-size.is known.i.is known.push.ensures.value (sym (at_of places known.loop-i.i _ 0 known.element-places.is)) known.loop-i.invariant
+
+mapped_table : (f : List Float → ℕ) (rows : List (List Float)) → table (λ i. f (line i rows)) (length rows) ≡ map f rows
+mapped_table f [] = refl
+mapped_table f (row ∷ rows) = ap (λ rest. f row ∷ rest) (over_shift (λ i. f (line i (row ∷ rows))) 0 (length rows) ∙ mapped_table f rows)
+
+mapped_parts : (f : List Float → ℕ) (xs ys : List (List Float)) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+mapped_parts f [] ys = refl
+mapped_parts f (x ∷ xs) ys = ap (λ rest. f x ∷ rest) (mapped_parts f xs ys)
+
+nothing_yet : (n i : ℕ) → get_or (replicate {A = ℕ} n 0) i 0 ≡ zero
+unfolding replicate
+nothing_yet zero i = refl
+nothing_yet (suc n) zero = refl
+nothing_yet (suc n) (suc i) = nothing_yet n i
+
+pub ends-loop-rest-preserved {𝓁} : ends-loop-rest-preserved-goal {𝓁}
+ends-loop-rest-preserved known =
+  let flat = known.args.flat.now in
+  let rest : List (List Float) = known.loop-rest.rest.now in
+  let some : List (List Float) = known.split_at-some.result.0.now in
+  let places : List ℕ = known.borrow-sink.new in
+  let size : ℕ = known.if-len.size in
+  let small : (size ≤ 8) × (size ≤ length rest) =
+    elim known.if-len.branch [
+        inl way ↦ (omega only way.size-is, omega only (way.size-is, way.if-len.is, known.len-3.ensures.value))
+      | inr way ↦ (omega only (way.size-is, way.if-len.is, known.len-3.ensures.value, way.len-size.ensures.value), omega only (way.size-is, way.len-size.ensures.value))
+      ] in
+  let wide : length some ≡ size = ap length known.split_at-some.ensures.front ∙ length-take_of_le size rest small.1 in
+  let done = known.sink.ensures.value (subst (λ n. n ≤ length (replicate {A = ℕ} 8 0)) (sym wide) (subst (λ n. size ≤ n) (sym (length-replicate {A = ℕ} 8 0)) small.0)) in
+  let past_end : size - known.loop-i.i ≡ 0 = elim known.not-then-i-size.branch [ inl way ↦ omega only way.if-i-size.is | inr way ↦ omega only (way.if-i-lt8.is, small.0) ] in
+  let g : ℕ → ℕ = λ i. get_or places i 0 in
+  let found : known.loop-i.out ≡ known.loop-rest.out ++ map (specs.end_of flat) some =
+    sym (table_done g known.loop-i.out known.loop-i.i size past_end) ∙ known.loop-i.invariant
+      ∙ ap (λ l. known.loop-rest.out ++ l)
+          (ap (over g 0) (sym wide)
+            ∙ over_same g (λ i. specs.end_of flat (line i some)) 0 (length some)
+                (λ i low high. done.1 i low (omega only high)
+                   ∙ (λ k. specs.walk ((let e : known.deref.result.now ≡ flat.nodes = grind_qf only (known.deref.ensures.value) in e) k) (line i some) flat.depth (nothing_yet 8 i k)))
+            ∙ mapped_table (specs.end_of flat) some) in
+  (λ k. found k ++ map (specs.end_of flat) known.split_at-some.result.1.now)
+    ∙ append_assoc known.loop-rest.out (map (specs.end_of flat) some) (map (specs.end_of flat) known.split_at-some.result.1.now)
+    ∙ ap (λ l. known.loop-rest.out ++ l)
+        (sym (mapped_parts (specs.end_of flat) some known.split_at-some.result.1.now)
+          ∙ ap (map (specs.end_of flat)) ((λ k. known.split_at-some.ensures.front k ++ known.split_at-some.ensures.rest k) ∙ take-append-drop size rest))
+    ∙ known.loop-rest.invariant
+
+item_of_one : (values : List Float) (at : ℕ) → item 0 (take 1 (drop at values)) ≡ item at values
+item_of_one [] zero = refl
+item_of_one [] (suc at) = refl
+item_of_one (x ∷ values) zero = refl
+item_of_one (x ∷ values) (suc at) = item_of_one values at
+
+pub first-returns {𝓁} : first-returns-goal {𝓁}
+first-returns known =
+  let flat = known.args.flat.now in
+  let at : ℕ = known.args.at in
+  elim known.if-slots-eq1.branch [
+      inl way ↦
+        way.value-is ∙ way.item.ensures.value ∙ ap (item at) (grind_qf only (way.deref.ensures.value)) ∙ sym (item_of_one flat.values at)
+          ∙ (λ k. item 0 (take (sym way.if-slots-eq1.is k) (drop ((let e : at ≡ at * 1 = omega in e ∙ ap (λ n. at * n) (sym way.if-slots-eq1.is)) k) flat.values)))
+    | inr way ↦ way.value-is ∙ way.item-else-slots-eq1.ensures.value ∙ ap (item 0) way.values_at.ensures.value
+    ]
+
+no_slots : (l : List Float) (n : ℕ) → n ≡ 0 → [] ≡ take n l
+no_slots l zero _ = refl
+no_slots l (suc n) is = absurd omega
+
+far_off : (size slots at : ℕ) → slots ≢ 0 → size / slots < at → size ≤ at * slots
+far_off size slots at some far = grind
+
+pub values_at-returns-then-len-at {𝓁} : values_at-returns-then-len-at-goal {𝓁}
+values_at-returns-then-len-at known =
+  let flat = known.args.flat.now in
+  let at : ℕ = known.args.at in
+  let values : known.deref-values.result.now ≡ flat.values = grind_qf only (known.deref-values.ensures.value) in
+  elim known.after-if-slots-eq0-2.branch [
+      inl way ↦ no_slots (drop (at * flat.slots) flat.values) flat.slots way.if-slots-eq0.is
+    | inr way ↦
+        let size : way.len.result ≡ length flat.values = way.len.ensures.value ∙ ap length values in
+        sym (ap (take flat.slots) (drop_of_length-le flat.values
+          (subst (λ n. n ≤ at * flat.slots) size (far_off way.len.result flat.slots at way.if-slots-eq0.is way.if-len-at.is))) ∙ none flat.slots)
+    ]
+  where
+    none : (n : ℕ) → take {A = Float} n [] ≡ []
+    none zero = refl
+    none (suc n) = refl
+
+pub values_at-returns {𝓁} : values_at-returns-goal {𝓁}
+values_at-returns known =
+  let flat = known.args.flat.now in
+  let values : known.deref-values.result.now ≡ flat.values = grind_qf only (known.deref-values.ensures.value) in
+  let rest : known.split_at-rest.result.1.now ≡ drop (known.args.at * flat.slots) flat.values = known.split_at-rest.ensures.rest ∙ ap (drop (known.args.at * flat.slots)) values in
+  elim known.if-slots-len.branch [
+      inl way ↦ ap (λ s. s.now) way.value-is ∙ way.split_at.ensures.front ∙ ap (take flat.slots) rest
+    | inr way ↦
+        ap (λ s. s.now) way.value-is
+          ∙ sym (take_of_length-le known.split_at-rest.result.1.now (omega only (way.if-slots-len.is, known.len-2.ensures.value)))
+          ∙ ap (take flat.slots) rest
+    ]

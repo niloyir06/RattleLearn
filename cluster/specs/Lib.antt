@@ -1,0 +1,109 @@
+-- Lloyd's algorithm.
+
+pub mod Gather
+pub mod Pieces
+pub mod Reaches
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+pub from Rattle.algebra.specs use columns, line, parts, zeros
+from Rattle.algebra.specs use add_to
+pub from Rattle.math.specs use argmin
+from Rattle.math.specs use chosen, column, count, item, squared_distance, sum
+from Rattle.math.specs.Tables use table
+pub from Rattle.neighbors.specs use AllLong, ArePacked, SameLength, all_reaches, is_full, label_at
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use drop, length, set, take
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub reaches : List (List Float) → List Float → List Float
+reaches centers point = map (squared_distance point) centers
+
+abbrev pub assigned : List (List Float) → List Float → ℕ
+assigned centers point = argmin (reaches centers point)
+
+abbrev pub labels : (centers rows : List (List Float)) → List ℕ
+labels centers rows = map (assigned centers) rows
+
+abbrev pub AtMost : ℕ → List ℕ → Type 0
+AtMost most sizes = (c : ℕ) → label_at c sizes ≤ most
+
+-- ---- The means
+
+-- The rows, cut into pieces of `size` rows and a last one that may have fewer. There are at most `most` of them.
+abbrev pub cut : (most size : ℕ) → List (List Float) → List (List (List Float))
+cut zero size rows = []
+cut (suc most) size [] = []
+cut (suc most) size (row ∷ rows) = take size (row ∷ rows) ∷ cut most size (drop size (row ∷ rows))
+
+-- A sum over the rows adds up each 1,024 of them, and then these sums. So several threads can share the work, and how many
+-- they are doesn't change the result.
+abbrev pub cuts : List (List Float) → List (List (List Float))
+cuts rows = cut (length rows) 1024 rows
+
+abbrev pub cluster_sum : (centers rows : List (List Float)) → (cluster j : ℕ) → Float
+cluster_sum centers rows cluster j = sum (chosen cluster (labels centers rows) (column j rows))
+
+abbrev pub cluster_size : (centers rows : List (List Float)) → (cluster j : ℕ) → ℕ
+cluster_size centers rows cluster j = length (chosen cluster (labels centers rows) (column j rows))
+
+abbrev pub moved_item : (centers rows : List (List Float)) → (cluster j : ℕ) → Float
+moved_item centers rows cluster j =
+  cond (eqb (cluster_size centers rows cluster j) 0) (item j (line cluster centers))
+    (div binary64 (sum (map (λ some. cluster_sum centers some cluster j) (cuts rows))) (count (cluster_size centers rows cluster j)))
+
+abbrev pub moved : ℕ → (centers rows : List (List Float)) → List (List Float)
+moved width centers rows = table (λ cluster. table (moved_item centers rows cluster) width) (length centers)
+
+-- The sums of a cluster's rows, over how many they are.
+abbrev pub divided : List Float → ℕ → List Float → List Float
+divided sums size old = table (λ j. cond (eqb size 0) (item j old) (div binary64 (item j sums) (count size))) (length sums)
+
+-- Each row added to the sums of its cluster, and each cluster's rows counted.
+abbrev pub gather : (sums : List (List Float)) → List ℕ → (rows : List (List Float)) → List (List Float)
+gather sums [] _ = sums
+gather sums (_ ∷ _) [] = sums
+gather sums (owner ∷ owners) (row ∷ rows) = gather (set sums owner (add_to (line owner sums) row)) owners rows
+
+abbrev pub tallied : (sizes : List ℕ) → List ℕ → (rows : List (List Float)) → List ℕ
+tallied sizes [] _ = sizes
+tallied sizes (_ ∷ _) [] = sizes
+tallied sizes (owner ∷ owners) (row ∷ rows) = tallied (set sizes owner (label_at owner sizes + 1)) owners rows
+
+-- The sums and the sizes of all clusters in some rows.
+abbrev pub Piece : Type 0
+Piece = List (List Float) × List ℕ
+
+abbrev pub piece : ℕ → (centers rows : List (List Float)) → Piece
+piece width centers rows =
+  (gather (table (λ _. zeros width) (length centers)) (labels centers rows) rows,
+   tallied (table (λ _. 0) (length centers)) (labels centers rows) rows)
+
+abbrev pub pieces : ℕ → (centers rows : List (List Float)) → List Piece
+pieces width centers rows = map (piece width centers) (cuts rows)
+
+-- What the pieces have of one cluster, added to other sums and to another size.
+abbrev pub add_sums : ℕ → List Float → List Piece → List Float
+add_sums cluster sums [] = sums
+add_sums cluster sums (some ∷ more) = add_sums cluster (add_to sums (line cluster some.0)) more
+
+abbrev pub add_sizes : ℕ → ℕ → List Piece → ℕ
+add_sizes cluster size [] = size
+add_sizes cluster size (some ∷ more) = add_sizes cluster (size + label_at cluster some.1) more
+
+abbrev pub rounds_from : ℕ → (rows : List (List Float)) → ℕ → (centers : List (List Float)) → List (List Float)
+rounds_from width rows zero centers = centers
+rounds_from width rows (suc rounds) centers = rounds_from width rows rounds (moved width centers rows)
+
+abbrev pub fit : List (List Float) → ℕ → List (List Float) → ℕ → List (List Float)
+fit rows width start rounds = rounds_from width rows rounds start
+
+abbrev pub gaps : (centers rows : List (List Float)) → List ℕ → List Float
+gaps centers rows owners =
+  table (λ i. squared_distance (line i rows) (line (label_at i owners) centers)) (length rows)
+
+abbrev pub inertia : (centers rows : List (List Float)) → Float
+inertia centers rows = sum (gaps centers rows (labels centers rows))

@@ -1,0 +1,113 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs use add_scaled, line
+from Rattle.linear.specs use ridge_intercept, slope_at
+from Rattle.math.specs use count, item
+from Rattle.math.specs.Tables use every_from, every_next
+from Rattle.sparse.crate.needs use
+    fit_elastic-returns-clause-fitted-goal, is_settled-loop-j-preserved-goal, is_settled-returns-then-not-excess-item-goal,
+    sweep-loop-j-preserved-goal
+use Rattle.sparse.specs as specs
+from RattleGenerated.Prelude use Bool, cond, false, inl, inr, length, true, refl, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use mul, sub
+from RattleIeee.Compare use eq, le
+from RattleIeee.Float use Float, binary64
+from native.List use set, set_of_length-le
+from Prim.Native.Nat use suc, zero
+from std.List use List
+from std.Path use ap, sym, ◌∙◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub sweep-loop-j-preserved {𝓁} : sweep-loop-j-preserved-goal {𝓁}
+sweep-loop-j-preserved known =
+  let square : List (List Float) = known.args.square.now in
+  let limit : Float = known.args.limit in
+  let j : ℕ = known.loop-j.j in
+  let weights : List Float = known.loop-j.weights in
+  let slopes : List Float = known.loop-j.slopes in
+  let old : known.item-old.result ≡ item j weights = known.item-old.ensures.value in
+  let new : known.best_weight-new.result ≡ specs.best_weight square limit j (item j weights) (item j slopes) =
+    known.best_weight-new.ensures.value ∙ (λ k. specs.best_weight square limit j (old k) (known.item.ensures.value k)) in
+  let test : eq known.best_weight-new.result known.item-old.result ≡ eq (specs.best_weight square limit j (item j weights) (item j slopes)) (item j weights) =
+    λ k. eq (new k) (old k) in
+  let done : (known.if-not-new-old.weights, known.if-not-new-old.slopes) ≡ specs.turned square limit j (weights, slopes) =
+    elim known.if-not-new-old.branch [
+        inl way ↦
+          let changed : eq (specs.best_weight square limit j (item j weights) (item j slopes)) (item j weights) ≡ false = sym test ∙ way.if-not-new-old.is in
+          let written : known.if-not-new-old.weights ≡ set weights j known.best_weight-new.result = way.weights-is ∙ elim way.if-j-len.branch [
+              inl within ↦ within.weights-is
+            | inr out ↦ out.weights-is ∙ sym (set_of_length-le weights j known.best_weight-new.result (grind only (out.if-j-len.is, way.len-then-not-new-old.ensures.value)))
+            ] in
+          let moved : known.if-not-new-old.slopes ≡ add_scaled slopes (sub binary64 known.item-old.result known.best_weight-new.result) (line j square) =
+            way.slopes-is ∙ way.add_scaled.ensures.value ∙ ap (add_scaled slopes (sub binary64 known.item-old.result known.best_weight-new.result)) way.line.ensures.value in
+          (λ k. ((written ∙ ap (set weights j) new) k, (moved ∙ (λ k. add_scaled slopes (sub binary64 (old k) (new k)) (line j square))) k))
+            ∙ sym (ap (λ t. cond t (weights, slopes) (set weights j (specs.best_weight square limit j (item j weights) (item j slopes)),
+                 add_scaled slopes (sub binary64 (item j weights) (specs.best_weight square limit j (item j weights) (item j slopes))) (line j square))) changed)
+      | inr way ↦
+          let same : eq (specs.best_weight square limit j (item j weights) (item j slopes)) (item j weights) ≡ true = sym test ∙ way.if-not-new-old.is in
+          (λ k. (way.weights-is k, way.slopes-is k))
+            ∙ sym (ap (λ t. cond t (weights, slopes) (set weights j (specs.best_weight square limit j (item j weights) (item j slopes)),
+                 add_scaled slopes (sub binary64 (item j weights) (specs.best_weight square limit j (item j weights) (item j slopes))) (line j square))) same)
+      ] in
+  let left : suc (length square - (j + 1)) ≡ length square - j = omega only (known.loop-j-test.is, known.len.ensures.value) in
+  (λ k. specs.swept square limit (length square - known.j.is k) (known.j.is k) (done k))
+    ∙ ap (λ n. specs.swept square limit n j (weights, slopes)) left ∙ known.loop-j.invariant
+
+pub is_settled-returns-then-not-excess-item {𝓁} : is_settled-returns-then-not-excess-item-goal {𝓁}
+is_settled-returns-then-not-excess-item known =
+  let test : ℕ → Bool = λ j. le (specs.excess (item j known.args.weights.now) (item j known.args.slopes.now) known.args.limit) (item j known.args.bounds.now) in
+  let fails : test known.loop-j.j ≡ false =
+    sym (λ k. le ((known.excess.ensures.value ∙ (λ k. specs.excess (known.item.ensures.value k) (known.item-2.ensures.value k) known.args.limit)) k) (known.item-3.ensures.value k))
+      ∙ known.if-not-excess-item.is in
+  sym (sym known.loop-j.invariant
+    ∙ every_next test known.loop-j.j (length known.args.slopes.now) (grind only (known.loop-j-test.is, known.len.ensures.value))
+    ∙ ap (λ t. cond t (every_from test (known.loop-j.j + 1) (length known.args.slopes.now - (known.loop-j.j + 1))) false) fails)
+
+pub is_settled-loop-j-preserved {𝓁} : is_settled-loop-j-preserved-goal {𝓁}
+is_settled-loop-j-preserved known =
+  let test : ℕ → Bool = λ j. le (specs.excess (item j known.args.weights.now) (item j known.args.slopes.now) known.args.limit) (item j known.args.bounds.now) in
+  let holds : test known.loop-j.j ≡ true =
+    sym (λ k. le ((known.excess.ensures.value ∙ (λ k. specs.excess (known.item.ensures.value k) (known.item-2.ensures.value k) known.args.limit)) k) (known.item-3.ensures.value k))
+      ∙ known.if-not-excess-item.is in
+  (λ k. every_from test (known.j.is k) (length known.args.slopes.now - known.j.is k))
+    ∙ sym (ap (λ t. cond t (every_from test (known.loop-j.j + 1) (length known.args.slopes.now - (known.loop-j.j + 1))) false) holds)
+    ∙ sym (every_next test known.loop-j.j (length known.args.slopes.now) (grind only (known.loop-j-test.is, known.len.ensures.value)))
+    ∙ known.loop-j.invariant
+
+settled_there : (square : List (List Float)) (limit : Float) (bounds : List Float) (rounds : ℕ) (at : List Float × List Float) →
+  specs.is_settled at.0 at.1 limit bounds ≡ true → at.0 ≡ specs.settled square limit bounds rounds at
+settled_there square limit bounds zero at passes = refl
+settled_there square limit bounds (suc rounds) at passes =
+  sym (ap (λ t. cond t at.0 (specs.settled square limit bounds rounds (specs.swept square limit (length square) 0 at))) passes)
+
+pub fit_elastic-returns-clause-fitted {𝓁} : fit_elastic-returns-clause-fitted-goal {𝓁}
+fit_elastic-returns-clause-fitted known model found =
+  let weights : List Float = known.loop-round.weights in
+  let limit_is : known.limit.result ≡ specs.limit_of known.args.alpha known.args.share known.args.by.now = known.limit.is in
+  let ridge_is : known.ridge.result ≡ specs.ridge_of known.args.alpha known.args.share known.args.by.now =
+    known.ridge.is ∙ (λ k. mul binary64 (mul binary64 known.args.alpha (sub binary64 (known.new.ensures.value k) known.args.share)) known.args.by.now.total) in
+  let is : model ≡ record { weights = weights; intercept = known.intercept_for-intercept.result } = cc only (sym found) in
+  let weights_are : model.weights ≡ weights = ap (λ m. m.weights) is in
+  let final : weights ≡ specs.elastic_weights known.args.rows.now known.args.targets.now known.args.by.now known.args.alpha known.args.share known.args.tolerance known.args.rounds =
+    elim known.not-then-round-rounds.branch [
+        inl way ↦ ap (λ n. specs.settled known.square_system-slopes.result.1 known.limit.result known.square_system-slopes.result.2 n (weights, known.loop-round.slopes))
+            (let none : 0 ≡ known.args.rounds - known.loop-round.round = omega only (way.if-round-rounds.is) in none) ∙ known.loop-round.invariant
+      | inr way ↦
+          let passes : specs.is_settled weights known.loop-round.slopes known.limit.result known.square_system-slopes.result.2 ≡ true =
+            sym (way.is_settled.ensures.value ∙ (λ k. specs.is_settled (way.deref.ensures.value k) (way.deref-then-round-rounds.ensures.value k) known.limit.result (way.deref-then-round-rounds-2.ensures.value k)))
+              ∙ way.if-not-is_settled.is in
+          settled_there known.square_system-slopes.result.1 known.limit.result known.square_system-slopes.result.2 (known.args.rounds - known.loop-round.round) (weights, known.loop-round.slopes) passes
+            ∙ known.loop-round.invariant
+      ] in
+  let optimal : specs.is_elastic_optimal known.args.rows.now known.args.targets.now known.args.by.now known.args.alpha known.args.share known.args.tolerance weights ≡ true =
+    sym (known.is_settled-2.ensures.value
+      ∙ (λ k. specs.is_settled (known.deref-2.ensures.value k)
+          ((known.deref-4.ensures.value ∙ known.slope_at.ensures.value
+             ∙ (λ k. slope_at known.args.rows.now known.args.targets.now known.args.by.now (ridge_is k) (known.deref-3.ensures.value k))) k)
+          (limit_is k) ((known.deref-5.ensures.value ∙ known.square_system-slopes.ensures.bounds) k)))
+      ∙ known.if-not-is_settled-2.is in
+  (weights_are ∙ final,
+   ap (λ m. m.intercept) is ∙ known.intercept_for-intercept.ensures.value ∙ ap (ridge_intercept known.args.by.now) (known.deref-6.ensures.value ∙ sym weights_are),
+   ap (specs.is_elastic_optimal known.args.rows.now known.args.targets.now known.args.by.now known.args.alpha known.args.share known.args.tolerance) weights_are ∙ optimal)

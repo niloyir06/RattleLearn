@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.inspecting.crate.needs use altered-returns-goal, with_column-loop-i-preserved-goal
+use Rattle.inspecting.specs as specs
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use table_push
+from RattleGenerated.Prelude use ℕ, inl, inr, length, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use set
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+set_outside : (xs : List Float) (i : ℕ) (x : Float) → length xs ≤ i → set xs i x ≡ xs
+set_outside [] i x past = refl
+set_outside (y ∷ xs) none x past = absurd omega
+set_outside (y ∷ xs) (suc i) x past = ap (λ rest. y ∷ rest) (set_outside xs i x omega)
+
+pub altered-returns {𝓁} : altered-returns-goal {𝓁}
+altered-returns known = elim known.if-place-len.branch [
+    inl way ↦ way.out-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+      ∙ ap (λ row. set row known.args.place known.args.x) (way.deref_mut.ensures.before ∙ known.copied-out.ensures.value)
+  | inr way ↦ way.out-is ∙ known.copied-out.ensures.value
+      ∙ sym (set_outside known.args.row.now known.args.place known.args.x
+          (grind_qf only (way.if-place-len.is, known.len.ensures.value, known.copied-out.ensures.value)))
+  ]
+
+pub with_column-loop-i-preserved {𝓁} : with_column-loop-i-preserved-goal {𝓁}
+with_column-loop-i-preserved known =
+  let rows = known.args.rows.now in
+  let items = known.args.items.now in
+  let inside : known.loop-i.i < length rows = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (λ i. specs.altered known.args.place (item i items) (line i rows)) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result (length rows) _ inside known.i.is
+    known.push.ensures.value
+    (known.altered.ensures.value
+      ∙ (λ k. specs.altered known.args.place (known.item.ensures.value k) ((known.deref.ensures.value ∙ line_found rows known.loop-i.i known.element-rows.is) k)))
+    known.loop-i.invariant

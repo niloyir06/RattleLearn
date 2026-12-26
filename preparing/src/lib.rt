@@ -1,0 +1,630 @@
+//! Makes rows ready for a model, as `sklearn.impute` and more of `sklearn.preprocessing` do.
+//!
+//! Each of these is a `Transformer`, so it can stand in a `Pipeline`, where it learns only from the rows that the model
+//! may see. A missing value is a NaN. A row that is too short counts as if it had zeros at its end.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { from RattleIeee.Arithmetic use mul };
+ghost { from RattleIeee.Float use binary64 };
+ghost { from Rattle.core.specs.Numbers.F64 use abs };
+
+use binning::{key_of, levels, of_key, sorted_keys};
+use estimators::Standardized;
+use math::{F, column, count, dot, item, maximum, mean, sum};
+use model::{Transform, Transformer};
+use preprocessing::StandardScaler;
+use tree::tidied;
+
+// ---- What a column is like
+
+/// The items that aren't missing.
+pub fn present(col: &[F]) -> Vec<F>
+    ensures { result ≡ specs.present col.now }
+{
+    let mut out = Vec::new();
+    for &x in col {
+        if !x.is_nan() {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// The items that aren't missing, from the least to the greatest.
+pub fn ordered(col: &[F]) -> Vec<F>
+    ensures { result ≡ specs.ordered col.now }
+{
+    let keys = sorted_keys(&tidied(&present(col)));
+    let mut out = Vec::with_capacity(keys.len());
+    for &key in &keys {
+        out.push(of_key(key));
+    }
+    out
+}
+
+/// The median of ordered numbers, and 0 if there are none.
+pub fn median(xs: &[F]) -> F
+    ensures { result ≡ specs.median xs.now }
+{
+    let half = xs.len() / 2;
+    if xs.len() % 2 == 1 { item(xs, half) } else { (item(xs, half.saturating_sub(1)) + item(xs, half)) / F::new(2.0) }
+}
+
+/// The value that `k` quarters of the ordered numbers are up to. Between two of them, it moves on evenly.
+pub fn quartile(xs: &[F], k: usize) -> F
+    ensures { result ≡ specs.quartile xs.now k }
+{
+    if (xs.len() == 0) | (k > 4) {
+        return F::new(0.0);
+    }
+    let last = xs.len() - 1;
+    let (whole, left) = (last / 4, last % 4);
+    let at = whole * k + left * k / 4;
+    let (low, high) = (item(xs, at), item(xs, at + 1));
+    let part = count(left * k % 4) / count(4);
+    if left * k % 4 == 0 {
+        low
+    } else if part < F::new(0.5) {
+        low + (high - low) * part
+    } else {
+        high - (high - low) * (F::new(1.0) - part)
+    }
+}
+
+/// The number that comes up most often in ordered ones, and the least of them if there are several.
+pub fn most_common(xs: &[F]) -> F
+    ensures { result ≡ specs.most_common xs.now }
+{
+    let mut best = F::new(0.0);
+    let mut most: usize = 0;
+    let mut last = F::new(0.0);
+    let mut run: usize = 0;
+    for &x in xs {
+        run = if x == last { run + 1 } else { 1 };
+        last = x;
+        if most < run {
+            most = run;
+            best = x;
+        }
+    }
+    best
+}
+
+// ---- Filling in what is missing
+
+/// What stands in for a missing value: a number that the rest of the column gives, or always the same one.
+#[derive(Clone, Copy)]
+pub enum Filler {
+    Mean,
+    Median,
+    MostCommon,
+    Constant(F),
+}
+
+/// What stands in for the missing values of a column. If all of it is missing, that is 0, or the constant.
+pub fn fill_of(col: &[F], filler: Filler) -> F
+    ensures { result ≡ specs.fill_of filler col.now }
+{
+    match filler {
+        Filler::Mean => {
+            let there = present(col);
+            if there.len() == 0 { F::new(0.0) } else { mean(&there) }
+        }
+        Filler::Median => median(&ordered(col)),
+        Filler::MostCommon => most_common(&ordered(col)),
+        Filler::Constant(x) => x,
+    }
+}
+
+/// `SimpleImputer`: puts a number in the place of each NaN.
+#[derive(Clone, Copy)]
+pub struct Fill {
+    pub filler: Filler,
+}
+
+#[derive(Drop)]
+pub struct Filled {
+    pub fills: Vec<F>,
+}
+
+impl Filled {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.filled self.now.fills row.now }
+    {
+        let mut out = Vec::with_capacity(row.len());
+        let mut j = 0;
+        while j < row.len() {
+            let x = item(row, j);
+            out.push(if x.is_nan() { item(&self.fills, j) } else { x });
+            j += 1;
+        }
+        out
+    }
+}
+
+impl Transform for Filled {
+    ghost changed = { λ it row. specs.filled it.fills row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}
+
+impl Transformer for Fill {
+    type Fitted = Filled;
+
+    ghost prepared = { λ it rows width. record { fills = specs.fills rows width it.filler } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Filled {
+        let mut fills = Vec::with_capacity(width);
+        let mut j = 0;
+        while j < width {
+            fills.push(fill_of(&column(rows, j), self.filler));
+            j += 1;
+        }
+        Filled { fills }
+    }
+}
+
+// ---- Scaling that outliers or zeros don't spoil
+
+/// The distance from 1 to the next float.
+const EPSILON: f64 = 2.220446049250313e-16;
+
+/// A scale, or 1 instead of one that is about 0.
+pub fn safe_scale(scale: F) -> F
+    ensures { result ≡ specs.safe_scale scale }
+{
+    if scale < F::new(10.0) * F::new(EPSILON) { F::new(1.0) } else { scale }
+}
+
+/// `RobustScaler`: takes the median from each column, and divides by the distance between the quartiles.
+#[derive(Clone, Copy)]
+pub struct Robust;
+
+impl Transformer for Robust {
+    type Fitted = Standardized;
+
+    ghost prepared = { λ _ rows width. record { scaler = specs.robust rows width } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Standardized {
+        let mut means = Vec::with_capacity(width);
+        let mut scales = Vec::with_capacity(width);
+        let mut j = 0;
+        while j < width {
+            let xs = ordered(&column(rows, j));
+            means.push(median(&xs));
+            scales.push(safe_scale(quartile(&xs, 3) - quartile(&xs, 1)));
+            j += 1;
+        }
+        Standardized { scaler: StandardScaler { means, scales } }
+    }
+}
+
+/// The sizes of some numbers.
+pub fn sizes(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map abs xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x.abs());
+    }
+    out
+}
+
+/// `MaxAbsScaler`: divides each column by its greatest size, so zeros stay zeros.
+#[derive(Clone, Copy)]
+pub struct MaxAbs;
+
+impl Transformer for MaxAbs {
+    type Fitted = Standardized;
+
+    ghost prepared = { λ _ rows width. record { scaler = specs.max_abs rows width } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Standardized {
+        let mut means = Vec::with_capacity(width);
+        let mut scales = Vec::with_capacity(width);
+        let mut j = 0;
+        while j < width {
+            means.push(F::new(0.0));
+            scales.push(safe_scale(maximum(&sizes(&present(&column(rows, j))))));
+            j += 1;
+        }
+        Standardized { scaler: StandardScaler { means, scales } }
+    }
+}
+
+// ---- Changes that learn nothing
+
+/// How the length of a row is measured: the sum of the sizes, the root of the sum of the squares, or the greatest size.
+#[derive(Clone, Copy)]
+pub enum Norm {
+    Sizes,
+    Squares,
+    Greatest,
+}
+
+pub fn norm_of(row: &[F], norm: Norm) -> F
+    ensures { result ≡ specs.norm_of norm row.now }
+{
+    match norm {
+        Norm::Sizes => sum(&sizes(row)),
+        Norm::Squares => dot(row, row).sqrt(),
+        Norm::Greatest => maximum(&sizes(row)),
+    }
+}
+
+/// `Normalizer`: gives each row a length of 1.
+#[derive(Clone, Copy)]
+pub struct Normalize {
+    pub norm: Norm,
+}
+
+impl Normalize {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.normalized self.now.norm row.now }
+    {
+        let scale = safe_scale(norm_of(row, self.norm));
+        let mut out = Vec::with_capacity(row.len());
+        for &x in row {
+            out.push(x / scale);
+        }
+        out
+    }
+}
+
+impl Transform for Normalize {
+    ghost changed = { λ it row. specs.normalized it.norm row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}
+
+impl Transformer for Normalize {
+    type Fitted = Normalize;
+
+    ghost prepared = { λ it _ _. it };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Normalize {
+        *self
+    }
+}
+
+/// `Binarizer`: 1 for a number above the limit, and 0 for any other.
+#[derive(Clone, Copy)]
+pub struct Threshold {
+    pub limit: F,
+}
+
+impl Threshold {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.cut_at self.now.limit row.now }
+    {
+        let mut out = Vec::with_capacity(row.len());
+        for &x in row {
+            out.push(if self.limit < x { F::new(1.0) } else { F::new(0.0) });
+        }
+        out
+    }
+}
+
+impl Transform for Threshold {
+    ghost changed = { λ it row. specs.cut_at it.limit row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}
+
+impl Transformer for Threshold {
+    type Fitted = Threshold;
+
+    ghost prepared = { λ it _ _. it };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Threshold {
+        *self
+    }
+}
+
+// ---- Categories
+
+/// The values that occur in a column, as keys, from the least to the greatest. A NaN is a value like any other.
+pub fn known_keys(col: &[F]) -> Vec<u64>
+    ensures { result ≡ specs.known_keys col.now }
+{
+    levels(&sorted_keys(&tidied(col)))
+}
+
+/// Where a key is among others, as a number, or a NaN if it isn't there.
+fn place(keys: &[u64], key: u64) -> F
+    ensures { result ≡ specs.place_from 0 key keys.now }
+{
+    let mut i = 0;
+    for &one in keys {
+        if one == key {
+            return count(i);
+        }
+        i += 1;
+    }
+    F::new(f64::NAN)
+}
+
+/// `OrdinalEncoder`: puts the place of a value among those of its column in its place. For a value that didn't occur when
+/// it learned, that is a NaN.
+#[derive(Clone, Copy)]
+pub struct Ordinal;
+
+#[derive(Drop)]
+pub struct Ordered {
+    pub keys: Vec<Vec<u64>>,
+}
+
+impl Ordered {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.places 0 self.now.keys row.now }
+    {
+        let mut out = Vec::with_capacity(self.keys.len());
+        let mut j = 0;
+        for keys in &self.keys {
+            out.push(place(keys, key_of(item(row, j) + F::new(0.0))));
+            j += 1;
+        }
+        out
+    }
+}
+
+impl Transform for Ordered {
+    ghost changed = { λ it row. specs.places 0 it.keys row };
+    ghost new_width = { λ it _. length it.keys };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.keys.len()
+    }
+}
+
+impl Transformer for Ordinal {
+    type Fitted = Ordered;
+
+    ghost prepared = { λ _ rows width. record { keys = specs.all_keys rows width } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Ordered {
+        let mut keys = Vec::with_capacity(width);
+        let mut j = 0;
+        while j < width {
+            keys.push(known_keys(&column(rows, j)));
+            j += 1;
+        }
+        Ordered { keys }
+    }
+}
+
+/// `OneHotEncoder`: makes a column of zeros and ones for each value of a column. A value that didn't occur when it
+/// learned gives only zeros. With `drops_first` there is no column for the least value, so none depends on the others.
+#[derive(Clone, Copy)]
+pub struct OneHot {
+    pub drops_first: bool,
+}
+
+#[derive(Drop)]
+pub struct Marked {
+    pub keys: Vec<Vec<u64>>,
+}
+
+/// Adds a 1 for the place of the key, and a 0 for each other one.
+fn add_marks(out: &mut Vec<F>, keys: &[u64], key: u64)
+    ensures { out.new ≡ out.old ++ map (specs.mark key) keys.now }
+{
+    for &one in keys {
+        out.push(if one == key { F::new(1.0) } else { F::new(0.0) });
+    }
+}
+
+impl Marked {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.marks 0 self.now.keys row.now }
+    {
+        let mut out = Vec::new();
+        let mut j = 0;
+        for keys in &self.keys {
+            add_marks(&mut out, keys, key_of(item(row, j) + F::new(0.0)));
+            j += 1;
+        }
+        out
+    }
+}
+
+impl Transform for Marked {
+    ghost changed = { λ it row. specs.marks 0 it.keys row };
+    ghost new_width = { λ it _. length (specs.marks 0 it.keys []) };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.change(&[]).len()
+    }
+}
+
+/// All keys, or all but the first.
+fn chosen_keys(keys: &[u64], drops_first: bool) -> Vec<u64>
+    ensures { result ≡ specs.chosen_keys drops_first keys.now }
+{
+    let mut out = Vec::new();
+    let mut skips = drops_first;
+    for &key in keys {
+        if !skips {
+            out.push(key);
+        }
+        skips = false;
+    }
+    out
+}
+
+impl Transformer for OneHot {
+    type Fitted = Marked;
+
+    ghost prepared = { λ it rows width. record { keys = map (specs.chosen_keys it.drops_first) (specs.all_keys rows width) } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Marked {
+        let all = Ordinal.fit(rows, width);
+        let mut keys = Vec::with_capacity(width);
+        for one in &all.keys {
+            keys.push(chosen_keys(one, self.drops_first));
+        }
+        Marked { keys }
+    }
+}
+
+// ---- Products of columns
+
+/// `PolynomialFeatures`: adds the products of up to `degree` columns. With `crosses_only` no column is multiplied by
+/// itself, and with `bias` there is a column of ones in front.
+#[derive(Clone, Copy)]
+pub struct Polynomial {
+    pub degree: usize,
+    pub crosses_only: bool,
+    pub bias: bool,
+}
+
+/// How many products of two of so many items there are. This is only a guess of how much room a list needs.
+fn pairs(size: usize) -> usize {
+    if size < 4096 { size * (size + 1) / 2 } else { 0 }
+}
+
+/// Adds the products of a number with some others.
+fn put_scaled(out: &mut Vec<F>, x: F, others: &[F])
+    ensures { out.new ≡ out.old ++ map (mul binary64 x) others.now }
+{
+    for &other in others {
+        out.push(x * other);
+    }
+}
+
+/// The products of `degree` items, from the place `from` on, in the order of their places.
+pub fn products(row: &[F], crosses_only: bool, degree: usize, from: usize) -> Vec<F>
+    ensures { result ≡ specs.products row.now crosses_only degree from }
+{
+    let mut out = Vec::new();
+    if degree == 0 {
+        out.push(F::new(1.0));
+        return out;
+    }
+    let mut i = from;
+    if degree == 1 {
+        // This is what most calls are for, and it needs no list for each item.
+        let one = F::new(1.0);
+        'ones: while i < row.len() {
+            out.push(row[i] * one);
+            i += 1;
+        }
+        return out;
+    }
+    if degree == 2 {
+        // The products of one item are the ends of a single list.
+        let ones = products(row, crosses_only, 1, 0);
+        let mut out = Vec::with_capacity(pairs(row.len()));
+        'twos: while i < ones.len() {
+            put_scaled(&mut out, item(row, i), &ones[if crosses_only { i + 1 } else { i }..]);
+            i += 1;
+        }
+        return out;
+    }
+    while i < row.len() {
+        let x = row[i];
+        for &rest in &products(row, crosses_only, degree - 1, if crosses_only { i + 1 } else { i }) {
+            out.push(x * rest);
+        }
+        i += 1;
+    }
+    out
+}
+
+impl Polynomial {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.polynomial self.now row.now }
+    {
+        let mut out = Vec::with_capacity(pairs(row.len().saturating_add(1)));
+        if self.bias {
+            out.push(F::new(1.0));
+        }
+        let mut degree = 0;
+        while degree < self.degree {
+            degree += 1;
+            let mut some = products(row, self.crosses_only, degree, 0);
+            out.append(&mut some);
+        }
+        out
+    }
+}
+
+impl Transform for Polynomial {
+    ghost changed = { λ it row. specs.polynomial it row };
+    ghost new_width = { λ it width. length (specs.polynomial it (specs.zeros width)) };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.change(&algebra::zeros(width)).len()
+    }
+}
+
+impl Transformer for Polynomial {
+    type Fitted = Polynomial;
+
+    ghost prepared = { λ it _ _. it };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Polynomial {
+        *self
+    }
+}

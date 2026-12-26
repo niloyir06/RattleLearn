@@ -1,0 +1,84 @@
+-- Rows that are read by an index.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.algebra.specs use SameFrom, cleared_item, line, parts, scale_all, times
+from Rattle.algebra.specs.Tiles use line_of, untouched
+from Rattle.math.specs use column, fused, item, zero as none
+from Rattle.math.specs.Tables use Filled
+from RattleIeee.Arithmetic use div, sub
+from RattleGenerated.Prelude use Bool, List, drop, ◌++◌, ◌-◌,  Some, [], cond, true, ◌<◌, false, inl, inr, length, ltb, refl, ◌&&◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Float use Float, binary64
+from native.List use drop_of_length-le, get_elem?, length-append, take
+from std.Path use subst, ap, sym, ◌∙◌
+
+pub line_found : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ Some row → line i rows ≡ row
+line_found [] i found = grind
+line_found (y ∷ rows) zero found = grind
+line_found (y ∷ rows) (suc i) found = line_found rows i found
+
+pub line_missing : (rows : List (List Float)) (i : ℕ) → length rows ≤ i → line i rows ≡ []
+line_missing [] i _ = refl
+line_missing (y ∷ rows) zero past = absurd omega
+line_missing (y ∷ rows) (suc i) past = line_missing rows i omega
+
+pub item_missing : (xs : List Float) (i : ℕ) → length xs ≤ i → item i xs ≡ none
+item_missing [] i _ = refl
+item_missing (y ∷ xs) zero past = absurd omega
+item_missing (y ∷ xs) (suc i) past = item_missing xs i omega
+
+-- A loop over two lists has ended at the end of one.
+pub shorter : (k : ℕ) {size left right n : ℕ} → size ≡ n → left ≡ n → {m : ℕ} → right ≡ m → (ltb k left) && (ltb k right) ≡ false →
+  (size ≤ k) ⊎ (m ≤ k)
+shorter k {size} {left} {right} same is {m} other test =
+  let cases : (left ≤ k) ⊎ (right ≤ k) = grind_qf only (test) in
+  elim cases [ inl past ↦ inl (omega only (past, same, is)) | inr past ↦ inr (omega only (past, other)) ]
+
+pub other_shorter : (k : ℕ) {right left m n : ℕ} → right ≡ m → left ≡ n → (ltb k right) && (ltb k left) ≡ false → (n ≤ k) ⊎ (m ≤ k)
+other_shorter k {right} {left} other is test =
+  let cases : (left ≤ k) ⊎ (right ≤ k) = grind_qf only (test) in
+  elim cases [ inl past ↦ inl (omega only (past, is)) | inr past ↦ inr (omega only (past, other)) ]
+
+-- ---- Clearing a column of a row
+
+abbrev pub cleared_other : (pivot row : List Float) (k j : ℕ) → Float
+cleared_other pivot row k j = fused (sub binary64 none (div binary64 (item k row) (item k pivot))) (item j pivot) (item j row)
+
+pub cleared_after : (pivot row : List Float) (is_pivot : Bool) (k j : ℕ) → k ≤ j →
+  cleared_item pivot row is_pivot k j ≡ cond is_pivot (div binary64 (item j row) (item k pivot)) (cleared_other pivot row k j)
+cleared_after pivot row is_pivot k j past =
+  ap (λ test. cond test (item j row) (cond is_pivot (div binary64 (item j row) (item k pivot)) (cleared_other pivot row k j)))
+    (let e : ltb j k ≡ false = grind only (past) in e)
+
+-- Where the loops start, all items before are done, since they stay as they are.
+pub cleared_start : (pivot row : List Float) (is_pivot : Bool) (k start : ℕ) → start ≤ k → start ≤ length row →
+  Filled (cleared_item pivot row is_pivot k) row row start
+cleared_start pivot row is_pivot k start low inside =
+  (sym (untouched (cleared_item pivot row is_pivot k) row start inside
+     (λ j below. ap (λ test. cond test (item j row) (cond is_pivot (div binary64 (item j row) (item k pivot)) (cleared_other pivot row k j)))
+       (let e : ltb j k ≡ true = grind only (low, below) in e))),
+   inside)
+
+pub past_k : {k i size : ℕ} → (k ≤ i) ⊎ (size ≤ i) → i < size → k ≤ i
+past_k {k} {i} {size} so_far inside = elim so_far [ inl past ↦ past | inr past ↦ absurd (omega only (past, inside)) ]
+
+pub past_next : {k i size next : ℕ} → (k ≤ i) ⊎ (size ≤ i) → i < size → next ≡ i + 1 → k ≤ next
+past_next so_far inside step = omega only (past_k so_far inside, step)
+
+-- ---- The inverse
+
+pub take_all_but : {A : Type 0} (xs : List A) (x : A) → take (length (xs ++ [ x ]) - 1) (xs ++ [ x ]) ≡ xs
+take_all_but [] x = refl
+take_all_but (y ∷ xs) x =
+  ap (λ n. take n (y ∷ xs ++ [ x ])) (let e : length (y ∷ xs ++ [ x ]) - 1 ≡ suc (length (xs ++ [ x ]) - 1) = omega (length-append xs [ x ]) in e)
+    ∙ ap (λ l. y ∷ l) (take_all_but xs x)
+
+pub times_past : (xs ys : List Float) (i : ℕ) → (length xs ≤ i) ⊎ (length ys ≤ i) → times (drop i xs) (drop i ys) ≡ []
+times_past xs ys i (inl past) = ap (λ l. times l (drop i ys)) (drop_of_length-le xs past)
+times_past xs ys i (inr past) = ap (times (drop i xs)) (drop_of_length-le ys past) ∙ nothing (drop i xs)
+  where
+    nothing : (xs : List Float) → times xs [] ≡ []
+    nothing [] = refl
+    nothing (_ ∷ _) = refl
+
+pub from_move : (i : ℕ) {m n : ℕ} {xs ys : List Float} → m ≡ n → SameFrom (m + i) xs ys → SameFrom (n + i) xs ys
+from_move i {m} {n} {xs} {ys} same = subst (λ f. SameFrom (f + i) xs ys) same

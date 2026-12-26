@@ -1,0 +1,25 @@
+-- Floats as whole multiples of a unit.
+
+from Rattle.core.specs.Numbers.F64 use from_bits
+from Rattle.core.specs.Numbers.Int use unsigned
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed
+from Rattle.math.specs use forget_nan_bits, one
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use Float, binary64, is_nan
+from RattleGenerated.Prelude use cond, ltb, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌-◌, ◌/◌
+
+-- The exponent's bits stand behind the sign and before the other 52. With an offset of 1023, 2107 less the exponent's is
+-- that of the scale. The greatest one is 2046.
+abbrev pub exponent_of : Float → ℕ
+exponent_of size = to_bits binary64 size % 9223372036854775808 / 4503599627370496
+
+abbrev pub scale_exponent : ℕ → ℕ
+scale_exponent exponent = cond (ltb 61 exponent && ltb exponent 2108) (2107 - exponent) 2046
+
+abbrev pub scale_for : Float → Float
+scale_for size =
+  cond (is_nan size) one (forget_nan_bits (from_bits (scale_exponent (exponent_of size) * 4503599627370496)))
+
+abbrev pub whole : Float → Float → ℕ
+whole x scale = unsigned 64 (float_as_signed 64 (mul binary64 x scale))

@@ -1,0 +1,41 @@
+-- Why the logarithms that are taken once are those of the definition.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Sums use item_table, line_table
+from Rattle.bayes.specs use
+    half, joint, joint_all, joint_by, logs, norms, normed_surprise, reduced, surprise, surprises, total_surprise, two_pi
+from Rattle.math.specs use item, ln, sum
+from Rattle.math.specs.Tables use table, table_same
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+from native.List use length, length-map
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+item_logs : (xs : List Float) (i : ℕ) → i < length xs → item i (logs xs) ≡ ln (item i xs)
+item_logs [] i inside = absurd omega
+item_logs (x ∷ xs) zero _ = refl
+item_logs (x ∷ xs) (suc i) inside = item_logs xs i omega
+
+surprise_is : (middles variances point : List Float) (width : ℕ) → length point ≤ width →
+  total_surprise middles variances (norms width variances) point ≡ sum (surprises middles variances point)
+surprise_is middles variances point width fits =
+  ap sum (table_same _ _ (length point) (λ j inside.
+    ap (λ x. add binary64 x (div binary64 (mul binary64 (sub binary64 (item j point) (item j middles)) (sub binary64 (item j point) (item j middles))) (item j variances)))
+      (item_table (λ j. ln (mul binary64 two_pi (item j variances))) width j (omega only (inside, fits)))))
+
+pub joint_is : (shares : List Float) (middles variances : List (List Float)) (point : List Float) (width : ℕ) → length point ≤ width →
+  joint_by (logs shares) middles variances (table (λ class. norms width (line class variances)) (length shares)) point ≡ joint shares middles variances point
+joint_is shares middles variances point width fits =
+  ap (table _) (length-map shares ln)
+    ∙ table_same _ _ (length shares) (λ class inside.
+        (λ k. reduced (item_logs shares class inside k)
+          (total_surprise (line class middles) (line class variances)
+            (line_table (λ class. norms width (line class variances)) (length shares) class inside k) point))
+        ∙ ap (reduced (ln (item class shares))) (surprise_is (line class middles) (line class variances) point width fits))
+
+pub map_twice : {B : Type 0} (f : List Float → B) (shares : List Float) (middles variances points : List (List Float)) →
+  map f (joint_all shares middles variances points) ≡ map (λ point. f (joint shares middles variances point)) points
+map_twice f shares middles variances [] = refl
+map_twice f shares middles variances (point ∷ points) = ap (λ l. f (joint shares middles variances point) ∷ l) (map_twice f shares middles variances points)

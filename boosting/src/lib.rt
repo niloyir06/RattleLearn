@@ -1,0 +1,525 @@
+//! Gradient boosting, as `HistGradientBoostingRegressor` and `HistGradientBoostingClassifier`: each tree corrects what
+//! the ones before it got wrong.
+//!
+//! A tree grows level by level to a greatest depth. Its cuts are the best ones by Newton's method. The sums behind a cut
+//! are exact, so the result is the same for any number of threads.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{add_to, copied};
+use binning::{bin_all, parted};
+use fixed::{scale_for, whole};
+use flat::{Flat, ends, first, flatten};
+use forest::{farthest, pile, unit_of};
+use grower::{Limits, Sample, mix};
+use linear::sigmoids;
+use math::{F, argmax, column, count, item, ln, mean, weighed_mean};
+use parallel::{Job, Rowwise};
+use softmax::softmax;
+
+/// How the trees grow.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    /// The number of rounds. Each makes one tree, or one for each class if there are more than two.
+    pub rounds: usize,
+    /// The greatest depth of a tree. The root is at depth 0.
+    pub depth: usize,
+    /// The least that each side of a cut has to weigh. For numbers each sample weighs 1. For classes it weighs
+    /// `p (1 - p)`, where `p` is its chance so far. Both are multiplied by the weight of its row.
+    pub least: F,
+    /// How many random features each cut may choose from.
+    pub tries: usize,
+    /// What is added to the weight of each leaf. More of it makes leaves more careful.
+    pub ridge: F,
+    /// How much better than no cut a cut has to be.
+    pub gain: F,
+    /// What each tree's answers are multiplied by.
+    pub rate: F,
+    /// The greatest number of bins of a feature, at most 256.
+    pub bins: usize,
+    pub seed: u32,
+}
+
+/// A start, and trees whose answers are added to it.
+#[derive(Drop)]
+pub struct Boosted {
+    pub base: F,
+    pub trees: Vec<Flat>,
+}
+
+/// The same for some classes: for each a start, and for each round a tree for each class.
+#[derive(Drop)]
+pub struct ManyBoosted {
+    pub bases: Vec<F>,
+    pub rounds: Vec<Vec<Flat>>,
+}
+
+// ---- One tree
+
+/// Each sample with how much it pulls, and how much it weighs.
+pub fn loaded(pulls: &[F], weights: &[F], scale: F, unit: F) -> Vec<Sample>
+    ensures { result ≡ specs.loaded 0 pulls.now weights.now scale unit }
+{
+    let mut out = Vec::with_capacity(pulls.len());
+    let mut place = 0;
+    while place < pulls.len() {
+        out.push(Sample { place, slot: 0, pull: whole(pulls[place], scale), weight: whole(item(weights, place), unit) });
+        place += 1;
+    }
+    out
+}
+
+/// The next tree. Each leaf answers with the sum of its pulls over the sum of its weights, times the rate. No weight is
+/// above `most`.
+fn next_tree(
+    codes: &[Vec<u8>],
+    cuts: &[Vec<F>],
+    pulls: &[F],
+    weights: &[F],
+    most: F,
+    plan: &Plan,
+    key: u64,
+    threads: usize,
+) -> Flat
+    ensures { result ≡ specs.next_tree codes.now cuts.now plan.now key pulls.now weights.now most }
+    total_if { 1 < threads → 2 + threads < this-call.lock_limit }
+{
+    let scale = unit_of(pulls);
+    let unit = scale_for(count(pulls.len()) * most);
+    let limits = Limits {
+        least: if F::new(0.0) < plan.least { whole(plan.least, unit) } else { 0 },
+        tries: plan.tries,
+        ridge: plan.ridge * unit,
+        gain: plan.gain * scale / unit * scale,
+        rate: plan.rate * unit / scale,
+    };
+    flatten(&grower::tree(codes, cuts, 1, &limits, plan.depth, key, &loaded(pulls, weights, scale, unit), threads), 1)
+}
+
+/// What a tree answers for each row.
+fn answers_of(tree: &Flat, rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map (λ row. specs.first_share row tree.now) rows.now }
+{
+    let ends = ends(tree, rows);
+    let mut out = Vec::with_capacity(ends.len());
+    for &end in &ends {
+        out.push(first(tree, end));
+    }
+    out
+}
+
+/// What one tree answers.
+#[derive(Drop)]
+struct Values<'a> {
+    tree: &'a Flat,
+}
+
+impl Rowwise for Values<'_> {
+    type Out = F;
+
+    ghost answered = { λ it row. specs.first_share row it.tree.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        answers_of(self.tree, rows)
+    }
+}
+
+/// Adds to the sum of each row what a tree answers.
+fn raise(tree: &Flat, rows: &[Vec<F>], sums: &mut [F], threads: usize)
+    ensures { sums.new ≡ specs.piled_up tree.now rows.now sums.old }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        pile(tree, rows, sums);
+        return;
+    }
+    let values = parallel::each(&Values { tree }, rows, threads);
+    let mut i = 0;
+    while i < sums.len() {
+        if i < values.len() {
+            sums[i] = sums[i] + values[i];
+        }
+        i += 1;
+    }
+}
+
+// ---- Numbers, and two classes
+
+/// Each number less the one at its place, times its share.
+fn gaps(xs: &[F], ys: &[F], shares: &[F]) -> Vec<F>
+    ensures { result ≡ specs.gaps xs.now ys.now shares.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(item(shares, i) * (xs[i] - item(ys, i)));
+        i += 1;
+    }
+    out
+}
+
+/// A chance times that of the opposite, times its share, for each.
+fn bends(chances: &[F], shares: &[F]) -> Vec<F>
+    ensures { result ≡ specs.bends chances.now shares.now }
+{
+    let mut out = Vec::with_capacity(chances.len());
+    let mut i = 0;
+    while i < chances.len() {
+        let chance = chances[i];
+        out.push(item(shares, i) * (chance * (F::new(1.0) - chance)));
+        i += 1;
+    }
+    out
+}
+
+/// The same number for each row.
+fn even(x: F, size: usize) -> Vec<F>
+    ensures { result ≡ specs.even x size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(x);
+        i += 1;
+    }
+    out
+}
+
+/// The trees of all rounds, from a start. Each row counts as much as its share says.
+fn grow(
+    rows: &[Vec<F>],
+    targets: &[F],
+    shares: &[F],
+    width: usize,
+    base: F,
+    is_chance: bool,
+    plan: &Plan,
+    threads: usize,
+) -> Vec<Flat>
+    ensures { result ≡ specs.grown_from rows.now targets.now shares.now width base is_chance plan.now }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
+    let most = farthest(shares);
+    let mut sums = even(base, targets.len());
+    let mut trees = Vec::with_capacity(plan.rounds);
+    let mut round = 0;
+    while round < plan.rounds {
+        let key = mix((plan.seed as u64).wrapping_add(round as u64));
+        let tree = if is_chance {
+            let chances = sigmoids(&sums);
+            next_tree(&codes, &cuts, &gaps(targets, &chances, shares), &bends(&chances, shares), most, plan, key, threads)
+        } else {
+            next_tree(&codes, &cuts, &gaps(targets, &sums, shares), shares, most, plan, key, threads)
+        };
+        raise(&tree, rows, &mut sums, threads);
+        trees.push(tree);
+        round += 1;
+    }
+    trees
+}
+
+/// Learns numbers, by the squared error. `shares` says how much each row counts.
+pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize, plan: &Plan, threads: usize) -> Boosted
+    ensures { result ≡ specs.fit_numbers rows.now targets.now shares.now width plan.now }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    let base = weighed_mean(shares, targets);
+    Boosted { base, trees: grow(rows, targets, shares, width, base, false, plan, threads) }
+}
+
+/// A chance that isn't too close to 0 or 1 for its logarithm.
+pub fn inner(chance: F) -> F
+    ensures { result ≡ specs.inner chance }
+{
+    let least = F::new(2.220446049250313e-15);
+    let most = F::new(1.0) - least;
+    if chance < least { least } else if most < chance { most } else { chance }
+}
+
+/// Learns the chance of class 1 from targets of 0 and 1, by the logistic loss. `shares` says how much each row
+/// counts.
+pub fn fit_chances(rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize, plan: &Plan, threads: usize) -> Boosted
+    ensures { result ≡ specs.fit_chances rows.now targets.now shares.now width plan.now }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    let chance = inner(weighed_mean(shares, targets));
+    let base = ln(chance / (F::new(1.0) - chance));
+    Boosted { base, trees: grow(rows, targets, shares, width, base, true, plan, threads) }
+}
+
+/// The sums of a start and all trees.
+#[derive(Drop)]
+struct Sums<'a> {
+    model: &'a Boosted,
+}
+
+impl Rowwise for Sums<'_> {
+    type Out = F;
+
+    ghost answered = { λ it row. specs.answer it.model.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut sums = even(self.model.base, rows.len());
+        for tree in &self.model.trees {
+            pile(tree, rows, &mut sums);
+        }
+        sums
+    }
+}
+
+impl Boosted {
+    /// The number for each row. For classes that is the logarithm of the odds of class 1.
+    pub fn answers(&self, rows: &[Vec<F>], threads: usize) -> Vec<F>
+        ensures { result ≡ map (specs.answer self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        parallel::each(&Sums { model: self }, rows, threads)
+    }
+
+    /// The chance of class 1 for each row.
+    pub fn chances(&self, rows: &[Vec<F>], threads: usize) -> Vec<F>
+        ensures { result ≡ map (specs.chance self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        sigmoids(&self.answers(rows, threads))
+    }
+}
+
+// ---- Any number of classes
+
+/// 1 for each label that is this class, and 0 for each other.
+fn marks(labels: &[usize], class: usize) -> Vec<F>
+    ensures { result ≡ specs.marks labels.now class }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(F::new(if label == class { 1.0 } else { 0.0 }));
+    }
+    out
+}
+
+/// The work of a round: a tree for each class.
+#[derive(Drop)]
+struct Round<'a> {
+    codes: &'a [Vec<u8>],
+    cuts: &'a [Vec<F>],
+    labels: &'a [usize],
+    shares: &'a [F],
+    most: F,
+    chances: &'a [Vec<F>],
+    plan: &'a Plan,
+    key: u64,
+}
+
+impl Job for Round<'_> {
+    type Out = Flat;
+
+    ghost made = { λ it k. specs.class_tree it.codes.now it.cuts.now it.labels.now it.shares.now it.most it.chances.now it.plan.now it.key k };
+
+    #[partial]
+    fn make(&self, k: usize) -> Flat {
+        let chances = column(self.chances, k);
+        let key = mix(self.key.wrapping_add(k as u64));
+        let pulls = gaps(&marks(self.labels, k), &chances, self.shares);
+        next_tree(self.codes, self.cuts, &pulls, &bends(&chances, self.shares), self.most, self.plan, key, 1)
+    }
+}
+
+/// The chances of the classes from their sums.
+#[derive(Drop)]
+struct Chances;
+
+impl Rowwise for Chances {
+    type Out = Vec<F>;
+
+    ghost answered = { λ _. specs.softmax };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(softmax(row));
+        }
+        out
+    }
+}
+
+/// What each of a round's trees answers.
+#[derive(Drop)]
+struct Steps<'a> {
+    trees: &'a [Flat],
+}
+
+impl Rowwise for Steps<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it. specs.steps it.trees.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut answers = Vec::with_capacity(self.trees.len());
+        for tree in self.trees {
+            answers.push(answers_of(tree, rows));
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        let mut i = 0;
+        while i < rows.len() {
+            out.push(column(&answers, i));
+            i += 1;
+        }
+        out
+    }
+}
+
+/// Adds to each row the one at its place.
+fn add_rows(sums: &mut [Vec<F>], rows: &[Vec<F>])
+    ensures { sums.new ≡ specs.added rows.now sums.old }
+{
+    let mut i = 0;
+    while i < sums.len() {
+        if i < rows.len() {
+            add_to(&mut sums[i], &rows[i]);
+        }
+        i += 1;
+    }
+}
+
+/// The same row, many times.
+fn repeated(row: &[F], size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.repeated row.now size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(copied(row));
+        i += 1;
+    }
+    out
+}
+
+/// The trees of all rounds.
+fn grow_many(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    shares: &[F],
+    width: usize,
+    bases: &[F],
+    plan: &Plan,
+    threads: usize,
+) -> Vec<Vec<Flat>>
+    ensures { result ≡ specs.many_from rows.now labels.now shares.now width bases.now plan.now }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
+    let most = farthest(shares);
+    let mut sums = repeated(bases, labels.len());
+    let mut rounds = Vec::with_capacity(plan.rounds);
+    let mut round = 0;
+    while round < plan.rounds {
+        let key = mix((plan.seed as u64).wrapping_add(round as u64));
+        let chances = parallel::each(&Chances, &sums, threads);
+        let work = Round { codes: &codes, cuts: &cuts, labels, shares, most, chances: &chances, plan, key };
+        let trees = parallel::run(&work, bases.len(), threads);
+        let more = parallel::each(&Steps { trees: &trees }, rows, threads);
+        add_rows(&mut sums, &more);
+        rounds.push(trees);
+        round += 1;
+    }
+    rounds
+}
+
+/// The logarithm of each class's share, less their mean.
+fn starts(labels: &[usize], shares: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.starts labels.now shares.now classes }
+{
+    let mut logs = Vec::with_capacity(classes);
+    let mut k = 0;
+    while k < classes {
+        logs.push(ln(inner(weighed_mean(shares, &marks(labels, k)))));
+        k += 1;
+    }
+    let middle = mean(&logs);
+    let mut out = Vec::with_capacity(classes);
+    for &log in &logs {
+        out.push(log - middle);
+    }
+    out
+}
+
+/// Learns to tell classes apart, by the loss of the softmax of their sums. `shares` says how much each row counts.
+pub fn fit_classes(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    shares: &[F],
+    width: usize,
+    classes: usize,
+    plan: &Plan,
+    threads: usize,
+) -> ManyBoosted
+    ensures { result ≡ specs.fit_classes rows.now labels.now shares.now width classes plan.now }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    let bases = starts(labels, shares, classes);
+    let rounds = grow_many(rows, labels, shares, width, &bases, plan, threads);
+    ManyBoosted { bases, rounds }
+}
+
+/// The sums of the starts and all trees, for each class.
+#[derive(Drop)]
+struct ManySums<'a> {
+    model: &'a ManyBoosted,
+}
+
+impl Rowwise for ManySums<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it. specs.many_answers it.model.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut sums = repeated(&self.model.bases, rows.len());
+        for trees in &self.model.rounds {
+            let more = Steps { trees }.answer_all(rows);
+            add_rows(&mut sums, &more);
+        }
+        sums
+    }
+}
+
+impl ManyBoosted {
+    /// The sums of each row for all classes.
+    pub fn answers(&self, rows: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.many_answers self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        parallel::each(&ManySums { model: self }, rows, threads)
+    }
+
+    /// The chances of all classes for each row.
+    pub fn chances(&self, rows: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.many_chances self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        parallel::each(&Chances, &self.answers(rows, threads), threads)
+    }
+
+    /// The class with the greatest sum for each row.
+    pub fn classes(&self, rows: &[Vec<F>], threads: usize) -> Vec<usize>
+        ensures { result ≡ map (specs.class_of self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        let answers = self.answers(rows, threads);
+        let mut out = Vec::with_capacity(answers.len());
+        for answer in &answers {
+            out.push(argmax(answer));
+        }
+        out
+    }
+}

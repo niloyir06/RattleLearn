@@ -1,0 +1,106 @@
+-- What a block of rows adds to the entries of each point.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs.Tables use length-over, over, over_shift, table, table_same
+from Rattle.neighbors.specs use
+    Entry, Kept, KeptAll, best_at, distances, nearest, nearest_all, placed
+from Rattle.neighbors.specs.Rows use distances_append
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_next
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, length-set, set, take, take-append-drop, take-take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Entries by index
+
+pub best_found : (bests : List (List Entry)) (q : ℕ) {best : List Entry} → get_elem? bests q ≡ some best → best_at q bests ≡ best
+best_found [] q found = absurd grind_qf
+best_found (_ ∷ bests) zero found = grind_qf only (found)
+best_found (_ ∷ bests) (suc q) found = best_found bests q found
+
+pub best_same : (bests : List (List Entry)) (q : ℕ) (best : List Entry) → q < length bests → best_at q (set bests q best) ≡ best
+best_same [] q best inside = absurd omega
+best_same (_ ∷ bests) zero best _ = refl
+best_same (_ ∷ bests) (suc q) best inside = best_same bests q best omega
+
+pub best_other : (bests : List (List Entry)) (q r : ℕ) (best : List Entry) → r ≢ q → best_at r (set bests q best) ≡ best_at r bests
+best_other [] q r best _ = refl
+best_other (_ ∷ bests) zero zero best differ = absurd (differ refl)
+best_other (_ ∷ bests) zero (suc r) best _ = refl
+best_other (_ ∷ bests) (suc q) zero best _ = refl
+best_other (_ ∷ bests) (suc q) (suc r) best differ = best_other bests q r best (λ e. differ (ap suc e))
+
+pub best_empty : (bests : List (List Entry)) → ((r : ℕ) → best_at r bests ≡ []) → (r : ℕ) → best_at r (bests ++ [ [] ]) ≡ []
+best_empty [] _ zero = refl
+best_empty [] _ (suc r) = refl
+best_empty (_ ∷ bests) empty zero = empty 0
+best_empty (_ ∷ bests) empty (suc r) = best_empty bests (λ r. empty (suc r)) r
+
+pub kept_none : (k : ℕ) (bests : List (List Entry)) (points : List (List Float)) → length bests ≡ length points →
+  ((r : ℕ) → best_at r bests ≡ []) → KeptAll k bests points []
+kept_none k bests points size empty =
+  (size, λ q _. subst (λ best. Kept k best []) (sym (empty q)) (tt, tt, λ i inside. absurd omega))
+
+-- ---- Putting an entry in
+
+pub placed_here : (new entry : Entry) (rest : List Entry) → lt new.0 entry.0 ≡ true → placed new (entry ∷ rest) ≡ new ∷ entry ∷ rest
+placed_here new entry rest less = ap (λ test. cond test (new ∷ entry ∷ rest) (entry ∷ placed new rest)) less
+
+pub placed_later : (new entry : Entry) (rest : List Entry) → lt new.0 entry.0 ≡ false → placed new (entry ∷ rest) ≡ entry ∷ placed new rest
+placed_later new entry rest more = ap (λ test. cond test (new ∷ entry ∷ rest) (entry ∷ placed new rest)) more
+
+-- ---- The answer
+
+pub nearest_table : (rows points : List (List Float)) (k : ℕ) →
+  table (λ q. nearest k (distances rows (line q points))) (length points) ≡ nearest_all rows points k
+nearest_table rows [] k = refl
+nearest_table rows (point ∷ points) k =
+  ap (λ l. nearest k (distances rows point) ∷ l)
+    (over_shift (λ q. nearest k (distances rows (line q (point ∷ points)))) 0 (length points) ∙ nearest_table rows points k)
+
+pub map_nearest : {B : Type 0} (f : List ℕ → B) (rows points : List (List Float)) (k : ℕ) →
+  map f (nearest_all rows points k) ≡ map (λ point. f (nearest k (distances rows point))) points
+map_nearest f rows [] k = refl
+map_nearest f rows (point ∷ points) k = ap (λ l. f (nearest k (distances rows point)) ∷ l) (map_nearest f rows points k)
+
+-- ---- A point's turn
+
+-- The points before `q` have the rows of the block, and the others don't yet.
+abbrev pub Turn : ℕ → ℕ → (start bests : List (List Entry)) → (points rows : List (List Float)) → Type 0
+Turn k q start bests points rows =
+  (length bests ≡ length points)
+  × ((r : ℕ) → r < q → r < length points → Kept k (best_at r bests) (distances rows (line r points)))
+  × ((r : ℕ) → q ≤ r → best_at r bests ≡ best_at r start)
+
+pub next_turn : (k q next at : ℕ) (start bests new : List (List Entry)) (points before block : List (List Float))
+  {best : List Entry} (after : List Entry) (sums : List Float) →
+  q < length points → get_elem? bests q ≡ some best → new ≡ set bests q after → next ≡ q + 1 →
+  sums ≡ distances block (line q points) →
+  ((seen : List Float) → length seen ≡ at → Kept k best seen → Kept k after (seen ++ sums)) →
+  length before ≡ at → KeptAll k start points before → Turn k q start bests points (before ++ block) → Turn k next start new points (before ++ block)
+next_turn k q next at start bests new points before block {best} after sums q_inside at_best new_is step sums_are absorbed before_size kept turn =
+  (ap length new_is ∙ length-set bests q after ∙ turn.0,
+    (λ r below inside. go r (ℕ_discrete r q) below inside),
+    λ r past. ap (best_at r) new_is ∙ best_other bests q r after (λ e. absurd (omega only (e, past, step))) ∙ turn.2 r (omega only (past, step)))
+  where
+    old : Kept k best (distances before (line q points))
+    old = subst (λ b. Kept k b (distances before (line q points))) (sym (turn.2 q omega) ∙ best_found bests q at_best) (kept.1 q q_inside)
+    now_kept : Kept k after (distances (before ++ block) (line q points))
+    now_kept =
+      subst (Kept k after) (ap (λ l. distances before (line q points) ++ l) sums_are ∙ sym (distances_append before block (line q points)))
+        (absorbed (distances before (line q points)) (length-over _ 0 (length before) ∙ before_size) old)
+    go : (r : ℕ) → Dec (r ≡ q) → r < next → r < length points → Kept k (best_at r new) (distances (before ++ block) (line r points))
+    go r (yes same) _ _ =
+      subst (λ n. Kept k (best_at n new) (distances (before ++ block) (line n points))) (sym same)
+        (subst (λ b. Kept k b (distances (before ++ block) (line q points)))
+          (sym (ap (best_at q) new_is ∙ best_same bests q after (at_bound bests q at_best))) now_kept)
+    go r (no differ) below inside =
+      subst (λ b. Kept k b (distances (before ++ block) (line r points))) (sym (ap (best_at r) new_is ∙ best_other bests q r after differ))
+        (turn.1 r (omega only (below, step, differ)) inside)

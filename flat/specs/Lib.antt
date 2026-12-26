@@ -1,0 +1,76 @@
+-- Trees as lists of nodes, and how a row goes down.
+
+pub mod Following
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.flat.types use Flat, Node
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use table
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, canonical_nan
+from native.List use drop, get_elem?, get_or, length, take
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ◌≡◌
+
+-- ---- From a tree
+
+abbrev pub size : Tree → ℕ
+size (Leaf _) = 1
+size (Split _ _ left right) = suc (size left + size right)
+
+-- The greatest number of splits above a leaf.
+abbrev pub higher : (a b : ℕ) → ℕ
+higher a b = cond (ltb a b) b a
+
+abbrev pub height : Tree → ℕ
+height (Leaf _) = 0
+height (Split _ _ left right) = suc (higher (height left) (height right))
+
+-- The nodes of a tree, if the first of them has this place.
+abbrev pub nodes_from : (at : ℕ) → Tree → List Node
+nodes_from at (Leaf _) = [ record { cut = canonical_nan; feature = 0; high = at } ]
+nodes_from at (Split feature cut left right) =
+  record { cut = cut; feature = feature; high = at + 1 + size left } ∷ (nodes_from (at + 1) left ++ nodes_from (at + 1 + size left) right)
+
+abbrev pub leaf_values : (slots : ℕ) → List Float → List Float
+leaf_values slots parts = table (λ c. item c parts) slots
+
+abbrev pub values_of : (slots : ℕ) → Tree → List Float
+values_of slots (Leaf parts) = leaf_values slots parts
+values_of slots (Split _ _ left right) = leaf_values slots [] ++ (values_of slots left ++ values_of slots right)
+
+abbrev pub flatten : (slots : ℕ) → Tree → Flat
+flatten slots tree = record { nodes = nodes_from 0 tree; values = values_of slots tree; slots = slots; depth = height tree }
+
+-- ---- Down the tree
+
+abbrev pub from_node : (at : ℕ) → Option Node → List Float → ℕ
+from_node at nothing row = at
+from_node at (some node) row = cond (le (item node.feature row) node.cut) (at + 1) node.high
+
+abbrev pub step : List Node → List Float → (at : ℕ) → ℕ
+step nodes row at = from_node at (get_elem? nodes at) row
+
+abbrev pub walk : List Node → List Float → (steps at : ℕ) → ℕ
+walk nodes row none at = at
+walk nodes row (suc steps) at = walk nodes row steps (step nodes row at)
+
+-- The place where a row ends.
+abbrev pub end_of : Flat → List Float → ℕ
+end_of flat row = walk flat.nodes row flat.depth 0
+
+abbrev pub values_at : Flat → (at : ℕ) → List Float
+values_at flat at = take flat.slots (drop (at * flat.slots) flat.values)
+
+-- The values of the leaf that a row falls into.
+abbrev pub leaf_of : Flat → List Float → List Float
+leaf_of flat row = values_at flat (end_of flat row)
+
+-- The rows from `start` on have gone down by some steps.
+abbrev pub Sunk : List Node → List (List Float) → (steps start end : ℕ) → (now old : List ℕ) → Type 0
+Sunk nodes rows steps start end now old = (i : ℕ) → start ≤ i → i < end → get_or now i 0 ≡ walk nodes (line i rows) steps (get_or old i 0)

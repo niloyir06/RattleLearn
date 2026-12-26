@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.boosting.specs as of_boosting
+from Rattle.chances.crate.needs use
+    impl-Chances-for-Piped-T-M-chances_all-returns-goal, impl-Chances-for-Side-chances_all-returns-goal, two_chances-returns-goal
+use Rattle.chances.specs as specs
+from Rattle.linear.specs use prediction, sigmoid, sigmoids
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use over_shift, table
+from RattleIeee.Float use Float
+from native.List use length
+from Rattle.model.specs use map_twice
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+table_is_map : (h : Float → Float) (xs : List Float) → table (λ i. h (item i xs)) (length xs) ≡ map h xs
+table_is_map h [] = refl
+table_is_map h (x ∷ xs) = ap (λ rest. h x ∷ rest) (over_shift (λ i. h (item i (x ∷ xs))) 0 (length xs) ∙ table_is_map h xs)
+
+pub two_chances-returns {𝓁} : two_chances-returns-goal {𝓁}
+two_chances-returns known =
+  let chance = of_boosting.chance known.args.model.now in
+  known.both.ensures.value ∙ ap (map specs.both) (known.deref.ensures.value ∙ known.chances.ensures.value) ∙ map_twice chance specs.both known.args.rows.now
+
+pub impl-Chances-for-Side-chances_all-returns {𝓁} : impl-Chances-for-Side-chances_all-returns-goal {𝓁}
+impl-Chances-for-Side-chances_all-returns known =
+  let line = known.args.self.now.line in
+  let height = prediction line.weights line.intercept in
+  let rows = known.args.rows.now in
+  let heights : known.deref.result.now ≡ map height rows = known.deref.ensures.value ∙ known.predict_all.ensures.value in
+  let ones : known.deref-2.result.now ≡ map (λ row. sigmoid (height row)) rows =
+    known.deref-2.ensures.value ∙ known.sigmoids.ensures.value ∙ ap sigmoids heights ∙ table_is_map sigmoid (map height rows) ∙ map_twice height sigmoid rows in
+  known.both.ensures.value ∙ ap (map specs.both) ones ∙ map_twice (λ row. sigmoid (height row)) specs.both rows
+
+pub impl-Chances-for-Piped-T-M-chances_all-returns {𝓁} : impl-Chances-for-Piped-T-M-chances_all-returns-goal {𝓁}
+impl-Chances-for-Piped-T-M-chances_all-returns generics known =
+  let change = generics.T-Transform.changed known.args.self.now.transform in
+  let chances = generics.M-Chances.chances known.args.self.now.model in
+  let changed : known.deref.result.now ≡ map change known.args.rows.now = known.deref.ensures.value ∙ known.transform_all.ensures.value in
+  known.chances_all.ensures.value ∙ ap (map chances) changed ∙ map_twice change chances known.args.rows.now

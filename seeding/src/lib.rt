@@ -1,0 +1,229 @@
+//! Where k-means starts: samples that are far from each other, as `k-means++` chooses them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{copied, line};
+use math::{F, squared_distance, sum};
+use neighbors::{groups, is_full, reach_four};
+use parallel::Rowwise;
+use random::Random;
+
+/// The squared distance of each row from four centers. This takes hardly longer than from one, as most of the time
+/// goes into reading the rows.
+#[derive(Drop)]
+struct Gaps<'a> {
+    one: &'a [F],
+    two: &'a [F],
+    three: &'a [F],
+    four: &'a [F],
+}
+
+impl Rowwise for Gaps<'_> {
+    type Out = (F, F, F, F);
+
+    ghost answered = { λ it. specs.four_gaps it.one.now it.two.now it.three.now it.four.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<(F, F, F, F)> {
+        let mut out = Vec::with_capacity(rows.len());
+        let mut i = 0;
+        let width = self.one.len();
+        let centers = [copied(self.one), copied(self.two), copied(self.three), copied(self.four)];
+        if is_full(&centers, width) & is_full(rows, width) {
+            let groups = groups(&centers, width);
+            let mut near = Vec::with_capacity(8);
+            'fours: while 4 <= rows.len() - i {
+                reach_four(&mut near, &rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3], &groups);
+                if near.len() < 4 {
+                    break;
+                }
+                let (a, b, c, d) = (near[0], near[1], near[2], near[3]);
+                out.push((F::new(a[0]), F::new(b[0]), F::new(c[0]), F::new(d[0])));
+                out.push((F::new(a[1]), F::new(b[1]), F::new(c[1]), F::new(d[1])));
+                out.push((F::new(a[2]), F::new(b[2]), F::new(c[2]), F::new(d[2])));
+                out.push((F::new(a[3]), F::new(b[3]), F::new(c[3]), F::new(d[3])));
+                i += 4;
+            }
+        }
+        'ones: while i < rows.len() {
+            let row = &rows[i];
+            out.push((
+                squared_distance(row, self.one),
+                squared_distance(row, self.two),
+                squared_distance(row, self.three),
+                squared_distance(row, self.four),
+            ));
+            i += 1;
+        }
+        out
+    }
+}
+
+/// The first of each four numbers.
+fn firsts(gaps: &[(F, F, F, F)]) -> Vec<F>
+    ensures { result ≡ map (specs.part 0) gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    for gap in gaps {
+        out.push(gap.0);
+    }
+    out
+}
+
+/// The lesser of each number and that at `which` in the four at its place.
+pub fn nearer(near: &[F], gaps: &[(F, F, F, F)], which: usize) -> Vec<F>
+    ensures { result ≡ specs.lesser_all near.now (map (specs.part which) gaps.now) }
+{
+    let mut out = Vec::with_capacity(near.len());
+    let mut i = 0;
+    while (i < near.len()) && (i < gaps.len()) {
+        let four = gaps[i];
+        let gap = if which == 0 { four.0 } else if which == 1 { four.1 } else if which == 2 { four.2 } else { four.3 };
+        out.push(if gap < near[i] { gap } else { near[i] });
+        i += 1;
+    }
+    out
+}
+
+/// The sums of what `nearer` gives for each of the four.
+pub fn four_totals(near: &[F], gaps: &[(F, F, F, F)]) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.sum (specs.lesser_all near.now (map (specs.part 0) gaps.now)) }
+    ensures second { result.1 ≡ specs.sum (specs.lesser_all near.now (map (specs.part 1) gaps.now)) }
+    ensures third { result.2 ≡ specs.sum (specs.lesser_all near.now (map (specs.part 2) gaps.now)) }
+    ensures fourth { result.3 ≡ specs.sum (specs.lesser_all near.now (map (specs.part 3) gaps.now)) }
+{
+    let mut p: F = 0.0;
+    let mut q: F = 0.0;
+    let mut r: F = 0.0;
+    let mut s: F = 0.0;
+    let mut i = 0;
+    while (i < near.len()) && (i < gaps.len()) {
+        let x = near[i];
+        let (a, b, c, d) = gaps[i];
+        p = p + (if a < x { a } else { x });
+        q = q + (if b < x { b } else { x });
+        r = r + (if c < x { c } else { x });
+        s = s + (if d < x { d } else { x });
+        i += 1;
+    }
+    (p, q, r, s)
+}
+
+/// The first place up to which the numbers add up to more than the limit, or the last one.
+pub fn picked(xs: &[F], limit: F) -> usize
+    ensures { result ≡ specs.picked limit xs.now }
+{
+    let mut total: F = 0.0;
+    let mut i = 0;
+    let mut at = 0;
+    for &x in xs {
+        total = total + x;
+        at = i;
+        if limit < total {
+            return at;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// A sample that may become a center.
+#[derive(Drop)]
+pub struct Trial {
+    pub place: usize,
+    /// How far each row is from the nearest center, squared, if this is one of them.
+    pub near: Vec<F>,
+    /// The sum of those.
+    pub total: F,
+}
+
+/// Picks a sample, the more likely the farther it is from the centers so far. `all` is the sum of `near`.
+fn tried(rows: &[Vec<F>], near: &[F], all: F, random: &mut Random, threads: usize) -> Trial
+    ensures value { all ≡ specs.sum near.now → result ≡ specs.tried rows.now near.now random.old }
+    ensures rest { random.new ≡ specs.step (specs.step random.old) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let place = picked(near, random.uniform() * all);
+    let center = line(rows, place);
+    let gaps = parallel::each(&Gaps { one: center, two: center, three: center, four: center }, rows, threads);
+    let near = nearer(near, &gaps, 0);
+    let total = sum(&near);
+    Trial { place, near, total }
+}
+
+/// The best of four trials. This goes through the rows once, and not four times.
+fn four_tried(rows: &[Vec<F>], near: &[F], all: F, random: &mut Random, threads: usize) -> Trial
+    ensures value { all ≡ specs.sum near.now → result ≡ (specs.best_tried rows.now near.now 4 random.old).0 }
+    ensures rest { random.new ≡ (specs.best_tried rows.now near.now 4 random.old).1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let a = picked(near, random.uniform() * all);
+    let b = picked(near, random.uniform() * all);
+    let c = picked(near, random.uniform() * all);
+    let d = picked(near, random.uniform() * all);
+    let job = Gaps { one: line(rows, a), two: line(rows, b), three: line(rows, c), four: line(rows, d) };
+    let gaps = parallel::each(&job, rows, threads);
+    let (p, q, r, s) = four_totals(near, &gaps);
+    let (which, place, total) = (0, a, p);
+    let (which, place, total) = if q < total { (1, b, q) } else { (which, place, total) };
+    let (which, place, total) = if r < total { (2, c, r) } else { (which, place, total) };
+    let (which, place, total) = if s < total { (3, d, s) } else { (which, place, total) };
+    Trial { place, near: nearer(near, &gaps, which), total }
+}
+
+/// The best of some trials.
+fn best_tried(rows: &[Vec<F>], near: &[F], tries: usize, random: &mut Random, threads: usize) -> Trial
+    ensures value { result ≡ (specs.best_tried rows.now near.now tries random.old).0 }
+    ensures rest { random.new ≡ (specs.best_tried rows.now near.now tries random.old).1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = sum(near);
+    let many = 4 <= tries;
+    let mut best =
+        if many { four_tried(rows, near, all, random, threads) } else { tried(rows, near, all, random, threads) };
+    let mut left = if many { tries - 3 } else { tries };
+    while 1 < left {
+        let next = tried(rows, near, all, random, threads);
+        if next.total < best.total {
+            best = next;
+        }
+        left -= 1;
+    }
+    best
+}
+
+/// With fewer rows, one pass is over before other threads have begun.
+const MANY: usize = 50_000;
+
+/// This many samples, or none if there are none to choose from.
+///
+/// The first one is random. For each other one it picks `tries` samples and takes the one that brings all rows nearest
+/// to a center, as scikit-learn does.
+pub fn spread_starts(rows: &[Vec<F>], clusters: usize, tries: usize, seed: u32, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.spread_starts rows.now clusters tries seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut centers = Vec::new();
+    if (rows.len() == 0) | (clusters == 0) {
+        return centers;
+    }
+    let threads = if rows.len() < MANY { 1 } else { threads };
+    let mut random = Random::new(seed);
+    let first = random.below(rows.len());
+    let center = line(rows, first);
+    let gaps = parallel::each(&Gaps { one: center, two: center, three: center, four: center }, rows, threads);
+    let mut near = firsts(&gaps);
+    centers.push(copied(line(rows, first)));
+    let mut left = clusters - 1;
+    while 0 < left {
+        let best = best_tried(rows, &near, tries, &mut random, threads);
+        centers.push(copied(line(rows, best.place)));
+        near = best.near;
+        left -= 1;
+    }
+    centers
+}

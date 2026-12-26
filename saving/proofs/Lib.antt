@@ -1,0 +1,810 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.estimators.types use Many, Two
+from Rattle.preparing.types use Greatest, Normalize, Sizes, Squares
+from Rattle.saving.crate.needs use
+    impl-Saved-for-Boosted-load-returns-goal,
+    impl-Saved-for-Boosted-save-returns-goal,
+    impl-Saved-for-BoostedClasses-load-returns-goal,
+    impl-Saved-for-BoostedClasses-save-returns-goal,
+    impl-Saved-for-BoostedNumbers-load-returns-goal,
+    impl-Saved-for-BoostedNumbers-save-returns-goal,
+    impl-Saved-for-Booster-load-returns-goal,
+    impl-Saved-for-Booster-save-returns-goal,
+    impl-Saved-for-Centers-load-returns-goal,
+    impl-Saved-for-Centers-save-returns-goal,
+    impl-Saved-for-ClassForest-load-returns-goal,
+    impl-Saved-for-ClassForest-save-returns-goal,
+    impl-Saved-for-Divided-T-M-load-returns-goal,
+    impl-Saved-for-F-load-returns-goal,
+    impl-Saved-for-Filled-load-returns-goal,
+    impl-Saved-for-Flat-load-returns-goal,
+    impl-Saved-for-Flat-save-returns-goal,
+    impl-Saved-for-Forest-load-returns-goal,
+    impl-Saved-for-Forest-save-returns-goal,
+    impl-Saved-for-Gaussian-load-returns-goal,
+    impl-Saved-for-Gaussian-save-returns-goal,
+    impl-Saved-for-Grown-load-returns-goal,
+    impl-Saved-for-Highest-load-returns-goal,
+    impl-Saved-for-Highest-save-returns-goal,
+    impl-Saved-for-KNeighborsClassifier-load-returns-goal,
+    impl-Saved-for-KNeighborsClassifier-save-returns-goal,
+    impl-Saved-for-KNeighborsRegressor-load-returns-goal,
+    impl-Saved-for-KNeighborsRegressor-save-returns-goal,
+    impl-Saved-for-Likeliest-load-returns-goal,
+    impl-Saved-for-Linear-load-returns-goal,
+    impl-Saved-for-Linear-save-returns-goal,
+    impl-Saved-for-ManyBoosted-load-returns-goal,
+    impl-Saved-for-ManyBoosted-save-returns-goal,
+    impl-Saved-for-Marked-load-returns-goal,
+    impl-Saved-for-Means-load-returns-goal,
+    impl-Saved-for-Means-save-returns-goal,
+    impl-Saved-for-MinMaxScaler-load-returns-goal,
+    impl-Saved-for-MinMaxScaler-save-returns-goal,
+    impl-Saved-for-Node-load-returns-goal,
+    impl-Saved-for-Node-save-returns-goal,
+    impl-Saved-for-Normalize-load-returns-goal,
+    impl-Saved-for-NumberForest-load-returns-goal,
+    impl-Saved-for-NumberForest-save-returns-goal,
+    impl-Saved-for-Ordered-load-returns-goal,
+    impl-Saved-for-Polynomial-load-returns-goal,
+    impl-Saved-for-Polynomial-save-returns-goal,
+    impl-Saved-for-Projection-load-returns-goal,
+    impl-Saved-for-Projection-save-returns-goal,
+    impl-Saved-for-Raw-load-returns-goal,
+    impl-Saved-for-Regression-load-returns-goal,
+    impl-Saved-for-Rescaled-load-returns-goal,
+    impl-Saved-for-Side-load-returns-goal,
+    impl-Saved-for-Softmaxed-load-returns-goal,
+    impl-Saved-for-StandardScaler-load-returns-goal,
+    impl-Saved-for-StandardScaler-save-returns-goal,
+    impl-Saved-for-Standardized-load-returns-goal,
+    impl-Saved-for-Threshold-load-returns-goal,
+    impl-Saved-for-Tree-load-returns-goal,
+    impl-Saved-for-Vec-T-load-loop-i-init-goal,
+    impl-Saved-for-Vec-T-load-loop-i-preserved-goal,
+    impl-Saved-for-Vec-T-load-returns-goal,
+    impl-Saved-for-Vec-T-load-returns-in-None-goal,
+    impl-Saved-for-Vec-T-save-returns-goal,
+    impl-Saved-for-Votes-load-returns-goal,
+    impl-Saved-for-Votes-save-returns-goal,
+    impl-Saved-for-bool-load-returns-goal,
+    impl-Saved-for-u64-load-returns-goal,
+    impl-Saved-for-u8-load-returns-goal,
+    impl-Saved-for-usize-load-returns-goal,
+    tree_from-returns-goal,
+    tree_from-returns-then-from-eq0-goal,
+    tree_from-returns-then-len-at-goal,
+    tree_from-returns-then-most-eq0-goal,
+    unpack-returns-goal,
+    words_of-loop-i-preserved-goal,
+    words_of-returns-goal
+use Rattle.saving.specs as specs
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleGenerated.Prelude use None, Option, Some, [], drop, false, inl, inr, length, refl, true, ◌++◌, ◌⊎◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, length-append, length-drop
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- What comes next in a list that starts with a word at some place.
+next_word : (xs : List ℕ) (at word : ℕ) (rest : List ℕ) → drop at xs ≡ word ∷ rest →
+  (at < length xs) × (get_elem? xs at ≡ Some word) × (drop (at + 1) xs ≡ rest)
+next_word [] zero word rest is = absurd (grind only (is))
+next_word [] (suc at) word rest is = absurd (grind only (is))
+next_word (x ∷ xs) zero word rest is = (omega, grind only (is), grind only (is))
+next_word (x ∷ xs) (suc at) word rest is =
+  let below = next_word xs at word rest is in let next : suc at + 1 ≡ suc (at + 1) = omega in
+  (omega only (below.0), below.1, ap (λ n. drop n (x ∷ xs)) next ∙ below.2)
+
+pub impl-Saved-for-usize-load-returns {𝓁} : impl-Saved-for-usize-load-returns-goal {𝓁}
+impl-Saved-for-usize-load-returns known words rest value starts means =
+  let next = next_word known.args.from.now known.args.at value rest (starts ∙ ap (λ l. l ++ rest) means) in
+  elim known.if-at-len.branch [
+    inl way ↦ (known.args.at + 1, grind only (way.value-is, way.element-from.is, next.1), next.2)
+  | inr way ↦ absurd (grind only (way.if-at-len.is, known.len.ensures.value, next.0))
+  ]
+
+pub impl-Saved-for-u64-load-returns {𝓁} : impl-Saved-for-u64-load-returns-goal {𝓁}
+impl-Saved-for-u64-load-returns known words rest value starts means =
+  let next = next_word known.args.from.now known.args.at value rest (starts ∙ ap (λ l. l ++ rest) means) in
+  elim known.if-at-len.branch [
+    inl way ↦ (known.args.at + 1, grind only (way.value-is, way.element-from.is, next.1), next.2)
+  | inr way ↦ absurd (grind only (way.if-at-len.is, known.len.ensures.value, next.0))
+  ]
+
+pub impl-Saved-for-u8-load-returns {𝓁} : impl-Saved-for-u8-load-returns-goal {𝓁}
+impl-Saved-for-u8-load-returns known words rest value starts means =
+  let next = next_word known.args.from.now known.args.at value rest (starts ∙ ap (λ l. l ++ rest) means.0) in
+  elim known.after-if-at-len.branch [
+    inl way ↦ (known.args.at + 1, grind only (way.value-is, way.element-from.is, next.1), next.2)
+  | inr way ↦ absurd (elim way.not-then-at-len.branch [
+        inl past ↦ grind only (past.if-at-len.is, known.len.ensures.value, next.0)
+      | inr big ↦ grind only (big.element-from.is, next.1, means.1, big.if-from-lt256.is)
+      ])
+  ]
+
+pub impl-Saved-for-bool-load-returns {𝓁} : impl-Saved-for-bool-load-returns-goal {𝓁}
+impl-Saved-for-bool-load-returns known words rest true starts means =
+  let next = next_word known.args.from.now known.args.at 1 rest (starts ∙ ap (λ l. l ++ rest) means) in
+  elim known.if-at-len.branch [
+    inl way ↦ (known.args.at + 1, grind (way.value-is, way.element-from.is, next.1), next.2)
+  | inr way ↦ absurd (grind only (way.if-at-len.is, known.len.ensures.value, next.0))
+  ]
+impl-Saved-for-bool-load-returns known words rest false starts means =
+  let next = next_word known.args.from.now known.args.at 0 rest (starts ∙ ap (λ l. l ++ rest) means) in
+  elim known.if-at-len.branch [
+    inl way ↦ (known.args.at + 1, grind (way.value-is, way.element-from.is, next.1), next.2)
+  | inr way ↦ absurd (grind only (way.if-at-len.is, known.len.ensures.value, next.0))
+  ]
+
+pub impl-Saved-for-Normalize-load-returns {𝓁} : impl-Saved-for-Normalize-load-returns-goal {𝓁}
+impl-Saved-for-Normalize-load-returns known words rest (record { norm = Sizes }) starts means =
+  let next = next_word known.args.from.now known.args.at 0 rest (starts ∙ ap (λ l. l ++ rest) means) in
+  (known.args.at + 1, grind_qf (next.1), next.2)
+impl-Saved-for-Normalize-load-returns known words rest (record { norm = Squares }) starts means =
+  let next = next_word known.args.from.now known.args.at 1 rest (starts ∙ ap (λ l. l ++ rest) means) in
+  (known.args.at + 1, grind_qf (next.1), next.2)
+impl-Saved-for-Normalize-load-returns known words rest (record { norm = Greatest }) starts means =
+  let next = next_word known.args.from.now known.args.at 2 rest (starts ∙ ap (λ l. l ++ rest) means) in
+  (known.args.at + 1, grind_qf (next.1), next.2)
+
+pub impl-Saved-for-F-load-returns {𝓁} : impl-Saved-for-F-load-returns-goal {𝓁}
+impl-Saved-for-F-load-returns known words rest value starts means =
+  let next = next_word known.args.from.now known.args.at means.0 rest (starts ∙ ap (λ l. l ++ rest) means.1) in
+  elim known.if-at-len.branch [
+    inl way ↦ (known.args.at + 1, grind only (way.value-is, way.element-from.is, way.from_bits.ensures.value, way.new.ensures.value, next.1, means.2), next.2)
+  | inr way ↦ absurd (grind only (way.if-at-len.is, known.len.ensures.value, next.0))
+  ]
+
+pub impl-Saved-for-Vec-T-save-returns {𝓁} : impl-Saved-for-Vec-T-save-returns-goal {𝓁}
+impl-Saved-for-Vec-T-save-returns generics known =
+  let kept = known.loop-item.invariant in
+  let last : known.loop-item.item-iterator ≡ [] = grind_qf in
+  (length known.args.self.now ∷ kept.0, known.end-out ∙ kept.1, (kept.0, refl,
+   subst (λ l. specs.EachIn generics.T-Saved.Means l known.args.self.now) (append-nil kept.0)
+     (kept.2 [] (subst (λ l. specs.EachIn generics.T-Saved.Means [] l) (sym last) refl))))
+
+pub impl-Saved-for-Vec-T-load-loop-i-init {𝓁} : impl-Saved-for-Vec-T-load-loop-i-init-goal {𝓁}
+impl-Saved-for-Vec-T-load-loop-i-init generics known words rest value starts means =
+  let next = next_word known.args.from.now known.args.at (length value) (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  (value, means.0, ap (λ l. l ++ value) known.new-out.ensures.value, grind only (known.count.is, known.element-from.is, next.1),
+   subst (λ n. drop n known.args.from.now ≡ means.0 ++ rest) (sym known.next.is) next.2, means.2)
+
+-- What is known when an item is still to come.
+item_left : {A : Type 0} (Item : List ℕ → A → Type 0) (later : List ℕ) (left : List A) (i count : ℕ) → i + length left ≡ count → i < count →
+  specs.EachIn Item later left → (x : A) × (xs : List A) × (u v : List ℕ) × (left ≡ x ∷ xs) × (later ≡ u ++ v) × Item u x × specs.EachIn Item v xs
+item_left Item later [] i count total more each = absurd (omega only (total, more))
+item_left Item later (x ∷ xs) i count total more each = (x, xs, each.0, each.1, refl, each.2, each.3, each.4)
+
+pub impl-Saved-for-Vec-T-load-loop-i-preserved {𝓁} : impl-Saved-for-Vec-T-load-loop-i-preserved-goal {𝓁}
+impl-Saved-for-Vec-T-load-loop-i-preserved generics known words rest value starts means =
+  let now = known.loop-i.invariant words rest value starts means in
+  let item = item_left generics.T-Saved.Means now.1 now.0 known.loop-i.i known.count.result now.3 known.loop-i-test.is now.5 in
+  let found = known.load.ensures.value item.2 (item.3 ++ rest) item.0 (now.4 ∙ ap (λ l. l ++ rest) item.5 ∙ append_assoc item.2 item.3 rest) item.6 in
+  let same : known.in-Some.field-0 ≡ (item.0, found.0) = cc only (known.in-Some.is, found.1) in
+  (item.1, item.3,
+   grind only (known.push.ensures.value, same, now.2, item.4, append_assoc),
+   grind only (known.i.is, now.3, item.4),
+   subst (λ n. drop n known.args.from.now ≡ item.3 ++ rest) (ap (λ p. p.1) (sym same)) found.2,
+   item.7)
+
+pub impl-Saved-for-Vec-T-load-returns-in-None {𝓁} : impl-Saved-for-Vec-T-load-returns-in-None-goal {𝓁}
+impl-Saved-for-Vec-T-load-returns-in-None generics known words rest value starts means =
+  let now = known.loop-i.invariant words rest value starts means in
+  let item = item_left generics.T-Saved.Means now.1 now.0 known.loop-i.i known.count.result now.3 known.loop-i-test.is now.5 in
+  let found = known.load.ensures.value item.2 (item.3 ++ rest) item.0 (now.4 ∙ ap (λ l. l ++ rest) item.5 ∙ append_assoc item.2 item.3 rest) item.6 in
+  absurd (cc (known.in-None.is, found.1))
+
+nothing_left : {A : Type 0} (Item : List ℕ → A → Type 0) (later : List ℕ) (left : List A) (i count : ℕ) → i + length left ≡ count → count ≤ i →
+  specs.EachIn Item later left → (left ≡ []) × (later ≡ [])
+nothing_left Item later [] i count total done each = (refl, each)
+nothing_left Item later (x ∷ xs) i count total done each = absurd (omega only (total, done))
+
+pub impl-Saved-for-Vec-T-load-returns {𝓁} : impl-Saved-for-Vec-T-load-returns-goal {𝓁}
+impl-Saved-for-Vec-T-load-returns generics known words rest value starts means =
+  let now = known.loop-i.invariant words rest value starts means in
+  let end = nothing_left generics.T-Saved.Means now.1 now.0 known.loop-i.i known.count.result now.3 known.loop-i-test.is now.5 in
+  let same : known.loop-i.out ≡ value = sym (append-nil known.loop-i.out) ∙ ap (λ l. known.loop-i.out ++ l) (sym end.0) ∙ now.2 in
+  (known.loop-i.next, ap (λ v. Some (v, known.loop-i.next)) same, now.4 ∙ ap (λ l. l ++ rest) end.1)
+
+-- ---- Trees
+
+pub tree_from-returns-then-len-at {𝓁} : tree_from-returns-then-len-at-goal {𝓁}
+tree_from-returns-then-len-at known words rest (Leaf parts) starts means small =
+  let next = next_word known.args.from.now known.args.at 0 (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  absurd (grind only (known.if-len-at.is, known.len.ensures.value, next.0))
+tree_from-returns-then-len-at known words rest (Split feature cut left right) starts means small =
+  let next = next_word known.args.from.now known.args.at 1 (((means.0 ++ means.1) ++ (means.2 ++ means.3)) ++ rest)
+    (starts ∙ ap (λ l. l ++ rest) means.4) in
+  absurd (grind only (known.if-len-at.is, known.len.ensures.value, next.0))
+
+pub tree_from-returns-then-from-eq0 {𝓁} : tree_from-returns-then-from-eq0-goal {𝓁}
+tree_from-returns-then-from-eq0 known words rest (Leaf parts) starts means small =
+  let next = next_word known.args.from.now known.args.at 0 (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  let found = known.load.ensures.value means.0 rest parts next.2 means.2 in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+tree_from-returns-then-from-eq0 known words rest (Split feature cut left right) starts means small =
+  let next = next_word known.args.from.now known.args.at 1 (((means.0 ++ means.1) ++ (means.2 ++ means.3)) ++ rest)
+    (starts ∙ ap (λ l. l ++ rest) means.4) in
+  absurd (grind only (known.if-from-eq0.is, known.element-from.is, next.1))
+
+pub tree_from-returns-then-most-eq0 {𝓁} : tree_from-returns-then-most-eq0-goal {𝓁}
+tree_from-returns-then-most-eq0 known words rest (Leaf parts) starts means small =
+  let next = next_word known.args.from.now known.args.at 0 (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  absurd (grind only (known.if-from-eq0.is, known.element-from.is, next.1))
+tree_from-returns-then-most-eq0 known words rest (Split feature cut left right) starts means small =
+  absurd (omega only (known.if-most-eq0.is, small))
+
+pub tree_from-returns {𝓁} : tree_from-returns-goal {𝓁}
+tree_from-returns known words rest (Leaf parts) starts means small =
+  let next = next_word known.args.from.now known.args.at 0 (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  absurd (grind only (known.if-from-eq0.is, known.element-from.is, next.1))
+tree_from-returns known words rest (Split feature cut left right) starts means small =
+  let next = next_word known.args.from.now known.args.at 1 (((means.0 ++ means.1) ++ (means.2 ++ means.3)) ++ rest)
+    (starts ∙ ap (λ l. l ++ rest) means.4) in
+  let asked = known.load-2.ensures.value (means.0 ++ means.1) ((means.2 ++ means.3) ++ rest) (feature, cut)
+    (next.2 ∙ append_assoc (means.0 ++ means.1) (means.2 ++ means.3) rest) (means.0, means.1, refl, means.5, means.6) in
+  elim known.match-load-2.branch [
+    inl way ↦ absurd (cc (way.in-None-load.is, asked.1))
+  | inr way ↦
+      let one : way.in-Some-load.field-0 ≡ ((feature, cut), asked.0) = cc only (way.in-Some-load.is, asked.1) in
+      let low = way.tree_from.ensures.value means.2 (means.3 ++ rest) left
+        (subst (λ n. drop n known.args.from.now ≡ means.2 ++ (means.3 ++ rest)) (ap (λ p. p.1) (sym one)) (asked.2 ∙ append_assoc means.2 means.3 rest))
+        means.7 (omega only (small)) in
+      elim way.match-tree_from.branch [
+        inl way2 ↦ absurd (cc (way2.in-None-tree_from.is, low.1))
+      | inr way2 ↦
+          let two : way2.in-Some-tree_from.field-0 ≡ (left, low.0) = cc only (way2.in-Some-tree_from.is, low.1) in
+          let up = way2.tree_from-in-Some.ensures.value means.3 rest right
+            (subst (λ n. drop n known.args.from.now ≡ means.3 ++ rest) (ap (λ p. p.1) (sym two)) low.2) means.8 (omega only (small)) in
+          elim way2.match-tree_from-in-Some.branch [
+            inl way3 ↦ absurd (cc (way3.in-None-tree_from-2.is, up.1))
+          | inr way3 ↦
+              let three : way3.in-Some-tree_from-2.field-0 ≡ (right, up.0) = cc only (way3.in-Some-tree_from-2.is, up.1) in
+              (up.0,
+               grind_qf only (way.value-is, way2.value-2-is, way3.value-2-is, one, two, three, way3.new.ensures.value, way3.new-in-Some.ensures.value),
+               up.2)
+          ]
+      ]
+  ]
+
+splits_fit : (words : List ℕ) (value : Tree) → specs.IsTree words value → specs.splits value ≤ length words
+splits_fit words (Leaf parts) means = omega
+splits_fit words (Split feature cut left right) means =
+  let low = splits_fit means.2 left means.7 in
+  let up = splits_fit means.3 right means.8 in
+  let size : length words ≡ suc (length ((means.0 ++ means.1) ++ (means.2 ++ means.3))) = ap length means.4 in
+  grind only (low, up, size, length-append)
+
+pub impl-Saved-for-Tree-load-returns {𝓁} : impl-Saved-for-Tree-load-returns-goal {𝓁}
+impl-Saved-for-Tree-load-returns known words rest value starts means =
+  known.tree_from.ensures.value words rest value starts means
+    (grind only (splits_fit words value means, ap length starts, length-append, length-drop, known.len.ensures.value))
+
+pub impl-Saved-for-Booster-load-returns {𝓁} : impl-Saved-for-Booster-load-returns-goal {𝓁}
+impl-Saved-for-Booster-load-returns known words rest (Two one) starts means =
+  let next = next_word known.args.from.now known.args.at 0 (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  elim known.if-from-eq0.branch [
+    inl way ↦
+      let found = way.load.ensures.value means.0 rest one next.2 means.2 in
+      elim way.match-load.branch [
+        inl way2 ↦ absurd (cc (way2.in-None.is, found.1))
+      | inr way2 ↦ (found.0, grind_qf only (way.value-is, way2.in-Some.is, found.1, way2.value-2-is), found.2)
+      ]
+  | inr way ↦ absurd (grind only (way.if-from-eq0.is, known.element-from.is, next.1))
+  ]
+impl-Saved-for-Booster-load-returns known words rest (Many many) starts means =
+  let next = next_word known.args.from.now known.args.at 1 (means.0 ++ rest) (starts ∙ ap (λ l. l ++ rest) means.1) in
+  elim known.if-from-eq0.branch [
+    inl way ↦ absurd (grind only (way.if-from-eq0.is, known.element-from.is, next.1))
+  | inr way ↦
+      let found = way.load-else-from-eq0.ensures.value means.0 rest many next.2 means.2 in
+      elim way.match-load-else-from-eq0.branch [
+        inl way2 ↦ absurd (cc (way2.in-None-load.is, found.1))
+      | inr way2 ↦ (found.0, grind_qf only (way.value-is, way2.in-Some-load.is, found.1, way2.value-2-is), found.2)
+      ]
+  ]
+
+pub impl-Saved-for-Booster-save-returns {𝓁} : impl-Saved-for-Booster-save-returns-goal {𝓁}
+impl-Saved-for-Booster-save-returns known = elim known.match-self.branch [
+    inl way ↦
+      let kept = way.save.ensures.value in
+      (0 ∷ kept.0, grind only (kept.1, way.push.ensures.value, append_assoc),
+       subst (specs.IsBooster (0 ∷ kept.0)) (sym way.in-Two.is) (kept.0, refl, kept.2))
+  | inr way ↦
+      let kept = way.save-in-Many.ensures.value in
+      (1 ∷ kept.0, grind only (kept.1, way.push-in-Many.ensures.value, append_assoc),
+       subst (specs.IsBooster (1 ∷ kept.0)) (sym way.in-Many.is) (kept.0, refl, kept.2))
+  ]
+
+pub impl-Saved-for-Divided-T-M-load-returns {𝓁} : impl-Saved-for-Divided-T-M-load-returns-goal {𝓁}
+impl-Saved-for-Divided-T-M-load-returns generics known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.columns, (value.others, (value.chosen, value.rest))) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+-- ---- Bytes
+
+-- What a list has from a place on, if some items come next.
+next_items : (xs : List ℕ) (at : ℕ) (items rest : List ℕ) → drop at xs ≡ items ++ rest →
+  ((k item : ℕ) → get_elem? items k ≡ Some item → get_elem? xs (at + k) ≡ Some item) × (drop (at + length items) xs ≡ rest)
+next_items xs at [] rest is = (λ k item found. absurd (grind only (found)), ap (λ n. drop n xs) (plus_none at) ∙ is)
+  where
+    plus_none : (n : ℕ) → n + 0 ≡ n
+    plus_none n = omega
+next_items xs at (x ∷ items) rest is =
+  let next = next_word xs at x (items ++ rest) is in
+  let later = next_items xs (at + 1) items rest next.2 in
+  (place later.0 next.1, ap (λ n. drop n xs) (along (length items)) ∙ later.1)
+  where
+    along : (n : ℕ) → at + suc n ≡ at + 1 + n
+    along n = omega
+    place : ((k item : ℕ) → get_elem? items k ≡ Some item → get_elem? xs (at + 1 + k) ≡ Some item) → get_elem? xs at ≡ Some x →
+      (k item : ℕ) → get_elem? (x ∷ items) k ≡ Some item → get_elem? xs (at + k) ≡ Some item
+    place later first zero item found = grind only (first, found)
+    place later first (suc k) item found = ap (get_elem? xs) (along k) ∙ later k item found
+
+bytes_back : (count word : ℕ) → word < 256 ^ count → of_little_endian (little_endian count word) ≡ word
+bytes_back zero word small = grind only (small)
+bytes_back (suc count) word small =
+  let below : word / 256 < 256 ^ count = grind only (small) in
+  let later = bytes_back count (word / 256) below in
+  omega only (later)
+
+at_middle : (xs : List ℕ) (word : ℕ) (rest : List ℕ) → get_elem? (xs ++ (word ∷ rest)) (length xs) ≡ Some word
+at_middle [] word rest = refl
+at_middle (x ∷ xs) word rest = at_middle xs word rest
+
+pub words_of-loop-i-preserved {𝓁} : words_of-loop-i-preserved-goal {𝓁}
+words_of-loop-i-preserved known words small is =
+  let now = known.loop-i.invariant words small is in go now.0 now.1 now.2
+  where
+    go : (left : List ℕ) → known.loop-i.out ++ left ≡ words → drop known.loop-i.i known.args.bytes.now ≡ specs.bytes_of left →
+      (left : List ℕ) × (known.borrow-push.new ++ left ≡ words) × (drop known.i.result known.args.bytes.now ≡ specs.bytes_of left)
+    go [] joined rest = absurd (grind only (ap length rest, length-drop, known.if-len.is, known.len-then-i-len.ensures.value))
+    go (word ∷ left) joined rest =
+      let next = next_items known.args.bytes.now known.loop-i.i (little_endian 8 word) (specs.bytes_of left) rest in
+      let below : word < 256 ^ 8 = small (length known.loop-i.out) word (ap (λ l. get_elem? l (length known.loop-i.out)) (sym joined) ∙ at_middle known.loop-i.out word left) in
+      let zeroth : known.loop-i.i + 0 ≡ known.loop-i.i = omega in
+      let b0 : known.element-bytes.value ≡ word % 256 = grind only (known.element-bytes.is, next.0 0 (word % 256) refl, zeroth) in
+      let b1 : known.element-bytes-2.value ≡ word / 256 % 256 = cc only (known.element-bytes-2.is, next.0 1 (word / 256 % 256) refl) in
+      let b2 : known.element-bytes-3.value ≡ word / 256 / 256 % 256 = cc only (known.element-bytes-3.is, next.0 2 (word / 256 / 256 % 256) refl) in
+      let b3 : known.element-bytes-4.value ≡ word / 256 / 256 / 256 % 256 = cc only (known.element-bytes-4.is, next.0 3 (word / 256 / 256 / 256 % 256) refl) in
+      let b4 : known.element-bytes-5.value ≡ word / 256 / 256 / 256 / 256 % 256 = cc only (known.element-bytes-5.is, next.0 4 (word / 256 / 256 / 256 / 256 % 256) refl) in
+      let b5 : known.element-bytes-6.value ≡ word / 256 / 256 / 256 / 256 / 256 % 256 = cc only (known.element-bytes-6.is, next.0 5 (word / 256 / 256 / 256 / 256 / 256 % 256) refl) in
+      let b6 : known.element-bytes-7.value ≡ word / 256 / 256 / 256 / 256 / 256 / 256 % 256 = cc only (known.element-bytes-7.is, next.0 6 (word / 256 / 256 / 256 / 256 / 256 / 256 % 256) refl) in
+      let b7 : known.element-bytes-8.value ≡ word / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256 = cc only (known.element-bytes-8.is, next.0 7 (word / 256 / 256 / 256 / 256 / 256 / 256 / 256 % 256) refl) in
+      let same : known.from_le_bytes.result ≡ of_little_endian (little_endian 8 word) =
+        known.from_le_bytes.ensures.value.0 ∙ cc only (b0, b1, b2, b3, b4, b5, b6, b7) in
+      (left,
+       ap (λ l. l ++ left) (known.push.ensures.value ∙ ap (λ w. known.loop-i.out ++ [ w ]) (same ∙ bytes_back 8 word below))
+         ∙ append_assoc known.loop-i.out [ word ] left ∙ joined,
+       ap (λ n. drop n known.args.bytes.now) known.i.is ∙ next.1)
+
+pub words_of-returns {𝓁} : words_of-returns-goal {𝓁}
+words_of-returns known words small is =
+  let now = known.loop-i.invariant words small is in
+  go now.0 now.1 (sym (length-drop known.loop-i.i known.args.bytes.now) ∙ ap length now.2)
+  where
+    short : length known.args.bytes.now - known.loop-i.i < 8
+    short = elim known.not-then-i-len.branch [
+        inl way ↦ grind only (way.if-i-len.is, known.len.ensures.value)
+      | inr way ↦ grind only (way.if-len.is, way.len-then-i-len.ensures.value)
+      ]
+    go : (left : List ℕ) → known.loop-i.out ++ left ≡ words → length known.args.bytes.now - known.loop-i.i ≡ length (specs.bytes_of left) → known.loop-i.out ≡ words
+    go [] joined size = sym (append-nil known.loop-i.out) ∙ joined
+    go (word ∷ left) joined size = absurd (omega only (size, short))
+
+pub unpack-returns {𝓁} : unpack-returns-goal {𝓁}
+unpack-returns generics known value packed =
+  let all = known.words_of-all.ensures.value (specs.format ∷ generics.T-Saved.kind ∷ specs.checksum 7 packed.0 ∷ packed.0) packed.2 packed.1 in
+  let from : known.deref-2.result.now ≡ specs.format ∷ generics.T-Saved.kind ∷ specs.checksum 7 packed.0 ∷ packed.0 =
+    grind_qf only (known.deref-2.ensures.value, all) in
+  let found = known.load.ensures.value packed.0 [] value (ap (drop 3) from ∙ sym (append-nil packed.0)) packed.3 in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ grind_qf only (way.in-Some.is, found.1, way.value-2-is)
+  ]
+
+-- ---- The models, field by field
+
+pub impl-Saved-for-Linear-load-returns {𝓁} : impl-Saved-for-Linear-load-returns-goal {𝓁}
+impl-Saved-for-Linear-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.weights, value.intercept) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Linear-save-returns {𝓁} : impl-Saved-for-Linear-save-returns-goal {𝓁}
+impl-Saved-for-Linear-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-StandardScaler-load-returns {𝓁} : impl-Saved-for-StandardScaler-load-returns-goal {𝓁}
+impl-Saved-for-StandardScaler-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.means, value.scales) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-StandardScaler-save-returns {𝓁} : impl-Saved-for-StandardScaler-save-returns-goal {𝓁}
+impl-Saved-for-StandardScaler-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-MinMaxScaler-load-returns {𝓁} : impl-Saved-for-MinMaxScaler-load-returns-goal {𝓁}
+impl-Saved-for-MinMaxScaler-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.scales, value.offsets) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-MinMaxScaler-save-returns {𝓁} : impl-Saved-for-MinMaxScaler-save-returns-goal {𝓁}
+impl-Saved-for-MinMaxScaler-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-Gaussian-load-returns {𝓁} : impl-Saved-for-Gaussian-load-returns-goal {𝓁}
+impl-Saved-for-Gaussian-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.priors, (value.means, value.variances)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Gaussian-save-returns {𝓁} : impl-Saved-for-Gaussian-save-returns-goal {𝓁}
+impl-Saved-for-Gaussian-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-Node-load-returns {𝓁} : impl-Saved-for-Node-load-returns-goal {𝓁}
+impl-Saved-for-Node-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.cut, (value.feature, value.high)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-is), found.2)
+  ]
+
+pub impl-Saved-for-Node-save-returns {𝓁} : impl-Saved-for-Node-save-returns-goal {𝓁}
+impl-Saved-for-Node-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-Flat-load-returns {𝓁} : impl-Saved-for-Flat-load-returns-goal {𝓁}
+impl-Saved-for-Flat-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.nodes, (value.values, (value.slots, value.depth))) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Flat-save-returns {𝓁} : impl-Saved-for-Flat-save-returns-goal {𝓁}
+impl-Saved-for-Flat-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ (known.save-3.ensures.value.0 ++ known.save-4.ensures.value.0))),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, known.save-4.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ (known.save-3.ensures.value.0 ++ known.save-4.ensures.value.0)), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, (known.save-3.ensures.value.0 ++ known.save-4.ensures.value.0), refl, known.save-2.ensures.value.2, (known.save-3.ensures.value.0, known.save-4.ensures.value.0, refl, known.save-3.ensures.value.2, known.save-4.ensures.value.2))))
+
+pub impl-Saved-for-Forest-load-returns {𝓁} : impl-Saved-for-Forest-load-returns-goal {𝓁}
+impl-Saved-for-Forest-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.base, (value.slots, value.trees)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Forest-save-returns {𝓁} : impl-Saved-for-Forest-save-returns-goal {𝓁}
+impl-Saved-for-Forest-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-Boosted-load-returns {𝓁} : impl-Saved-for-Boosted-load-returns-goal {𝓁}
+impl-Saved-for-Boosted-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.base, value.trees) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Boosted-save-returns {𝓁} : impl-Saved-for-Boosted-save-returns-goal {𝓁}
+impl-Saved-for-Boosted-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-ManyBoosted-load-returns {𝓁} : impl-Saved-for-ManyBoosted-load-returns-goal {𝓁}
+impl-Saved-for-ManyBoosted-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.bases, value.rounds) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-ManyBoosted-save-returns {𝓁} : impl-Saved-for-ManyBoosted-save-returns-goal {𝓁}
+impl-Saved-for-ManyBoosted-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-Filled-load-returns {𝓁} : impl-Saved-for-Filled-load-returns-goal {𝓁}
+impl-Saved-for-Filled-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.fills starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Ordered-load-returns {𝓁} : impl-Saved-for-Ordered-load-returns-goal {𝓁}
+impl-Saved-for-Ordered-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.keys starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Marked-load-returns {𝓁} : impl-Saved-for-Marked-load-returns-goal {𝓁}
+impl-Saved-for-Marked-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.keys starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Threshold-load-returns {𝓁} : impl-Saved-for-Threshold-load-returns-goal {𝓁}
+impl-Saved-for-Threshold-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.limit starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-is), found.2)
+  ]
+
+pub impl-Saved-for-Polynomial-load-returns {𝓁} : impl-Saved-for-Polynomial-load-returns-goal {𝓁}
+impl-Saved-for-Polynomial-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.degree, (value.crosses_only, value.bias)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-is), found.2)
+  ]
+
+pub impl-Saved-for-Polynomial-save-returns {𝓁} : impl-Saved-for-Polynomial-save-returns-goal {𝓁}
+impl-Saved-for-Polynomial-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-Projection-load-returns {𝓁} : impl-Saved-for-Projection-load-returns-goal {𝓁}
+impl-Saved-for-Projection-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.centers, (value.lines, (value.variances, (value.total, value.threads)))) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Projection-save-returns {𝓁} : impl-Saved-for-Projection-save-returns-goal {𝓁}
+impl-Saved-for-Projection-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ (known.save-3.ensures.value.0 ++ (known.save-4.ensures.value.0 ++ known.save-5.ensures.value.0)))),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, known.save-4.ensures.value.1, known.save-5.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ (known.save-3.ensures.value.0 ++ (known.save-4.ensures.value.0 ++ known.save-5.ensures.value.0))), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, (known.save-3.ensures.value.0 ++ (known.save-4.ensures.value.0 ++ known.save-5.ensures.value.0)), refl, known.save-2.ensures.value.2, (known.save-3.ensures.value.0, (known.save-4.ensures.value.0 ++ known.save-5.ensures.value.0), refl, known.save-3.ensures.value.2, (known.save-4.ensures.value.0, known.save-5.ensures.value.0, refl, known.save-4.ensures.value.2, known.save-5.ensures.value.2)))))
+
+pub impl-Saved-for-Regression-load-returns {𝓁} : impl-Saved-for-Regression-load-returns-goal {𝓁}
+impl-Saved-for-Regression-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.line starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Side-load-returns {𝓁} : impl-Saved-for-Side-load-returns-goal {𝓁}
+impl-Saved-for-Side-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.line starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Highest-load-returns {𝓁} : impl-Saved-for-Highest-load-returns-goal {𝓁}
+impl-Saved-for-Highest-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.lines, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Highest-save-returns {𝓁} : impl-Saved-for-Highest-save-returns-goal {𝓁}
+impl-Saved-for-Highest-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-Softmaxed-load-returns {𝓁} : impl-Saved-for-Softmaxed-load-returns-goal {𝓁}
+impl-Saved-for-Softmaxed-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.highest starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-KNeighborsClassifier-load-returns {𝓁} : impl-Saved-for-KNeighborsClassifier-load-returns-goal {𝓁}
+impl-Saved-for-KNeighborsClassifier-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.classes, (value.k, value.threads)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-is), found.2)
+  ]
+
+pub impl-Saved-for-KNeighborsClassifier-save-returns {𝓁} : impl-Saved-for-KNeighborsClassifier-save-returns-goal {𝓁}
+impl-Saved-for-KNeighborsClassifier-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-Votes-load-returns {𝓁} : impl-Saved-for-Votes-load-returns-goal {𝓁}
+impl-Saved-for-Votes-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.settings, (value.rows, value.labels)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Votes-save-returns {𝓁} : impl-Saved-for-Votes-save-returns-goal {𝓁}
+impl-Saved-for-Votes-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-KNeighborsRegressor-load-returns {𝓁} : impl-Saved-for-KNeighborsRegressor-load-returns-goal {𝓁}
+impl-Saved-for-KNeighborsRegressor-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.k, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-is), found.2)
+  ]
+
+pub impl-Saved-for-KNeighborsRegressor-save-returns {𝓁} : impl-Saved-for-KNeighborsRegressor-save-returns-goal {𝓁}
+impl-Saved-for-KNeighborsRegressor-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-Means-load-returns {𝓁} : impl-Saved-for-Means-load-returns-goal {𝓁}
+impl-Saved-for-Means-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.settings, (value.rows, value.targets)) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Means-save-returns {𝓁} : impl-Saved-for-Means-save-returns-goal {𝓁}
+impl-Saved-for-Means-save-returns known =
+  ((known.save.ensures.value.0 ++ (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0)),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, known.save-3.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, (known.save-2.ensures.value.0 ++ known.save-3.ensures.value.0), refl, known.save.ensures.value.2, (known.save-2.ensures.value.0, known.save-3.ensures.value.0, refl, known.save-2.ensures.value.2, known.save-3.ensures.value.2)))
+
+pub impl-Saved-for-Likeliest-load-returns {𝓁} : impl-Saved-for-Likeliest-load-returns-goal {𝓁}
+impl-Saved-for-Likeliest-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.shape starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Grown-load-returns {𝓁} : impl-Saved-for-Grown-load-returns-goal {𝓁}
+impl-Saved-for-Grown-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.tree starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-ClassForest-load-returns {𝓁} : impl-Saved-for-ClassForest-load-returns-goal {𝓁}
+impl-Saved-for-ClassForest-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.forest, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-ClassForest-save-returns {𝓁} : impl-Saved-for-ClassForest-save-returns-goal {𝓁}
+impl-Saved-for-ClassForest-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-NumberForest-load-returns {𝓁} : impl-Saved-for-NumberForest-load-returns-goal {𝓁}
+impl-Saved-for-NumberForest-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.forest, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-NumberForest-save-returns {𝓁} : impl-Saved-for-NumberForest-save-returns-goal {𝓁}
+impl-Saved-for-NumberForest-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-BoostedNumbers-load-returns {𝓁} : impl-Saved-for-BoostedNumbers-load-returns-goal {𝓁}
+impl-Saved-for-BoostedNumbers-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.model, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-BoostedNumbers-save-returns {𝓁} : impl-Saved-for-BoostedNumbers-save-returns-goal {𝓁}
+impl-Saved-for-BoostedNumbers-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-BoostedClasses-load-returns {𝓁} : impl-Saved-for-BoostedClasses-load-returns-goal {𝓁}
+impl-Saved-for-BoostedClasses-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.model, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-BoostedClasses-save-returns {𝓁} : impl-Saved-for-BoostedClasses-save-returns-goal {𝓁}
+impl-Saved-for-BoostedClasses-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-Centers-load-returns {𝓁} : impl-Saved-for-Centers-load-returns-goal {𝓁}
+impl-Saved-for-Centers-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest (value.centers, value.threads) starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Centers-save-returns {𝓁} : impl-Saved-for-Centers-save-returns-goal {𝓁}
+impl-Saved-for-Centers-save-returns known =
+  ((known.save.ensures.value.0 ++ known.save-2.ensures.value.0),
+   grind only (known.save.ensures.value.1, known.save-2.ensures.value.1, append_assoc),
+   (known.save.ensures.value.0, known.save-2.ensures.value.0, refl, known.save.ensures.value.2, known.save-2.ensures.value.2))
+
+pub impl-Saved-for-Standardized-load-returns {𝓁} : impl-Saved-for-Standardized-load-returns-goal {𝓁}
+impl-Saved-for-Standardized-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.scaler starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Raw-load-returns {𝓁} : impl-Saved-for-Raw-load-returns-goal {𝓁}
+impl-Saved-for-Raw-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.text starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]
+
+pub impl-Saved-for-Rescaled-load-returns {𝓁} : impl-Saved-for-Rescaled-load-returns-goal {𝓁}
+impl-Saved-for-Rescaled-load-returns known words rest value starts means =
+  let found = known.load.ensures.value words rest value.scaler starts means in
+  elim known.match-load.branch [
+    inl way ↦ absurd (cc (way.in-None.is, found.1))
+  | inr way ↦ (found.0, grind_qf only (way.in-Some.is, found.1, way.value-2-is), found.2)
+  ]

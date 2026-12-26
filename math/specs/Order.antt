@@ -1,0 +1,82 @@
+-- How comparisons of floats chain. The tests are equations here, which `grind` can use.
+
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, fin, inf, is_nan, nan
+use RattleSep.Proofs.Ieee.Chain as Chain
+from RattleTriples.Tests use T
+from std.Bool use Bool, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+to_T : {b : Bool} → b ≡ true → T b
+to_T {b} holds = grind_qf
+
+of_T : (b : Bool) → T b → b ≡ true
+of_T true _ = refl
+of_T false never = absurd never
+
+pub lt_le_trans : (x y z : Float) → lt x y ≡ true → le y z ≡ true → lt x z ≡ true
+lt_le_trans x y z first second = of_T _ (Chain.lt_of_lt_of_le x y z (to_T first) (to_T second))
+
+pub le_of_lt : (x y : Float) → lt x y ≡ true → le x y ≡ true
+le_of_lt x y below = grind_qf
+
+pub lt_trans : (x y z : Float) → lt x y ≡ true → lt y z ≡ true → lt x z ≡ true
+lt_trans x y z first second = lt_le_trans x y z first (le_of_lt y z second)
+
+pub lt_irrefl : (x : Float) → lt x x ≡ false
+lt_irrefl (nan _ _ _) = refl
+lt_irrefl (inf false) = refl
+lt_irrefl (inf true) = refl
+lt_irrefl (fin false m e) = grind_qf
+lt_irrefl (fin true m e) = grind_qf
+
+pub not_le : (x y : Float) → lt y x ≡ true → le x y ≡ false
+not_le x y above = go (le x y) refl
+  where
+    go : (test : Bool) → le x y ≡ test → test ≡ false
+    go false _ = refl
+    go true holds = absurd (grind_qf only (lt_le_trans y x y above holds, lt_irrefl y))
+
+pub not_lt : (x y : Float) → lt y x ≡ true → lt x y ≡ false
+not_lt x y above = go (lt x y) refl
+  where
+    go : (test : Bool) → lt x y ≡ test → test ≡ false
+    go false _ = refl
+    go true holds = absurd (grind_qf only (lt_trans y x y above holds, lt_irrefl y))
+
+pub not_above : (x y : Float) → le x y ≡ true → lt y x ≡ false
+not_above x y passes = go (lt y x) refl
+  where
+    go : (test : Bool) → lt y x ≡ test → test ≡ false
+    go false _ = refl
+    go true above = absurd (grind_qf only (not_le x y above, passes))
+
+pub number : (x : Float) → le x x ≡ true → is_nan x ≡ false
+number (nan _ _ _) passes = absurd grind_qf
+number (inf _) _ = refl
+number (fin _ _ _) _ = refl
+
+-- A value that is at most some other is no NaN.
+pub le_self : (x y : Float) → le x y ≡ true → le x x ≡ true
+le_self x y passes = grind_qf
+
+pub lt_of_not_le : (x y : Float) → le x x ≡ true → le y y ≡ true → le x y ≡ false → lt y x ≡ true
+lt_of_not_le x y x_number y_number fails = grind_qf
+
+pub le_trans : (x y z : Float) → le x y ≡ true → le y z ≡ true → le x z ≡ true
+le_trans x y z first second = go (le x z) refl
+  where
+    go : (test : Bool) → le x z ≡ test → test ≡ true
+    go true _ = refl
+    go false fails =
+      let z_number : le z z ≡ true = grind_qf only (second) in
+      let above = lt_of_not_le x z (le_self x y first) z_number fails in
+      let above_y = lt_le_trans z x y above first in
+      absurd (grind_qf only (lt_le_trans z y z above_y second, lt_irrefl z))
+
+pub below_top : (x : Float) → le x x ≡ true → (inf false ≡ x) ⊎ (lt x (inf false) ≡ true)
+below_top (nan _ _ _) number = absurd grind_qf
+below_top (inf false) _ = inl refl
+below_top (inf true) _ = inr refl
+below_top (fin _ _ _) _ = inr refl

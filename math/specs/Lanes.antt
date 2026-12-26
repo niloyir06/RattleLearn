@@ -1,0 +1,129 @@
+-- Four or eight sums at once. A vector's lanes are plain floats, which here count without the bits of their NaNs.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.Simd use floats, zip_with3
+from Rattle.math.specs use fused
+from Rattle.math.specs.Tables use over, over_same
+from RattleIeee.Arithmetic use add, mul, mul_add, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, canonicalize, fin, inf, nan, neg
+from native.List use replicate
+from std.List use List, [], zip_with, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- No operation looks at a NaN's bits.
+pub clean_add : (a b : Float) → add binary64 (canonicalize a) (canonicalize b) ≡ add binary64 a b
+clean_add (nan _ _ _) b = refl
+clean_add (inf s) (nan _ _ _) = refl
+clean_add (inf s) (inf t) = refl
+clean_add (inf s) (fin t n d) = refl
+clean_add (fin s m e) (nan _ _ _) = refl
+clean_add (fin s m e) (inf t) = refl
+clean_add (fin s m e) (fin t n d) = refl
+
+pub clean_mul : (a b : Float) → mul binary64 (canonicalize a) (canonicalize b) ≡ mul binary64 a b
+clean_mul (nan _ _ _) b = refl
+clean_mul (inf s) (nan _ _ _) = refl
+clean_mul (inf s) (inf t) = refl
+clean_mul (inf s) (fin t n d) = refl
+clean_mul (fin s m e) (nan _ _ _) = refl
+clean_mul (fin s m e) (inf t) = refl
+clean_mul (fin s m e) (fin t n d) = refl
+
+pub clean_sub : (a b : Float) → sub binary64 (canonicalize a) (canonicalize b) ≡ sub binary64 a b
+clean_sub (nan _ _ _) b = refl
+clean_sub (inf s) (nan _ _ _) = refl
+clean_sub (inf s) (inf t) = refl
+clean_sub (inf s) (fin t n d) = refl
+clean_sub (fin s m e) (nan _ _ _) = refl
+clean_sub (fin s m e) (inf t) = refl
+clean_sub (fin s m e) (fin t n d) = refl
+
+pub clean_lt : (a b : Float) → lt (canonicalize a) (canonicalize b) ≡ lt a b
+clean_lt (nan _ _ _) b = refl
+clean_lt (inf s) (nan _ _ _) = refl
+clean_lt (inf s) (inf t) = refl
+clean_lt (inf s) (fin t n d) = refl
+clean_lt (fin s m e) (nan _ _ _) = refl
+clean_lt (fin s m e) (inf t) = refl
+clean_lt (fin s m e) (fin t n d) = refl
+
+pub clean_twice : (a : Float) → canonicalize (canonicalize a) ≡ canonicalize a
+clean_twice (nan _ _ _) = refl
+clean_twice (inf s) = refl
+clean_twice (fin s m e) = refl
+
+clean_lanes : (op : Float → Float → Float) → ((a b : Float) → op (canonicalize a) (canonicalize b) ≡ op a b) →
+  (p q : List Float) → zip_with op (floats p) (floats q) ≡ zip_with op p q
+unfolding zip_with
+clean_lanes op clean [] q = refl
+clean_lanes op clean (a ∷ p) [] = refl
+clean_lanes op clean (a ∷ p) (b ∷ q) = λ i. clean a b i ∷ clean_lanes op clean p q i
+
+pub over_zip : (op : Float → Float → Float) (f g : ℕ → Float) (j n : ℕ) →
+  zip_with op (over f j n) (over g j n) ≡ over (λ c. op (f c) (g c)) j n
+unfolding zip_with
+over_zip op f g j none = refl
+over_zip op f g j (suc n) = ap (λ rest. op (f j) (g j) ∷ rest) (over_zip op f g (j + 1) n)
+
+pub splat_is : (w : Float) (j n : ℕ) → floats (replicate n w) ≡ over (λ _. canonicalize w) j n
+unfolding replicate
+splat_is w j none = refl
+splat_is w j (suc n) = ap (λ rest. canonicalize w ∷ rest) (splat_is w (j + 1) n)
+
+clean_right : (a b : Float) → add binary64 a (canonicalize b) ≡ add binary64 a b
+clean_right a b =
+  sym (clean_add a (canonicalize b)) ∙ ap (add binary64 (canonicalize a)) (clean_twice b) ∙ clean_add a b
+
+-- An operation on all lanes of two vectors.
+pub on_lanes : (op : Float → Float → Float) → ((a b : Float) → op (canonicalize a) (canonicalize b) ≡ op a b) →
+  (f g : ℕ → Float) (j n : ℕ) (p q r : List Float) → floats p ≡ over f j n → floats q ≡ over g j n →
+  floats r ≡ zip_with op p q → floats r ≡ over (λ c. op (f c) (g c)) j n
+on_lanes op clean f g j n p q r p_is q_is r_is =
+  r_is ∙ sym (clean_lanes op clean p q) ∙ (λ i. zip_with op (p_is i) (q_is i)) ∙ over_zip op f g j n
+
+pub clean_fused : (a b c : Float) → fused (canonicalize a) (canonicalize b) (canonicalize c) ≡ fused a b c
+clean_fused (nan _ _ _) b c = refl
+clean_fused (inf s) b c = ap (λ x. add binary64 x (canonicalize c)) (clean_mul (inf s) b) ∙ clean_right (mul binary64 (inf s) b) c
+clean_fused (fin s m e) (nan _ _ _) c = refl
+clean_fused (fin s m e) (inf t) c = clean_right (mul binary64 (fin s m e) (inf t)) c
+clean_fused (fin s m e) (fin t n d) (nan _ _ _) = refl
+clean_fused (fin s m e) (fin t n d) (inf u) = refl
+clean_fused (fin s m e) (fin t n d) (fin u k g) = refl
+
+clean_lanes3 : (p q r : List Float) → zip_with3 fused (floats p) (floats q) (floats r) ≡ zip_with3 fused p q r
+unfolding zip_with
+clean_lanes3 [] q r = refl
+clean_lanes3 (a ∷ p) [] r = refl
+clean_lanes3 (a ∷ p) (b ∷ q) [] = refl
+clean_lanes3 (a ∷ p) (b ∷ q) (c ∷ r) = λ i. clean_fused a b c i ∷ clean_lanes3 p q r i
+
+over_zip3 : (f g h : ℕ → Float) (j n : ℕ) → zip_with3 fused (over f j n) (over g j n) (over h j n) ≡ over (λ c. fused (f c) (g c) (h c)) j n
+unfolding zip_with
+over_zip3 f g h j none = refl
+over_zip3 f g h j (suc n) = ap (λ rest. fused (f j) (g j) (h j) ∷ rest) (over_zip3 f g h (j + 1) n)
+
+-- A fused operation on all lanes of three vectors.
+pub on_lanes3 : (f g h : ℕ → Float) (j n : ℕ) (p q s r : List Float) →
+  floats p ≡ over f j n → floats q ≡ over g j n → floats s ≡ over h j n → floats r ≡ zip_with3 fused p q s →
+  floats r ≡ over (λ c. fused (f c) (g c) (h c)) j n
+on_lanes3 f g h j n p q s r p_is q_is s_is r_is =
+  r_is ∙ sym (clean_lanes3 p q s) ∙ (λ i. zip_with3 fused (p_is i) (q_is i) (s_is i)) ∙ over_zip3 f g h j n
+
+-- `r = w * q + p`, where `w` stands in each lane of `ws`.
+pub lanes_scaled : (f g : ℕ → Float) (j n : ℕ) (w : Float) (p q ws r : List Float) →
+  floats p ≡ over f j n → floats q ≡ over g j n → ws ≡ replicate n w → floats r ≡ zip_with3 fused ws q p →
+  floats r ≡ over (λ c. fused (canonicalize w) (g c) (f c)) j n
+lanes_scaled f g j n w p q ws r p_is q_is ws_is r_is =
+  on_lanes3 (λ _. canonicalize w) g f j n ws q p r (ap floats ws_is ∙ splat_is w j n) q_is p_is r_is
+
+-- `r = d * d + p`, where `d = w - q`.
+pub lanes_gap : (f g : ℕ → Float) (j n : ℕ) (w : Float) (p q ws d r : List Float) →
+  floats p ≡ over f j n → floats q ≡ over g j n → ws ≡ replicate n w →
+  floats d ≡ zip_with (sub binary64) ws q → floats r ≡ zip_with3 fused d d p →
+  floats r ≡ over (λ c. fused (sub binary64 (canonicalize w) (g c)) (sub binary64 (canonicalize w) (g c)) (f c)) j n
+lanes_gap f g j n w p q ws d r p_is q_is ws_is d_is r_is =
+  let gap : (ℕ → Float) = λ c. sub binary64 (canonicalize w) (g c) in
+  let gaps : floats d ≡ over gap j n = on_lanes (sub binary64) clean_sub (λ _. canonicalize w) g j n ws q d (ap floats ws_is ∙ splat_is w j n) q_is d_is in
+  on_lanes3 gap gap f j n d d p r gaps gaps p_is r_is

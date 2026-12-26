@@ -1,0 +1,297 @@
+//! Lloyd's k-means, as `KMeans(algorithm="lloyd")` runs it from given centers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{Select, Simd};
+use algebra::{add_to, line, zeros};
+use math::{F, argmin, count, item, squared_distance, sum};
+use neighbors::{groups, is_full, label_at, reach_four};
+
+/// The squared distance of a point from each center.
+pub fn reaches(centers: &[Vec<F>], point: &[F]) -> Vec<F>
+    ensures { result ≡ specs.reaches centers.now point.now }
+{
+    let mut out = Vec::with_capacity(centers.len());
+    for center in centers {
+        out.push(squared_distance(point, center));
+    }
+    out
+}
+
+/// The center that is nearest to a point. Of equally near ones it is the first.
+pub fn assigned(centers: &[Vec<F>], point: &[F]) -> usize
+    ensures { result ≡ specs.assigned centers.now point.now }
+{
+    argmin(&reaches(centers, point))
+}
+
+/// Where the least of each row's distances is, and the first of them if there are several.
+pub fn four_least(near: &[[f64; 4]]) -> [usize; 4]
+    ensures { (t : ℕ) → t < 4 → specs.label_at t result ≡ specs.argmin (specs.parts t near.now) }
+{
+    if near.len() == 0 {
+        return [0; 4];
+    }
+    let mut best: Simd<f64, 4> = Simd::from_array(near[0]);
+    let mut at: Simd<u64, 4> = Simd::splat(0);
+    let mut c = 1;
+    while c < near.len() {
+        let next: Simd<f64, 4> = Simd::from_array(near[c]);
+        let is_less = next.simd_lt(best);
+        best = is_less.select(next, best);
+        at = is_less.select(Simd::splat(c as u64), at);
+        c += 1;
+    }
+    let [a, b, c, d] = at.to_array();
+    [a as usize, b as usize, c as usize, d as usize]
+}
+
+/// The nearest centers of four rows. `near` is only here to be used again.
+pub fn four_labels(
+    near: &mut Vec<[f64; 4]>,
+    x: &[F],
+    y: &[F],
+    z: &[F],
+    w: &[F],
+    groups: &[Vec<[f64; 8]>],
+    count: usize,
+) -> [usize; 4]
+    ensures {
+        (centers : _) →
+          specs.SameLength x.now y.now z.now w.now (length x.now) → specs.ArePacked (length x.now) centers groups.now →
+          specs.is_full centers (length x.now) ≡ true → count ≡ length centers →
+          result
+            ≡ [ specs.assigned centers x.now, specs.assigned centers y.now, specs.assigned centers z.now, specs.assigned centers w.now ]
+    }
+{
+    reach_four(near, x, y, z, w, groups);
+    if near.len() < count {
+        return [0; 4];
+    }
+    four_least(&near[..count])
+}
+
+/// The nearest center of each row. If `full` says that each row has `width` items, it takes four rows at a time.
+pub fn labels_by(centers: &[Vec<F>], rows: &[Vec<F>], width: usize, full: bool) -> Vec<usize>
+    ensures { (full ≡ true → specs.is_full rows.now width ≡ true) → result ≡ specs.labels centers.now rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    if full & is_full(centers, width) {
+        let groups = groups(centers, width);
+        let mut near = Vec::with_capacity(centers.len());
+        'fours: while 4 <= rows.len() - i {
+            let [a, b, c, d] =
+                four_labels(&mut near, &rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3], &groups, centers.len());
+            out.push(a);
+            out.push(b);
+            out.push(c);
+            out.push(d);
+            i += 4;
+        }
+    }
+    'ones: while i < rows.len() {
+        out.push(assigned(centers, &rows[i]));
+        i += 1;
+    }
+    out
+}
+
+/// How many products are enough work for a thread. To start one takes as long as about ten thousand of them.
+pub const SHARE: usize = 655360;
+
+/// How many of the threads have enough to do.
+pub fn useful(threads: usize, rows: usize, work: usize) -> usize
+    ensures { result ≤ threads }
+{
+    let most = rows.saturating_mul(work) / SHARE;
+    if most < threads { most } else { threads }
+}
+
+/// `labels_by` on several threads, which share the rows out.
+pub fn labels_split(centers: &[Vec<F>], rows: &[Vec<F>], width: usize, full: bool, threads: usize) -> Vec<usize>
+    ensures { (full ≡ true → specs.is_full rows.now width ≡ true) → result ≡ specs.labels centers.now rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let threads = useful(threads, rows.len(), centers.len().saturating_mul(width));
+    if threads < 2 {
+        return labels_by(centers, rows, width, full);
+    }
+    let (front, back) = rows.split_at(rows.len() - rows.len() / threads);
+    let others = threads - 1;
+    let (mut last, mut all) = std::thread::join(
+        move || labels_by(centers, back, width, full),
+        move || total_if { 2 < this-call.lock_limit } { labels_split(centers, front, width, full, others) },
+    );
+    all.append(&mut last);
+    all
+}
+
+/// The nearest center of each row.
+pub fn labels(centers: &[Vec<F>], rows: &[Vec<F>], threads: usize) -> Vec<usize>
+    ensures { result ≡ specs.labels centers.now rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let width = line(rows, 0).len();
+    labels_split(centers, rows, width, is_full(rows, width), threads)
+}
+
+/// A cluster's new center: the sums of its rows over how many they are, or its old center if it has no rows.
+pub fn moved_center(sums: &[F], size: usize, old: &[F]) -> Vec<F>
+    ensures { result ≡ specs.divided sums.now size old.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    let mut j = 0;
+    while j < sums.len() {
+        out.push(if size == 0 { item(old, j) } else { sums[j] / count(size) });
+        j += 1;
+    }
+    out
+}
+
+/// Adds each row to the sums of its cluster, and counts it there.
+pub fn gather(sums: &mut [Vec<F>], sizes: &mut [usize], owners: &[usize], rows: &[Vec<F>])
+    ensures sums { length sums.old ≡ length sizes.old → sums.new ≡ specs.gather sums.old owners.now rows.now }
+    ensures sizes {
+        length sums.old ≡ length sizes.old → (most : ℕ) → specs.AtMost most sizes.old → most + length rows.now < 2 ^ 64 →
+          (sizes.new ≡ specs.tallied sizes.old owners.now rows.now) × specs.AtMost (most + length rows.now) sizes.new
+    }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < owners.len()) {
+        let owner = owners[i];
+        if (owner < sums.len()) & (owner < sizes.len()) {
+            add_to(&mut sums[owner], &rows[i]);
+            sizes[owner] = sizes[owner].wrapping_add(1);
+        }
+        i += 1;
+    }
+}
+
+/// How many rows a round takes at a time. They stay in the processor's nearest cache from their labels to their sums.
+pub const BLOCK: usize = 64;
+
+/// How many rows make a piece. The sums of a round are added up piece by piece, so that threads can share the pieces.
+pub const PIECE: usize = 1024;
+
+/// The sums and the sizes of all clusters in some rows.
+pub fn piece(rows: &[Vec<F>], width: usize, full: bool, centers: &[Vec<F>]) -> (Vec<Vec<F>>, Vec<usize>)
+    ensures { (full ≡ true → specs.is_full rows.now width ≡ true) → result ≡ specs.piece width centers.now rows.now }
+{
+    let mut sums: Vec<Vec<F>> = Vec::with_capacity(centers.len());
+    let mut sizes: Vec<usize> = Vec::with_capacity(centers.len());
+    let mut c = 0;
+    'start: while c < centers.len() {
+        sums.push(zeros(width));
+        sizes.push(0);
+        c += 1;
+    }
+    let mut at = 0;
+    'blocks: while at < rows.len() {
+        let end = if rows.len() - at < BLOCK { rows.len() } else { at + BLOCK };
+        let some = &rows[at..end];
+        gather(&mut sums, &mut sizes, &labels_by(centers, some, width, full), some);
+        at = end;
+    }
+    (sums, sizes)
+}
+
+/// The sums and the sizes in each piece of the rows.
+pub fn pieces(rows: &[Vec<F>], width: usize, full: bool, centers: &[Vec<F>]) -> Vec<(Vec<Vec<F>>, Vec<usize>)>
+    ensures { (full ≡ true → specs.is_full rows.now width ≡ true) → result ≡ specs.pieces width centers.now rows.now }
+{
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < rows.len() {
+        let end = if rows.len() - at < PIECE { rows.len() } else { at + PIECE };
+        out.push(piece(&rows[at..end], width, full, centers));
+        at = end;
+    }
+    out
+}
+
+/// `pieces` on several threads.
+pub fn pieces_split(
+    rows: &[Vec<F>],
+    width: usize,
+    full: bool,
+    centers: &[Vec<F>],
+    threads: usize,
+) -> Vec<(Vec<Vec<F>>, Vec<usize>)>
+    ensures { (full ≡ true → specs.is_full rows.now width ≡ true) → result ≡ specs.pieces width centers.now rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let threads = useful(threads, rows.len(), centers.len().saturating_mul(width));
+    if threads < 2 {
+        return pieces(rows, width, full, centers);
+    }
+    let count = rows.len() / PIECE;
+    let here = count - count / threads;
+    let (front, back) = rows.split_at(here * PIECE);
+    let others = threads - 1;
+    let (mut last, mut all) = std::thread::join(
+        move || pieces(back, width, full, centers),
+        move || total_if { 2 < this-call.lock_limit } { pieces_split(front, width, full, centers, others) },
+    );
+    all.append(&mut last);
+    all
+}
+
+/// Each center moved to the mean of the rows that it is nearest to.
+pub fn moved(rows: &[Vec<F>], width: usize, full: bool, centers: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { (full ≡ true → specs.is_full rows.now width ≡ true) → result ≡ specs.moved width centers.now rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = pieces_split(rows, width, full, centers, threads);
+    let mut out = Vec::with_capacity(centers.len());
+    let mut c = 0;
+    'finish: while c < centers.len() {
+        let mut sums = zeros(width);
+        let mut size: usize = 0;
+        for some in &all {
+            add_to(&mut sums, line(&some.0, c));
+            size = size.wrapping_add(label_at(&some.1, c));
+        }
+        out.push(moved_center(&sums, size, line(centers, c)));
+        c += 1;
+    }
+    out
+}
+
+/// The centers after `rounds` rounds from the ones at the start.
+pub fn fit(rows: &[Vec<F>], width: usize, start: Vec<Vec<F>>, rounds: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.fit rows.now width start rounds }
+    total_if { 2 < this-call.lock_limit }
+{
+    let full = is_full(rows, width);
+    let mut centers = start;
+    let mut round = 0;
+    while round < rounds {
+        centers = moved(rows, width, full, &centers, threads);
+        round += 1;
+    }
+    centers
+}
+
+/// The squared distance of each row from the center that it belongs to.
+pub fn gaps(centers: &[Vec<F>], rows: &[Vec<F>], owners: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.gaps centers.now rows.now owners.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(squared_distance(line(rows, i), line(centers, label_at(owners, i))));
+        i += 1;
+    }
+    out
+}
+
+/// The sum of the squared distances of the rows from their nearest centers.
+pub fn inertia(centers: &[Vec<F>], rows: &[Vec<F>], threads: usize) -> F
+    ensures { result ≡ specs.inertia centers.now rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    sum(&gaps(centers, rows, &labels(centers, rows, threads)))
+}

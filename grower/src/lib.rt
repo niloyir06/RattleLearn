@@ -1,0 +1,678 @@
+//! Grows the trees of forests and of boosting, from features that are sorted into at most 256 bins.
+//!
+//! A sample pulls the value of its leaf some way, with some weight. What it pulls is a whole number, so that sums don't
+//! depend on the order. For classes, each class has a slot of its own, and a sample pulls in the slot of its class as
+//! much as it weighs. Then a leaf's values are the shares of the classes. For numbers there is one slot. The worth of a
+//! leaf is `Σ pull² / (weight + ridge)`, summed over the slots. For classes the best cut by this is that by the Gini
+//! index, for numbers that by the squared error, and for boosting that by Newton's method.
+//!
+//! The definition looks at each sample for each bin. The code goes through the samples once for each feature. Sums wrap
+//! at 2⁶⁴, and so the sums of one half of a cut are exactly those of the whole less those of the other half.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use algebra::line;
+use math::{F, item};
+use std::num::casts::FloatCast;
+use parallel::Job;
+use tree::{Tree, places};
+
+/// A sample's row, its slot, and how much it pulls and weighs there.
+#[derive(Clone, Copy)]
+pub struct Sample {
+    pub place: usize,
+    pub slot: usize,
+    pub pull: u64,
+    pub weight: u64,
+}
+
+/// What some samples pull and weigh.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub pull: u64,
+    pub weight: u64,
+}
+
+/// How a tree grows. Each side of a cut has to weigh at least `least`. Of the features, this tries `tries` random ones,
+/// and then more until there is a cut. A cut has to be worth more than its node by `gain`. A leaf's values are
+/// multiplied by `rate`.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub least: u64,
+    pub tries: usize,
+    pub ridge: F,
+    pub gain: F,
+    pub rate: F,
+}
+
+/// A feature, the last bin of its lower side, and what that cut is worth.
+#[derive(Clone, Copy)]
+pub struct Cut {
+    pub score: F,
+    pub feature: usize,
+    pub bin: usize,
+}
+
+/// The sums of nothing.
+pub const NONE: Cell = Cell { pull: 0, weight: 0 };
+
+pub fn plus(a: Cell, b: Cell) -> Cell
+    ensures { result ≡ specs.plus a b }
+{
+    Cell { pull: a.pull.wrapping_add(b.pull), weight: a.weight.wrapping_add(b.weight) }
+}
+
+pub fn minus(a: Cell, b: Cell) -> Cell
+    ensures { result ≡ specs.minus a b }
+{
+    Cell { pull: a.pull.wrapping_sub(b.pull), weight: a.weight.wrapping_sub(b.weight) }
+}
+
+/// A sum as a float. A sum of 2⁶³ or more stands for a negative one.
+pub fn value(sum: u64) -> F
+    ensures { result ≡ specs.value sum }
+{
+    sum.cast_signed().cast()
+}
+
+/// How much the samples in all slots weigh.
+pub fn weigh(cells: &[Cell]) -> u64
+    ensures { result ≡ specs.weigh cells.now }
+{
+    let mut total: u64 = 0;
+    for cell in cells {
+        total = total.wrapping_add(cell.weight);
+    }
+    total
+}
+
+/// The sum of the squares of what they pull.
+pub fn squares(cells: &[Cell]) -> F
+    ensures { result ≡ specs.squares cells.now }
+{
+    if cells.len() == 0 {
+        return F::new(0.0);
+    }
+    let first = value(cells[0].pull);
+    let mut total: F = first * first;
+    let mut c = 1;
+    while c < cells.len() {
+        let pull = value(cells[c].pull);
+        total = total + pull * pull;
+        c += 1;
+    }
+    total
+}
+
+/// What a leaf is worth.
+pub fn worth(cells: &[Cell], ridge: F) -> F
+    ensures { result ≡ specs.worth ridge cells.now }
+{
+    squares(cells) / (value(weigh(cells)) + ridge)
+}
+
+/// What a cut is worth: both its sides together, or -∞ if one is too light.
+pub fn cut_worth(left: &[Cell], right: &[Cell], limits: &Limits) -> F
+    ensures { result ≡ specs.cut_worth limits.now left.now right.now }
+{
+    if (limits.least <= weigh(left)) & (limits.least <= weigh(right)) {
+        worth(left, limits.ridge) + worth(right, limits.ridge)
+    } else {
+        F::new(f64::NEG_INFINITY)
+    }
+}
+
+/// A bin, or 0 past the end.
+pub fn code_at(codes: &[u8], place: usize) -> u8
+    ensures { result ≡ specs.code_at place codes.now }
+{
+    if place < codes.len() { codes[place] } else { 0 }
+}
+
+/// A scrambled number, by the mixing step of SplitMix64.
+pub fn mix(x: u64) -> u64
+    ensures { result ≡ specs.mix x }
+{
+    let y = (x ^ (x >> 30)).wrapping_mul(13787848793156543929);
+    let z = (y ^ (y >> 27)).wrapping_mul(10723151780598845931);
+    z ^ (z >> 31)
+}
+
+/// The sums of nothing, for each slot.
+pub fn nones(count: usize) -> Vec<Cell>
+    ensures { result ≡ specs.nones count }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut c = 0;
+    while c < count {
+        out.push(NONE);
+        c += 1;
+    }
+    out
+}
+
+pub fn copied(cells: &[Cell]) -> Vec<Cell>
+    ensures { result ≡ cells.now }
+{
+    let mut out = Vec::with_capacity(cells.len());
+    for &cell in cells {
+        out.push(cell);
+    }
+    out
+}
+
+/// Room for the sums of one feature: for each slot, those of each bin. A bin that isn't `seen` has none.
+#[derive(Drop)]
+pub struct Room {
+    pub seen: [bool; 256],
+    pub cells: Vec<[Cell; 256]>,
+}
+
+pub fn room(slots: usize) -> Room
+    ensures { specs.IsClear slots result }
+{
+    let mut cells = Vec::with_capacity(slots);
+    let mut c = 0;
+    while c < slots {
+        cells.push([NONE; 256]);
+        c += 1;
+    }
+    Room { seen: [false; 256], cells }
+}
+
+/// Adds up the samples in each bin.
+pub fn add_up(codes: &[u8], samples: &[Sample], room: &mut Room)
+    ensures { (slots : ℕ) → specs.IsClear slots room.old → specs.Holds slots codes.now samples.now room.new }
+{
+    for sample in samples {
+        let bin = code_at(codes, sample.place) as usize;
+        if sample.slot < room.cells.len() {
+            room.seen[bin] = true;
+            let cell = room.cells[sample.slot][bin];
+            room.cells[sample.slot][bin] = plus(cell, Cell { pull: sample.pull, weight: sample.weight });
+        }
+    }
+}
+
+/// Whether nothing is in a bin.
+pub fn is_empty(cells: &[[Cell; 256]], bin: u8) -> bool
+    ensures { result ≡ specs.is_empty (length cells.now) (λ c. specs.sums_at c bin cells.now) }
+{
+    let mut c = 0;
+    while c < cells.len() {
+        let cell = cells[c][bin as usize];
+        if (cell.pull != 0) | (cell.weight != 0) {
+            return false;
+        }
+        c += 1;
+    }
+    true
+}
+
+/// Moves the samples of one bin from the right side of the cut to the left one, and forgets the bin.
+pub fn move_over(cells: &mut [[Cell; 256]], left: &mut [Cell], right: &mut [Cell], bin: u8)
+    ensures lefts {
+        length cells.old ≡ length left.old → length cells.old ≡ length right.old →
+          left.new ≡ specs.with_bin left.old (λ c. specs.sums_at c bin cells.old)
+    }
+    ensures rights {
+        length cells.old ≡ length left.old → length cells.old ≡ length right.old →
+          right.new ≡ specs.without_bin right.old (λ c. specs.sums_at c bin cells.old)
+    }
+    ensures emptied { specs.Emptied bin cells.old cells.new }
+{
+    let mut c = 0;
+    while (c < cells.len()) && (c < left.len()) && (c < right.len()) {
+        let cell = cells[c][bin as usize];
+        left[c] = plus(left[c], cell);
+        right[c] = minus(right[c], cell);
+        c += 1;
+    }
+    let mut d = 0;
+    while d < cells.len() {
+        cells[d][bin as usize] = NONE;
+        d += 1;
+    }
+}
+
+/// The best cut by one feature, whose sums are in `room`. It leaves the room empty.
+pub fn best_cut(room: &mut Room, all: &[Cell], limits: &Limits) -> (F, usize)
+    ensures {
+        (codes : List ℕ) (samples : List types.Sample) → specs.Holds (length all.now) codes samples room.old →
+          (result ≡ specs.best_cut limits.now all.now (λ bin c. specs.gathered specs.NONE codes c bin samples))
+          × specs.IsClear (length all.now) room.new
+    }
+{
+    let mut left = nones(all.len());
+    let mut right = copied(all);
+    let mut best = F::new(f64::NEG_INFINITY);
+    let mut at = 0;
+    let mut bin = 0;
+    while bin < 256 {
+        if room.seen[bin] {
+            room.seen[bin] = false;
+            if !is_empty(&room.cells, bin as u8) {
+                move_over(&mut room.cells, &mut left, &mut right, bin as u8);
+                let score = cut_worth(&left, &right, limits);
+                if best < score {
+                    best = score;
+                    at = bin;
+                }
+            }
+        }
+        bin += 1;
+    }
+    (best, at)
+}
+
+/// The best cut over the features, in a random order unless all of them are tried.
+pub fn best_split(codes: &[Vec<u8>], samples: &[Sample], all: &[Cell], limits: &Limits, key: u64, room: &mut Room) -> Cut
+    ensures {
+        specs.IsClear (length all.now) room.old →
+          (result ≡ specs.best_split limits.now codes.now samples.now all.now key) × specs.IsClear (length all.now) room.new
+    }
+{
+    let count = codes.len();
+    let mut order = places(count);
+    let base = mix(key.wrapping_add(3));
+    let mut best = Cut { score: F::new(f64::NEG_INFINITY), feature: 0, bin: 0 };
+    let mut i = 0;
+    while (i < count) && ((i < limits.tries) || !(F::new(f64::NEG_INFINITY) < best.score)) {
+        if limits.tries < count {
+            let other = i + (mix(base.wrapping_add(i as u64)) % ((count - i) as u64)) as usize;
+            order.swap(i, other);
+        }
+        let feature = order[i];
+        add_up(bins_at(codes, feature), samples, room);
+        let (score, bin) = best_cut(room, all, limits);
+        if best.score < score {
+            best = Cut { score, feature, bin };
+        }
+        i += 1;
+    }
+    best
+}
+
+/// The bins of a feature, or none past the end.
+pub fn bins_at(codes: &[Vec<u8>], feature: usize) -> &[u8]
+    ensures { result.now ≡ specs.bins_at feature codes.now }
+{
+    if feature < codes.len() { &codes[feature] } else { &[] }
+}
+
+/// The sums of all samples, for each slot.
+pub fn totals(samples: &[Sample], slots: usize) -> Vec<Cell>
+    ensures { result ≡ specs.totals slots samples.now }
+{
+    let mut out = nones(slots);
+    for sample in samples {
+        if sample.slot < out.len() {
+            out[sample.slot] = plus(out[sample.slot], Cell { pull: sample.pull, weight: sample.weight });
+        }
+    }
+    out
+}
+
+/// Whether all samples would get the same value in the same slot, so that there is nothing to tell apart.
+pub fn is_pure(samples: &[Sample]) -> bool
+    ensures { result ≡ specs.is_pure samples.now }
+{
+    if samples.len() == 0 {
+        return true;
+    }
+    let first = samples[0];
+    for sample in samples {
+        if (sample.slot != first.slot) | !(value(sample.pull) / value(sample.weight) == value(first.pull) / value(first.weight)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The leaf for some sums. If they have no weight, it answers 0.
+pub fn leaf(all: &[Cell], limits: &Limits) -> Tree
+    ensures { result ≡ specs.leaf limits.now all.now }
+{
+    let weight = value(weigh(all)) + limits.ridge;
+    let mut out = Vec::with_capacity(all.len());
+    for cell in all {
+        out.push(if weight == F::new(0.0) { F::new(0.0) } else { value(cell.pull) / weight * limits.rate });
+    }
+    Tree::Leaf(out)
+}
+
+/// The samples up to a bin, or if `low` is false, those beyond it.
+pub fn side(codes: &[u8], samples: &[Sample], bin: usize, low: bool) -> Vec<Sample>
+    ensures { result ≡ specs.side codes.now bin low samples.now }
+{
+    let mut out = Vec::with_capacity(samples.len());
+    for &sample in samples {
+        if (code_at(codes, sample.place) as usize <= bin) == low {
+            out.push(sample);
+        }
+    }
+    out
+}
+
+/// Grows a tree of at most this depth.
+pub fn grow(
+    codes: &[Vec<u8>],
+    cuts: &[Vec<F>],
+    slots: usize,
+    limits: &Limits,
+    depth: usize,
+    key: u64,
+    samples: &[Sample],
+    room: &mut Room,
+) -> Tree
+    ensures {
+        specs.IsClear slots room.old →
+          (result ≡ specs.grow codes.now cuts.now slots limits.now depth key samples.now) × specs.IsClear slots room.new
+    }
+{
+    let all = totals(samples, slots);
+    if depth == 0 || is_pure(samples) {
+        return leaf(&all, limits);
+    }
+    let best = best_split(codes, samples, &all, limits, key, room);
+    if !(worth(&all, limits.ridge) + limits.gain < best.score) {
+        return leaf(&all, limits);
+    }
+    let bins = bins_at(codes, best.feature);
+    let low = side(bins, samples, best.bin, true);
+    let high = side(bins, samples, best.bin, false);
+    let left = grow(codes, cuts, slots, limits, depth - 1, mix(key.wrapping_add(1)), &low, room);
+    let right = grow(codes, cuts, slots, limits, depth - 1, mix(key.wrapping_add(2)), &high, room);
+    Tree::Split(best.feature, item(line(cuts, best.feature), best.bin), Box::new(left), Box::new(right))
+}
+
+// ---- The same for one slot, where a node keeps the sums of all features. Then the larger half of a cut gets its own by
+// subtraction, and only the smaller half goes through its samples.
+
+/// The sums of one feature.
+pub fn bin_sums(codes: &[u8], samples: &[Sample]) -> [Cell; 256]
+    ensures { result ≡ specs.bin_sums codes.now samples.now }
+{
+    let mut out = [NONE; 256];
+    for sample in samples {
+        if sample.slot == 0 {
+            let bin = code_at(codes, sample.place) as usize;
+            out[bin] = plus(out[bin], Cell { pull: sample.pull, weight: sample.weight });
+        }
+    }
+    out
+}
+
+/// The sums of two features. This is faster than one after the other, as it goes through the samples just once.
+pub fn two_sums(one: &[u8], two: &[u8], samples: &[Sample]) -> ([Cell; 256], [Cell; 256])
+    ensures first { result.0 ≡ specs.bin_sums one.now samples.now }
+    ensures second { result.1 ≡ specs.bin_sums two.now samples.now }
+{
+    let mut a = [NONE; 256];
+    let mut b = [NONE; 256];
+    for sample in samples {
+        if sample.slot == 0 {
+            let bin = code_at(one, sample.place) as usize;
+            let other = code_at(two, sample.place) as usize;
+            a[bin] = plus(a[bin], Cell { pull: sample.pull, weight: sample.weight });
+            b[other] = plus(b[other], Cell { pull: sample.pull, weight: sample.weight });
+        }
+    }
+    (a, b)
+}
+
+/// The sums of the features, two at a time.
+#[derive(Drop)]
+struct Pairs<'a> {
+    codes: &'a [Vec<u8>],
+    samples: &'a [Sample],
+}
+
+impl Job for Pairs<'_> {
+    type Out = ([Cell; 256], [Cell; 256]);
+
+    ghost made = { λ it k. specs.pair_sums it.codes.now it.samples.now k };
+
+    #[partial]
+    fn make(&self, k: usize) -> ([Cell; 256], [Cell; 256]) {
+        let end = self.codes.len();
+        let inside = k < end - end / 2;
+        let one = if inside { k * 2 } else { end };
+        let two = if inside { k * 2 + 1 } else { end };
+        two_sums(bins_at(self.codes, one), bins_at(self.codes, two), self.samples)
+    }
+}
+
+/// Lists the sums of all features, from those of each two. An odd last one stands without its neighbour.
+fn unpaired(pairs: Vec<([Cell; 256], [Cell; 256])>, count: usize) -> Vec<[Cell; 256]>
+    ensures { result ≡ specs.unpaired count [] pairs }
+{
+    let mut out = Vec::with_capacity(count);
+    for (one, two) in pairs {
+        out.push(one);
+        if out.len() < count {
+            out.push(two);
+        }
+    }
+    out
+}
+
+/// The sums of all features. Few samples aren't worth a thread.
+pub fn all_sums(codes: &[Vec<u8>], samples: &[Sample], threads: usize) -> Vec<[Cell; 256]>
+    ensures { result ≡ specs.all_sums codes.now samples.now }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+{
+    if 1 < threads && 4096 < samples.len() {
+        return unpaired(parallel::run(&Pairs { codes, samples }, codes.len() - codes.len() / 2, threads), codes.len());
+    }
+    let mut out = Vec::with_capacity(codes.len());
+    let mut j = 0;
+    'twos: while 2 <= codes.len() - j {
+        let (one, two) = two_sums(bins_at(codes, j), bins_at(codes, j + 1), samples);
+        out.push(one);
+        out.push(two);
+        j += 2;
+    }
+    while j < codes.len() {
+        out.push(bin_sums(bins_at(codes, j), samples));
+        j += 1;
+    }
+    out
+}
+
+/// Takes the sums of some of the samples from the sums of them all.
+pub fn take_away(whole: &mut [Cell; 256], part: &[Cell; 256])
+    ensures { whole.new ≡ specs.less whole.old part.now }
+{
+    let mut i = 0;
+    while i < 256 {
+        whole[i] = minus(whole[i], part[i]);
+        i += 1;
+    }
+}
+
+pub fn take_all(whole: &mut [[Cell; 256]], part: &[[Cell; 256]])
+    ensures { length part.now ≡ length whole.old → whole.new ≡ specs.all_less whole.old part.now }
+{
+    let mut j = 0;
+    while (j < whole.len()) && (j < part.len()) {
+        take_away(&mut whole[j], &part[j]);
+        j += 1;
+    }
+}
+
+/// The best cut by one feature.
+pub fn one_cut(bins: &[Cell; 256], all: Cell, limits: &Limits) -> (F, usize)
+    ensures { result ≡ specs.one_cut limits.now all bins.now }
+{
+    let mut left = NONE;
+    let mut right = all;
+    let mut best = F::new(f64::NEG_INFINITY);
+    let mut at = 0;
+    let mut bin = 0;
+    while bin < 256 {
+        let cell = bins[bin];
+        if (cell.pull != 0) | (cell.weight != 0) {
+            left = plus(left, cell);
+            right = minus(right, cell);
+            if (limits.least <= left.weight) & (limits.least <= right.weight) {
+                let a = value(left.pull);
+                let b = value(right.pull);
+                let score = a * a / (value(left.weight) + limits.ridge) + b * b / (value(right.weight) + limits.ridge);
+                if best < score {
+                    best = score;
+                    at = bin;
+                }
+            }
+        }
+        bin += 1;
+    }
+    (best, at)
+}
+
+/// The best cut over all features, in their order.
+pub fn first_split(sums: &[[Cell; 256]], all: Cell, limits: &Limits) -> Cut
+    ensures { result ≡ specs.first_from limits.now all 0 sums.now specs.no_cut }
+{
+    let mut best = Cut { score: F::new(f64::NEG_INFINITY), feature: 0, bin: 0 };
+    let mut j = 0;
+    while j < sums.len() {
+        let (score, bin) = one_cut(&sums[j], all, limits);
+        if best.score < score {
+            best = Cut { score, feature: j, bin };
+        }
+        j += 1;
+    }
+    best
+}
+
+/// Both sides of a cut, and the sums of the first one.
+pub fn part(codes: &[u8], samples: &[Sample], bin: usize) -> (Vec<Sample>, Vec<Sample>, Cell)
+    ensures low { result.0 ≡ specs.side codes.now bin true samples.now }
+    ensures high { result.1 ≡ specs.side codes.now bin false samples.now }
+    ensures sum { result.2 ≡ specs.total_from specs.NONE 0 result.0 }
+{
+    let mut low = Vec::with_capacity(samples.len());
+    let mut high = Vec::with_capacity(samples.len());
+    let mut sum = NONE;
+    for &sample in samples {
+        if code_at(codes, sample.place) as usize <= bin {
+            low.push(sample);
+            if sample.slot == 0 {
+                sum = plus(sum, Cell { pull: sample.pull, weight: sample.weight });
+            }
+        } else {
+            high.push(sample);
+        }
+    }
+    (low, high, sum)
+}
+
+/// The sums of both sides of a cut, from those of the whole. Only the smaller side goes through its samples.
+fn halves(codes: &[Vec<u8>], low: &[Sample], high: &[Sample], sums: Vec<[Cell; 256]>, threads: usize) -> (Vec<[Cell; 256]>, Vec<[Cell; 256]>)
+    ensures {
+        (bins : List ℕ) (bin : ℕ) (samples : List types.Sample) → low.now ≡ specs.side bins bin true samples → high.now ≡ specs.side bins bin false samples →
+          sums ≡ specs.all_sums codes.now samples → (result.0 ≡ specs.all_sums codes.now low.now) × (result.1 ≡ specs.all_sums codes.now high.now)
+    }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+{
+    let mut rest = sums;
+    if low.len() < high.len() {
+        let some = all_sums(codes, low, threads);
+        take_all(&mut rest, &some);
+        (some, rest)
+    } else {
+        let some = all_sums(codes, high, threads);
+        take_all(&mut rest, &some);
+        (rest, some)
+    }
+}
+
+/// With this many samples, the two sides of a cut grow on different threads.
+const WORTH_THREADS: usize = 4096;
+
+/// Grows the tree of a node whose sums are known.
+pub fn grow_one(
+    codes: &[Vec<u8>],
+    cuts: &[Vec<F>],
+    limits: &Limits,
+    depth: usize,
+    key: u64,
+    samples: &[Sample],
+    all: Cell,
+    sums: Vec<[Cell; 256]>,
+    room: &mut Room,
+    threads: usize,
+) -> Tree
+    ensures {
+        length codes.now ≤ limits.now.tries → all ≡ specs.total_from specs.NONE 0 samples.now → sums ≡ specs.all_sums codes.now samples.now →
+          specs.IsClear 1 room.old →
+          (result ≡ specs.grow codes.now cuts.now 1 limits.now depth key samples.now) × specs.IsClear 1 room.new
+    }
+    total_if { 1 < threads → 2 + threads < this-call.lock_limit }
+{
+    if depth == 0 || is_pure(samples) {
+        return leaf(&[all], limits);
+    }
+    let best = first_split(&sums, all, limits);
+    if !(worth(&[all], limits.ridge) + limits.gain < best.score) {
+        return leaf(&[all], limits);
+    }
+    let (low, high, low_all) = part(bins_at(codes, best.feature), samples, best.bin);
+    let low_key = mix(key.wrapping_add(1));
+    let high_key = mix(key.wrapping_add(2));
+    let cut = item(line(cuts, best.feature), best.bin);
+    if depth == 1 || samples.len() < 256 {
+        let left = grow(codes, cuts, 1, limits, depth - 1, low_key, &low, room);
+        let right = grow(codes, cuts, 1, limits, depth - 1, high_key, &high, room);
+        return Tree::Split(best.feature, cut, Box::new(left), Box::new(right));
+    }
+    let (low_sums, high_sums) = halves(codes, &low, &high, sums, threads);
+    let high_all = minus(all, low_all);
+    let below = depth - 1;
+    let (left, right) = if 1 < threads && WORTH_THREADS < samples.len() {
+        let half = threads / 2;
+        let others = threads - half;
+        std::thread::join(
+            move || total_if { 2 + half < this-call.lock_limit } panics_only_if { ⊥ } {
+                grow_one(codes, cuts, limits, below, low_key, &low, low_all, low_sums, &mut crate::room(1), half)
+            },
+            move || total_if { 2 + others < this-call.lock_limit } panics_only_if { ⊥ } {
+                grow_one(codes, cuts, limits, below, high_key, &high, high_all, high_sums, &mut crate::room(1), others)
+            },
+        )
+    } else {
+        let left = grow_one(codes, cuts, limits, below, low_key, &low, low_all, low_sums, room, threads);
+        let right = grow_one(codes, cuts, limits, below, high_key, &high, high_all, high_sums, room, threads);
+        (left, right)
+    };
+    Tree::Split(best.feature, cut, Box::new(left), Box::new(right))
+}
+
+/// Grows a tree of at most this depth, in the way that is the fastest.
+pub fn tree(
+    codes: &[Vec<u8>],
+    cuts: &[Vec<F>],
+    slots: usize,
+    limits: &Limits,
+    depth: usize,
+    key: u64,
+    samples: &[Sample],
+    threads: usize,
+) -> Tree
+    ensures { result ≡ specs.grow codes.now cuts.now slots limits.now depth key samples.now }
+    total_if { 1 < threads → 2 + threads < this-call.lock_limit }
+{
+    let mut room = room(slots);
+    if slots == 1 && codes.len() <= limits.tries {
+        let all = totals(samples, 1);
+        if 0 < all.len() {
+            let sums = all_sums(codes, samples, threads);
+            return grow_one(codes, cuts, limits, depth, key, samples, all[0], sums, &mut room, threads);
+        }
+    }
+    grow(codes, cuts, slots, limits, depth, key, samples, &mut room)
+}

@@ -1,0 +1,101 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.forest.crate.given as given
+use Rattle.forest.specs as specs
+from Rattle.forest.specs use leaf_of
+from Rattle.flat.specs use end_of
+from Rattle.math.specs use argmax, count, item
+from Rattle.math.specs.Tables use Filled, over
+from Rattle.algebra.specs use add_to, line, quotients
+from RattleGenerated.Prelude use cond, length, ltb, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop
+from std.List use List, map
+from std.Path use refl
+
+abbrev pub copies {𝓁} : given.copies-given {𝓁, _}
+copies = record {
+  loop-i = λ now. now.out ++ over (λ _. now.x) now.i (now.size - now.i) ≡ specs.copies now.x now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub drawn_counts {𝓁} : given.drawn_counts-given {𝓁, _}
+drawn_counts = record {
+  loop-left = λ now.
+    (length now.counts ≡ now.size) × (now.left ≤ now.size)
+    × (specs.drawn_counts now.left now.size now.random now.counts
+        ≡ specs.drawn_counts now.size now.size (specs.seeded now.seed) (specs.copies 0 now.size));
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub sampled {𝓁} : given.sampled-given {𝓁, _}
+sampled = record {
+  loop-place = λ now. now.out ++ specs.sampled now.place (drop now.place now.marks.now) now.counts.now ≡ specs.sampled 0 now.marks.now now.counts.now;
+  loop-place-measure = λ now. length now.marks - now.place;
+}
+
+abbrev pub lightest {𝓁} : given.lightest-given {𝓁, _}
+lightest = record { loop-weight = λ now. specs.lightest_from now.best now.weight-iterator ≡ specs.lightest now.weights.now }
+
+abbrev pub fit_classes {𝓁} : given.fit_classes-given {𝓁, _}
+fit_classes = record {
+  loop-label = λ now.
+    (now.i + length now.label-iterator ≡ length now.labels.now)
+    × (now.marks ++ specs.class_marks now.i now.label-iterator now.weights.now now.unit ≡ specs.class_marks 0 now.labels.now now.weights.now now.unit);
+}
+
+abbrev pub pulls {𝓁} : given.pulls-given {𝓁, _}
+pulls = record {
+  loop-target = λ now.
+    (now.i + length now.target-iterator ≡ length now.targets.now)
+    × (now.out ++ specs.pulls now.i now.target-iterator now.weights.now now.base ≡ specs.pulls 0 now.targets.now now.weights.now now.base);
+}
+
+abbrev pub fit_numbers {𝓁} : given.fit_numbers-given {𝓁, _}
+fit_numbers = record {
+  loop-pull = λ now.
+    (now.i + length now.pull-iterator ≡ length now.pulls)
+    × (now.marks ++ specs.number_marks now.i now.pull-iterator now.weights.now now.scale now.unit ≡ specs.number_marks 0 now.pulls now.weights.now now.scale now.unit);
+}
+
+abbrev pub pile {𝓁} : given.pile-given {𝓁, _}
+pile = record {
+  loop-i = λ now.
+    (now.ends ≡ map (end_of now.tree.now) now.rows.now) × Filled
+      (λ i. cond (ltb i (length now.rows.now)) (add binary64 (item i now.args.sums.old) (specs.first_share (line i now.rows.now) now.tree.now)) (item i now.args.sums.old))
+      now.sums.old now.args.sums.old now.i;
+  loop-i-measure = λ now. length now.sums - now.i;
+}
+
+abbrev pub sums_of {𝓁} : given.sums_of-given {𝓁, _}
+sums_of = record {
+  loop-row = λ now. now.sums ++ map (λ _. specs.zeros now.slots) now.row-iterator ≡ map (λ _. specs.zeros now.slots) now.rows.now;
+  loop-tree = λ now.
+    specs.shared_all now.tree-iterator now.rows.now now.sums ≡ specs.shared_all now.trees.now now.rows.now (map (λ _. specs.zeros now.slots) now.rows.now);
+  loop-i = λ now.
+    (now.ends ≡ map (end_of now.tree.now) now.rows.now) × Filled (λ i. cond (ltb i (length now.rows.now)) (add_to (line i now.sums-initial) (leaf_of now.tree.now (line i now.rows.now))) (line i now.sums-initial))
+      now.sums now.sums-initial now.i;
+  loop-i-measure = λ now. length now.sums - now.i;
+}
+
+abbrev pub impl-Rowwise-for-Classes-answer_all {𝓁} : given.impl-Rowwise-for-Classes-answer_all-given {𝓁, _}
+impl-Rowwise-for-Classes-answer_all = record { loop-row = λ now. now.out ++ map argmax now.row-iterator ≡ map argmax now.sums }
+
+abbrev pub impl-Rowwise-for-Shares-answer_all {𝓁} : given.impl-Rowwise-for-Shares-answer_all-given {𝓁, _}
+impl-Rowwise-for-Shares-answer_all = record {
+  loop-row = λ now.
+    now.out ++ map (λ sums. quotients sums (length now.self.now.forest.now.trees)) now.row-iterator
+      ≡ map (λ sums. quotients sums (length now.self.now.forest.now.trees)) now.sums;
+}
+
+abbrev pub impl-Rowwise-for-Numbers-answer_all {𝓁} : given.impl-Rowwise-for-Numbers-answer_all-given {𝓁, _}
+impl-Rowwise-for-Numbers-answer_all = record {
+  loop-tree = λ now.
+    specs.piled_all now.tree-iterator now.rows.now now.sums
+      ≡ specs.piled_all now.self.now.forest.now.trees now.rows.now (specs.zeros (length now.rows.now));
+  loop-sum = λ now.
+    now.out ++ map (λ sum. add binary64 now.self.now.forest.now.base (div binary64 sum now.size)) now.sum-iterator
+      ≡ map (λ sum. add binary64 now.self.now.forest.now.base (div binary64 sum now.size)) now.sums;
+}

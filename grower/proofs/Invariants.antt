@@ -1,0 +1,200 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.grower.crate.given use
+    add_up-given, best_cut-given, best_split-given, copied-given, all_sums-given, two_sums-given, unpaired-given, bin_sums-given, first_split-given, grow-size-type, grow_one-size-type, grow_one-closure-1-FnOnce-call_once-size-type, grow_one-closure-2-FnOnce-call_once-size-type, one_cut-given, part-given, take_all-given, take_away-given, nones-given, room-given, is_empty-given, is_pure-given, leaf-given, move_over-given, side-given, squares-given, totals-given, weigh-given
+use Rattle.grower.specs as specs
+use Rattle.grower.types as types
+from Rattle.grower.types use Sample
+from Rattle.math.specs.Tables use Filled, every, every_from, over, table
+from RattleGenerated.Prelude use List, cond, drop, false, length, true, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use get_or, replicate, set
+from std.List use [], map
+
+abbrev pub weigh {𝓁} : weigh-given {𝓁, _}
+weigh = record { loop-cell = λ now. specs.weigh_from now.total now.cell-iterator ≡ specs.weigh now.cells.now }
+
+abbrev pub squares {𝓁} : squares-given {𝓁, _}
+squares = record {
+  loop-c = λ now. (now.c ≤ length now.cells.now) × (specs.squares_from now.total (drop now.c now.cells.now) ≡ specs.squares now.cells.now);
+  loop-c-measure = λ now. length now.cells - now.c;
+}
+
+abbrev pub is_empty {𝓁} : is_empty-given {𝓁, _}
+is_empty = record {
+  loop-c = λ now.
+    every_from (λ c. specs.is_none (specs.sums_at c now.bin now.cells.now)) now.c (length now.cells.now - now.c)
+      ≡ specs.is_empty (length now.cells.now) (λ c. specs.sums_at c now.bin now.cells.now);
+  loop-c-measure = λ now. length now.cells - now.c;
+}
+
+-- What has been added up, and what the other samples still add to it.
+abbrev pub add_up {𝓁} : add_up-given {𝓁, _}
+add_up = record {
+  loop-sample = λ now.
+    (slots : ℕ) → specs.IsClear slots now.args.room.old →
+      (length now.room.old.cells ≡ slots)
+      × ((slot bin : ℕ) → slot < slots → bin < 256 →
+          specs.gathered (specs.sums_at slot bin now.room.old.cells) now.codes.now slot bin now.sample-iterator
+            ≡ specs.gathered specs.NONE now.codes.now slot bin now.samples.now)
+      × ((slot bin : ℕ) → slot < slots → bin < 256 → specs.is_seen bin now.room.old.seen ≡ false →
+          specs.sums_at slot bin now.room.old.cells ≡ specs.NONE);
+}
+
+abbrev pub move_over {𝓁} : move_over-given {𝓁, _}
+move_over = record {
+  loop-c = λ now.
+    (now.c ≤ length now.cells.old)
+    × Filled (λ slot. specs.plus (specs.cell_at slot now.args.left.old) (specs.sums_at slot now.bin now.cells.old)) now.left.old now.args.left.old now.c
+    × Filled (λ slot. specs.minus (specs.cell_at slot now.args.right.old) (specs.sums_at slot now.bin now.cells.old)) now.right.old now.args.right.old now.c;
+  loop-c-measure = λ now. length now.cells - now.c;
+  loop-d = λ now. Filled (λ slot. set (get_or now.args.cells.old slot []) now.bin specs.NONE) now.cells.old now.args.cells.old now.d;
+  loop-d-measure = λ now. length now.cells - now.d;
+}
+
+abbrev pub best_cut {𝓁} : best_cut-given {𝓁, _}
+best_cut = record {
+  loop-bin = λ now.
+    (now.bin ≤ 256)
+    × ((codes : List ℕ) (samples : List Sample) → specs.Holds (length now.all.now) codes samples now.args.room.old →
+        specs.Swept now.limits.now now.all.now (λ bin c. specs.gathered specs.NONE codes c bin samples) now.room.old.cells now.room.old.seen
+          now.left now.right (now.best, now.at) now.bin);
+  loop-bin-measure = λ now. 256 - now.bin;
+}
+
+abbrev pub nones {𝓁} : nones-given {𝓁, _}
+nones = record {
+  loop-c = λ now. now.out ++ over (λ _. specs.NONE) now.c (now.count - now.c) ≡ specs.nones now.count;
+  loop-c-measure = λ now. now.count - now.c;
+}
+
+abbrev pub copied {𝓁} : copied-given {𝓁, _}
+copied = record { loop-cell = λ now. now.out ++ now.cell-iterator ≡ now.cells.now }
+
+abbrev pub room {𝓁} : room-given {𝓁, _}
+room = record {
+  loop-c = λ now. now.cells ++ over (λ _. replicate 256 specs.NONE) now.c (now.slots - now.c) ≡ table (λ _. replicate 256 specs.NONE) now.slots;
+  loop-c-measure = λ now. now.slots - now.c;
+}
+
+abbrev pub grow-size {𝓁} : grow-size-type {𝓁}
+grow-size codes cuts slots limits depth key samples _ = depth
+
+abbrev pub best_split {𝓁} : best_split-given {𝓁, _}
+best_split = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (length now.order ≡ now.count)
+    × (specs.IsClear (length now.all.now) now.args.room.old →
+        specs.IsClear (length now.all.now) now.room.old
+        × (specs.search now.limits.now (specs.cut_by now.limits.now now.codes.now now.samples.now now.all.now) now.base (now.count - now.i) now.i now.order now.best
+            ≡ specs.best_split now.limits.now now.codes.now now.samples.now now.all.now now.key));
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub totals {𝓁} : totals-given {𝓁, _}
+totals = record {
+  loop-sample = λ now.
+    (length now.out ≡ now.slots)
+    × ((slot : ℕ) → slot < now.slots →
+        specs.total_from (specs.cell_at slot now.out) slot now.sample-iterator ≡ specs.total_from specs.NONE slot now.samples.now);
+}
+
+abbrev pub is_pure {𝓁} : is_pure-given {𝓁, _}
+is_pure = record { loop-sample = λ now. specs.all_match now.first now.sample-iterator ≡ specs.is_pure now.samples.now }
+
+abbrev pub leaf {𝓁} : leaf-given {𝓁, _}
+leaf = record {
+  loop-cell = λ now.
+    now.out ++ map (specs.leaf_value now.limits.now now.all.now) now.cell-iterator ≡ map (specs.leaf_value now.limits.now now.all.now) now.all.now;
+}
+
+abbrev pub side {𝓁} : side-given {𝓁, _}
+side = record {
+  loop-sample = λ now.
+    now.out ++ specs.side now.codes.now now.bin now.low now.sample-iterator ≡ specs.side now.codes.now now.bin now.low now.samples.now;
+}
+
+
+abbrev pub bin_sums {𝓁} : bin_sums-given {𝓁, _}
+bin_sums = record {
+  loop-sample = λ now.
+    (length now.out ≡ 256)
+    × ((bin : ℕ) → bin < 256 →
+        specs.gathered (specs.cell_at bin now.out) now.codes.now 0 bin now.sample-iterator ≡ specs.gathered specs.NONE now.codes.now 0 bin now.samples.now);
+}
+
+-- The sums of some samples, when the ones of the rest are still to be added.
+abbrev pub Gathered : (codes : List ℕ) (samples : List Sample) (out : List types.Cell) (rest : List Sample) → Type 0
+Gathered codes samples out rest =
+  (length out ≡ 256)
+  × ((bin : ℕ) → bin < 256 → specs.gathered (specs.cell_at bin out) codes 0 bin rest ≡ specs.gathered specs.NONE codes 0 bin samples)
+
+abbrev pub two_sums {𝓁} : two_sums-given {𝓁, _}
+two_sums = record {
+  loop-sample = λ now. Gathered now.one.now now.samples.now now.a now.sample-iterator × Gathered now.two.now now.samples.now now.b now.sample-iterator;
+}
+
+abbrev pub all_sums {𝓁} : all_sums-given {𝓁, _}
+all_sums = record {
+  twos = λ now.
+    (now.j ≤ length now.codes.now)
+    × (now.out ++ over (λ j. specs.bin_sums (specs.bins_at j now.codes.now) now.samples.now) now.j (length now.codes.now - now.j)
+      ≡ specs.all_sums now.codes.now now.samples.now);
+  twos-measure = λ now. length now.codes - now.j;
+  loop-j = λ now.
+    now.out ++ over (λ j. specs.bin_sums (specs.bins_at j now.codes.now) now.samples.now) now.j (length now.codes.now - now.j)
+      ≡ specs.all_sums now.codes.now now.samples.now;
+  loop-j-measure = λ now. length now.codes - now.j;
+}
+
+abbrev pub take_away {𝓁} : take_away-given {𝓁, _}
+take_away = record {
+  loop-i = λ now. Filled (λ i. specs.minus (specs.cell_at i now.args.whole.old) (specs.cell_at i now.part.now)) now.whole.old now.args.whole.old now.i;
+  loop-i-measure = λ now. 256 - now.i;
+}
+
+abbrev pub take_all {𝓁} : take_all-given {𝓁, _}
+take_all = record {
+  loop-j = λ now.
+    Filled (λ j. specs.less (get_or now.args.whole.old j []) (get_or now.part.now j [])) now.whole.old now.args.whole.old now.j;
+  loop-j-measure = λ now. length now.whole - now.j;
+}
+
+abbrev pub one_cut {𝓁} : one_cut-given {𝓁, _}
+one_cut = record {
+  loop-bin = λ now.
+    (now.bin ≤ 256) × (now.left.weight < 18446744073709551616) × (now.right.weight < 18446744073709551616)
+    × (specs.scan now.limits.now (256 - now.bin) now.bin (λ bin _. specs.cell_at bin now.bins.now) [ now.left ] [ now.right ] (now.best, now.at)
+        ≡ specs.one_cut now.limits.now now.all now.bins.now);
+  loop-bin-measure = λ now. 256 - now.bin;
+}
+
+abbrev pub first_split {𝓁} : first_split-given {𝓁, _}
+first_split = record {
+  loop-j = λ now.
+    (now.j ≤ length now.sums.now)
+    × (specs.first_from now.limits.now now.all now.j (drop now.j now.sums.now) now.best ≡ specs.first_from now.limits.now now.all 0 now.sums.now specs.no_cut);
+  loop-j-measure = λ now. length now.sums - now.j;
+}
+
+abbrev pub part {𝓁} : part-given {𝓁, _}
+part = record {
+  loop-sample = λ now.
+    (now.low ++ specs.side now.codes.now now.bin true now.sample-iterator ≡ specs.side now.codes.now now.bin true now.samples.now)
+    × (now.high ++ specs.side now.codes.now now.bin false now.sample-iterator ≡ specs.side now.codes.now now.bin false now.samples.now)
+    × (now.sum ≡ specs.total_from specs.NONE 0 now.low);
+}
+
+abbrev pub grow_one-size {𝓁} : grow_one-size-type {𝓁}
+grow_one-size codes cuts limits depth key samples all sums _ threads = depth + depth
+
+abbrev pub grow_one-closure-1-FnOnce-call_once-size {𝓁} : grow_one-closure-1-FnOnce-call_once-size-type {𝓁}
+grow_one-closure-1-FnOnce-call_once-size _ it _ = it.below + it.below + 1
+
+abbrev pub grow_one-closure-2-FnOnce-call_once-size {𝓁} : grow_one-closure-2-FnOnce-call_once-size-type {𝓁}
+grow_one-closure-2-FnOnce-call_once-size _ it _ = it.below + it.below + 1
+
+abbrev pub unpaired {𝓁} : unpaired-given {𝓁, _}
+unpaired = record { loop-one = λ now. specs.unpaired now.count now.out now.one-iterator ≡ specs.unpaired now.count [] now.args.pairs }

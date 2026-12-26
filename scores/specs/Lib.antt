@@ -1,0 +1,67 @@
+-- The scores by their definitions.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌
+from Rattle.algebra.specs use line
+from Rattle.binning.specs use key_of
+from Rattle.math.specs use count, item, ln, mean, one, sum_from, two, zero
+from Rattle.math.specs.Tables use table
+from Rattle.metrics.specs use f1, one_if, recall, tally
+from Rattle.tree.specs use tidied
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+abbrev pub is_wanted : Bool → Bool → Bool
+is_wanted is wanted = cond wanted is (not is)
+
+abbrev pub chosen : (class : ℕ) (wanted : Bool) → List ℕ → List Float → List Float
+chosen class wanted [] _ = []
+chosen class wanted (_ ∷ _) [] = []
+chosen class wanted (label ∷ truth) (x ∷ scores) = cond (is_wanted (eqb label class) wanted) [ x ] [] ++ chosen class wanted truth scores
+
+abbrev pub passes : (closed : Bool) (key k : ℕ) → Bool
+passes closed key k = cond closed (leb k key) (ltb k key)
+
+abbrev pub below : (closed : Bool) (key : ℕ) → List ℕ → ℕ
+below closed key [] = 0
+below closed key (k ∷ keys) = one_if (passes closed key k) + below closed key keys
+
+-- Twice the number of `downs` that `x` beats, where a draw counts half.
+abbrev pub beaten : (downs : List ℕ) → Float → Float
+beaten downs x = add binary64 (count (below false (key_of x) downs)) (count (below true (key_of x) downs))
+
+abbrev pub area : (ups downs : List Float) → Float
+area ups downs =
+  div binary64 (sum_from zero (map (beaten (map key_of downs)) ups)) (mul binary64 two (mul binary64 (count (length ups)) (count (length downs))))
+
+abbrev pub roc_auc : (truth : List ℕ) (scores : List Float) → Float
+roc_auc truth scores = area (tidied (chosen 1 true truth scores)) (tidied (chosen 1 false truth scores))
+
+-- 2^-52.
+abbrev pub epsilon : Float
+epsilon = fin false 1 (negsuc 51)
+
+abbrev pub clipped : Float → Float
+clipped chance = cond (lt chance epsilon) epsilon (cond (lt (sub binary64 one epsilon) chance) (sub binary64 one epsilon) chance)
+
+abbrev pub losses_from : (total : Float) (i : ℕ) → List ℕ → List (List Float) → Float
+losses_from total i [] chances = total
+losses_from total i (label ∷ truth) chances = losses_from (sub binary64 total (ln (clipped (item label (line i chances))))) (i + 1) truth chances
+
+abbrev pub log_loss : (truth : List ℕ) → List (List Float) → Float
+log_loss truth chances = div binary64 (losses_from zero 0 truth chances) (count (length truth))
+
+abbrev pub recalls : (truth guess : List ℕ) (from count : ℕ) → List Float
+recalls truth guess class none = []
+recalls truth guess class (suc count) = cond (ltb 0 (tally class truth)) [ recall truth guess class ] [] ++ recalls truth guess (class + 1) count
+
+abbrev pub balanced_accuracy : (truth guess : List ℕ) (classes : ℕ) → Float
+balanced_accuracy truth guess classes = mean (recalls truth guess 0 classes)
+
+abbrev pub macro_f1 : (truth guess : List ℕ) (classes : ℕ) → Float
+macro_f1 truth guess classes = mean (table (f1 truth guess) classes)

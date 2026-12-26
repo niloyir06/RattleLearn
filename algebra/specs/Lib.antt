@@ -1,0 +1,205 @@
+-- What the functions on matrices return. A matrix is a list of rows.
+
+pub mod Blocks
+pub mod Sums
+pub mod Tiles
+pub mod Upper
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use abs
+pub from Rattle.math.specs use column, items_from, plain_items
+from Rattle.math.specs use chain, count, dot, fused, one, dot_from, forget_nan_bits, item, mean, squared_gaps, sum, variance, zero
+from Rattle.math.specs.Tables use every, over, table
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use drop, length, set
+from std.Bool use Bool, cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub line : ℕ → List (List Float) → List Float
+line _ [] = []
+line none (row ∷ _) = row
+line (suc i) (_ ∷ rows) = line i rows
+
+abbrev pub columns : List (List Float) → ℕ → List (List Float)
+columns rows width = table (λ j. column j rows) width
+
+-- Each column with that of some more rows after it.
+abbrev pub append_block : (cols rows : List (List Float)) → List (List Float)
+append_block cols rows = table (λ j. line j cols ++ column j rows) (length cols)
+
+abbrev pub times : (xs ys : List Float) → List Float
+times [] _ = []
+times (_ ∷ _) [] = []
+times (x ∷ xs) (y ∷ ys) = mul binary64 x y ∷ times xs ys
+
+-- Each sum plus the item at its place, and the same with the items times a factor.
+abbrev pub add_to : (sums xs : List Float) → List Float
+add_to sums xs = table (λ j. add binary64 (item j sums) (item j xs)) (length sums)
+
+abbrev pub add_scaled : (sums : List Float) → Float → (xs : List Float) → List Float
+add_scaled sums factor xs = table (λ j. fused factor (item j xs) (item j sums)) (length sums)
+
+abbrev pub zeros : ℕ → List Float
+zeros count = table (λ _. zero) count
+
+-- Some lines of the moments, from the line `first` on, with one more row.
+abbrev pub add_row : (first : ℕ) → List (List Float) → Float → List Float → List (List Float)
+add_row first sums factor row = table (λ i. add_scaled (line i sums) (mul binary64 factor (item (first + i) row)) row) (length sums)
+
+-- Each sum plus the square of an item's distance from a center.
+abbrev pub add_square_gaps : (sums centers xs : List Float) → List Float
+add_square_gaps sums centers xs =
+  table (λ j. add binary64 (item j sums) (mul binary64 (sub binary64 (item j xs) (item j centers)) (sub binary64 (item j xs) (item j centers))))
+    (length sums)
+
+abbrev pub column_gaps : (rows : List (List Float)) (centers : List Float) → ℕ → List Float
+column_gaps rows centers width = table (λ j. squared_gaps (item j centers) (column j rows)) width
+
+-- Sums with some rows added, and sums and moments with some rows added, each times its factor.
+abbrev pub add_all : List Float → List (List Float) → List Float
+add_all sums [] = sums
+add_all sums (row ∷ rows) = add_all (add_to sums row) rows
+
+abbrev pub scale_all : List Float → List Float → List (List Float) → List Float
+scale_all sums [] _ = sums
+scale_all sums (_ ∷ _) [] = sums
+scale_all sums (factor ∷ factors) (row ∷ rows) = scale_all (add_scaled sums factor row) factors rows
+
+abbrev pub row_all : (first : ℕ) → List (List Float) → List Float → List (List Float) → List (List Float)
+row_all first sums [] _ = sums
+row_all first sums (_ ∷ _) [] = sums
+row_all first sums (factor ∷ factors) (row ∷ rows) = row_all first (add_row first sums factor row) factors rows
+
+-- One of each list of plain floats.
+abbrev pub parts : ℕ → List (List Float) → List Float
+parts t = map (λ four. forget_nan_bits (item t four))
+
+-- A list with others' items in place of its own from `at` on, as far as it goes.
+abbrev pub written : List Float → ℕ → List Float → List Float
+written xs at [] = xs
+written xs at (x ∷ from) = written (set xs at x) (at + 1) from
+
+-- Sums with the rows added to `count` of them, from `j` on.
+abbrev pub tiled : (sums factors : List Float) (rows : List (List Float)) (j count : ℕ) → List Float
+tiled sums factors rows j count = written sums j (over (λ c. dot_from (item c sums) factors (column c rows)) j count)
+
+-- Two lists of one length that agree from an index on.
+abbrev pub SameFrom : ℕ → (xs ys : List Float) → Type 0
+SameFrom from xs ys = (length xs ≡ length ys) × ((j : ℕ) → from ≤ j → item j xs ≡ item j ys)
+
+-- Some lines of two matrices, from the line `first` on, that agree on the diagonal and to the right of it.
+abbrev pub SameUpper : (first : ℕ) (xs ys : List (List Float)) → Type 0
+SameUpper first xs ys = (length xs ≡ length ys) × ((i : ℕ) → SameFrom (first + i) (line i xs) (line i ys))
+
+abbrev pub column_sums : List (List Float) → ℕ → List Float
+column_sums rows width = table (λ j. sum (column j rows)) width
+
+abbrev pub quotients : (sums : List Float) (size : ℕ) → List Float
+quotients sums size = map (λ x. div binary64 x (count size)) sums
+
+abbrev pub column_means : List (List Float) → ℕ → List Float
+column_means rows width = table (λ j. mean (column j rows)) width
+
+abbrev pub column_variances : List (List Float) → ℕ → List Float
+column_variances rows width = table (λ j. variance (column j rows)) width
+
+-- The rows times their factors, summed.
+abbrev pub combination : (factors : List Float) (rows : List (List Float)) → ℕ → List Float
+combination factors rows width = table (λ j. chain factors (column j rows)) width
+
+-- For each two columns, the sum of the products of their items, each times its row's factor.
+abbrev pub moments : (factors : List Float) (rows : List (List Float)) → ℕ → List (List Float)
+moments factors rows width = table (λ i. combination (times factors (column i rows)) rows width) width
+
+-- `count` lines of the moments, from the line `first` on.
+abbrev pub moment_lines : (factors : List Float) (rows : List (List Float)) (width first count : ℕ) → List (List Float)
+moment_lines factors rows width first count = over (λ i. combination (times factors (column i rows)) rows width) first count
+
+abbrev pub plus : (xs ys : List Float) → List Float
+plus xs ys = table (λ i. add binary64 (item i xs) (item i ys)) (length xs)
+
+abbrev pub product : List (List Float) → List Float → List Float
+product rows vector = table (λ i. dot (line i rows) vector) (length rows)
+
+abbrev pub slope : (rows : List (List Float)) (residuals penalties weights : List Float) → ℕ → Float
+slope rows residuals penalties weights j =
+  sub binary64 (chain residuals (column j rows)) (mul binary64 (item j penalties) (item j weights))
+
+abbrev pub gradient : (rows : List (List Float)) (residuals penalties weights : List Float) → ℕ → List Float
+gradient rows residuals penalties weights width = table (slope rows residuals penalties weights) width
+
+-- The same from sums that are already there.
+abbrev pub penalized : (sums penalties weights : List Float) → List Float
+penalized sums penalties weights =
+  table (λ j. sub binary64 (item j sums) (mul binary64 (item j penalties) (item j weights))) (length sums)
+
+-- A second derivative. Both halves of the moments have it, and this reads the upper one.
+abbrev pub bend : (moments : List (List Float)) (i j : ℕ) → Float
+bend moments i j = cond (ltb i j) (item j (line i moments)) (item i (line j moments))
+
+abbrev pub coefficient : (moments : List (List Float)) (penalties : List Float) (i j : ℕ) → Float
+coefficient moments penalties i j =
+  cond (eqb i j) (add binary64 (bend moments i j) (item i penalties)) (bend moments i j)
+
+abbrev pub equation : (moments : List (List Float)) (penalties slopes : List Float) → ℕ → List Float
+equation moments penalties slopes i = table (coefficient moments penalties i) (length moments) ++ [ item i slopes ]
+
+abbrev pub equations : (moments : List (List Float)) (penalties slopes : List Float) → List (List Float)
+equations moments penalties slopes = table (equation moments penalties slopes) (length moments)
+
+-- The columns before `k` hold nothing but the unit matrix by now, so they stay as they are.
+abbrev pub cleared_item : (pivot row : List Float) → Bool → (k j : ℕ) → Float
+cleared_item pivot row is_pivot k j =
+  cond (ltb j k) (item j row)
+    (cond is_pivot (div binary64 (item j row) (item k pivot))
+      (fused (sub binary64 zero (div binary64 (item k row) (item k pivot))) (item j pivot) (item j row)))
+
+abbrev pub cleared_row : (pivot row : List Float) → Bool → ℕ → List Float
+cleared_row pivot row is_pivot k = table (cleared_item pivot row is_pivot k) (length row)
+
+abbrev pub cleared : ℕ → List (List Float) → List (List Float)
+cleared k rows = table (λ i. cleared_row (line k rows) (line i rows) (eqb i k) k) (length rows)
+
+-- Clears `count` columns, from `k` on.
+abbrev pub cleared_from : (k count : ℕ) → List (List Float) → List (List Float)
+cleared_from k none rows = rows
+cleared_from k (suc count) rows = cleared_from (k + 1) count (cleared k rows)
+
+abbrev pub solution : List (List Float) → List Float
+solution system = column (length system) (cleared_from 0 (length system) system)
+
+abbrev pub is_flat : (slopes bounds : List Float) → Bool
+is_flat slopes bounds = every (λ i. le (abs (item i slopes)) (item i bounds)) (length slopes)
+
+-- ---- The inverse of the second derivatives
+
+abbrev pub unit : (i size : ℕ) → List Float
+unit i size = table (λ j. cond (eqb i j) one zero) size
+
+-- The matrix of Newton's equations, and the unit matrix after it.
+abbrev pub widened : (moments : List (List Float)) (penalties : List Float) → List (List Float)
+widened moments penalties =
+  table (λ i. table (coefficient moments penalties i) (length moments) ++ unit i (length moments)) (length moments)
+
+abbrev pub inverse : (moments : List (List Float)) (penalties : List Float) → List (List Float)
+inverse moments penalties = map (drop (length moments)) (cleared_from 0 (length moments) (widened moments penalties))
+
+-- What BFGS makes of an inverse after a step along which the slope changed by `change`.
+abbrev pub changed_line : (inverse : List (List Float)) (step turned : List Float) (part grow : Float) → ℕ → List Float
+changed_line inverse step turned part grow i =
+  add_scaled (add_scaled (line i inverse) (sub binary64 (mul binary64 grow (item i step)) (mul binary64 part (item i turned))) step)
+    (sub binary64 zero (mul binary64 part (item i step))) turned
+
+abbrev pub changed : (inverse : List (List Float)) (step turned : List Float) (part grow : Float) → List (List Float)
+changed inverse step turned part grow = table (changed_line inverse step turned part grow) (length inverse)
+
+abbrev pub improved : (inverse : List (List Float)) (step change : List Float) → List (List Float)
+improved inverse step change =
+  changed inverse step (product inverse change) (div binary64 one (dot step change))
+    (mul binary64
+      (add binary64 one (mul binary64 (dot change (product inverse change)) (div binary64 one (dot step change))))
+      (div binary64 one (dot step change)))

@@ -1,0 +1,136 @@
+//! What a fitted model goes by, as in `sklearn.inspection`. This works for any model, since it only looks at its answers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+
+use algebra::copied;
+use math::{F, column, item, mean};
+use model::{Predictor, Score};
+use random::Random;
+
+/// A row with another item in one place. If there is no such place, it stays as it is.
+pub fn altered(row: &[F], place: usize, x: F) -> Vec<F>
+    ensures { result ≡ specs.altered place x row.now }
+{
+    let mut out = copied(row);
+    if place < out.len() {
+        out[place] = x;
+    }
+    out
+}
+
+/// The rows with other items in one column.
+pub fn with_column(rows: &[Vec<F>], place: usize, items: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.with_column place items.now rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(altered(&rows[i], place, item(items, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The items at some places. There is a 0 for each place that doesn't exist.
+pub fn taken(items: &[F], places: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.taken items.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(item(items, place));
+    }
+    out
+}
+
+/// How much worse a score is than the one before. More is worse, also where the score is an error.
+fn loss(before: F, after: F, is_loss: bool) -> F
+    ensures { result ≡ specs.loss is_loss before after }
+{
+    if is_loss { after - before } else { before - after }
+}
+
+/// How much worse a model gets if a column is shuffled, `repeats` times one after another.
+///
+/// This is a row of `permutation_importance(..).importances`. A column that the model doesn't go by has 0. The numbers are
+/// those of scikit-learn, given the seed that it draws from its `random_state`.
+pub fn column_importance<M: Predictor, S: Score<M::Answer>>(
+    model: &M,
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[M::Answer],
+    place: usize,
+    repeats: usize,
+    seed: u32,
+) -> Vec<F>
+    ensures {
+        result
+          ≡ specs.column_importance (M-Predictor.answer model.now) (S-Score.worth score.now targets.now)
+              (S-Score.is_less_better score.now) rows.now place repeats seed
+    }
+{
+    let before = score.score(targets, &model.predict_all(rows));
+    let mut random = Random::new(seed);
+    let mut order = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    'numbers: while i < rows.len() {
+        order.push(i);
+        i += 1;
+    }
+    let mut items = column(rows, place);
+    let mut out = Vec::with_capacity(repeats);
+    let mut round = 0;
+    'rounds: while round < repeats {
+        random.shuffle(&mut order);
+        items = taken(&items, &order);
+        let guess = model.predict_all(&with_column(rows, place, &items));
+        out.push(loss(before, score.score(targets, &guess), score.is_loss()));
+        round += 1;
+    }
+    out
+}
+
+/// `column_importance` for each of the first `width` columns.
+pub fn permutation_importance<M: Predictor, S: Score<M::Answer>>(
+    model: &M,
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[M::Answer],
+    width: usize,
+    repeats: usize,
+    seed: u32,
+) -> Vec<Vec<F>>
+    ensures {
+        result
+          ≡ specs.table
+              (λ place. specs.column_importance (M-Predictor.answer model.now) (S-Score.worth score.now targets.now)
+                (S-Score.is_less_better score.now) rows.now place repeats seed)
+              width
+    }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut place = 0;
+    while place < width {
+        out.push(column_importance(model, score, rows, targets, place, repeats, seed));
+        place += 1;
+    }
+    out
+}
+
+/// The mean answer for all rows if each had this number in a column, for each number of a grid. This is
+/// `partial_dependence` with `method="brute"`.
+pub fn partial_dependence<M: Predictor<Answer = F>>(model: &M, rows: &[Vec<F>], place: usize, grid: &[F]) -> Vec<F>
+    ensures { result ≡ specs.partial_dependence (M-Predictor.answer model.now) rows.now place grid.now }
+{
+    let mut out = Vec::with_capacity(grid.len());
+    for &x in grid {
+        let mut some = Vec::with_capacity(rows.len());
+        for row in rows {
+            some.push(altered(row, place, x));
+        }
+        out.push(mean(&model.predict_all(&some)));
+    }
+    out
+}

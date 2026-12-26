@@ -1,0 +1,363 @@
+//! Random forests, as `RandomForestClassifier` and `RandomForestRegressor`: many trees, each grown from other rows and
+//! features, whose answers are averaged.
+//!
+//! Features are sorted into bins first. Everything random depends on the seed alone. So the forest is the same for any
+//! number of threads.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{add_to, quotients, zeros};
+use binning::{Binned, bin_all, parted};
+use fixed::{scale_for, whole};
+use flat::{Flat, ends, first, flatten, values_at};
+use grower::{Limits, Sample, mix};
+use math::{F, argmax, count, item, maximum, minimum, weighed_mean};
+use parallel::{Job, Rowwise};
+use random::Random;
+
+/// How a forest grows.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    /// The number of trees.
+    pub trees: usize,
+    /// The greatest depth of a tree. The root is at depth 0.
+    pub depth: usize,
+    /// How much each side of a cut has to weigh at least, where the lightest row that weighs something counts as 1. A row
+    /// counts as often as it was drawn. If all weigh the same, that is a number of samples. In any case, 1 asks for one row.
+    pub least: u64,
+    /// How many random features each cut may choose from.
+    pub tries: usize,
+    /// The greatest number of bins of a feature, at most 256.
+    pub bins: usize,
+    pub seed: u32,
+    /// Whether each tree gets as many random rows as there are, drawn with repeats. Otherwise it gets each row once.
+    pub bootstrap: bool,
+}
+
+/// Which slot a row pulls in, how much, and what it weighs.
+#[derive(Clone, Copy)]
+pub struct Mark {
+    pub slot: usize,
+    pub pull: u64,
+    pub weight: u64,
+}
+
+/// The grown trees. A forest of numbers answers with `base` plus their average.
+#[derive(Drop)]
+pub struct Forest {
+    pub base: F,
+    pub slots: usize,
+    pub trees: Vec<Flat>,
+}
+
+/// How often each of `size` rows is drawn, if as many are drawn.
+pub fn drawn_counts(size: usize, seed: u32) -> Vec<u64>
+    ensures { result ≡ specs.drawn_counts size size (specs.seeded seed) (specs.copies 0 size) }
+{
+    let mut random = Random::new(seed);
+    let mut counts = copies(0, size);
+    let mut left = size;
+    while 0 < left {
+        let i = random.below(size);
+        counts[i] = counts[i].wrapping_add(1);
+        left -= 1;
+    }
+    counts
+}
+
+/// A number, `size` times.
+fn copies(x: u64, size: usize) -> Vec<u64>
+    ensures { result ≡ specs.copies x size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(x);
+        i += 1;
+    }
+    out
+}
+
+/// The samples for a tree: each row that was drawn and has a weight.
+pub fn sampled(marks: &[Mark], counts: &[u64]) -> Vec<Sample>
+    ensures { result ≡ specs.sampled 0 marks.now counts.now }
+{
+    let mut out = Vec::with_capacity(marks.len());
+    let mut place = 0;
+    while place < marks.len() {
+        let mark = marks[place];
+        let often = if place < counts.len() { counts[place] } else { 0 };
+        let weight = mark.weight.wrapping_mul(often);
+        if weight != 0 {
+            out.push(Sample { place, slot: mark.slot, pull: mark.pull.wrapping_mul(often), weight });
+        }
+        place += 1;
+    }
+    out
+}
+
+/// The work of growing a forest, a tree at a time.
+#[derive(Drop)]
+struct Growing<'a> {
+    codes: &'a [Vec<u8>],
+    cuts: &'a [Vec<F>],
+    slots: usize,
+    limits: Limits,
+    marks: &'a [Mark],
+    plan: Plan,
+}
+
+impl Job for Growing<'_> {
+    type Out = Flat;
+
+    ghost made = { λ it i. specs.flat_tree it.codes.now it.cuts.now it.slots it.limits it.marks.now it.plan i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Flat {
+        let plan = self.plan;
+        let key = mix((plan.seed as u64).wrapping_add(i as u64));
+        let size = self.marks.len();
+        let counts = if plan.bootstrap { drawn_counts(size, (key % 4294967296) as u32) } else { copies(1, size) };
+        let samples = sampled(self.marks, &counts);
+        flatten(&grower::tree(self.codes, self.cuts, self.slots, &self.limits, plan.depth, key, &samples, 1), self.slots)
+    }
+}
+
+/// The least weight above 0, or infinity if there is none.
+fn lightest(weights: &[F]) -> F
+    ensures { result ≡ specs.lightest weights.now }
+{
+    let mut best: F = F::new(f64::INFINITY);
+    for &weight in weights {
+        if (F::new(0.0) < weight) & (weight < best) {
+            best = weight;
+        }
+    }
+    best
+}
+
+/// The product, but at most the greatest word.
+fn capped(a: u64, b: u64) -> u64
+    ensures { result ≡ specs.capped a b }
+{
+    if 0 < b && 18446744073709551615 / b < a { 18446744073709551615 } else { a * b }
+}
+
+/// Grows the trees for some marks. Each side of a cut has to weigh at least `least`.
+fn grow(rows: &[Vec<F>], marks: &[Mark], width: usize, slots: usize, least: u64, rate: F, plan: Plan, threads: usize) -> Vec<Flat>
+    ensures { result ≡ specs.grown rows.now marks.now width slots least rate plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limits = Limits { least, tries: plan.tries, ridge: F::new(0.0), gain: F::new(f64::NEG_INFINITY), rate };
+    let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
+    parallel::run(&Growing { codes: &codes, cuts: &cuts, slots, limits, marks, plan }, plan.trees, threads)
+}
+
+/// The unit of which some numbers are multiples, so that no sum of them overflows.
+pub fn unit_of(xs: &[F]) -> F
+    ensures { result ≡ specs.scale_of xs.now }
+{
+    scale_for(count(xs.len()) * farthest(xs))
+}
+
+/// Learns to tell classes apart. Each cut is the best by the Gini index. `weights` says how much each row counts.
+pub fn fit_classes(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    classes: usize,
+    plan: Plan,
+    threads: usize,
+) -> Forest
+    ensures { result ≡ specs.fit_classes rows.now labels.now weights.now width classes plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let unit = unit_of(weights);
+    let mut marks = Vec::with_capacity(labels.len());
+    let mut i = 0;
+    for &label in labels {
+        let weight = whole(item(weights, i), unit);
+        marks.push(Mark { slot: label, pull: weight, weight });
+        i += 1;
+    }
+    let least = capped(plan.least, whole(lightest(weights), unit));
+    let trees = grow(rows, &marks, width, classes, least, F::new(1.0), plan, threads);
+    Forest { base: F::new(0.0), slots: classes, trees }
+}
+
+/// The one of the least and the greatest number that is farther from 0.
+pub fn farthest(xs: &[F]) -> F
+    ensures { result ≡ specs.farthest xs.now }
+{
+    let (low, high) = (minimum(xs), maximum(xs));
+    if low + high < F::new(0.0) { low } else { high }
+}
+
+/// How far each target is from the base, times its weight.
+fn pulls(targets: &[F], weights: &[F], base: F) -> Vec<F>
+    ensures { result ≡ specs.pulls 0 targets.now weights.now base }
+{
+    let mut out = Vec::with_capacity(targets.len());
+    let mut i = 0;
+    for &target in targets {
+        out.push(item(weights, i) * (target - base));
+        i += 1;
+    }
+    out
+}
+
+/// Learns numbers. Each cut is the best by the squared error. `weights` says how much each row counts.
+pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, plan: Plan, threads: usize) -> Forest
+    ensures { result ≡ specs.fit_numbers rows.now targets.now weights.now width plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let base = weighed_mean(weights, targets);
+    let pulls = pulls(targets, weights, base);
+    let scale = unit_of(&pulls);
+    let unit = unit_of(weights);
+    let mut marks = Vec::with_capacity(targets.len());
+    let mut i = 0;
+    for &pull in &pulls {
+        marks.push(Mark { slot: 0, pull: whole(pull, scale), weight: whole(item(weights, i), unit) });
+        i += 1;
+    }
+    let least = capped(plan.least, whole(lightest(weights), unit));
+    let trees = grow(rows, &marks, width, 1, least, unit / scale, plan, threads);
+    Forest { base, slots: 1, trees }
+}
+
+/// Adds to the sum of each row what a tree with one slot answers.
+pub fn pile(tree: &Flat, rows: &[Vec<F>], sums: &mut [F])
+    ensures { sums.new ≡ specs.piled_up tree.now rows.now sums.old }
+{
+    let ends = ends(tree, rows);
+    let mut i = 0;
+    while i < sums.len() {
+        if i < ends.len() {
+            sums[i] = sums[i] + first(tree, ends[i]);
+        }
+        i += 1;
+    }
+}
+
+/// The sums of the trees' shares, for each row.
+fn sums_of(trees: &[Flat], slots: usize, rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.shares_from (specs.zeros slots) trees.now) rows.now }
+{
+    let mut sums = Vec::with_capacity(rows.len());
+    for row in rows {
+        sums.push(zeros(slots));
+    }
+    for tree in trees {
+        let ends = ends(tree, rows);
+        let mut i = 0;
+        while i < sums.len() {
+            if i < ends.len() {
+                add_to(&mut sums[i], values_at(tree, ends[i]));
+            }
+            i += 1;
+        }
+    }
+    sums
+}
+
+/// Answers with a class.
+#[derive(Drop)]
+struct Classes<'a> {
+    forest: &'a Forest,
+}
+
+impl Rowwise for Classes<'_> {
+    type Out = usize;
+
+    ghost answered = { λ it row. specs.class_of it.forest.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let sums = sums_of(&self.forest.trees, self.forest.slots, rows);
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &sums {
+            out.push(argmax(row));
+        }
+        out
+    }
+}
+
+/// Answers with the share of each class.
+#[derive(Drop)]
+struct Shares<'a> {
+    forest: &'a Forest,
+}
+
+impl Rowwise for Shares<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.shares it.forest.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let sums = sums_of(&self.forest.trees, self.forest.slots, rows);
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &sums {
+            out.push(quotients(row, self.forest.trees.len()));
+        }
+        out
+    }
+}
+
+/// Answers with a number.
+#[derive(Drop)]
+struct Numbers<'a> {
+    forest: &'a Forest,
+}
+
+impl Rowwise for Numbers<'_> {
+    type Out = F;
+
+    ghost answered = { λ it row. specs.number it.forest.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut sums = zeros(rows.len());
+        for tree in &self.forest.trees {
+            pile(tree, rows, &mut sums);
+        }
+        let size = count(self.forest.trees.len());
+        let mut out = Vec::with_capacity(rows.len());
+        for &sum in &sums {
+            out.push(self.forest.base + sum / size);
+        }
+        out
+    }
+}
+
+impl Forest {
+    /// The class of each row: the one with the greatest share.
+    pub fn classes(&self, rows: &[Vec<F>], threads: usize) -> Vec<usize>
+        ensures { result ≡ map (specs.class_of self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        parallel::each(&Classes { forest: self }, rows, threads)
+    }
+
+    /// The share of each class for each row: the average of the shares in the leaves that it falls into.
+    pub fn shares(&self, rows: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.shares self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        parallel::each(&Shares { forest: self }, rows, threads)
+    }
+
+    /// The number for each row.
+    pub fn numbers(&self, rows: &[Vec<F>], threads: usize) -> Vec<F>
+        ensures { result ≡ map (specs.number self.now) rows.now }
+        total_if { 1 < threads → 2 < this-call.lock_limit }
+    {
+        parallel::each(&Numbers { forest: self }, rows, threads)
+    }
+}

@@ -1,0 +1,171 @@
+-- Why the pieces' sums are those of each cluster's rows, and why threads may share the pieces.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_to, line
+from Rattle.algebra.specs.Sums use item_table, line_table
+from Rattle.cluster.specs use Piece, add_sizes, add_sums, cluster_size, cluster_sum, cut, cuts, divided, labels, moved_item, piece, pieces, tallied, zeros
+from Rattle.cluster.specs.Gather use counted, gathered, label_table
+from Rattle.math.specs use chosen, column, count, item, part, sum_from
+use Rattle.math.specs as math
+from Rattle.math.specs.Tables use length-over, table, table_same
+from Rattle.neighbors.specs use label_at
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use
+    drop, drop-drop, drop-take, drop_of_length-le, length, length-append, length-drop, length-take_of_le, take, take-append-drop, take-take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Cutting
+
+shorter : (size : ℕ) (row : List Float) (rows : List (List Float)) → 0 < size → length (drop size (row ∷ rows)) ≤ length rows
+shorter size row rows some = omega only (some, length-drop size (row ∷ rows))
+
+-- Any number of pieces that is enough gives the same.
+pub cut_same : (m n size : ℕ) (rows : List (List Float)) → 0 < size → length rows ≤ m → length rows ≤ n → cut m size rows ≡ cut n size rows
+cut_same zero zero size rows some a b = refl
+cut_same zero (suc n) size [] some a b = refl
+cut_same zero (suc n) size (row ∷ rows) some a b = absurd omega
+cut_same (suc m) zero size [] some a b = refl
+cut_same (suc m) zero size (row ∷ rows) some a b = absurd omega
+cut_same (suc m) (suc n) size [] some a b = refl
+cut_same (suc m) (suc n) size (row ∷ rows) some a b =
+  let less = shorter size row rows some in
+  ap (λ l. take size (row ∷ rows) ∷ l) (cut_same m n size (drop size (row ∷ rows)) some (omega only (a, less)) (omega only (b, less)))
+
+pub cut_next : (size : ℕ) (rows : List (List Float)) → 0 < size → 0 < length rows →
+  cut (length rows) size rows ≡ take size rows ∷ cut (length (drop size rows)) size (drop size rows)
+cut_next size [] some any = absurd omega
+cut_next size (row ∷ rows) some any =
+  ap (λ l. take size (row ∷ rows) ∷ l) (cut_same (length rows) (length (drop size (row ∷ rows))) size (drop size (row ∷ rows)) some (shorter size row rows some) omega)
+
+pub cut_none : (size : ℕ) (rows : List (List Float)) → length rows ≡ 0 → cut (length rows) size rows ≡ []
+cut_none size [] none = refl
+cut_none size (row ∷ rows) none = absurd omega
+
+-- The loop that takes a piece at a time.
+pub cut_step : (size : ℕ) (rows : List (List Float)) (at end : ℕ) → 0 < size → at < length rows →
+  ((length rows - at < size) × (end ≡ length rows)) ⊎ ((size ≤ length rows - at) × (end ≡ at + size)) →
+  cut (length (drop at rows)) size (drop at rows) ≡ part at end rows ∷ cut (length (drop end rows)) size (drop end rows)
+cut_step size rows at end some inside cases =
+  cut_next size (drop at rows) some (omega only (length-drop at rows, inside))
+    ∙ (λ k. first k ∷ cut (length (rest k)) size (rest k))
+  where
+    first : take size (drop at rows) ≡ part at end rows
+    first = elim cases [
+        inl way ↦ take_of_length-le (drop at rows) (omega only (length-drop at rows, way.0)) ∙ ap (drop at) (sym (take_of_length-le rows (omega only (way.1))))
+      | inr way ↦ ap (λ n. take n (drop at rows)) (let e : size ≡ end - at = omega only (way.1) in e) ∙ sym (drop-take at end rows) ]
+    rest : drop size (drop at rows) ≡ drop end rows
+    rest = elim cases [
+        inl way ↦ drop-drop size at rows ∙ drop_of_length-le rows (omega only (way.0, inside)) ∙ sym (drop_of_length-le rows (omega only (way.1)))
+      | inr way ↦ drop-drop size at rows ∙ ap (λ n. drop n rows) (sym way.1) ]
+
+-- Rows that are split after some whole pieces.
+pub cut_split : (count size : ℕ) (rows : List (List Float)) → 0 < size → count * size ≤ length rows →
+  cut (length (take (count * size) rows)) size (take (count * size) rows) ++ cut (length (drop (count * size) rows)) size (drop (count * size) rows)
+    ≡ cut (length rows) size rows
+cut_split zero size rows some inside = (λ k. cut (length (take (none k) rows)) size (take (none k) rows) ++ cut (length (drop (none k) rows)) size (drop (none k) rows))
+  where
+    none : zero * size ≡ 0
+    none = omega
+cut_split (suc count) size rows some inside =
+  let step : suc count * size ≡ size + count * size = grind in
+  let long : size + count * size ≤ length rows = omega only (inside, step) in
+  let front = take (size + count * size) rows in
+  let size_is : length front ≡ size + count * size = length-take_of_le (size + count * size) rows long in
+  let one : take size front ≡ take size rows = take-take size (size + count * size) rows ∙ ap (λ n. take n rows) grind in
+  let two : drop size front ≡ take (count * size) (drop size rows) = drop-take size (size + count * size) rows ∙ ap (λ n. take n (drop size rows)) (let e : size + count * size - size ≡ count * size = omega in e) in
+  let three : drop (size + count * size) rows ≡ drop (count * size) (drop size rows) = sym (drop-drop (count * size) size rows) in
+  let split : (n : ℕ) → List (List (List Float)) = λ n. cut (length (take n rows)) size (take n rows) ++ cut (length (drop n rows)) size (drop n rows) in
+  ap split step
+    ∙ (λ k. cut_next size front some (omega only (size_is, some)) k ++ cut (length (three k)) size (three k))
+    ∙ (λ k. one k ∷ (cut (length (two k)) size (two k) ++ cut (length (drop (count * size) (drop size rows))) size (drop (count * size) (drop size rows))))
+    ∙ ap (λ l. take size rows ∷ l) (cut_split count size (drop size rows) some (omega only (long, length-drop size rows)))
+    ∙ sym (cut_next size rows some (omega only (long, some)))
+
+-- ---- One cluster's sums and size
+
+pub sizes_least : (cluster size : ℕ) (all : List Piece) → size ≤ add_sizes cluster size all
+sizes_least cluster size [] = omega
+sizes_least cluster size (some ∷ more) = omega only (sizes_least cluster (size + label_at cluster some.1) more)
+
+pub piece_sum : (width : ℕ) (centers rows : List (List Float)) (cluster j : ℕ) → cluster < length centers → j < width →
+  item j (line cluster (piece width centers rows).0) ≡ cluster_sum centers rows cluster j
+piece_sum width centers rows cluster j inside below =
+  let start = table (λ _. zeros width) (length centers) in
+  let first : line cluster start ≡ zeros width = line_table (λ _. zeros width) (length centers) cluster inside in
+  let sums = gathered start rows (labels centers rows) cluster width (omega only (inside, length-over (λ _. zeros width) 0 (length centers))) (ap length first ∙ length-over _ 0 width) in
+  sums.1 j below ∙ ap (λ x. sum_from x (chosen cluster (labels centers rows) (column j rows))) (ap (item j) first ∙ item_table (λ _. math.zero) width j below)
+
+pub piece_size : (width : ℕ) (centers rows : List (List Float)) (cluster j : ℕ) → cluster < length centers →
+  label_at cluster (piece width centers rows).1 ≡ cluster_size centers rows cluster j
+piece_size width centers rows cluster j inside =
+  omega only (counted (table (λ _. 0) (length centers)) rows (labels centers rows) cluster j (omega only (inside, length-over {A = ℕ} (λ _. 0) 0 (length centers))),
+    label_table (λ _. 0) (length centers) cluster inside)
+
+chosen_append : (cluster : ℕ) (centers xs ys : List (List Float)) (j : ℕ) → cluster_size centers (xs ++ ys) cluster j ≡ cluster_size centers xs cluster j + cluster_size centers ys cluster j
+chosen_append cluster centers [] ys j = omega
+chosen_append cluster centers (x ∷ xs) ys j = go (eqb (labels_first x) cluster) (chosen_append cluster centers xs ys j)
+  where
+    labels_first : List Float → ℕ
+    labels_first x = label_at 0 (labels centers [ x ])
+    go : (test : Bool) → cluster_size centers (xs ++ ys) cluster j ≡ cluster_size centers xs cluster j + cluster_size centers ys cluster j →
+      length (cond test (item j x ∷ chosen cluster (labels centers (xs ++ ys)) (column j (xs ++ ys))) (chosen cluster (labels centers (xs ++ ys)) (column j (xs ++ ys))))
+        ≡ length (cond test (item j x ∷ chosen cluster (labels centers xs) (column j xs)) (chosen cluster (labels centers xs) (column j xs))) + cluster_size centers ys cluster j
+    go true rest = omega only (rest)
+    go false rest = rest
+
+pub size_most : (cluster : ℕ) (centers rows : List (List Float)) (j : ℕ) → cluster_size centers rows cluster j ≤ length rows
+size_most cluster centers [] j = omega
+size_most cluster centers (x ∷ xs) j = go (eqb (label_at 0 (labels centers [ x ])) cluster) (size_most cluster centers xs j)
+  where
+    go : (test : Bool) → cluster_size centers xs cluster j ≤ length xs →
+      length (cond test (item j x ∷ chosen cluster (labels centers xs) (column j xs)) (chosen cluster (labels centers xs) (column j xs))) ≤ suc (length xs)
+    go true rest = omega only (rest)
+    go false rest = omega only (rest)
+
+all_sizes : (most size width : ℕ) (centers rows : List (List Float)) (cluster j n : ℕ) → cluster < length centers → 0 < size → length rows ≤ most →
+  add_sizes cluster n (map (piece width centers) (cut most size rows)) ≡ n + cluster_size centers rows cluster j
+all_sizes zero size width centers [] cluster j n inside some long = omega
+all_sizes zero size width centers (row ∷ rows) cluster j n inside some long = absurd omega
+all_sizes (suc most) size width centers [] cluster j n inside some long = omega
+all_sizes (suc most) size width centers (row ∷ rows) cluster j n inside some long =
+  let all : List (List Float) = row ∷ rows in
+  omega only (
+    all_sizes most size width centers (drop size all) cluster j (n + label_at cluster (piece width centers (take size all)).1) inside some (omega only (long, shorter size row rows some)),
+    piece_size width centers (take size all) cluster j inside,
+    chosen_append cluster centers (take size all) (drop size all) j,
+    ap (λ l. cluster_size centers l cluster j) (take-append-drop size all))
+
+pub pieces_size : (width : ℕ) (centers rows : List (List Float)) (cluster j : ℕ) → cluster < length centers →
+  add_sizes cluster 0 (pieces width centers rows) ≡ cluster_size centers rows cluster j
+pieces_size width centers rows cluster j inside =
+  omega only (all_sizes (length rows) 1024 width centers rows cluster j 0 inside omega omega)
+
+all_sums : (width : ℕ) (centers : List (List Float)) (cluster : ℕ) (sums : List Float) (parts : List (List (List Float))) → cluster < length centers → length sums ≡ width →
+  (length (add_sums cluster sums (map (piece width centers) parts)) ≡ width)
+  × ((j : ℕ) → j < width → item j (add_sums cluster sums (map (piece width centers) parts)) ≡ sum_from (item j sums) (map (λ some. cluster_sum centers some cluster j) parts))
+all_sums width centers cluster sums [] inside size = (size, λ j _. refl)
+all_sums width centers cluster sums (some ∷ parts) inside size =
+  let next = add_to sums (line cluster (piece width centers some).0) in
+  let rest = all_sums width centers cluster next parts inside (length-over _ 0 (length sums) ∙ size) in
+  (rest.0, λ j below.
+    rest.1 j below ∙ ap (λ x. sum_from x (map (λ some. cluster_sum centers some cluster j) parts))
+      (item_table (λ j. add binary64 (item j sums) (item j (line cluster (piece width centers some).0))) (length sums) j (omega only (below, size))
+        ∙ ap (add binary64 (item j sums)) (piece_sum width centers some cluster j inside below)))
+
+pub moved_is : (width : ℕ) (centers rows : List (List Float)) (cluster : ℕ) → cluster < length centers →
+  divided (add_sums cluster (zeros width) (pieces width centers rows)) (add_sizes cluster 0 (pieces width centers rows)) (line cluster centers)
+    ≡ table (moved_item centers rows cluster) width
+moved_is width centers rows cluster inside =
+  let all = pieces width centers rows in
+  let sums = all_sums width centers cluster (zeros width) (cuts rows) inside (length-over _ 0 width) in
+  ap (table (λ j. cond (eqb (add_sizes cluster 0 all) 0) (item j (line cluster centers)) (div binary64 (item j (add_sums cluster (zeros width) all)) (count (add_sizes cluster 0 all))))) sums.0
+    ∙ table_same _ _ width (λ j below.
+        let size = pieces_size width centers rows cluster j inside in
+        let total : item j (add_sums cluster (zeros width) all) ≡ math.sum (map (λ some. cluster_sum centers some cluster j) (cuts rows)) =
+          sums.1 j below ∙ ap (λ x. sum_from x (map (λ some. cluster_sum centers some cluster j) (cuts rows))) (item_table (λ _. math.zero) width j below) in
+        (λ k. cond (eqb (size k) 0) (item j (line cluster centers)) (div binary64 (total k) (count (size k)))))

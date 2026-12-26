@@ -1,0 +1,191 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come.
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.neighbors.specs.Packing use Reaching
+from Rattle.neighbors.specs.Turns use Turn
+from Rattle.math.specs use argmax, count, forget_nan_bits, item, mean, squared_distance, zero
+from Rattle.math.specs.Tables use over, table
+from Rattle.metrics.specs use tally
+from Rattle.neighbors.crate.given use
+    absorb-given, blanked-given, class_shares_all-given, classify_all-given, distances-given, groups-given, packed-given,
+    put_reaches-given, reach_four-given, is_full-given, items_at-given, labels_at-given,
+    nearest-given, nearest_all-given, place-given, places-given, quick_nearest-given, regress_all-given,
+    shares-given, visit-given
+from Rattle.neighbors.crate.closures use nearest_split-closure-2-Value
+from RattleOwnership.References use RefValue
+use Rattle.neighbors.specs as specs
+from RattleGenerated.Prelude use List, [], cond, drop, eqb, false, length, take, true, ℕ, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64, inf
+from std.List use map
+
+abbrev pub distances {𝓁} : distances-given {𝓁, _}
+distances = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. squared_distance now.point.now (line i now.rows.now)) now.i (length now.rows.now - now.i)
+      ≡ table (λ i. squared_distance now.point.now (line i now.rows.now)) (length now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub blanked {𝓁} : blanked-given {𝓁, _}
+blanked = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. cond (eqb i now.at) (inf false) (item i now.xs.now)) now.i (length now.xs.now - now.i)
+      ≡ table (λ i. cond (eqb i now.at) (inf false) (item i now.xs.now)) (length now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub shares {𝓁} : shares-given {𝓁, _}
+shares = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. div binary64 (count (tally class now.labels.now)) (count (length now.labels.now))) now.class (now.classes - now.class)
+      ≡ table (λ class. div binary64 (count (tally class now.labels.now)) (count (length now.labels.now))) (now.classes);
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub nearest {𝓁} : nearest-given {𝓁, _}
+nearest = record {
+  loop-taken = λ now. now.out ++ specs.nearest_from (now.k - now.taken) now.left ≡ specs.nearest now.k now.xs.now;
+  loop-taken-measure = λ now. now.k - now.taken;
+}
+
+abbrev pub labels_at {𝓁} : labels_at-given {𝓁, _}
+labels_at = record {
+  loop-place = λ now. now.out ++ specs.labels_at now.labels.now now.place-iterator ≡ specs.labels_at now.labels.now now.places.now;
+}
+
+abbrev pub items_at {𝓁} : items_at-given {𝓁, _}
+items_at = record {
+  loop-place = λ now. now.out ++ specs.items_at now.xs.now now.place-iterator ≡ specs.items_at now.xs.now now.places.now;
+}
+
+abbrev pub packed {𝓁} : packed-given {𝓁, _}
+packed = record {
+  columns = λ now. (length now.out ≡ now.j) × (now.j ≤ now.width)
+    × ((j i : ℕ) → j < now.j → i < 8 → forget_nan_bits (item i (line j now.out)) ≡ item j (line i now.rows.now));
+  columns-measure = λ now. now.width - now.j;
+  items = λ now. (length now.some ≡ 8) × (now.i ≤ 8) × ((i : ℕ) → i < now.i → forget_nan_bits (item i now.some) ≡ item now.j (line i now.rows.now));
+  items-measure = λ now. 8 - now.i;
+}
+
+abbrev pub groups {𝓁} : groups-given {𝓁, _}
+groups = record {
+  loop-c = λ now. (now.c ≤ length now.rows.now)
+    × ((rest : List (List (List Float))) → specs.ArePacked now.width (drop now.c now.rows.now) rest → specs.ArePacked now.width now.rows.now (now.out ++ rest));
+  loop-c-measure = λ now. length now.rows - now.c;
+}
+
+abbrev pub put_reaches {𝓁} : put_reaches-given {𝓁, _}
+put_reaches = record {
+  sums = λ now. Reaching now.a now.x.now now.some.now now.j × Reaching now.b now.y.now now.some.now now.j
+    × Reaching now.d now.z.now now.some.now now.j × Reaching now.e now.w.now now.some.now now.j;
+  sums-measure = λ now. now.width - now.j;
+  puts = λ now.
+    (specs.parts 0 now.near.old ++ over (λ i. forget_nan_bits (item i now.a)) now.i (8 - now.i) ≡ specs.parts 0 now.args.near.old ++ table (λ i. forget_nan_bits (item i now.a)) 8)
+    × (specs.parts 1 now.near.old ++ over (λ i. forget_nan_bits (item i now.b)) now.i (8 - now.i) ≡ specs.parts 1 now.args.near.old ++ table (λ i. forget_nan_bits (item i now.b)) 8)
+    × (specs.parts 2 now.near.old ++ over (λ i. forget_nan_bits (item i now.d)) now.i (8 - now.i) ≡ specs.parts 2 now.args.near.old ++ table (λ i. forget_nan_bits (item i now.d)) 8)
+    × (specs.parts 3 now.near.old ++ over (λ i. forget_nan_bits (item i now.e)) now.i (8 - now.i) ≡ specs.parts 3 now.args.near.old ++ table (λ i. forget_nan_bits (item i now.e)) 8);
+  puts-measure = λ now. 8 - now.i;
+}
+
+abbrev pub reach_four {𝓁} : reach_four-given {𝓁, _}
+reach_four = record {
+  loop-some = λ now. specs.SameLength now.x.now now.y.now now.z.now now.w.now (length now.x.now) → specs.AllLong (length now.x.now) now.groups.now →
+    specs.AllLong (length now.x.now) now.some-iterator
+    × (specs.parts 0 now.near.old ++ specs.all_reaches now.some-iterator now.x.now ≡ specs.all_reaches now.groups.now now.x.now)
+    × (specs.parts 1 now.near.old ++ specs.all_reaches now.some-iterator now.y.now ≡ specs.all_reaches now.groups.now now.y.now)
+    × (specs.parts 2 now.near.old ++ specs.all_reaches now.some-iterator now.z.now ≡ specs.all_reaches now.groups.now now.z.now)
+    × (specs.parts 3 now.near.old ++ specs.all_reaches now.some-iterator now.w.now ≡ specs.all_reaches now.groups.now now.w.now);
+}
+
+abbrev pub place {𝓁} : place-given {𝓁, _}
+place = record {
+  loop-i = λ now.
+    (now.i ≤ length now.best.old)
+    × (take now.i now.best.old ++ specs.placed (now.distance , now.at) (drop now.i now.best.old) ≡ specs.placed (now.distance , now.at) now.best.old);
+  loop-i-measure = λ now. length now.best - now.i;
+}
+
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+  loop-i = λ now.
+    (now.i ≤ length now.distances.now)
+    × (now.worst ≡ specs.limit now.k now.best.old)
+    × ((seen : _) → length seen ≡ now.at → specs.Kept now.k now.args.best.old seen →
+        specs.Kept now.k now.best.old (seen ++ take now.i (specs.parts now.t now.distances.now)));
+  loop-i-measure = λ now. length now.distances - now.i;
+}
+
+-- The points before `q` have the new rows, and the others don't yet. `t` is the place of point `q` among the four whose
+-- distances are there.
+abbrev pub visit {𝓁} : visit-given {𝓁, _}
+visit = record {
+  loop-q = λ now.
+    (now.t ≤ 4)
+    × ((width : ℕ) (before block : List (List Float)) → length before ≡ now.at → length block ≡ now.size → specs.ArePacked width block now.groups.now →
+        specs.is_full block width ≡ true → specs.is_full now.points.now width ≡ true → specs.KeptAll now.k now.args.bests.old now.points.now before →
+          Turn now.k now.q now.args.bests.old now.bests.old now.points.now (before ++ block)
+          × ((s : ℕ) → now.t + s < 4 → now.q + s < length now.points.now →
+              take (length block) (specs.parts (now.t + s) now.near) ≡ specs.distances block (line (now.q + s) now.points.now)));
+  loop-q-measure = λ now. length now.points - now.q;
+}
+
+abbrev pub is_full {𝓁} : is_full-given {𝓁, _}
+is_full = record {
+  loop-row = λ now. specs.is_full now.row-iterator now.width ≡ specs.is_full now.rows.now now.width;
+}
+
+abbrev pub places {𝓁} : places-given {𝓁, _}
+places = record {
+  loop-entry = λ now. now.out ++ specs.places now.entry-iterator ≡ specs.places now.best.now;
+}
+
+abbrev pub quick_nearest {𝓁} : quick_nearest-given {𝓁, _}
+quick_nearest = record {
+  start = λ now.
+    (length now.bests ≡ now.q) × (now.q ≤ length now.points.now) × ((r : ℕ) → specs.best_at r now.bests ≡ []);
+  start-measure = λ now. length now.points - now.q;
+  blocks = λ now. (now.at ≤ length now.rows.now) × specs.KeptAll now.k now.bests now.points.now (take now.at now.rows.now);
+  blocks-measure = λ now. length now.rows - now.at;
+  finish = λ now.
+    now.out ++ over (λ q. specs.nearest now.k (specs.distances now.rows.now (line q now.points.now))) now.q (length now.points.now - now.q)
+      ≡ table (λ q. specs.nearest now.k (specs.distances now.rows.now (line q now.points.now))) (length now.points.now);
+  finish-measure = λ now. length now.bests - now.q;
+}
+
+abbrev pub nearest_all {𝓁} : nearest_all-given {𝓁, _}
+nearest_all = record {
+  loop-point = λ now. now.out ++ specs.nearest_all now.rows.now now.point-iterator now.k ≡ specs.nearest_all now.rows.now now.points.now now.k;
+}
+
+abbrev pub class_shares_all {𝓁} : class_shares_all-given {𝓁, _}
+class_shares_all = record {
+  loop-places = λ now.
+    now.out ++ map (λ places. specs.shares (specs.labels_at now.labels.now places) now.classes) now.places-iterator
+      ≡ map (λ places. specs.shares (specs.labels_at now.labels.now places) now.classes) now.all;
+}
+
+abbrev pub classify_all {𝓁} : classify_all-given {𝓁, _}
+classify_all = record {
+  loop-places = λ now.
+    now.out ++ map (λ places. argmax (specs.shares (specs.labels_at now.labels.now places) now.classes)) now.places-iterator
+      ≡ map (λ places. argmax (specs.shares (specs.labels_at now.labels.now places) now.classes)) now.all;
+}
+
+abbrev pub regress_all {𝓁} : regress_all-given {𝓁, _}
+regress_all = record {
+  loop-places = λ now.
+    now.out ++ map (λ places. mean (specs.items_at now.targets.now places)) now.places-iterator
+      ≡ map (λ places. mean (specs.items_at now.targets.now places)) now.all;
+}
+
+-- `nearest_split` calls itself with a thread fewer, from its second closure.
+abbrev pub nearest_split-size : RefValue (List (List Float)) → RefValue (List (List Float)) → ℕ → ℕ → ℕ
+nearest_split-size _ _ _ threads = 2 * threads + 1
+
+abbrev pub nearest_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} → nearest_split-closure-2-Value (RefValue (List (List Float))) (RefValue (List (List Float))) ℕ ℕ → Unit {0} → ℕ
+nearest_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2

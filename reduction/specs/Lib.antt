@@ -1,0 +1,277 @@
+-- How the directions of the most variance are found.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use add_scaled, line, product, zeros
+from Rattle.algebra.specs.Sums use scale_all
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.linear.specs use evenly, means, prediction, ridge_matrix
+from Rattle.linear.types use Linear
+from Rattle.math.specs use argmax, count, dot, fused, item, one, sum, two, zero
+from Rattle.math.specs.Tables use table
+from Rattle.reduction.types use Bent, Projection, Turning, Wave
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- 2^-52.
+abbrev pub epsilon : Float
+epsilon = fin false 1 (negsuc 51)
+
+abbrev pub mixed_item : (a : Float) (xs : List Float) (b : Float) (ys : List Float) → ℕ → Float
+mixed_item a xs b ys j = fused b (item j ys) (mul binary64 a (item j xs))
+
+abbrev pub mixed : (a : Float) (xs : List Float) (b : Float) (ys : List Float) → List Float
+mixed a xs b ys = table (mixed_item a xs b ys) (length xs)
+
+abbrev pub turn : (p q : ℕ) (cosine sine : Float) → List (List Float) → List (List Float)
+turn p q cosine sine rows =
+  set (set rows p (mixed cosine (line p rows) (sub binary64 zero sine) (line q rows))) q (mixed sine (line p rows) cosine (line q rows))
+
+abbrev pub minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+abbrev pub unit : ℕ → List (List Float)
+unit size = table (λ i. table (λ j. cond (eqb i j) one zero) size) size
+
+abbrev pub minus : Float → Float
+minus x = sub binary64 zero x
+
+-- A mirror that sends a part of a row to its last place.
+abbrev pub side_of : (part : List Float) (last : ℕ) → Float
+side_of part last =
+  cond (lt (item last part) zero) (sqrt binary64 (dot part part)) (minus (sqrt binary64 (dot part part)))
+
+abbrev pub mirror_of : (part : List Float) (last : ℕ) → List Float × Float
+mirror_of part last = (set part last (sub binary64 (item last part) (side_of part last)), side_of part last)
+
+abbrev pub mirror : (row : List Float) (size : ℕ) → List Float × Float
+mirror row size = mirror_of (take size row) (size - 1)
+
+abbrev pub pull : (across there : List Float) (by : Float) → Float
+pull across there by = minus (div binary64 (mul binary64 (mul binary64 by by) (dot across there)) two)
+
+-- Only the first items are changed.
+abbrev pub front_added : (count : ℕ) (factor : Float) (xs : List Float) (other : Float) (ys row : List Float) → List Float
+front_added count factor xs other ys row = add_scaled (add_scaled (take count row) factor xs) other ys ++ drop count row
+
+abbrev pub struck_line : (across other : List Float) → List (List Float) → ℕ → List Float
+struck_line across other square i = front_added (length across) (minus (item i across)) other (minus (item i other)) across (line i square)
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser m n = cond (leb m n) m n
+
+-- The first `count` rows are given by a function, and the others stay.
+abbrev pub front_changed : (f : ℕ → List Float) (count : ℕ) → List (List Float) → List (List Float)
+front_changed f count rows = table f (lesser count (length rows)) ++ drop (lesser count (length rows)) rows
+
+abbrev pub struck : (across : List Float) (by : Float) → List (List Float) → List (List Float)
+struck across by square =
+  let there = product (take (length across) square) across in
+  front_changed (struck_line across (mixed by there (pull across there by) across) square) (length across) square
+
+abbrev pub flipped_line : (across there : List Float) (by : Float) → List (List Float) → ℕ → List Float
+flipped_line across there by turns i = add_scaled (line i turns) (minus (mul binary64 by (item i across))) there
+
+abbrev pub flipped : (width : ℕ) (across : List Float) (by : Float) → List (List Float) → List (List Float)
+flipped width across by turns = front_changed (flipped_line across (scale_all (zeros width) across turns) by turns) (length across) turns
+
+abbrev pub diagonal : List (List Float) → ℕ → List Float
+diagonal square size = table (λ i. item i (line i square)) size
+
+-- A matrix with its first rows done, their sides, and the turns.
+abbrev pub Bending : Type 0
+Bending = List (List Float) × List Float × List (List Float)
+
+abbrev pub mirrored : (size : ℕ) (across : List Float) → Bending → Bending
+mirrored size across at = cond (lt zero (dot across across))
+  (struck across (div binary64 two (dot across across)) at.0, at.1, flipped size across (div binary64 two (dot across across)) at.2) at
+
+-- The row at `suc k` gets just one item in front of the diagonal.
+abbrev pub bend : (size k : ℕ) → Bending → Bending
+bend size k at =
+  let made = mirrored size (mirror (line (k + 1) at.0) (k + 1)).0 at in
+  (made.0, set at.1 k (mirror (line (k + 1) at.0) (k + 1)).1, made.2)
+
+abbrev pub bent_down : (size count : ℕ) → Bending → Bending
+bent_down size none at = at
+bent_down size (suc count) at = bent_down size count (bend size count at)
+
+abbrev pub bent_as : ℕ → Bending → Bent
+bent_as size at = record { heights = diagonal at.0 size; sides = at.1; turns = at.2 }
+
+abbrev pub bent : List (List Float) → ℕ → Bent
+bent square size = bent_as size (bent_down size (size - 1) (square, zeros size, unit size))
+
+-- A turn of two neighbouring directions, and what it leaves for the next one.
+abbrev pub length_with : Wave → (side : Float) → Float
+length_with wave side = sqrt binary64
+  (add binary64 (mul binary64 (mul binary64 wave.sine side) (mul binary64 wave.sine side)) (mul binary64 wave.height wave.height))
+
+abbrev pub sine_of : Wave → (side : Float) → Float
+sine_of wave side = cond (eq (length_with wave side) zero) zero (div binary64 (mul binary64 wave.sine side) (length_with wave side))
+
+abbrev pub cosine_of : Wave → (side : Float) → Float
+cosine_of wave side = cond (eq (length_with wave side) zero) one (div binary64 wave.height (length_with wave side))
+
+abbrev pub far_of : Wave → (side low high : Float) → Float
+far_of wave side low high =
+  add binary64 (mul binary64 (sub binary64 low (sub binary64 high wave.shift)) (sine_of wave side))
+    (mul binary64 (mul binary64 two (cosine_of wave side)) (mul binary64 wave.cosine side))
+
+abbrev pub next_wave : Wave → (side low high : Float) → Wave
+next_wave wave side low high = record {
+  sine = sine_of wave side;
+  cosine = cosine_of wave side;
+  shift = mul binary64 (sine_of wave side) (far_of wave side low high);
+  height = sub binary64 (mul binary64 (cosine_of wave side) (far_of wave side low high)) (mul binary64 wave.cosine side);
+}
+
+abbrev pub waved : (i next : ℕ) → Bent → Wave → Wave → Bent
+waved i next at wave after = record {
+  heights = set at.heights next (add binary64 (sub binary64 (item next at.heights) wave.shift) after.shift);
+  sides = set at.sides next (length_with wave (item i at.sides));
+  turns = turn i next after.cosine after.sine at.turns;
+}
+
+abbrev pub wave_on : (i next : ℕ) → Bent → Wave → Bent × Wave
+wave_on i next at wave =
+  (waved i next at wave (next_wave wave (item i at.sides) (item i at.heights) (item next at.heights)),
+   next_wave wave (item i at.sides) (item i at.heights) (item next at.heights))
+
+-- `count` turns, from the pair at `first + count` down to that at `first`.
+abbrev pub waves : (first count : ℕ) → Bent × Wave → Bent × Wave
+waves first none at = at
+waves first (suc count) at = waves first count (wave_on (first + count) (first + count + 1) at.0 at.1)
+
+abbrev pub half_of : (near next side : Float) → Float
+half_of near next side = div binary64 (sub binary64 next near) (mul binary64 two side)
+
+abbrev pub far_from : (half : Float) → Float
+far_from half = cond (lt half zero) (sub binary64 half (sqrt binary64 (add binary64 (mul binary64 half half) one)))
+  (add binary64 half (sqrt binary64 (add binary64 (mul binary64 half half) one)))
+
+abbrev pub first_wave : (first last : ℕ) → Bent → Wave
+first_wave first last at = record {
+  sine = one;
+  cosine = one;
+  shift = zero;
+  height = add binary64 (sub binary64 (item last at.heights) (item first at.heights))
+    (div binary64 (item first at.sides) (far_from (half_of (item first at.heights) (item (first + 1) at.heights) (item first at.sides))));
+}
+
+abbrev pub landed : (first last : ℕ) → Bent × Wave → Bent
+landed first last at = record {
+  heights = set at.0.heights first (sub binary64 (item first at.0.heights) at.1.shift);
+  sides = set (set at.0.sides first at.1.height) last zero;
+  turns = at.0.turns;
+}
+
+abbrev pub chased : (first last : ℕ) → Bent → Bent
+chased first last at = cond (leb last first) at (landed first last (waves first (last - first) (at, first_wave first last at)))
+
+abbrev pub is_open : Bent → ℕ → Bool
+is_open at i =
+  lt (mul binary64 epsilon (add binary64 (abs (item i at.heights)) (abs (item (i + 1) at.heights)))) (abs (item i at.sides))
+
+abbrev pub end_from : Bent → (i count : ℕ) → ℕ
+end_from at i none = i
+end_from at i (suc count) = cond (is_open at i) (end_from at (i + 1) count) i
+
+abbrev pub end_of : (first last : ℕ) → Bent → ℕ
+end_of first last at = end_from at first (last - first)
+
+-- At most `rounds` rounds, up to one after which the side at `first` is as good as 0.
+abbrev pub settled : (first last rounds : ℕ) → Bent → Bent
+settled first last none at = at
+settled first last (suc rounds) at =
+  cond (ltb first (end_of first last at)) (settled first last rounds (chased first (end_of first last at) at)) at
+
+abbrev pub straight_from : (rounds last first count : ℕ) → Bent → Bent
+straight_from rounds last first none at = at
+straight_from rounds last first (suc count) at = straight_from rounds last (first + 1) count (settled first last rounds at)
+
+abbrev pub straight : (rounds size : ℕ) → Bent → Bent
+straight rounds size at = straight_from rounds (size - 1) 0 size at
+
+-- The greatest size of an item.
+abbrev pub wider : Float → List Float → Float
+wider best [] = best
+wider best (x ∷ xs) = wider (cond (lt best (abs x)) (abs x) best) xs
+
+abbrev pub widest : Float → List (List Float) → Float
+widest best [] = best
+widest best (row ∷ rows) = widest (wider best row) rows
+
+abbrev pub grade : List (List Float) → Float
+grade rows = cond (lt zero (widest zero rows)) (widest zero rows) one
+
+abbrev pub over_by : (by : Float) → Float → Float
+over_by by x = div binary64 x by
+
+abbrev pub stretched : (by : Float) → Float → Float
+stretched by x = cond (lt x zero) zero (mul binary64 x by)
+
+abbrev pub turning : (grade : Float) → Bent → Turning
+turning grade at = record { lengths = map (stretched grade) at.heights; turns = at.turns }
+
+abbrev pub turned : List (List Float) → ℕ → Turning
+turned square size = turning (grade square) (straight 10000 size (bent (map (map (over_by (grade square))) square) size))
+
+abbrev pub greatest_from : (count : ℕ) → List Float → List ℕ
+greatest_from none xs = []
+greatest_from (suc count) xs = argmax xs ∷ greatest_from count (set xs (argmax xs) (inf true))
+
+abbrev pub greatest : (most : ℕ) → List Float → List ℕ
+greatest most xs = greatest_from (lesser most (length xs)) xs
+
+abbrev pub sign_of : List Float → Float
+sign_of xs = cond (lt (item (argmax (map abs xs)) xs) zero) minus_one one
+
+abbrev pub upright : List Float → List Float
+upright xs = map (mul binary64 (sign_of xs)) xs
+
+abbrev pub direction : (centers : List Float) → List (List Float) → ℕ → Linear
+direction centers turns place = record {
+  weights = upright (line place turns);
+  intercept = sub binary64 zero (dot (upright (line place turns)) centers);
+}
+
+-- How far a row is along a line.
+abbrev pub along : List Float → Linear → Float
+along row line = add binary64 (dot line.weights row) line.intercept
+
+abbrev pub projected : List Linear → List Float → List Float
+projected lines row = map (along row) lines
+
+abbrev pub restored : ℕ → List Linear → List Float → List Float → List Float
+restored k [] point sums = sums
+restored k (line ∷ lines) point sums = restored (k + 1) lines point (add_scaled sums (item k point) line.weights)
+
+abbrev pub less : List (List Float) → Float
+less rows = sub binary64 (count (length rows)) one
+
+-- The products of the centered columns.
+abbrev pub square_of : List (List Float) → ℕ → List (List Float)
+square_of rows width = ridge_matrix rows (zeros (length rows)) (evenly rows (zeros (length rows)) width) zero
+
+abbrev pub variance_at : (lengths : List Float) (less : Float) → ℕ → Float
+variance_at lengths less place = div binary64 (item place lengths) less
+
+abbrev pub projection : (count threads : ℕ) → List (List Float) → ℕ → Turning → Projection
+projection count threads rows width at =
+  let lengths = at.lengths in
+  record {
+    centers = means rows width;
+    lines = map (direction (means rows width) at.turns) (greatest count lengths);
+    variances = map (variance_at lengths (less rows)) (greatest count lengths);
+    total = div binary64 (sum lengths) (less rows);
+    threads = threads;
+  }
+
+abbrev pub principal : (count threads : ℕ) → List (List Float) → ℕ → Projection
+principal count threads rows width = projection count threads rows width (turned (square_of rows width) width)

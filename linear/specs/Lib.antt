@@ -1,0 +1,324 @@
+-- What the fits compute, and when one is taken to be right.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌-◌, ◌/◌
+pub from Rattle.algebra.specs use SameUpper, combination, moment_lines, penalized, row_all
+pub from Rattle.algebra.specs use is_flat, product
+from Rattle.algebra.specs use add_scaled, equations, improved, inverse, times, gradient, line, moments, plus, solution, zeros
+pub from Rattle.math.specs use item, one, zero
+from Rattle.math.specs use column, count, dot, exp, mean, sum
+from Rattle.math.specs.Tables use table
+from Rattle.linear.types use Weighed
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use lt
+from RattleIntegers.Integer use pos
+from RattleIeee.Float use fin, Float, binary64, canonicalize
+from Rattle.core.specs.Numbers.F64 use abs
+from RattleIeee.Bits use of_bits
+from RattleGenerated.Prelude use ⊤
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub constant : Float → ℕ → List Float
+constant value count = table (λ _. value) count
+
+abbrev pub front : List Float → ℕ → List Float
+front xs count = table (λ i. item i xs) count
+
+abbrev pub indicators : ℕ → List ℕ → List Float
+indicators class labels = map (λ label. cond (eqb label class) one zero) labels
+
+-- The mean of each column.
+abbrev pub means : List (List Float) → ℕ → List Float
+means rows width = table (λ j. mean (column j rows)) width
+
+abbrev pub lowered : List Float → Float → List Float
+lowered xs height = map (λ x. sub binary64 x height) xs
+
+-- The mean of each column, and that of some numbers, where some rows count more than others.
+abbrev pub weighed_mean : (shares xs : List Float) → Float
+weighed_mean shares xs = div binary64 (dot shares xs) (sum shares)
+
+abbrev pub weighed_means : (shares : List Float) → List (List Float) → ℕ → List Float
+weighed_means shares rows width = table (λ j. div binary64 (item j (combination shares rows width)) (sum shares)) width
+
+abbrev pub evenly : (rows : List (List Float)) (targets : List Float) → ℕ → Weighed
+evenly rows targets width = record {
+  centers = means rows width;
+  height = mean targets;
+  shares = constant one (length targets);
+  total = count (length rows);
+}
+
+abbrev pub weighed : (rows : List (List Float)) (targets shares : List Float) → ℕ → Weighed
+weighed rows targets shares width = record {
+  centers = weighed_means shares rows width;
+  height = weighed_mean shares targets;
+  shares = shares;
+  total = sum shares;
+}
+
+-- A row with some centers taken from its items.
+abbrev pub shifted_to : ℕ → (centers row : List Float) → List Float
+shifted_to size centers row = table (λ j. sub binary64 (item j row) (item j centers)) size
+
+abbrev pub shifted : (centers row : List Float) → List Float
+shifted centers row = shifted_to (length centers) centers row
+
+abbrev pub shifted_rows : List Float → List (List Float) → List (List Float)
+shifted_rows centers rows = map (shifted centers) rows
+
+-- Whether each row has this many items.
+abbrev pub Wide : ℕ → List (List Float) → Type 0
+Wide width [] = ⊤
+Wide width (row ∷ rows) = (length row ≡ width) × Wide width rows
+
+abbrev pub lines : (count width : ℕ) → List (List Float)
+lines count width = table (λ _. zeros width) count
+
+-- How much each guess is off, as often as its sample counts.
+abbrev pub residuals : (targets guesses scales : List Float) → List Float
+residuals targets guesses scales =
+  table (λ i. mul binary64 (item i scales) (sub binary64 (item i targets) (item i guesses))) (length targets)
+
+-- ---- Least squares
+
+abbrev pub square_slope : (rows : List (List Float)) (targets shares penalties weights : List Float) → ℕ → List Float
+square_slope rows targets shares penalties weights width =
+  gradient rows (residuals targets (product rows weights) shares) penalties weights width
+
+-- What Newton's method adds to some weights. For least squares the second derivatives are the same everywhere.
+abbrev pub square_step : (rows : List (List Float)) (targets shares penalties weights : List Float) → ℕ → List Float
+square_step rows targets shares penalties weights width =
+  solution (equations (moments shares rows width) penalties (square_slope rows targets shares penalties weights width))
+
+-- The square root of a second derivative is the length of its column.
+abbrev pub slope_bound : (moments : List (List Float)) (targets shares : List Float) (tolerance : Float) → ℕ → Float
+slope_bound moments targets shares tolerance j =
+  mul binary64 tolerance (mul binary64 (sqrt binary64 (item j (line j moments))) (sqrt binary64 (dot (times shares targets) targets)))
+
+abbrev pub slope_bounds : (moments : List (List Float)) (targets shares : List Float) (tolerance : Float) → List Float
+slope_bounds moments targets shares tolerance = table (slope_bound moments targets shares tolerance) (length moments)
+
+-- The float nearest to 10⁻¹³, and that part of each weight. A smaller change of the weights is as good as none.
+abbrev pub grain : Float
+grain = canonicalize (of_bits binary64 0x3d3c25c268497682)
+
+abbrev pub grains : List Float → List Float
+grains weights = map (λ weight. mul binary64 (abs weight) grain) weights
+
+-- At most `rounds` rounds, up to the first weights that the next one would hardly change.
+abbrev pub square_rounds : (rows : List (List Float)) (targets shares penalties : List Float) (width rounds : ℕ) → List Float → List Float
+square_rounds rows targets shares penalties width none weights = weights
+square_rounds rows targets shares penalties width (suc rounds) weights =
+  cond (is_flat (square_step rows targets shares penalties weights width) (grains weights)) weights
+    (square_rounds rows targets shares penalties width rounds (plus weights (square_step rows targets shares penalties weights width)))
+
+-- The fit takes the rows relative to the centers `by` which they are weighed, and the targets relative to its height.
+abbrev pub ridge_weights : List (List Float) → List Float → Weighed → (alpha : Float) → List Float
+ridge_weights rows targets by alpha =
+  square_rounds (shifted_rows by.centers rows) (lowered targets by.height) by.shares (constant alpha (length by.centers)) (length by.centers) 3
+    (constant zero (length by.centers))
+
+abbrev pub ridge_intercept : Weighed → List Float → Float
+ridge_intercept by weights = sub binary64 by.height (dot weights by.centers)
+
+-- The slope at some weights along each column.
+abbrev pub slope_at : List (List Float) → List Float → Weighed → (alpha : Float) → (weights : List Float) → List Float
+slope_at rows targets by alpha weights =
+  square_slope (shifted_rows by.centers rows) (lowered targets by.height) by.shares (constant alpha (length by.centers)) weights (length by.centers)
+
+abbrev pub ridge_moments : List (List Float) → Weighed → List (List Float)
+ridge_moments rows by = moments by.shares (shifted_rows by.centers rows) (length by.centers)
+
+abbrev pub ridge_bounds : List (List Float) → List Float → Weighed → (tolerance : Float) → List Float
+ridge_bounds rows targets by tolerance = slope_bounds (ridge_moments rows by) (lowered targets by.height) by.shares tolerance
+
+-- Whether the slope at some weights is within the bounds. This doesn't depend on how they were found.
+abbrev pub is_ridge_optimal : List (List Float) → List Float → Weighed → (alpha tolerance : Float) → List Float → Bool
+is_ridge_optimal rows targets by alpha tolerance weights = is_flat (slope_at rows targets by alpha weights) (ridge_bounds rows targets by tolerance)
+
+-- What fits with other penalties can start from.
+abbrev pub first_slopes : List (List Float) → List Float → Weighed → (alpha : Float) → List Float
+first_slopes rows targets by alpha = slope_at rows targets by alpha (constant zero (length by.centers))
+
+abbrev pub ridge_matrix : List (List Float) → List Float → Weighed → (alpha : Float) → List (List Float)
+ridge_matrix rows targets by alpha =
+  equations (ridge_moments rows by) (constant alpha (length by.centers)) (first_slopes rows targets by alpha)
+
+abbrev pub prediction : (weights : List Float) (intercept : Float) (row : List Float) → Float
+prediction weights intercept row = add binary64 (dot row weights) intercept
+
+abbrev pub predictions : (weights : List Float) (intercept : Float) (rows : List (List Float)) → List Float
+predictions weights intercept rows = map (prediction weights intercept) rows
+
+-- ---- Logistic regression
+
+abbrev pub sigmoid : Float → Float
+sigmoid x = div binary64 one (add binary64 one (exp (sub binary64 zero x)))
+
+abbrev pub sigmoids : List Float → List Float
+sigmoids xs = table (λ i. sigmoid (item i xs)) (length xs)
+
+abbrev pub curvatures : (chances scales : List Float) → List Float
+curvatures chances scales =
+  table (λ i. mul binary64 (item i scales) (mul binary64 (item i chances) (sub binary64 one (item i chances)))) (length chances)
+
+abbrev pub chances : List (List Float) → List Float → List Float
+chances rows weights = sigmoids (product rows weights)
+
+abbrev pub logistic_slope :
+  (rows : List (List Float)) (targets penalties : List Float) (scales : List Float) (weights : List Float) → ℕ → List Float
+logistic_slope rows targets penalties scales weights width =
+  gradient rows (residuals targets (chances rows weights) scales) penalties weights width
+
+abbrev pub logistic_round :
+  (rows : List (List Float)) (targets penalties : List Float) (scales : List Float) (weights : List Float) → ℕ → List Float
+logistic_round rows targets penalties scales weights width =
+  plus weights (solution (equations (moments (curvatures (chances rows weights) scales) rows width) penalties
+    (logistic_slope rows targets penalties scales weights width)))
+
+abbrev pub logistic_rounds :
+  (rows : List (List Float)) (targets penalties : List Float) (scales : List Float) (width rounds : ℕ) → List Float → List Float
+logistic_rounds rows targets penalties scales width none weights = weights
+logistic_rounds rows targets penalties scales width (suc rounds) weights =
+  logistic_rounds rows targets penalties scales width rounds (logistic_round rows targets penalties scales weights width)
+
+-- The rows, each with a 1 for the intercept, which has no penalty.
+abbrev pub with_one : ℕ → List Float → List Float
+with_one width row = front row width ++ [ one ]
+
+-- The same for a row that is as long as another one.
+abbrev pub one_after : ℕ → List Float → List Float
+one_after size row = table (λ j. cond (ltb j (size - 1)) (item j row) one) size
+
+abbrev pub with_ones : List (List Float) → ℕ → List (List Float)
+with_ones rows width = map (with_one width) rows
+
+abbrev pub logistic_penalties : ℕ → List Float
+logistic_penalties width = constant one width ++ [ zero ]
+
+-- Newton's method, from weights that are 0. The last one is the intercept.
+abbrev pub newton_fit : List (List Float) → List Float → (width : ℕ) (scales : List Float) (rounds : ℕ) → List Float
+newton_fit rows targets width scales rounds =
+  logistic_rounds (with_ones rows width) targets (logistic_penalties width) scales (length (logistic_penalties width)) rounds
+    (constant zero (length (logistic_penalties width)))
+
+abbrev pub is_logistic_optimal :
+  List (List Float) → List Float → (width : ℕ) (scales : List Float) (tolerance : Float) (weights : List Float) (intercept : Float) → Bool
+is_logistic_optimal rows targets width scales tolerance weights intercept =
+  is_flat
+    (logistic_slope (with_ones rows width) targets (logistic_penalties width) scales (weights ++ [ intercept ])
+      (length (logistic_penalties width)))
+    (constant tolerance (length (logistic_penalties width)))
+
+-- ---- The quick way there: BFGS, from about the second derivatives where all weights are 0
+
+abbrev pub stride : (count size : ℕ) → ℕ
+stride count size = cond (eqb (count / 32 / size) 0) 1 (count / 32 / size)
+
+-- The row after the next `wait` ones, and then each `step`-th.
+abbrev pub sampled : {A : Type 0} → (step wait : ℕ) → List A → List A
+sampled step wait [] = []
+sampled step none (row ∷ rows) = row ∷ sampled step (step - 1) rows
+sampled step (suc wait) (row ∷ rows) = sampled step wait rows
+
+abbrev pub scores : (rows : List (List Float)) (weights : List Float) → ℕ → List Float
+scores rows weights width = predictions (front weights width) (item width weights) rows
+
+abbrev pub slope_of : (rows : List (List Float)) (width : ℕ) (left penalties weights : List Float) → List Float
+slope_of rows width left penalties weights = penalized (combination left rows width ++ [ sum left ]) penalties weights
+
+abbrev pub pull : (chances : List Float) (scales : List Float) (along penalties step : List Float) → Float
+pull chances scales along penalties step =
+  add binary64 (dot (times (curvatures chances scales) along) along) (dot (times penalties step) step)
+
+-- The slope along a step, `near` of it on.
+abbrev pub still : (targets : List Float) (scales : List Float) (penalties weights step along : List Float) (near : Float) (some : List Float) → Float
+still targets scales penalties weights step along near some =
+  sub binary64 (dot along (residuals targets some scales)) (dot (times penalties (add_scaled weights near step)) step)
+
+abbrev pub reach_from : (targets : List Float) (scales : List Float) (penalties weights step along : List Float) (near : Float) (some : List Float) → Float
+reach_from targets scales penalties weights step along near some =
+  add binary64 near (div binary64 (still targets scales penalties weights step along near some) (pull some scales along penalties step))
+
+abbrev pub reach_near : (scales : List Float) (penalties chances slopes step along : List Float) → Float
+reach_near scales penalties chances slopes step along = div binary64 (dot slopes step) (pull chances scales along penalties step)
+
+abbrev pub reach : (targets : List Float) (scales : List Float) (penalties weights points chances slopes step along : List Float) → Float
+reach targets scales penalties weights points chances slopes step along =
+  reach_from targets scales penalties weights step along (reach_near scales penalties chances slopes step along)
+    (sigmoids (add_scaled points (reach_near scales penalties chances slopes step along) along))
+
+abbrev pub grown : Float → List Float → List Float
+grown factor xs = map (λ x. mul binary64 factor x) xs
+
+abbrev pub first_inverse : (rows : List (List Float)) (width : ℕ) (scales : List Float) (penalties : List Float) → List (List Float)
+first_inverse rows width scales penalties =
+  inverse
+    (moments
+      (curvatures (chances (with_ones (sampled (stride (length rows) (length penalties)) 0 rows) width) (constant zero (length penalties)))
+        (grown (count (stride (length rows) (length penalties))) (sampled (stride (length rows) (length penalties)) 0 scales)))
+      (with_ones (sampled (stride (length rows) (length penalties)) 0 rows) width) (length penalties))
+    penalties
+
+abbrev pub minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+abbrev pub Rounds : Type 0
+Rounds = (inverse : List (List Float)) (weights points chances slopes : List Float) → List Float
+
+-- What a round does once it is there: it stops if the slope didn't fall along the step.
+abbrev pub quick_there : Rounds → (inverse : List (List Float)) (weights points chances slopes moved change : List Float) → List Float
+quick_there go inverse weights points chances slopes moved change =
+  cond (lt zero (dot moved change)) (go (improved inverse moved change) weights points chances slopes) weights
+
+abbrev pub slope_after :
+  (rows : List (List Float)) (targets : List Float) (width : ℕ) (scales : List Float) (penalties chances weights : List Float) → List Float
+slope_after rows targets width scales penalties chances weights =
+  slope_of rows width (residuals targets chances scales) penalties weights
+
+mod _ (rows : List (List Float)) (targets : List Float) (width : ℕ) (scales : List Float) (penalties bounds : List Float) where
+  abbrev pub quick_moved : Rounds → (inverse : List (List Float)) (weights points chances slopes step : List Float) (far : Float) → List Float
+  quick_moved go inverse weights points chances slopes step far =
+    quick_there go inverse weights points chances (slope_after rows targets width scales penalties chances weights)
+      (add_scaled (constant zero (length penalties)) far step) (add_scaled slopes minus_one (slope_after rows targets width scales penalties chances weights))
+
+  abbrev pub quick_far : Rounds → (inverse : List (List Float)) (weights points slopes step along : List Float) (far : Float) → List Float
+  quick_far go inverse weights points slopes step along far =
+    quick_moved go inverse (add_scaled weights far step) (add_scaled points far along) (sigmoids (add_scaled points far along)) slopes step far
+
+  abbrev pub quick_along : Rounds → (inverse : List (List Float)) (weights points chances slopes step along : List Float) → List Float
+  quick_along go inverse weights points chances slopes step along =
+    quick_far go inverse weights points slopes step along (reach targets scales penalties weights points chances slopes step along)
+
+  abbrev pub quick_step : Rounds → (inverse : List (List Float)) (weights points chances slopes step : List Float) → List Float
+  quick_step go inverse weights points chances slopes step =
+    quick_along go inverse weights points chances slopes step (scores rows step width)
+
+  abbrev pub quick_rounds : ℕ → Rounds
+  quick_rounds none inverse weights points chances slopes = weights
+  quick_rounds (suc rounds) inverse weights points chances slopes =
+    cond (is_flat slopes bounds) weights
+      (quick_step (quick_rounds rounds) inverse weights points chances slopes (product inverse slopes))
+
+abbrev pub quick_fit : List (List Float) → List Float → (width : ℕ) (scales : List Float) (rounds : ℕ) (tolerance : Float) → List Float
+quick_fit rows targets width scales rounds tolerance =
+  quick_rounds rows targets width scales (logistic_penalties width) (constant tolerance (length (logistic_penalties width))) rounds
+    (first_inverse rows width scales (logistic_penalties width)) (constant zero (length (logistic_penalties width)))
+    (constant zero (length rows)) (sigmoids (constant zero (length rows)))
+    (slope_after rows targets width scales (logistic_penalties width) (sigmoids (constant zero (length rows)))
+      (constant zero (length (logistic_penalties width))))
+
+abbrev pub is_flat_at : List (List Float) → List Float → (width : ℕ) (scales : List Float) (tolerance : Float) (weights : List Float) → Bool
+is_flat_at rows targets width scales tolerance weights =
+  is_flat (logistic_slope (with_ones rows width) targets (logistic_penalties width) scales weights (length (logistic_penalties width)))
+    (constant tolerance (length (logistic_penalties width)))
+
+-- The weights, and then the intercept. Newton's method is the way out if the quick one doesn't get there.
+abbrev pub logistic_fit : List (List Float) → List Float → (width : ℕ) (scales : List Float) (rounds : ℕ) (tolerance : Float) → List Float
+logistic_fit rows targets width scales rounds tolerance =
+  cond (is_flat_at rows targets width scales tolerance (quick_fit rows targets width scales rounds tolerance))
+    (quick_fit rows targets width scales rounds tolerance) (newton_fit rows targets width scales rounds)

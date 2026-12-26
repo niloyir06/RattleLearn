@@ -1,0 +1,187 @@
+//! How much each row counts: which weights a fit accepts, and weights that make up for classes of unequal size.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+
+use algebra::times;
+use math::{F, chosen, count, item, sum};
+use metrics::tally;
+use model::{Estimator, Weighted};
+
+/// Whether these are weights for so many rows: one for each, none of them negative or a NaN, and with a sum that is
+/// neither 0 nor infinite.
+pub fn usable(weights: &[F], size: usize) -> bool
+    ensures { result ≡ specs.usable weights.now size }
+{
+    if weights.len() != size {
+        return false;
+    }
+    for &weight in weights {
+        if !(F::new(0.0) <= weight) {
+            return false;
+        }
+    }
+    let total = sum(weights);
+    (F::new(0.0) < total) & (total < F::new(f64::INFINITY))
+}
+
+/// How many classes occur.
+pub fn present(labels: &[usize], classes: usize) -> usize
+    ensures { result ≡ specs.present labels.now classes }
+{
+    let mut class = classes;
+    let mut found = 0;
+    while 0 < class {
+        class -= 1;
+        if 0 < tally(labels, class) {
+            found += 1;
+        }
+    }
+    found
+}
+
+/// The weight of each class, so that all classes that occur weigh the same together, and all rows as much as there are of
+/// them. This is `compute_class_weight` with `balanced`. A class that doesn't occur gets 0.
+pub fn balanced(labels: &[usize], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.balanced labels.now classes }
+{
+    let present = count(present(labels, classes));
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        let size = tally(labels, class);
+        out.push(if size == 0 { F::new(0.0) } else { count(labels.len()) / (present * count(size)) });
+        class += 1;
+    }
+    out
+}
+
+/// What the rows of each class weigh together.
+pub fn totals(labels: &[usize], weights: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.totals labels.now weights.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(sum(&chosen(weights, labels, class)));
+        class += 1;
+    }
+    out
+}
+
+/// How many of these are above 0.
+fn heavy(totals: &[F]) -> usize
+    ensures value { result ≡ specs.heavy totals.now }
+    ensures bound { result ≤ length totals.now }
+{
+    let mut found = 0;
+    for &total in totals {
+        if F::new(0.0) < total {
+            found += 1;
+        }
+    }
+    found
+}
+
+/// The weight of each class, so that all classes whose rows weigh something weigh the same together, and all rows as much
+/// as before. A class whose rows weigh nothing gets 0. With weights of 1 these are the ones of `balanced`.
+pub fn balanced_by(labels: &[usize], weights: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.balanced_by labels.now weights.now classes }
+{
+    let totals = totals(labels, weights, classes);
+    let all = sum(weights);
+    let present = count(heavy(&totals));
+    let mut out = Vec::with_capacity(totals.len());
+    for &total in &totals {
+        out.push(if F::new(0.0) < total { all / (present * total) } else { F::new(0.0) });
+    }
+    out
+}
+
+/// The weight of each row: that of its class. A class past the end weighs 0.
+pub fn by_class(labels: &[usize], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.by_class weights.now labels.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(item(weights, label));
+    }
+    out
+}
+
+/// An estimator whose rows count so much that all classes weigh the same, as with `class_weight="balanced"`.
+///
+/// It takes the sizes of the classes from the rows that it is fitted to. In a cross-validation those are the training
+/// rows alone.
+#[derive(Drop)]
+pub struct Balanced<E: Drop> {
+    pub estimator: E,
+    pub classes: usize,
+}
+
+impl<E: Weighted<Target = usize> + Drop> Estimator for Balanced<E> {
+    type Target = usize;
+    type Model = E::Model;
+
+    ghost learned = {
+        λ it rows targets width. E-Weighted.learned_weighted it.estimator rows targets (specs.by_class (specs.balanced targets it.classes) targets) width
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<E::Model> {
+        self.estimator.fit_weighted(rows, targets, &by_class(targets, &balanced(targets, self.classes)), width)
+    }
+}
+
+/// The weights of the rows and of their classes are multiplied. The size of a class is what its rows weigh, so that after
+/// this all classes weigh the same.
+impl<E: Weighted<Target = usize> + Drop> Weighted for Balanced<E> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (specs.usable weights (length targets))
+            (E-Weighted.learned_weighted it.estimator rows targets (specs.times weights (specs.by_class (specs.balanced_by targets weights it.classes) targets)) width)
+            None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<E::Model> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let both = times(weights, &by_class(targets, &balanced_by(targets, weights, self.classes)));
+        self.estimator.fit_weighted(rows, targets, &both, width)
+    }
+}
+
+/// An estimator whose rows count as much as the weight of their class says, as with a `class_weight` that lists them.
+#[derive(Drop)]
+pub struct ClassWeighted<E: Drop> {
+    pub estimator: E,
+    pub weights: Vec<F>,
+}
+
+impl<E: Weighted<Target = usize> + Drop> Estimator for ClassWeighted<E> {
+    type Target = usize;
+    type Model = E::Model;
+
+    ghost learned = { λ it rows targets width. E-Weighted.learned_weighted it.estimator rows targets (specs.by_class it.weights targets) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<E::Model> {
+        self.estimator.fit_weighted(rows, targets, &by_class(targets, &self.weights), width)
+    }
+}
+
+impl<E: Weighted<Target = usize> + Drop> Weighted for ClassWeighted<E> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (specs.usable weights (length targets))
+            (E-Weighted.learned_weighted it.estimator rows targets (specs.times weights (specs.by_class it.weights targets)) width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<E::Model> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.estimator.fit_weighted(rows, targets, &times(weights, &by_class(targets, &self.weights)), width)
+    }
+}

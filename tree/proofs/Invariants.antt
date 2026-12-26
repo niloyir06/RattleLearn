@@ -1,0 +1,150 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come. Recursion ends because the depth
+-- or the tree gets smaller.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs use count, maximum, zero
+from Rattle.metrics.specs use tally
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use binary64
+from Rattle.math.specs.Tables use over, table
+from Rattle.tree.crate.given use
+    all_falling-given, at_most-given, beyond-given, cut_scores-given, falling-given, feature_scores-given,
+    is_falling-given, next_above-given, orders_at_most-given, orders_beyond-given, places-given,
+    purity_of-given, rate-given, squares-given, tallies-given, tidied-given, tidy_columns-given
+use Rattle.tree.specs as specs
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleGenerated.Prelude use List, drop, length, take, ◌++◌, ◌≡◌, ◌≤◌
+from std.List use map
+from RattleIeee.Float use Float
+from RattleOwnership.References use MutValue, RefValue
+
+abbrev pub squares {𝓁} : squares-given {𝓁, _}
+squares = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. mul binary64 (count (tally class now.labels.now)) (count (tally class now.labels.now))) now.class (now.classes - now.class)
+      ≡ table (λ class. mul binary64 (count (tally class now.labels.now)) (count (tally class now.labels.now))) (now.classes);
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub cut_scores {𝓁} : cut_scores-given {𝓁, _}
+cut_scores = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. specs.cut_score now.col.now now.labels.now now.places.now now.classes (specs.threshold_at now.col.now now.places.now i)) now.i (length now.places.now - now.i)
+      ≡ table (λ i. specs.cut_score now.col.now now.labels.now now.places.now now.classes (specs.threshold_at now.col.now now.places.now i)) (length now.places.now);
+  loop-i-measure = λ now. length now.places - now.i;
+}
+
+abbrev pub is_falling {𝓁} : is_falling-given {𝓁, _}
+is_falling = record {
+  loop-place = λ now. specs.falls_from now.col.now now.last now.place-iterator ≡ specs.falls_from now.col.now now.bound now.places.now;
+}
+
+abbrev pub tallies {𝓁} : tallies-given {𝓁, _}
+tallies = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. tally class now.labels.now) now.class (now.classes - now.class)
+      ≡ table (λ class. tally class now.labels.now) now.classes;
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub purity_of {𝓁} : purity_of-given {𝓁, _}
+purity_of = record {
+  loop-size = λ now. specs.squares_from now.total now.size-iterator ≡ specs.squares_from zero now.sizes.now;
+}
+
+abbrev pub rate {𝓁} : rate-given {𝓁, _}
+rate = record {
+  loop-i = λ now.
+    (now.i ≤ length now.order.now)
+    × specs.Going now.col.now now.labels.now now.classes now.order.now now.i (take now.i now.order.now) (drop now.i now.order.now)
+        now.left now.right now.last now.score now.scores.old;
+  loop-i-measure = λ now. length now.order - now.i;
+}
+
+abbrev pub orders_at_most {𝓁} : orders_at_most-given {𝓁, _}
+orders_at_most = record {
+  loop-order = λ now.
+    now.out ++ map (specs.at_most now.col.now now.threshold) now.order-iterator ≡ map (specs.at_most now.col.now now.threshold) now.orders.now;
+}
+
+abbrev pub orders_beyond {𝓁} : orders_beyond-given {𝓁, _}
+orders_beyond = record {
+  loop-order = λ now.
+    now.out ++ map (specs.beyond now.col.now now.threshold) now.order-iterator ≡ map (specs.beyond now.col.now now.threshold) now.orders.now;
+}
+
+abbrev pub falling {𝓁} : falling-given {𝓁, _}
+falling = record {
+  loop-place = λ now. map specs.place_of now.pairs ++ now.place-iterator ≡ now.places.now;
+  loop-place-2 = λ now. now.out ++ map specs.place_of now.place-iterator ≡ map specs.place_of now.pairs;
+}
+
+abbrev pub all_falling {𝓁} : all_falling-given {𝓁, _}
+all_falling = record {
+  loop-col = λ now.
+    specs.Orders now.out now.places.now × (length now.out + length now.col-iterator ≡ length now.cols.now);
+}
+
+abbrev pub tidied {𝓁} : tidied-given {𝓁, _}
+tidied = record {
+  loop-x = λ now. now.out ++ specs.tidied now.x-iterator ≡ specs.tidied now.col.now;
+}
+
+abbrev pub tidy_columns {𝓁} : tidy_columns-given {𝓁, _}
+tidy_columns = record {
+  loop-col = λ now. now.out ++ map specs.tidied now.col-iterator ≡ specs.tidy_columns now.rows.now now.width;
+}
+
+abbrev pub feature_scores {𝓁} : feature_scores-given {𝓁, _}
+feature_scores = record {
+  loop-j = λ now.
+    specs.Orders now.orders.now now.places.now × (length now.orders.now ≡ length now.cols.now) →
+      now.out ++ over (λ j. maximum (specs.cut_scores (line j now.cols.now) now.labels.now now.places.now now.classes)) now.j (length now.cols.now - now.j)
+        ≡ table (λ j. maximum (specs.cut_scores (line j now.cols.now) now.labels.now now.places.now now.classes)) (length now.cols.now);
+  loop-j-measure = λ now. length now.cols - now.j;
+}
+
+abbrev pub places {𝓁} : places-given {𝓁, _}
+places = record {
+  loop-i = λ now.
+    now.out ++ over (λ (i : ℕ). i) now.i (now.count - now.i)
+      ≡ table (λ (i : ℕ). i) (now.count);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub at_most {𝓁} : at_most-given {𝓁, _}
+at_most = record {
+  loop-place = λ now.
+    now.out ++ specs.at_most now.col.now now.threshold now.place-iterator ≡ specs.at_most now.col.now now.threshold now.places.now;
+}
+
+abbrev pub beyond {𝓁} : beyond-given {𝓁, _}
+beyond = record {
+  loop-place = λ now.
+    now.out ++ specs.beyond now.col.now now.threshold now.place-iterator ≡ specs.beyond now.col.now now.threshold now.places.now;
+}
+
+abbrev pub next_above {𝓁} : next_above-given {𝓁, _}
+next_above = record {
+  loop-place = λ now.
+    specs.next_from now.best now.col.now now.value now.place-iterator ≡ specs.next_above now.col.now now.value now.places.now;
+}
+
+abbrev pub grow_from-size :
+  RefValue (List (List Float)) → (labels places : RefValue (List ℕ)) → RefValue (List (List ℕ)) → (classes depth : ℕ) →
+  MutValue (List Float) → ℕ
+grow_from-size _ _ _ _ _ depth _ = depth
+
+abbrev pub size : Tree → ℕ
+size (Leaf _) = 0
+size (Split _ _ left right) = size left + size right + 1
+
+abbrev pub Tree-impl-Drop-drop-size : Tree → ℕ
+Tree-impl-Drop-drop-size = size
+
+abbrev pub impl-Tree-probabilities-size : RefValue Tree → RefValue (List Float) → ℕ
+impl-Tree-probabilities-size self _ = size self.now

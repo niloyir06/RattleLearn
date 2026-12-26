@@ -1,0 +1,99 @@
+//! From a CSV file to a model that is kept in a file: reads a table with texts and empty cells, chooses the settings by
+//! cross-validation, keeps the best model, loads it again, and asks it about new rows.
+
+#![dialect(Rust)]
+
+use chances::{AreaUnder, Chances};
+use columns::{Chain, OnColumns};
+use estimators::{Logistic, Standardize};
+use math::F;
+use model::{Accuracy, Estimator, Pipeline, Predictor};
+use preparing::{Fill, Filler, OneHot};
+use random::Random;
+use saving::{pack, unpack};
+use selection::shuffled_stratified_folds;
+use sheets::Raw;
+
+type Prepare = OnColumns<OneHot, Chain<Fill, Standardize>>;
+type Kept = (Vec<Vec<Raw>>, <Pipeline<Prepare, Logistic> as Estimator>::Model);
+
+/// Customers of a shop, and whether each came back. This stands for a file.
+fn customers(count: usize, random: &mut Random) -> String {
+    let mut text = "city,age,spent,visits,came_back\n".to_string();
+    for _ in 0..count {
+        let place = random.below(3);
+        let (age, visits) = (18 + random.below(60), 1 + random.below(12));
+        let spent = shown(random.uniform()) * 90.0;
+        let height = [0.8, -0.6, 0.0][place] + 0.25 * visits as f64 - 0.02 * age as f64 + shown(random.uniform()) * 2.0 - 1.6;
+        // Some don't say how old they are.
+        let age = if random.below(10) == 0 { String::new() } else { age.to_string() };
+        let city = ["Oslo", "\"Paris, 5e\"", "Lima"][place];
+        text += &format!("{},{},{:.2},{},{}\n", city, age, spent, visits, if 0.0 < height { 1 } else { 0 });
+    }
+    text
+}
+
+fn shown(x: F) -> f64 {
+    f64::from_bits(x.to_bits())
+}
+
+fn main() {
+    let mut random = Random::new(7);
+    let text = customers(600, &mut random);
+    let sheet = match sheets::read(text.as_bytes(), b',', true, 2) {
+        Ok(sheet) => sheet,
+        Err(_) => {
+            println!("this isn't a table");
+            return;
+        }
+    };
+    let target = sheets::find(&sheet.names, b"came_back").unwrap();
+    let levels = sheets::all_levels(&sheet);
+    let table = sheets::numbers(&sheet.rows, &levels);
+    let labels: Vec<usize> = table.iter().map(|row| if row[target] == F::new(1.0) { 1 } else { 0 }).collect();
+    let rows = sheets::without(&table, target);
+    let width = sheet.width - 1;
+    println!("{} rows of {} columns", rows.len(), width);
+
+    // The city becomes three columns of zeros and ones. In the others, gaps get the median, and then they are scaled.
+    let candidates: Vec<Pipeline<Prepare, Logistic>> = [0.001, 0.1, 10.0]
+        .iter()
+        .map(|&c| {
+            let numbers = Chain { first: Fill { filler: Filler::Median }, second: Standardize };
+            let transformer = OnColumns { columns: vec![0], chosen: OneHot { drops_first: false }, rest: numbers };
+            Pipeline { transformer, estimator: Logistic { c: F::new(c), rounds: 100, tolerance: F::new(1e-8) } }
+        })
+        .collect();
+    let folds = shuffled_stratified_folds(&labels, 5, &mut random);
+    let found = tuning::grid_search(&candidates, &Accuracy, &rows, &labels, width, &folds, 5);
+    for (c, mean) in ["0.001", "0.1", "10"].iter().zip(&found.means) {
+        println!("C = {}: accuracy {:.3} on unseen rows", c, shown(*mean));
+    }
+    let areas = chances::cross_val_score(&candidates[found.best], &AreaUnder, &rows, &labels, width, &folds, 5);
+    let areas: Vec<F> = areas.into_iter().flatten().collect();
+    println!("the best one's area under the curve is {:.3}", shown(math::mean(&areas)));
+
+    let Some(best) = found.model else {
+        println!("no model fits within the tolerance");
+        return;
+    };
+    let worse = inspecting::permutation_importance(&best, &Accuracy, &rows, &labels, width, 10, 1);
+    for (name, one) in ["city", "age", "spent", "visits"].iter().zip(&worse) {
+        println!("without {}, the accuracy is {:.3} lower", name, shown(math::mean(one)));
+    }
+
+    // The bytes of a file. They have the texts' places too, since new rows need the same ones.
+    let kept = pack(&(levels, best));
+    println!("the model takes {} bytes", kept.len());
+    let mut damaged = kept.clone();
+    damaged[100] ^= 1;
+    println!("a damaged one is refused: {}", unpack::<Kept>(&damaged).is_none());
+
+    let (levels, model) = unpack::<Kept>(&kept).unwrap();
+    let asked = "city,age,spent,visits,came_back\nOslo,25,10.5,11,\n\"Paris, 5e\",,3.0,1,\nRome,40,80,6,\n";
+    let Ok(sheet) = sheets::read(asked.as_bytes(), b',', true, 1) else { return };
+    let rows = sheets::without(&sheets::numbers(&sheet.rows, &levels), target);
+    for (answer, chances) in model.predict_all(&rows).iter().zip(&model.chances_all(&rows)) {
+        println!("comes back: {}, with a chance of {:.2}", if *answer == 1 { "yes" } else { "no" }, shown(chances[1]));
+    }
+}

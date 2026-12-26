@@ -1,0 +1,84 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.binning.crate.given use codes-given, cuts-given, four_bins-given, is_rising-given, levels-given, parted-given, quick_bin-given, slow_bin-given, sorted_keys-given
+use Rattle.binning.specs as specs
+from Rattle.math.specs.Tables use over
+from RattleGenerated.Prelude use List, Some, cond, drop, false, length, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ℕ
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float
+from native.List use get_elem?
+from std.List use map
+
+abbrev pub sorted_keys {𝓁} : sorted_keys-given {𝓁, _}
+sorted_keys = record { loop-x = λ now. now.keys ++ map specs.key_of now.x-iterator ≡ map specs.key_of now.col.now }
+
+abbrev pub levels {𝓁} : levels-given {𝓁, _}
+levels = record {
+  loop-key = λ now.
+    now.out ++ cond now.first (specs.levels now.key-iterator) (specs.levels_after now.last now.key-iterator) ≡ specs.levels now.keys.now;
+}
+
+abbrev pub cuts {𝓁} : cuts-given {𝓁, _}
+cuts = record {
+  each = λ now.
+    (1 ≤ now.k) × (now.out ++ over (λ k. specs.middle now.values (k - 1) k) now.k (length now.values - now.k)
+      ≡ over (λ k. specs.middle now.values (k - 1) k) 1 (length now.values - 1));
+  each-measure = λ now. length now.values - now.k;
+  shares = λ now.
+    (1 ≤ now.k) × (now.out ++ over (specs.quantile now.keys now.bins) now.k (now.bins - now.k) ≡ over (specs.quantile now.keys now.bins) 1 (now.bins - 1));
+  shares-measure = λ now. now.bins - now.k;
+}
+
+abbrev pub is_rising {𝓁} : is_rising-given {𝓁, _}
+is_rising = record {
+  loop-cut = λ now.
+    cond now.first (specs.is_rising now.cut-iterator) (specs.is_rising_after now.last now.cut-iterator) ≡ specs.is_rising now.cuts.now;
+}
+
+abbrev pub slow_bin {𝓁} : slow_bin-given {𝓁, _}
+slow_bin = record {
+  loop-i = λ now. (now.i ≤ length now.cuts.now) × (now.i + specs.bin_of now.x (drop now.i now.cuts.now) ≡ specs.bin_of now.x now.cuts.now);
+  loop-i-measure = λ now. length now.cuts - now.i;
+}
+
+abbrev pub quick_bin {𝓁} : quick_bin-given {𝓁, _}
+quick_bin = record {
+  loop-left = λ now.
+    (now.low + now.left ≤ length now.cuts.now)
+    × (specs.is_rising now.cuts.now ≡ true →
+        ((j : ℕ) (cut : Float) → j < now.low → get_elem? now.cuts.now j ≡ Some cut → le now.x cut ≡ false)
+        × ((j : ℕ) (cut : Float) → j ≡ now.low + now.left → get_elem? now.cuts.now j ≡ Some cut → le now.x cut ≡ true));
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub codes {𝓁} : codes-given {𝓁, _}
+codes = record {
+  fours = λ now. (now.i ≤ length now.col.now) × (now.out ++ map (specs.code_of now.cuts.now) (drop now.i now.col.now) ≡ map (specs.code_of now.cuts.now) now.col.now);
+  fours-measure = λ now. length now.col - now.i;
+  loop-i = λ now. now.out ++ map (specs.code_of now.cuts.now) (drop now.i now.col.now) ≡ map (specs.code_of now.cuts.now) now.col.now;
+  loop-i-measure = λ now. length now.col - now.i;
+}
+
+-- The bin is among the `left` places from `low` on.
+abbrev pub Narrowed : (cuts : List Float) (x : Float) (low left : ℕ) → Type 0
+Narrowed cuts x low left =
+  (low + left ≤ length cuts)
+  × (specs.is_rising cuts ≡ true →
+      ((j : ℕ) (cut : Float) → j < low → get_elem? cuts j ≡ Some cut → le x cut ≡ false)
+      × ((j : ℕ) (cut : Float) → j ≡ low + left → get_elem? cuts j ≡ Some cut → le x cut ≡ true))
+
+abbrev pub four_bins {𝓁} : four_bins-given {𝓁, _}
+four_bins = record {
+  loop-left = λ now.
+    Narrowed now.cuts.now now.a now.p now.left × Narrowed now.cuts.now now.b now.q now.left
+    × Narrowed now.cuts.now now.c now.r now.left × Narrowed now.cuts.now now.d now.s now.left;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub parted {𝓁} : parted-given {𝓁, _}
+parted = record {
+  loop-column = λ now.
+    (now.cuts ++ map (λ column. column.cuts) now.column-iterator ≡ map (λ column. column.cuts) now.args.columns)
+    × (now.codes ++ map (λ column. column.codes) now.column-iterator ≡ map (λ column. column.codes) now.args.columns);
+}

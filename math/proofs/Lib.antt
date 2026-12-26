@@ -1,0 +1,308 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Lanes
+pub mod Steps
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.crate.needs use
+    argmax-loop-i-preserved-goal, argmin-loop-i-preserved-goal, chosen-loop-i-preserved-goal,
+    chosen-returns-goal, dot_from-loop-i-preserved-goal, dot-loop-size-init-goal, dot-loop-size-preserved-goal, dot-returns-goal, exp-returns-goal,
+    few_lanes-loop-i-preserved-goal, few_lanes-returns-goal, four_dots-eights-init-goal, four_dots-eights-preserved-goal, four_dots-ones-init-goal, four_dots-ones-preserved-goal,
+    four_dots-returns-clause-first-goal, four_dots-returns-clause-second-goal, four_dots-returns-clause-third-goal, four_dots-returns-clause-fourth-goal,
+    gathered-returns-goal, lanes-loop-i-preserved-goal, lanes-returns-goal, lanes-returns-then-room-goal,
+    four_exps-returns-clause-first-goal, four_exps-returns-clause-second-goal, four_exps-returns-clause-third-goal, four_exps-returns-clause-fourth-goal,
+    item-returns-goal, ln-returns-goal, part-returns-goal,
+    squared_distance-loop-i-preserved-goal, four_distances-loop-i-preserved-goal
+from Rattle.math.crate.proofs.Steps use
+    argmax_else, argmax_more, argmin_else, argmin_less, chosen_done, chosen_step, distance_step, dot_ends, dot_step, item_found, item_missing
+from Rattle.math.crate.proofs.Lanes use lane_at, one_lane
+use Rattle.core.specs.Numbers.Elementary.Faithful.Model as Model
+from RattleIeee.Float use binary64
+from RattleIeee.Arithmetic use add, sub
+from Rattle.math.specs.Parts use part_within
+from RattleGenerated.Prelude use inl, inr
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+use Rattle.math.specs as specs
+from Rattle.math.specs use common, dot, dot_from, forget_nan_bits, gathered, item, lane_sum, zero
+from Rattle.math.specs.Products use Summing, common_short, lane_is, summing_done, summing_next, summing_start
+from Rattle.math.specs.Reading use item_found as read, lane_next, lanes_done
+from RattleGenerated.Prelude use List, Some, drop, length, refl, ℕ, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌<◌
+from native.List use get_elem?
+from RattleIeee.Float use Float
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub squared_distance-loop-i-preserved {𝓁} : squared_distance-loop-i-preserved-goal {𝓁}
+squared_distance-loop-i-preserved known = grind (
+  distance_step known.loop-i.total known.element-xs.value known.element-ys.value known.args.xs.now known.args.ys.now
+    known.loop-i.i known.element-xs.is known.element-ys.is)
+
+gap_on : (xs center : List Float) (total new x c : Float) (i next : ℕ) {all : Float} → get_elem? xs i ≡ Some x → get_elem? center i ≡ Some c → next ≡ i + 1 →
+  new ≡ specs.fused (sub binary64 x c) (sub binary64 x c) total → specs.distance_from total (drop i xs) (drop i center) ≡ all →
+  specs.distance_from new (drop next xs) (drop next center) ≡ all
+gap_on xs center total new x c i next at_x at_c step is so_far =
+  (λ k. specs.distance_from (is k) (drop (step k) xs) (drop (step k) center)) ∙ distance_step total x c xs center i at_x at_c ∙ so_far
+
+pub four_distances-loop-i-preserved {𝓁} : four_distances-loop-i-preserved-goal {𝓁}
+four_distances-loop-i-preserved known =
+  let center = known.args.center.now in
+  let i = known.loop-i.i in
+  let c = known.element-center in
+  let kept = known.loop-i.invariant in
+  (grind only (known.i.is, known.loop-i-test.is, known.len-size.ensures.value),
+   gap_on known.args.xs.now center known.loop-i.p known.fused-p.result known.element-xs.value c.value i known.i.result known.element-xs.is c.is known.i.is known.fused-p.ensures.value kept.1,
+   gap_on known.args.ys.now center known.loop-i.q known.fused-q.result known.element-ys.value c.value i known.i.result known.element-ys.is c.is known.i.is known.fused-q.ensures.value kept.2,
+   gap_on known.args.zs.now center known.loop-i.r known.fused-r.result known.element-zs.value c.value i known.i.result known.element-zs.is c.is known.i.is known.fused-r.ensures.value kept.3,
+   gap_on known.args.ws.now center known.loop-i.s known.fused-s.result known.element-ws.value c.value i known.i.result known.element-ws.is c.is known.i.is known.fused-s.ensures.value kept.4)
+
+pub item-returns {𝓁} : item-returns-goal {𝓁}
+item-returns known = elim known.if-i-len.branch [
+    inl way ↦ grind (way.value-is, item_found known.args.xs.now known.args.i way.element-xs.is)
+  | inr way ↦ grind (way.value-is, item_missing known.args.xs.now known.args.i (grind (way.if-i-len.is, known.len.ensures.value)))
+  ]
+
+pub part-returns {𝓁} : part-returns-goal {𝓁}
+part-returns known =
+  known.index.ensures.value ∙ part_within known.args.xs.now known.args.at known.args.end known.if-end-at.at known.if-len-end.end
+    (elim known.if-len-end.branch [
+        inl way ↦ inl (grind_qf only (way.if-len-end.is, known.len.ensures.value), grind_qf only (way.end-is, way.len-end.ensures.value))
+      | inr way ↦ inr (grind_qf only (way.if-len-end.is, known.len.ensures.value), way.end-is)
+      ])
+    (elim known.if-end-at.branch [ inl way ↦ inl (way.if-end-at.is, way.at-is) | inr way ↦ inr (way.if-end-at.is, way.at-is) ])
+
+pub argmin-loop-i-preserved {𝓁} : argmin-loop-i-preserved-goal {𝓁}
+argmin-loop-i-preserved known = elim known.if-xs-best.branch [
+    inl way ↦ grind (way.best-is, way.at-is, known.loop-i.invariant,
+      argmin_less known.loop-i.best known.element-xs-2.value known.loop-i.at known.loop-i.i known.args.xs.now
+        known.element-xs-2.is way.if-xs-best.is)
+  | inr way ↦ grind (way.best-is, way.at-is, known.loop-i.invariant,
+      argmin_else known.loop-i.best known.element-xs-2.value known.loop-i.at known.loop-i.i known.args.xs.now
+        known.element-xs-2.is way.if-xs-best.is)
+  ]
+
+pub argmax-loop-i-preserved {𝓁} : argmax-loop-i-preserved-goal {𝓁}
+argmax-loop-i-preserved known = elim known.if-best-xs.branch [
+    inl way ↦ grind (way.best-is, way.at-is, known.loop-i.invariant,
+      argmax_more known.loop-i.best known.element-xs-2.value known.loop-i.at known.loop-i.i known.args.xs.now
+        known.element-xs-2.is way.if-best-xs.is)
+  | inr way ↦ grind (way.best-is, way.at-is, known.loop-i.invariant,
+      argmax_else known.loop-i.best known.element-xs-2.value known.loop-i.at known.loop-i.i known.args.xs.now
+        known.element-xs-2.is way.if-best-xs.is)
+  ]
+
+pub exp-returns {𝓁} : exp-returns-goal {𝓁}
+exp-returns known =
+  known.new-2.ensures.value
+  ∙ one_lane (Model.exp binary64) known.plain.result known.args.x known.element-value.value known.splat-lane.result
+      known.exp_faithful.result known.to_array.result known.splat-lane.ensures.value known.exp_faithful.ensures.same
+      known.to_array.ensures.value known.element-value.is (grind_qf) (grind_qf)
+
+pub ln-returns {𝓁} : ln-returns-goal {𝓁}
+ln-returns known =
+  known.new-2.ensures.value
+  ∙ one_lane (Model.ln binary64) known.plain.result known.args.x known.element-value.value known.splat-lane.result
+      known.ln_faithful.result known.to_array.result known.splat-lane.ensures.value known.ln_faithful.ensures.same
+      known.to_array.ensures.value known.element-value.is (grind_qf) (grind_qf)
+
+pub chosen-loop-i-preserved {𝓁} : chosen-loop-i-preserved-goal {𝓁}
+chosen-loop-i-preserved known =
+  let step = chosen_step known.args.class known.element-labels.value known.element-xs.value known.args.labels.now
+    known.args.xs.now known.loop-i.i known.element-labels.is known.element-xs.is in
+  elim known.if-label-class.branch [
+      inl way ↦ grind (step, way.out-is, way.if-label-class.is, way.push.ensures.value, append_assoc)
+    | inr way ↦ grind (step, way.out-is, way.if-label-class.is)
+    ]
+
+pub chosen-returns {𝓁} : chosen-returns-goal {𝓁}
+chosen-returns known = grind (
+  known.loop-i.invariant, append-nil,
+  chosen_done known.args.class known.args.labels.now known.args.xs.now known.loop-i.i
+    (elim known.not-then-i-len.branch [
+        inl way ↦ inl (grind (way.if-i-len.is))
+      | inr way ↦ inr (grind (way.if-i-len-then-i-len.is))
+      ]))
+
+pub four_exps-returns-clause-first {𝓁} : four_exps-returns-clause-first-goal {𝓁}
+four_exps-returns-clause-first known =
+  known.new.ensures.value
+  ∙ lane_at (Model.exp binary64) known.from_array-lanes.result known.exp_faithful.result known.to_array-p.result 0 known.plain.result known.args.a known.element-value.value
+      known.exp_faithful.ensures.same known.to_array-p.ensures.value known.element-value.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan.ensures.value))
+
+pub four_exps-returns-clause-second {𝓁} : four_exps-returns-clause-second-goal {𝓁}
+four_exps-returns-clause-second known =
+  known.new-2.ensures.value
+  ∙ lane_at (Model.exp binary64) known.from_array-lanes.result known.exp_faithful.result known.to_array-p.result 1 known.plain-2.result known.args.b known.element-value-2.value
+      known.exp_faithful.ensures.same known.to_array-p.ensures.value known.element-value-2.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain-2.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan-2.ensures.value))
+
+pub four_exps-returns-clause-third {𝓁} : four_exps-returns-clause-third-goal {𝓁}
+four_exps-returns-clause-third known =
+  known.new-3.ensures.value
+  ∙ lane_at (Model.exp binary64) known.from_array-lanes.result known.exp_faithful.result known.to_array-p.result 2 known.plain-3.result known.args.c known.element-value-3.value
+      known.exp_faithful.ensures.same known.to_array-p.ensures.value known.element-value-3.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain-3.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan-3.ensures.value))
+
+pub four_exps-returns-clause-fourth {𝓁} : four_exps-returns-clause-fourth-goal {𝓁}
+four_exps-returns-clause-fourth known =
+  known.new-4.ensures.value
+  ∙ lane_at (Model.exp binary64) known.from_array-lanes.result known.exp_faithful.result known.to_array-p.result 3 known.plain-4.result known.args.d known.element-value-4.value
+      known.exp_faithful.ensures.same known.to_array-p.ensures.value known.element-value-4.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain-4.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan-4.ensures.value))
+
+pub lanes-loop-i-preserved {𝓁} : lanes-loop-i-preserved-goal {𝓁}
+lanes-loop-i-preserved generics known =
+  (lane_next (λ i. item (known.args.at + i) known.args.xs.now) known.loop-i.out _ known.loop-i.i known.i.result known.plain-out.result known.loop-i.invariant.0
+     (omega only (known.loop-i.invariant.1, known.loop-i-test.is))
+     (known.plain-out.ensures.value ∙ read known.args.xs.now (known.args.at + known.loop-i.i) known.element-xs.is) known.i.is,
+   known.loop-i.invariant.1)
+
+pub lanes-returns-then-room {𝓁} : lanes-returns-then-room-goal {𝓁}
+lanes-returns-then-room generics known = known.few_lanes.ensures.value
+
+pub lanes-returns {𝓁} : lanes-returns-goal {𝓁}
+lanes-returns generics known =
+  ap specs.plain_items known.from_array.ensures.value
+    ∙ lanes_done known.args.xs.now known.loop-i.out _ known.args.at known.loop-i.i generics.N known.loop-i.invariant.0 known.loop-i.invariant.1 known.loop-i-test.is
+
+pub few_lanes-loop-i-preserved {𝓁} : few_lanes-loop-i-preserved-goal {𝓁}
+few_lanes-loop-i-preserved generics known =
+  (lane_next (λ i. item (known.args.at + i) known.args.xs.now) known.loop-i.out _ known.loop-i.i known.i.result known.if-i-room.value known.loop-i.invariant.0
+     (omega only (known.loop-i.invariant.1, known.loop-i-test.is))
+     (elim known.if-i-room.branch [
+        inl way ↦ ap forget_nan_bits way.value-is ∙ way.plain-out.ensures.value ∙ read known.args.xs.now (known.args.at + known.loop-i.i) way.element-xs.is
+      | inr way ↦ ap forget_nan_bits way.value-is
+          ∙ sym (item_missing known.args.xs.now (known.args.at + known.loop-i.i)
+              (elim known.if-at-len.branch [
+                 inl room ↦ grind_qf only (way.if-i-room.is, room.room-is, room.room.is, room.if-at-len.is, known.len.ensures.value, room.len-then-at-len.ensures.value)
+               | inr room ↦ grind_qf only (room.if-at-len.is, known.len.ensures.value) ])) ])
+     known.i.is,
+   known.loop-i.invariant.1)
+
+pub few_lanes-returns {𝓁} : few_lanes-returns-goal {𝓁}
+few_lanes-returns generics known =
+  ap specs.plain_items known.from_array.ensures.value
+    ∙ lanes_done known.args.xs.now known.loop-i.out _ known.args.at known.loop-i.i generics.N known.loop-i.invariant.0 known.loop-i.invariant.1 known.loop-i-test.is
+
+pub dot_from-loop-i-preserved {𝓁} : dot_from-loop-i-preserved-goal {𝓁}
+dot_from-loop-i-preserved known = grind (
+  dot_step known.loop-i.total known.element-xs.value known.element-ys.value known.args.xs.now known.args.ys.now
+    known.loop-i.i known.element-xs.is known.element-ys.is)
+
+pub gathered-returns {𝓁} : gathered-returns-goal {𝓁}
+gathered-returns known f is =
+  let lane : (t : ℕ) (x : Float) → t < 8 → get_elem? known.args.xs t ≡ Some x → forget_nan_bits x ≡ f t
+    = λ t x inside found. lane_is f known.args.xs t inside is found in
+  let a = known.new.ensures.value ∙ lane 0 _ omega known.element-xs.is in
+  let e = known.new-2.ensures.value ∙ lane 4 _ omega known.element-xs-5.is in
+  let b = known.new-3.ensures.value ∙ lane 1 _ omega known.element-xs-2.is in
+  let g = known.new-4.ensures.value ∙ lane 5 _ omega known.element-xs-6.is in
+  let c = known.new-5.ensures.value ∙ lane 2 _ omega known.element-xs-3.is in
+  let h = known.new-6.ensures.value ∙ lane 6 _ omega known.element-xs-7.is in
+  let d = known.new-7.ensures.value ∙ lane 3 _ omega known.element-xs-4.is in
+  let j = known.new-8.ensures.value ∙ lane 7 _ omega known.element-xs-8.is in
+  λ i. add binary64 (add binary64 (add binary64 (a i) (e i)) (add binary64 (c i) (h i)))
+    (add binary64 (add binary64 (b i) (g i)) (add binary64 (d i) (j i)))
+
+pub dot-loop-size-init {𝓁} : dot-loop-size-init-goal {𝓁}
+dot-loop-size-init known =
+  (summing_start known.args.xs.now known.args.ys.now known.splat-sums.result _ refl known.splat-sums.ensures.value, omega)
+
+pub dot-loop-size-preserved {𝓁} : dot-loop-size-preserved-goal {𝓁}
+dot-loop-size-preserved known =
+  (summing_next known.args.xs.now known.args.ys.now known.loop-size.sums known.lanes.result known.lanes-2.result known.mul_add-sums.result
+     known.loop-size.i known.i.result known.loop-size.invariant.0 known.i.is known.lanes.ensures.value known.lanes-2.ensures.value known.mul_add-sums.ensures.value,
+   omega only (known.i.is, known.loop-size-test.is))
+
+pub dot-returns {𝓁} : dot-returns-goal {𝓁}
+dot-returns known =
+  let xs = known.args.xs.now in
+  let ys = known.args.ys.now in
+  let i = known.loop-size.i in
+  let so_far = known.loop-size.invariant.0 in
+  let size : common xs ys ≡ known.if-len-len.size = elim known.if-len-len.branch [
+        inl way ↦ grind_qf only (way.if-len-len.is, way.size-is, known.len.ensures.value, known.len-2.ensures.value, way.len-size.ensures.value)
+      | inr way ↦ grind_qf only (way.if-len-len.is, way.size-is, known.len.ensures.value, known.len-2.ensures.value, way.len-size-else-len-len.ensures.value) ] in
+  known.dot_from.ensures.value
+    ∙ ap (λ x. dot_from x (drop i xs) (drop i ys))
+        (known.gathered.ensures.value (lane_sum xs ys so_far.0) (ap specs.plain_items known.to_array.ensures.value ∙ so_far.2))
+    ∙ summing_done xs ys known.if-len-len.size i so_far.0 size so_far.1 known.loop-size.invariant.1 (omega only (known.loop-size-test.is))
+
+pub four_dots-eights-init {𝓁} : four_dots-eights-init-goal {𝓁}
+four_dots-eights-init known =
+  let v = known.args.vector.now in
+  (summing_start known.args.xs.now v known.splat-a.result _ refl known.splat-a.ensures.value,
+   summing_start known.args.ys.now v known.splat-b.result _ refl known.splat-b.ensures.value,
+   summing_start known.args.zs.now v known.splat-c.result _ refl known.splat-c.ensures.value,
+   summing_start known.args.ws.now v known.splat-d.result _ refl known.splat-d.ensures.value, omega)
+
+pub four_dots-eights-preserved {𝓁} : four_dots-eights-preserved-goal {𝓁}
+four_dots-eights-preserved known =
+  let v = known.args.vector.now in
+  let i = known.eights.i in
+  let some = known.lanes-some.result in
+  let read = known.lanes-some.ensures.value in
+  (summing_next known.args.xs.now v known.eights.a known.lanes.result some known.mul_add-a.result i known.i.result known.eights.invariant.0 known.i.is known.lanes.ensures.value read known.mul_add-a.ensures.value,
+   summing_next known.args.ys.now v known.eights.b known.lanes-2.result some known.mul_add-b.result i known.i.result known.eights.invariant.1 known.i.is known.lanes-2.ensures.value read known.mul_add-b.ensures.value,
+   summing_next known.args.zs.now v known.eights.c known.lanes-3.result some known.mul_add-c.result i known.i.result known.eights.invariant.2 known.i.is known.lanes-3.ensures.value read known.mul_add-c.ensures.value,
+   summing_next known.args.ws.now v known.eights.d known.lanes-4.result some known.mul_add-d.result i known.i.result known.eights.invariant.3 known.i.is known.lanes-4.ensures.value read known.mul_add-d.ensures.value,
+   omega only (known.i.is, known.eights-test.is))
+
+-- What `'ones` starts from.
+ones_start : (xs v sums array : List Float) (i : ℕ) (size : ℕ) (x : Float) → Summing xs v sums i → array ≡ sums →
+  ((f : ℕ → Float) → specs.plain_items array ≡ specs.first_eight f → x ≡ gathered f) → common xs v ≡ size → i ≤ size → size - i < 8 →
+  dot_from x (drop i xs) (drop i v) ≡ dot xs v
+ones_start xs v sums array i size x so_far same is all low high =
+  ap (λ x. dot_from x (drop i xs) (drop i v)) (is (lane_sum xs v so_far.0) (ap specs.plain_items same ∙ so_far.2))
+    ∙ summing_done xs v size i so_far.0 all so_far.1 low high
+
+pub four_dots-ones-init {𝓁} : four_dots-ones-init-goal {𝓁}
+four_dots-ones-init known =
+  let v = known.args.vector.now in
+  let i = known.eights.i in
+  let size = known.len-size.result in
+  let low : i ≤ size = known.eights.invariant.4 in
+  let high : size - i < 8 = omega only (known.eights-test.is) in
+  let long : (xs : List Float) → length v ≤ length xs → common xs v ≡ size = λ xs short. common_short xs v short ∙ sym known.len-size.ensures.value in
+  (ones_start known.args.xs.now v known.eights.a known.to_array.result i size known.gathered-p.result known.eights.invariant.0 known.to_array.ensures.value known.gathered-p.ensures.value
+     (long known.args.xs.now (grind_qf only (known.if-len-len.is, known.len-size.ensures.value, known.len.ensures.value))) low high,
+   ones_start known.args.ys.now v known.eights.b known.to_array-2.result i size known.gathered-q.result known.eights.invariant.1 known.to_array-2.ensures.value known.gathered-q.ensures.value
+     (long known.args.ys.now (grind_qf only (known.if-len-len.is, known.len-size.ensures.value, known.len-2.ensures.value))) low high,
+   ones_start known.args.zs.now v known.eights.c known.to_array-3.result i size known.gathered-r.result known.eights.invariant.2 known.to_array-3.ensures.value known.gathered-r.ensures.value
+     (long known.args.zs.now (grind_qf only (known.if-len-len.is, known.len-size.ensures.value, known.len-3.ensures.value))) low high,
+   ones_start known.args.ws.now v known.eights.d known.to_array-4.result i size known.gathered-s.result known.eights.invariant.3 known.to_array-4.ensures.value known.gathered-s.ensures.value
+     (long known.args.ws.now (grind_qf only (known.if-len-len.is, known.len-size.ensures.value, known.len-4.ensures.value))) low high)
+
+pub four_dots-ones-preserved {𝓁} : four_dots-ones-preserved-goal {𝓁}
+four_dots-ones-preserved known =
+  let v = known.args.vector.now in
+  let i = known.ones.i in
+  ((λ k. dot_from (known.fused-p.ensures.value k) (drop (known.i.is k) known.args.xs.now) (drop (known.i.is k) v))
+     ∙ dot_step known.ones.p known.element-xs.value known.element-vector.value known.args.xs.now v i known.element-xs.is known.element-vector.is ∙ known.ones.invariant.0,
+   (λ k. dot_from (known.fused-q.ensures.value k) (drop (known.i.is k) known.args.ys.now) (drop (known.i.is k) v))
+     ∙ dot_step known.ones.q known.element-ys.value known.element-vector.value known.args.ys.now v i known.element-ys.is known.element-vector.is ∙ known.ones.invariant.1,
+   (λ k. dot_from (known.fused-r.ensures.value k) (drop (known.i.is k) known.args.zs.now) (drop (known.i.is k) v))
+     ∙ dot_step known.ones.r known.element-zs.value known.element-vector.value known.args.zs.now v i known.element-zs.is known.element-vector.is ∙ known.ones.invariant.2,
+   (λ k. dot_from (known.fused-s.ensures.value k) (drop (known.i.is k) known.args.ws.now) (drop (known.i.is k) v))
+     ∙ dot_step known.ones.s known.element-ws.value known.element-vector.value known.args.ws.now v i known.element-ws.is known.element-vector.is ∙ known.ones.invariant.3)
+
+pub four_dots-returns-clause-first {𝓁} : four_dots-returns-clause-first-goal {𝓁}
+four_dots-returns-clause-first known =
+  sym (dot_ends known.ones.p known.args.xs.now known.args.vector.now known.ones.i (omega only (known.ones-test.is, known.len-size.ensures.value)))
+    ∙ known.ones.invariant.0
+
+pub four_dots-returns-clause-second {𝓁} : four_dots-returns-clause-second-goal {𝓁}
+four_dots-returns-clause-second known =
+  sym (dot_ends known.ones.q known.args.ys.now known.args.vector.now known.ones.i (omega only (known.ones-test.is, known.len-size.ensures.value)))
+    ∙ known.ones.invariant.1
+
+pub four_dots-returns-clause-third {𝓁} : four_dots-returns-clause-third-goal {𝓁}
+four_dots-returns-clause-third known =
+  sym (dot_ends known.ones.r known.args.zs.now known.args.vector.now known.ones.i (omega only (known.ones-test.is, known.len-size.ensures.value)))
+    ∙ known.ones.invariant.2
+
+pub four_dots-returns-clause-fourth {𝓁} : four_dots-returns-clause-fourth-goal {𝓁}
+four_dots-returns-clause-fourth known =
+  sym (dot_ends known.ones.s known.args.ws.now known.args.vector.now known.ones.i (omega only (known.ones-test.is, known.len-size.ensures.value)))
+    ∙ known.ones.invariant.3

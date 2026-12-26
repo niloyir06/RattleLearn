@@ -1,0 +1,610 @@
+//! Matrices as lists of rows, and Newton's method for a sum of squares or of logistic losses.
+//!
+//! An item or a row that is missing counts as 0, so no function here has a precondition.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use math::{F, column, count, dot, four_dots, fused, item, lanes, plain};
+use std::simd::{LaneCount, Simd, StdFloat, SupportedLaneCount};
+
+/// A row, or an empty one past the end.
+pub fn line(rows: &[Vec<F>], i: usize) -> &[F]
+    ensures { result.now ≡ specs.line i rows.now }
+{
+    if i < rows.len() { &rows[i] } else { &[] }
+}
+
+/// The columns of a matrix, so its transpose. It goes through the rows once, in blocks.
+pub fn columns(rows: &[Vec<F>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.columns rows.now width }
+{
+    let mut out: Vec<Vec<F>> = Vec::with_capacity(width);
+    let mut j = 0;
+    'start: while j < width {
+        out.push(Vec::with_capacity(rows.len()));
+        j += 1;
+    }
+    let mut at = 0;
+    'blocks: while at < rows.len() {
+        let end = if rows.len() - at < 64 { rows.len() } else { at + 64 };
+        append_block(&mut out, &rows[at..end]);
+        at = end;
+    }
+    out
+}
+
+/// Puts each column of some rows after what is there.
+pub fn append_block(cols: &mut [Vec<F>], rows: &[Vec<F>])
+    ensures { cols.new ≡ specs.append_block cols.old rows.now }
+{
+    let mut j = 0;
+    while j < cols.len() {
+        append_column(&mut cols[j], rows, j);
+        j += 1;
+    }
+}
+
+/// Puts a column of some rows after what is there.
+pub fn append_column(out: &mut Vec<F>, rows: &[Vec<F>], j: usize)
+    ensures { out.new ≡ out.old ++ specs.column j rows.now }
+{
+    for row in rows {
+        out.push(item(row, j));
+    }
+}
+
+/// Adds each item to the sum at its place.
+pub fn add_to(sums: &mut [F], xs: &[F])
+    ensures { sums.new ≡ specs.add_to sums.old xs.now }
+{
+    let size = sums.len();
+    let mut i = 0;
+    if xs.len() < size {
+        'short: while i < size {
+            sums[i] = sums[i] + item(xs, i);
+            i += 1;
+        }
+        return;
+    }
+    'long: while i < size {
+        sums[i] = sums[i] + xs[i];
+        i += 1;
+    }
+}
+
+/// Adds each item times a factor to the sum at its place.
+pub fn add_scaled(sums: &mut [F], factor: F, xs: &[F])
+    ensures { sums.new ≡ specs.add_scaled sums.old factor xs.now }
+{
+    let size = sums.len();
+    let mut i = 0;
+    if xs.len() < size {
+        'short: while i < size {
+            sums[i] = fused(factor, item(xs, i), sums[i]);
+            i += 1;
+        }
+        return;
+    }
+    'long: while i < size {
+        sums[i] = fused(factor, xs[i], sums[i]);
+        i += 1;
+    }
+}
+
+/// Adds two scaled rows, one after the other. In one pass this is faster than `add_scaled` twice.
+pub fn add_both(sums: &mut [F], factor: F, xs: &[F], other: F, ys: &[F])
+    ensures { sums.new ≡ specs.add_scaled (specs.add_scaled sums.old factor xs.now) other ys.now }
+{
+    let size = sums.len();
+    if (xs.len() < size) | (ys.len() < size) {
+        add_scaled(sums, factor, xs);
+        add_scaled(sums, other, ys);
+        return;
+    }
+    let mut i = 0;
+    while i < size {
+        sums[i] = fused(other, ys[i], fused(factor, xs[i], sums[i]));
+        i += 1;
+    }
+}
+
+/// Adds the square of each item's distance from a center to the sum at its place.
+pub fn add_square_gaps(sums: &mut [F], centers: &[F], xs: &[F])
+    ensures { sums.new ≡ specs.add_square_gaps sums.old centers.now xs.now }
+{
+    let size = sums.len();
+    let mut i = 0;
+    if (xs.len() < size) | (centers.len() < size) {
+        'short: while i < size {
+            let gap = item(xs, i) - item(centers, i);
+            sums[i] = sums[i] + gap * gap;
+            i += 1;
+        }
+        return;
+    }
+    'long: while i < size {
+        let gap = xs[i] - centers[i];
+        sums[i] = sums[i] + gap * gap;
+        i += 1;
+    }
+}
+
+/// For each column, the sum of the squares of its items' distances from its center.
+pub fn column_gaps(rows: &[Vec<F>], centers: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.column_gaps rows.now centers.now width }
+{
+    let mut sums = zeros(width);
+    for row in rows {
+        add_square_gaps(&mut sums, centers, row);
+    }
+    sums
+}
+
+/// Adds rows, each times its factor.
+pub fn add_combination(sums: &mut [F], factors: &[F], rows: &[Vec<F>])
+    ensures { sums.new ≡ specs.scale_all sums.old factors.now rows.now }
+{
+    let count = if factors.len() < rows.len() { factors.len() } else { rows.len() };
+    let mut k = 0;
+    'pairs: while 2 <= count - k {
+        add_both(sums, factors[k], &rows[k], factors[k + 1], &rows[k + 1]);
+        k += 2;
+    }
+    if k < count {
+        add_scaled(sums, factors[k], &rows[k]);
+    }
+}
+
+/// Overwrites `N` neighbouring items with the lanes of a vector, as far as there are items.
+pub fn put_lanes<const N: usize>(xs: &mut [F], at: usize, from: Simd<f64, N>)
+where
+    LaneCount<N>: SupportedLaneCount,
+    ensures { xs.new ≡ specs.written xs.old at (specs.plain_items from) }
+{
+    let room = if at < xs.len() { xs.len() - at } else { 0 };
+    if room < N {
+        put_few(xs, at, from);
+        return;
+    }
+    let from = from.to_array();
+    let mut i = 0;
+    while i < N {
+        xs[at + i] = F::new(from[i]);
+        i += 1;
+    }
+}
+
+/// What `put_lanes` does when there are fewer items.
+#[inline(never)]
+pub fn put_few<const N: usize>(xs: &mut [F], at: usize, from: Simd<f64, N>)
+where
+    LaneCount<N>: SupportedLaneCount,
+    ensures { xs.new ≡ specs.written xs.old at (specs.plain_items from) }
+{
+    let from = from.to_array();
+    let room = if at < xs.len() { xs.len() - at } else { 0 };
+    let mut i = 0;
+    while (i < N) & (i < room) {
+        xs[at + i] = F::new(from[i]);
+        i += 1;
+    }
+}
+
+/// Adds to `N` neighbouring sums of four lines of the moments, from all rows. The sums stay in registers meanwhile.
+///
+/// `by` has what each line multiplies each row by.
+pub fn add_tile<const N: usize>(
+    a: &mut [F],
+    b: &mut [F],
+    c: &mut [F],
+    d: &mut [F],
+    by: &[[f64; 4]],
+    rows: &[Vec<F>],
+    j: usize,
+)
+where
+    LaneCount<N>: SupportedLaneCount,
+    ensures first { a.new ≡ specs.tiled a.old (specs.parts 0 by.now) rows.now j N }
+    ensures second { b.new ≡ specs.tiled b.old (specs.parts 1 by.now) rows.now j N }
+    ensures third { c.new ≡ specs.tiled c.old (specs.parts 2 by.now) rows.now j N }
+    ensures fourth { d.new ≡ specs.tiled d.old (specs.parts 3 by.now) rows.now j N }
+{
+    let mut p: Simd<f64, N> = lanes(a, j);
+    let mut q: Simd<f64, N> = lanes(b, j);
+    let mut r: Simd<f64, N> = lanes(c, j);
+    let mut s: Simd<f64, N> = lanes(d, j);
+    let count = if by.len() < rows.len() { by.len() } else { rows.len() };
+    let mut k = 0;
+    while k < count {
+        let some: Simd<f64, N> = lanes(&rows[k], j);
+        let four = &by[k];
+        p = Simd::splat(four[0]).mul_add(some, p);
+        q = Simd::splat(four[1]).mul_add(some, q);
+        r = Simd::splat(four[2]).mul_add(some, r);
+        s = Simd::splat(four[3]).mul_add(some, s);
+        k += 1;
+    }
+    put_lanes(a, j, p);
+    put_lanes(b, j, q);
+    put_lanes(c, j, r);
+    put_lanes(d, j, s);
+}
+
+/// What four neighbouring lines of the moments multiply each row by.
+pub fn scales(factors: &[F], rows: &[Vec<F>], i: usize) -> Vec<[f64; 4]>
+    ensures { (t : ℕ) → t < 4 → specs.parts t result ≡ specs.times factors.now (specs.column (i + t) rows.now) }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut k = 0;
+    while (k < rows.len()) & (k < factors.len()) {
+        let some: Simd<f64, 4> = lanes(&rows[k], i);
+        out.push((Simd::splat(plain(factors[k])) * some).to_array());
+        k += 1;
+    }
+    out
+}
+
+/// What one line multiplies each row by.
+pub fn scaled(factors: &[F], rows: &[Vec<F>], i: usize) -> Vec<F>
+    ensures { result ≡ specs.times factors.now (specs.column i rows.now) }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut k = 0;
+    while (k < rows.len()) & (k < factors.len()) {
+        out.push(factors[k] * item(&rows[k], i));
+        k += 1;
+    }
+    out
+}
+
+/// One of the four factors of each row.
+pub fn factors_of(by: &[[f64; 4]], t: usize) -> Vec<F>
+    ensures { result ≡ specs.parts t by.now }
+{
+    let mut out = Vec::with_capacity(by.len());
+    for &four in by {
+        let factor: F = if t < four.len() { F::new(four[t]) } else { 0.0 };
+        out.push(factor);
+    }
+    out
+}
+
+/// Where to start so that vectors of 8 columns end just at the last column, and none from `from` on is missed. It is 0 if
+/// there are too few columns for that.
+pub fn first_column(width: usize, from: usize) -> usize
+    ensures { result ≤ width × result ≤ from }
+{
+    let from = if from < width { from } else { width };
+    let rest = width % 8;
+    if rest <= from { from - (from - rest) % 8 } else { 0 }
+}
+
+/// Adds rows to four lines of the moments, at least to the columns from `from` on.
+pub fn add_lines(a: &mut [F], b: &mut [F], c: &mut [F], d: &mut [F], by: &[[f64; 4]], rows: &[Vec<F>], from: usize)
+    ensures first { specs.SameFrom from a.new (specs.scale_all a.old (specs.parts 0 by.now) rows.now) }
+    ensures second { specs.SameFrom from b.new (specs.scale_all b.old (specs.parts 1 by.now) rows.now) }
+    ensures third { specs.SameFrom from c.new (specs.scale_all c.old (specs.parts 2 by.now) rows.now) }
+    ensures fourth { specs.SameFrom from d.new (specs.scale_all d.old (specs.parts 3 by.now) rows.now) }
+{
+    let width = a.len();
+    if (b.len() != width) | (c.len() != width) | (d.len() != width) {
+        add_combination(a, &factors_of(by, 0), rows);
+        add_combination(b, &factors_of(by, 1), rows);
+        add_combination(c, &factors_of(by, 2), rows);
+        add_combination(d, &factors_of(by, 3), rows);
+        return;
+    }
+    let start = first_column(width, from);
+    let mut j = start;
+    'eights: while 8 <= width - j {
+        add_tile::<8>(a, b, c, d, by, rows, j);
+        j += 8;
+    }
+    'fours: while 4 <= width - j {
+        add_tile::<4>(a, b, c, d, by, rows, j);
+        j += 4;
+    }
+    'ones: while j < width {
+        add_tile::<1>(a, b, c, d, by, rows, j);
+        j += 1;
+    }
+}
+
+/// Adds rows to the moments: for each two columns, the sum of the products of their items, each times its row's factor.
+/// `sums` holds the last lines of them before the line `end`, so all of them if `end` is their number.
+///
+/// Only the items on the diagonal and above it are sure to be right, since the others would be the same up to rounding.
+/// This is most of the work of a fit, so it takes four lines at a time.
+pub fn add_moments(sums: &mut [Vec<F>], end: usize, factors: &[F], rows: &[Vec<F>])
+    ensures { specs.SameUpper (end - length sums.old) sums.new (specs.row_all (end - length sums.old) sums.old factors.now rows.now) }
+{
+    let width = sums.len();
+    let first = end.saturating_sub(width);
+    let mut i = 0;
+    'fours: while 4 <= width - i {
+        let mut a = std::mem::take(&mut sums[i]);
+        let mut b = std::mem::take(&mut sums[i + 1]);
+        let mut c = std::mem::take(&mut sums[i + 2]);
+        let mut d = std::mem::take(&mut sums[i + 3]);
+        add_lines(&mut a, &mut b, &mut c, &mut d, &scales(factors, rows, first + i), rows, first + i);
+        sums[i] = a;
+        sums[i + 1] = b;
+        sums[i + 2] = c;
+        sums[i + 3] = d;
+        i += 4;
+    }
+    'ones: while i < width {
+        add_combination(&mut sums[i], &scaled(factors, rows, first + i), rows);
+        i += 1;
+    }
+}
+
+/// `count` zeros.
+pub fn zeros(count: usize) -> Vec<F>
+    ensures { result ≡ specs.zeros count }
+{
+    let mut out: Vec<F> = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(0.0);
+        i += 1;
+    }
+    out
+}
+
+/// The sum of each column.
+pub fn column_sums(rows: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.column_sums rows.now width }
+{
+    let mut sums = zeros(width);
+    for row in rows {
+        add_to(&mut sums, row);
+    }
+    sums
+}
+
+/// Each sum over how many items it has.
+pub fn quotients(sums: &[F], size: usize) -> Vec<F>
+    ensures { result ≡ specs.quotients sums.now size }
+{
+    let size = count(size);
+    let mut out = Vec::with_capacity(sums.len());
+    for &sum in sums {
+        out.push(sum / size);
+    }
+    out
+}
+
+/// The mean of each column, and its variance. It goes through the rows twice, not once for each column.
+pub fn spreads(rows: &[Vec<F>], width: usize) -> (Vec<F>, Vec<F>)
+    ensures means { result.0 ≡ specs.column_means rows.now width }
+    ensures variances { result.1 ≡ specs.column_variances rows.now width }
+{
+    let means = quotients(&column_sums(rows, width), rows.len());
+    let variances = quotients(&column_gaps(rows, &means, width), rows.len());
+    (means, variances)
+}
+
+/// A row for each row of the matrix: its product with a vector.
+pub fn product(rows: &[Vec<F>], vector: &[F]) -> Vec<F>
+    ensures { result ≡ specs.product rows.now vector.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    'fours: while 4 <= rows.len() - i {
+        let (a, b, c, d) = four_dots(&rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3], vector);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < rows.len() {
+        out.push(dot(line(rows, i), vector));
+        i += 1;
+    }
+    out
+}
+
+/// One of Newton's equations: a coefficient for each column, and then the right side.
+pub fn equation(moments: &[Vec<F>], penalties: &[F], slopes: &[F], i: usize) -> Vec<F>
+    ensures { result ≡ specs.equation moments.now penalties.now slopes.now i }
+{
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < moments.len() {
+        let bend = if i < j { item(line(moments, i), j) } else { item(line(moments, j), i) };
+        out.push(if i == j { bend + item(penalties, i) } else { bend });
+        j += 1;
+    }
+    out.push(item(slopes, i));
+    out
+}
+
+/// Newton's equations.
+pub fn equations(moments: &[Vec<F>], penalties: &[F], slopes: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.equations moments.now penalties.now slopes.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < moments.len() {
+        out.push(equation(moments, penalties, slopes, i));
+        i += 1;
+    }
+    out
+}
+
+/// A copy of a vector.
+pub fn copied(xs: &[F]) -> Vec<F>
+    ensures { result ≡ xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x);
+    }
+    out
+}
+
+/// Takes the pivot row's multiple from a row, so that its item `k` becomes 0. The pivot row itself is divided by its item `k`.
+///
+/// The items before the `k`-th stay as they are. In a system they hold nothing but the unit matrix by now.
+pub fn clear_row(row: &mut [F], pivot: &[F], is_pivot: bool, k: usize)
+    ensures { row.new ≡ specs.cleared_row pivot.now row.old is_pivot k }
+{
+    let size = row.len();
+    let top = item(pivot, k);
+    let mut i = if k < size { k } else { size };
+    if is_pivot {
+        'pivot: while i < size {
+            row[i] = row[i] / top;
+            i += 1;
+        }
+        return;
+    }
+    let none: F = 0.0;
+    let factor = none - item(row, k) / top;
+    if pivot.len() < size {
+        'short: while i < size {
+            row[i] = fused(factor, item(pivot, i), row[i]);
+            i += 1;
+        }
+        return;
+    }
+    'long: while i < size {
+        row[i] = fused(factor, pivot[i], row[i]);
+        i += 1;
+    }
+}
+
+/// Clears column `k` in all rows but the `k`-th.
+pub fn clear(rows: &mut [Vec<F>], k: usize)
+    ensures { rows.new ≡ specs.cleared k rows.old }
+{
+    let pivot = copied(line(rows, k));
+    let mut i = 0;
+    while i < rows.len() {
+        clear_row(&mut rows[i], &pivot, i == k, k);
+        i += 1;
+    }
+}
+
+/// Solves equations by Gauss and Jordan's elimination, without exchanging rows.
+///
+/// That is stable for the positive definite matrices of penalized fits. Whoever needs to be sure checks the answer.
+pub fn solution(system: Vec<Vec<F>>) -> Vec<F>
+    ensures { result ≡ specs.solution system }
+{
+    let height = system.len();
+    let mut rows = system;
+    let mut k = 0;
+    while k < height {
+        clear(&mut rows, k);
+        k += 1;
+    }
+    column(&rows, height)
+}
+
+/// The sum of the items at the same places, as many as `xs` has.
+pub fn plus(xs: &[F], ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.plus xs.now ys.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(item(xs, i) + item(ys, i));
+        i += 1;
+    }
+    out
+}
+
+/// Whether each slope is at most its bound. A NaN never is.
+pub fn is_flat(slopes: &[F], bounds: &[F]) -> bool
+    ensures { result ≡ specs.is_flat slopes.now bounds.now }
+{
+    let mut i = 0;
+    while i < slopes.len() {
+        if !(item(slopes, i).abs() <= item(bounds, i)) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Newton's equations without a right side, and the unit matrix after them.
+pub fn widened(moments: &[Vec<F>], penalties: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.widened moments.now penalties.now }
+{
+    let size = moments.len();
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        let mut row = equation(moments, penalties, &[], i);
+        row.pop();
+        let mut j = 0;
+        'unit: while j < size {
+            row.push(if i == j { 1.0 } else { 0.0 });
+            j += 1;
+        }
+        out.push(row);
+        i += 1;
+    }
+    out
+}
+
+/// The inverse of the matrix of Newton's equations.
+pub fn inverse(moments: &[Vec<F>], penalties: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.inverse moments.now penalties.now }
+{
+    let size = moments.len();
+    let mut rows = widened(moments, penalties);
+    let mut k = 0;
+    while k < size {
+        clear(&mut rows, k);
+        k += 1;
+    }
+    let mut out = Vec::with_capacity(size);
+    'out: for row in &rows {
+        out.push(copied(if size <= row.len() { &row[size..] } else { &[] }));
+    }
+    out
+}
+
+/// The product of each two items.
+pub fn times(xs: &[F], ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.times xs.now ys.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while (i < xs.len()) & (i < ys.len()) {
+        out.push(xs[i] * ys[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The first vector plus a multiple of the second.
+pub fn plus_scaled(xs: &[F], factor: F, ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.add_scaled xs.now factor ys.now }
+{
+    let mut out = copied(xs);
+    add_scaled(&mut out, factor, ys);
+    out
+}
+
+/// The inverse of a matrix as BFGS changes it after a step, to fit how much the slope changed along with it.
+pub fn improved(inverse: &mut [Vec<F>], step: &[F], change: &[F])
+    ensures { inverse.new ≡ specs.improved inverse.old step.now change.now }
+{
+    let turned = product(inverse, change);
+    let (none, one): (F, F) = (0.0, 1.0);
+    let part = one / dot(step, change);
+    let grow = (one + dot(change, &turned) * part) * part;
+    let mut i = 0;
+    while i < inverse.len() {
+        let (x, y) = (item(step, i), item(&turned, i));
+        add_both(&mut inverse[i], grow * x - part * y, step, none - part * x, &turned);
+        i += 1;
+    }
+}

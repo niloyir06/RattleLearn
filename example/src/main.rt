@@ -1,0 +1,76 @@
+//! Scales some samples, and fits a logistic model and a decision tree to them. Then it tests three models on rows that
+//! they haven't seen.
+
+#![dialect(Rust)]
+
+use estimators::{DecisionTree, KNeighborsClassifier, Logistic, Standardize};
+use math::F;
+use model::{Accuracy, Estimator, Pipeline, Predictor, Weighted};
+use preprocessing::StandardScaler;
+use random::Random;
+use selection::{cross_val_score, shuffled_folds};
+use weighing::Balanced;
+
+/// Prints the mean accuracy over the folds. This works with any model for classes.
+fn compare<E: Estimator<Target = usize>>(name: &str, estimator: &E, rows: &[Vec<F>], labels: &[usize], folds: &[usize]) {
+    let scores = cross_val_score(estimator, &Accuracy, rows, labels, 2, folds, 4);
+    let good: Vec<F> = scores.into_iter().flatten().collect();
+    println!("{}: accuracy {} on unseen rows, in {} folds", name, shown(math::mean(&good)), good.len());
+}
+
+fn shown(x: F) -> f64 {
+    f64::from_bits(x.to_bits())
+}
+
+fn main() {
+    let hours_and_errors = [[1.0, 9.0], [2.0, 7.0], [2.5, 8.0], [4.0, 6.0], [5.0, 3.0], [6.5, 4.0], [7.0, 2.0], [8.0, 1.0]];
+    let rows: Vec<Vec<F>> = hours_and_errors.iter().map(|row| row.iter().map(|&x| F::new(x)).collect()).collect();
+    let passed = [0, 0, 1, 0, 1, 1, 1, 1];
+
+    let scaler = StandardScaler::fit(&rows, 2);
+    let scaled: Vec<Vec<F>> = rows.iter().map(|row| scaler.transform(row)).collect();
+
+    let targets = linear::indicators(&passed, 1);
+    match linear::fit_logistic(&scaled, &targets, 2, &linear::constant(F::new(1.0), targets.len()), 30, F::new(1e-8)) {
+        None => println!("logistic: no fit within the tolerance"),
+        Some(model) => {
+            let guess: Vec<usize> =
+                scaled.iter().map(|row| if F::new(0.5) < model.probability(row) { 1 } else { 0 }).collect();
+            println!("logistic: accuracy {}", f64::from_bits(metrics::accuracy_score(&passed, &guess).to_bits()));
+        }
+    }
+
+    let grown = tree::fit(&rows, &passed, 2, 2, 3);
+    let guess: Vec<usize> = rows.iter().map(|row| grown.predict(row)).collect();
+    println!("tree: accuracy {}", f64::from_bits(metrics::accuracy_score(&passed, &guess).to_bits()));
+
+    // Points on either side of a line, with some noise. The same seed gives the same points and the same folds.
+    let mut random = Random::new(42);
+    let mut rows = Vec::new();
+    let mut labels = Vec::new();
+    for _ in 0..80 {
+        let row = vec![random.uniform(), random.uniform()];
+        labels.push(if row[0] + row[1] + random.uniform() * F::new(0.4) < F::new(1.2) { 0 } else { 1 });
+        rows.push(row);
+    }
+    let folds = shuffled_folds(rows.len(), 4, &mut random);
+    let logistic = || Logistic { c: F::new(1.0), rounds: 50, tolerance: F::new(1e-8) };
+    compare("scaled logistic", &Pipeline { transformer: Standardize, estimator: logistic() }, &rows, &labels, &folds);
+    compare("5 neighbours", &KNeighborsClassifier { classes: 2, k: 5, threads: 1 }, &rows, &labels, &folds);
+    compare("tree", &DecisionTree { classes: 2, depth: 3 }, &rows, &labels, &folds);
+
+    // The same where both classes weigh the same, however many rows each has.
+    let balanced = Balanced { estimator: logistic(), classes: 2 };
+    compare("balanced logistic", &Pipeline { transformer: Standardize, estimator: balanced }, &rows, &labels, &folds);
+
+    // Or say yourself how much each row counts. Here the last ones count more.
+    let weights: Vec<F> = (0..rows.len()).map(|i| if i < 40 { F::new(0.5) } else { F::new(1.0) }).collect();
+    let pipeline = Pipeline { transformer: Standardize, estimator: logistic() };
+    match pipeline.fit_weighted(&rows, &labels, &weights, 2) {
+        None => println!("weighted logistic: no fit within the tolerance, or the weights can't be used"),
+        Some(model) => {
+            let right = weighed_scores::accuracy_score(&labels, &model.predict_all(&rows), &weights);
+            println!("weighted logistic: accuracy {} on the rows it was fitted to", shown(right));
+        }
+    }
+}

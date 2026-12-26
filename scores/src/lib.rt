@@ -1,0 +1,175 @@
+//! More scores: some that need an order or a chance for each sample, and some that count each class the same.
+//!
+//! Lists of different lengths are compared up to the end of the shorter one.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.metrics.specs as of_metrics };
+ghost { from Rattle.binning.specs use InOrder };
+
+use algebra::line;
+use binning::{key_of, sorted_keys};
+use math::{F, count, item, ln, mean};
+use model::Score;
+use tree::tidied;
+
+/// The scores of the samples of this class, or those of all others.
+pub fn chosen(truth: &[usize], scores: &[F], class: usize, wanted: bool) -> Vec<F>
+    ensures { result ≡ specs.chosen class wanted truth.now scores.now }
+{
+    let mut out = Vec::with_capacity(scores.len());
+    let mut i = 0;
+    for &label in truth {
+        if (i < scores.len()) && ((label == class) == wanted) {
+            out.push(scores[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// How many keys are below another, or not above it if `closed`. The keys have to be in order.
+pub fn below(keys: &[u64], key: u64, closed: bool) -> usize
+    ensures value { InOrder keys.now → result ≡ specs.below closed key keys.now }
+    ensures bound { result ≤ length keys.now }
+{
+    let mut low = 0;
+    let mut high = keys.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let passes = if closed { keys[middle] <= key } else { keys[middle] < key };
+        if passes {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    low
+}
+
+/// The area under the ROC curve: how often a sample of class 1 scores higher than one that isn't, for all such pairs. A
+/// draw counts half. It is a NaN if there are no pairs.
+///
+/// It takes about as long as sorting the scores, not as long as going through the pairs.
+pub fn roc_auc_score(truth: &[usize], scores: &[F]) -> F
+    ensures { result ≡ specs.roc_auc truth.now scores.now }
+{
+    let ups = tidied(&chosen(truth, scores, 1, true));
+    let downs = sorted_keys(&tidied(&chosen(truth, scores, 1, false)));
+    let mut total: F = 0.0;
+    for &x in &ups {
+        let key = key_of(x);
+        total = total + (count(below(&downs, key, false)) + count(below(&downs, key, true)));
+    }
+    total / (F::new(2.0) * (count(ups.len()) * count(downs.len())))
+}
+
+/// The distance from 1 to the next float.
+const EPSILON: f64 = 2.220446049250313e-16;
+
+/// A chance that is neither 0 nor 1, so that it has a logarithm.
+pub fn clipped(chance: F) -> F
+    ensures { result ≡ specs.clipped chance }
+{
+    let low = F::new(EPSILON);
+    let high = F::new(1.0) - F::new(EPSILON);
+    if chance < low { low } else if high < chance { high } else { chance }
+}
+
+/// The mean of the negative logarithms of the chances that the true classes were given. Less is better.
+pub fn log_loss(truth: &[usize], chances: &[Vec<F>]) -> F
+    ensures { result ≡ specs.log_loss truth.now chances.now }
+{
+    let mut total: F = 0.0;
+    let mut i = 0;
+    for &label in truth {
+        total = total - ln(clipped(item(line(chances, i), label)));
+        i += 1;
+    }
+    total / count(truth.len())
+}
+
+/// The mean of the recalls of those classes that occur.
+pub fn balanced_accuracy_score(truth: &[usize], guess: &[usize], classes: usize) -> F
+    ensures { result ≡ specs.balanced_accuracy truth.now guess.now classes }
+{
+    let mut all = Vec::new();
+    let mut class = 0;
+    while class < classes {
+        if 0 < metrics::tally(truth, class) {
+            all.push(metrics::recall(truth, guess, class));
+        }
+        class += 1;
+    }
+    mean(&all)
+}
+
+/// The mean of the F1 scores of all classes.
+pub fn macro_f1_score(truth: &[usize], guess: &[usize], classes: usize) -> F
+    ensures { result ≡ specs.macro_f1 truth.now guess.now classes }
+{
+    let mut all = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        all.push(metrics::f1_score(truth, guess, class));
+        class += 1;
+    }
+    mean(&all)
+}
+
+/// `balanced_accuracy_score`, to choose a model by.
+#[derive(Clone, Copy)]
+pub struct BalancedAccuracy {
+    pub classes: usize,
+}
+
+impl Score<usize> for BalancedAccuracy {
+    ghost worth = { λ it truth guess. specs.balanced_accuracy truth guess it.classes };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[usize], guess: &[usize]) -> F {
+        balanced_accuracy_score(truth, guess, self.classes)
+    }
+}
+
+/// `macro_f1_score`, to choose a model by.
+#[derive(Clone, Copy)]
+pub struct MacroF1 {
+    pub classes: usize,
+}
+
+impl Score<usize> for MacroF1 {
+    ghost worth = { λ it truth guess. specs.macro_f1 truth guess it.classes };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[usize], guess: &[usize]) -> F {
+        macro_f1_score(truth, guess, self.classes)
+    }
+}
+
+/// The mean of the absolute differences. Here less is better.
+#[derive(Clone, Copy)]
+pub struct MeanAbsoluteError;
+
+impl Score<F> for MeanAbsoluteError {
+    ghost worth = { λ _. of_metrics.mean_absolute_error };
+    ghost is_less_better = { λ _. true };
+
+    fn is_loss(&self) -> bool {
+        true
+    }
+
+    fn score(&self, truth: &[F], guess: &[F]) -> F {
+        metrics::mean_absolute_error(truth, guess)
+    }
+}

@@ -1,0 +1,94 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.math.specs use column, dot, exp, item, maximum, maximum_from
+from Rattle.math.specs.Tables use over, table
+use Rattle.multinomial.crate.given as given
+from Rattle.multinomial.crate.given use
+    all_dot-given, all_flat-given, all_marks-given, bends-given, climb-given, fit-given, lines_of-given, nothing-given, risen-given, shared-given,
+    tops-given
+use Rattle.multinomial.specs as specs
+from Rattle.linear.specs use constant, indicators
+from Rattle.math.specs use zero
+from RattleIeee.Arithmetic use div, mul, sub
+from RattleIeee.Float use binary64
+from RattleGenerated.Prelude use ℕ, length, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from std.List use [], map
+
+abbrev pub tops {𝓁} : tops-given {𝓁, _}
+tops = record {
+  loop-i = λ now. let top = λ (i : ℕ). maximum (column i now.points.now) in now.out ++ over top now.i (now.size - now.i) ≡ table top now.size;
+  loop-i-measure = λ now. now.size - now.i;
+  loop-xs = λ now. maximum_from now.best (column now.i now.xs-iterator) ≡ maximum (column now.i now.points.now);
+}
+
+abbrev pub risen {𝓁} : risen-given {𝓁, _}
+risen = record {
+  fours = λ now. let one = λ (i : ℕ). exp (sub binary64 (item i now.xs.now) (item i now.tops.now)) in
+    (now.i ≤ length now.tops.now) × (now.out ++ over one now.i (length now.tops.now - now.i) ≡ table one (length now.tops.now));
+  fours-measure = λ now. length now.tops - now.i;
+  ones = λ now. let one = λ (i : ℕ). exp (sub binary64 (item i now.xs.now) (item i now.tops.now)) in
+    (now.i ≤ length now.tops.now) × (now.out ++ over one now.i (length now.tops.now - now.i) ≡ table one (length now.tops.now));
+  ones-measure = λ now. length now.tops - now.i;
+}
+
+abbrev pub shared {𝓁} : shared-given {𝓁, _}
+shared = record {
+  loop-i = λ now. let one = λ (i : ℕ). div binary64 (item i now.xs.now) (item i now.totals.now) in
+    now.out ++ over one now.i (length now.totals.now - now.i) ≡ table one (length now.totals.now);
+  loop-i-measure = λ now. length now.totals - now.i;
+}
+
+abbrev pub all_dot {𝓁} : all_dot-given {𝓁, _}
+all_dot = record {
+  loop-k = λ now. let one = λ (k : ℕ). dot (specs.line k now.xs.now) (specs.line k now.ys.now) in
+    now.out ++ over one now.k (length now.xs.now - now.k) ≡ table one (length now.xs.now);
+  loop-k-measure = λ now. length now.xs - now.k;
+}
+
+abbrev pub bends {𝓁} : bends-given {𝓁, _}
+bends = record {
+  loop-i = λ now. let one = λ (i : ℕ). mul binary64 (item i now.scales.now) (mul binary64 (item i now.chances.now) (sub binary64 (item i now.along.now) (item i now.means.now))) in
+    now.out ++ over one now.i (length now.means.now - now.i) ≡ table one (length now.means.now);
+  loop-i-measure = λ now. length now.means - now.i;
+}
+
+abbrev pub steered-size {𝓁} : given.steered-size-type {𝓁}
+steered-size _ _ known _ _ = known
+
+abbrev pub all_flat {𝓁} : all_flat-given {𝓁, _}
+all_flat = record {
+  loop-one = λ now. specs.all_flat now.bounds.now now.one-iterator ≡ specs.all_flat now.bounds.now now.slopes.now;
+}
+
+abbrev pub climb {𝓁} : climb-given {𝓁, _}
+climb = record {
+  loop-round = λ now. specs.climb now.problem.now now.inverse.now (now.rounds - now.round) now.pairs now.at
+    ≡ specs.climb now.problem.now now.inverse.now now.rounds [] now.args.start;
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+abbrev pub lines_of {𝓁} : lines_of-given {𝓁, _}
+lines_of = record {
+  loop-one = λ now. now.out ++ map (specs.line_of now.width) now.one-iterator ≡ map (specs.line_of now.width) now.weights.now;
+}
+
+abbrev pub all_marks {𝓁} : all_marks-given {𝓁, _}
+all_marks = record {
+  loop-k = λ now. let one = λ (k : ℕ). indicators k now.labels.now in now.out ++ over one now.k (now.classes - now.k) ≡ table one now.classes;
+  loop-k-measure = λ now. now.classes - now.k;
+}
+
+abbrev pub nothing {𝓁} : nothing-given {𝓁, _}
+nothing = record {
+  loop-k = λ now. let one = λ (_ : ℕ). constant zero now.size in now.out ++ over one now.k (now.classes - now.k) ≡ table one now.classes;
+  loop-k-measure = λ now. now.classes - now.k;
+}
+
+abbrev pub fit {𝓁} : fit-given {𝓁, _}
+fit = record {
+  loop-go = λ now. (now.at ≡ specs.fresh now.problem now.at.weights)
+    × (specs.tries now.problem now.inverse now.rounds (4 - now.go) now.at.weights
+        ≡ specs.tries now.problem now.inverse now.rounds 4 (specs.nothing (length now.problem.penalties) now.classes));
+  loop-go-measure = λ now. 4 - now.go;
+}

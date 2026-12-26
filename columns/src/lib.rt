@@ -1,0 +1,252 @@
+//! Different transformers for different columns, as with `ColumnTransformer`.
+//!
+//! `OnColumns` gives some columns to one transformer and the others to another, and puts what they make side by side. For
+//! more than two groups of columns, the second transformer can be an `OnColumns` too. Its columns are then counted among
+//! those that it is given.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::line;
+use math::{F, item};
+use model::{Transform, Transformer};
+
+/// These columns go to `chosen`, in this order, and the others to `rest`.
+#[derive(Drop)]
+pub struct OnColumns<A: Drop, B: Drop> {
+    pub columns: Vec<usize>,
+    pub chosen: A,
+    pub rest: B,
+}
+
+#[derive(Drop)]
+pub struct Divided<A: Drop, B: Drop> {
+    pub columns: Vec<usize>,
+    pub others: Vec<usize>,
+    pub chosen: A,
+    pub rest: B,
+}
+
+/// Leaves the columns as they are.
+#[derive(Clone, Copy)]
+pub struct Unchanged;
+
+/// Drops the columns.
+#[derive(Clone, Copy)]
+pub struct Nothing;
+
+fn is_among(columns: &[usize], j: usize) -> bool
+    ensures { result ≡ specs.is_among j columns.now }
+{
+    for &one in columns {
+        if one == j {
+            return true;
+        }
+    }
+    false
+}
+
+/// The columns before `width` that aren't among these.
+pub fn others(columns: &[usize], width: usize) -> Vec<usize>
+    ensures { result ≡ specs.others columns.now 0 width }
+{
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < width {
+        if !is_among(columns, j) {
+            out.push(j);
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The items at these places, with a zero for one that is missing.
+fn picked(row: &[F], places: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.picked places.now row.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &j in places {
+        out.push(item(row, j));
+    }
+    out
+}
+
+/// These columns of each row.
+pub fn picked_columns(rows: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.picked places.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(picked(row, places));
+    }
+    out
+}
+
+/// The rows of two tables side by side.
+pub fn beside(left: &[Vec<F>], right: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.beside left.now right.now }
+{
+    let mut out = Vec::with_capacity(left.len());
+    let mut i = 0;
+    for row in left {
+        let more = line(right, i);
+        let mut joined = Vec::with_capacity(row.len());
+        for &x in row {
+            joined.push(x);
+        }
+        for &x in more {
+            joined.push(x);
+        }
+        out.push(joined);
+        i += 1;
+    }
+    out
+}
+
+impl<A: Transform + Drop, B: Transform + Drop> Transform for Divided<A, B> {
+    ghost changed = {
+        λ it row. A-Transform.changed it.chosen (specs.picked it.columns row) ++ B-Transform.changed it.rest (specs.picked it.others row)
+    };
+    ghost new_width = {
+        λ it _. (A-Transform.new_width it.chosen (length it.columns) + B-Transform.new_width it.rest (length it.others)) % 2 ^ 64
+    };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let left = self.chosen.transform_all(&picked_columns(rows, &self.columns));
+        let right = self.rest.transform_all(&picked_columns(rows, &self.others));
+        beside(&left, &right)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.chosen.width_after(self.columns.len()).wrapping_add(self.rest.width_after(self.others.len()))
+    }
+}
+
+impl<A: Transformer + Drop, B: Transformer + Drop> Transformer for OnColumns<A, B> {
+    type Fitted = Divided<A::Fitted, B::Fitted>;
+
+    ghost prepared = {
+        λ it rows width.
+          let others = specs.others it.columns 0 width in
+          record {
+            columns = it.columns;
+            others = others;
+            chosen = A-Transformer.prepared it.chosen (map (specs.picked it.columns) rows) (length it.columns);
+            rest = B-Transformer.prepared it.rest (map (specs.picked others) rows) (length others);
+          }
+    };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Divided<A::Fitted, B::Fitted> {
+        let mut columns = Vec::with_capacity(self.columns.len());
+        for &j in &self.columns {
+            columns.push(j);
+        }
+        let others = others(&columns, width);
+        let chosen = self.chosen.fit(&picked_columns(rows, &columns), columns.len());
+        let rest = self.rest.fit(&picked_columns(rows, &others), others.len());
+        Divided { columns, others, chosen, rest }
+    }
+}
+
+impl Transform for Unchanged {
+    ghost changed = { λ _ row. row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(algebra::copied(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}
+
+impl Transformer for Unchanged {
+    type Fitted = Unchanged;
+
+    ghost prepared = { λ it _ _. it };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Unchanged {
+        *self
+    }
+}
+
+impl Transform for Nothing {
+    ghost changed = { λ _ _. [] };
+    ghost new_width = { λ _ _. 0 };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(Vec::new());
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        0
+    }
+}
+
+impl Transformer for Nothing {
+    type Fitted = Nothing;
+
+    ghost prepared = { λ it _ _. it };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Nothing {
+        *self
+    }
+}
+
+/// One transformer after another.
+#[derive(Drop)]
+pub struct Chain<A: Drop, B: Drop> {
+    pub first: A,
+    pub second: B,
+}
+
+#[derive(Drop)]
+pub struct Chained<A: Drop, B: Drop> {
+    pub first: A,
+    pub second: B,
+}
+
+impl<A: Transform + Drop, B: Transform + Drop> Transform for Chained<A, B> {
+    ghost changed = { λ it row. B-Transform.changed it.second (A-Transform.changed it.first row) };
+    ghost new_width = { λ it width. B-Transform.new_width it.second (A-Transform.new_width it.first width) };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.second.transform_all(&self.first.transform_all(rows))
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.second.width_after(self.first.width_after(width))
+    }
+}
+
+impl<A: Transformer + Drop, B: Transformer + Drop> Transformer for Chain<A, B> {
+    type Fitted = Chained<A::Fitted, B::Fitted>;
+
+    ghost prepared = {
+        λ it rows width.
+          let first = A-Transformer.prepared it.first rows width in
+          record {
+            first = first;
+            second = B-Transformer.prepared it.second (map (A-Fitted-Transform.changed first) rows) (A-Fitted-Transform.new_width first width);
+          }
+    };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Chained<A::Fitted, B::Fitted> {
+        let first = self.first.fit(rows, width);
+        let second = self.second.fit(&first.transform_all(rows), first.width_after(width));
+        Chained { first, second }
+    }
+}

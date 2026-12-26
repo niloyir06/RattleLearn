@@ -1,0 +1,769 @@
+//! Linear regression, ridge regression and logistic regression, as in `sklearn.linear_model`.
+//!
+//! Each fit is a convex problem, so its answer is right where the slope is 0. A fit here is returned only if its slope
+//! is computed anew and is within the given tolerance, and otherwise the answer is `None`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use algebra::{add_combination, add_moments, column_sums, copied, equations, improved, inverse, is_flat, line, plus, plus_scaled, product, solution, times, zeros};
+use math::{F, count, dot, exp, four_dots, four_exps, item, mean, part, sum};
+
+/// How often Newton's method improves a fit by least squares, at most. The first round solves it, and the others remove
+/// rounding errors, up to the first one that would hardly change the weights.
+pub const REFINEMENTS: usize = 3;
+
+/// The prediction is the sum of `weights` times the row, plus `intercept`.
+#[derive(Drop)]
+pub struct Linear {
+    pub weights: Vec<F>,
+    pub intercept: F,
+}
+
+/// `count` copies of a number.
+pub fn constant(value: F, count: usize) -> Vec<F>
+    ensures { result ≡ specs.constant value count }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < count {
+        out.push(value);
+        i += 1;
+    }
+    out
+}
+
+/// The mean of each column.
+pub fn means(rows: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.means rows.now width }
+{
+    let sums = column_sums(rows, width);
+    let size = count(rows.len());
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(item(&sums, j) / size);
+        j += 1;
+    }
+    out
+}
+
+/// A list with a number taken from each item.
+pub fn lowered(xs: &[F], height: F) -> Vec<F>
+    ensures { result ≡ specs.lowered xs.now height }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x - height);
+    }
+    out
+}
+
+/// How much each row counts in a fit by least squares, and what it takes the rows and the targets relative to. These are
+/// the means, so that the line that fits best goes through 0.
+#[derive(Drop)]
+pub struct Weighed {
+    pub centers: Vec<F>,
+    pub height: F,
+    pub shares: Vec<F>,
+    /// How much all rows count together.
+    pub total: F,
+}
+
+/// Each row counts once.
+pub fn evenly(rows: &[Vec<F>], targets: &[F], width: usize) -> Weighed
+    ensures { result ≡ specs.evenly rows.now targets.now width }
+{
+    Weighed { centers: means(rows, width), height: mean(targets), shares: constant(1.0, targets.len()), total: count(rows.len()) }
+}
+
+/// Each row counts as much as its share says. A share should be at least 0, and may be a fraction.
+pub fn weighed(rows: &[Vec<F>], targets: &[F], shares: Vec<F>, width: usize) -> Weighed
+    ensures { result ≡ specs.weighed rows.now targets.now shares width }
+{
+    let total = sum(&shares);
+    Weighed { centers: weighed_means(&shares, rows, width), height: dot(&shares, targets) / total, shares, total }
+}
+
+/// The mean of each column, where some rows count more than others.
+pub fn weighed_means(shares: &[F], rows: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.weighed_means shares.now rows.now width }
+{
+    let mut sums = zeros(width);
+    add_combination(&mut sums, shares, rows);
+    let total = sum(shares);
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(item(&sums, j) / total);
+        j += 1;
+    }
+    out
+}
+
+/// Overwrites a row with another one that has these centers taken from its items.
+pub fn shift_into(out: &mut [F], centers: &[F], row: &[F])
+    ensures { out.new ≡ specs.shifted_to (length out.old) centers.now row.now }
+{
+    let size = out.len();
+    let mut j = 0;
+    if (row.len() < size) | (centers.len() < size) {
+        'short: while j < size {
+            out[j] = item(row, j) - item(centers, j);
+            j += 1;
+        }
+        return;
+    }
+    'long: while j < size {
+        out[j] = row[j] - centers[j];
+        j += 1;
+    }
+}
+
+/// Overwrites the first rows of `near` with the others, shifted.
+pub fn shift_block(near: &mut [Vec<F>], centers: &[F], rows: &[Vec<F>])
+    ensures {
+        specs.Wide (length centers.now) near.old → length rows.now ≤ length near.old →
+          (take (length rows.now) near.new ≡ specs.shifted_rows centers.now rows.now)
+          × specs.Wide (length centers.now) near.new
+    }
+    ensures size { length near.new ≡ length near.old }
+{
+    let mut i = 0;
+    while (i < near.len()) & (i < rows.len()) {
+        shift_into(&mut near[i], centers, &rows[i]);
+        i += 1;
+    }
+}
+
+/// Overwrites a row with the first items of another one and a 1.
+pub fn copy_into(out: &mut [F], row: &[F])
+    ensures { out.new ≡ specs.one_after (length out.old) row.now }
+{
+    let size = if out.len() == 0 { 0 } else { out.len() - 1 };
+    let mut j = 0;
+    if row.len() < size {
+        'short: while j < size {
+            out[j] = item(row, j);
+            j += 1;
+        }
+    } else {
+        'long: while j < size {
+            out[j] = row[j];
+            j += 1;
+        }
+    }
+    if size < out.len() {
+        out[size] = 1.0;
+    }
+}
+
+/// Overwrites the first rows of `near` with the first items of the others, and a 1 in each.
+pub fn copy_block(near: &mut [Vec<F>], width: usize, rows: &[Vec<F>])
+    ensures {
+        specs.Wide (width + 1) near.old → length rows.now ≤ length near.old →
+          (take (length rows.now) near.new ≡ specs.with_ones rows.now width)
+          × specs.Wide (width + 1) near.new
+    }
+    ensures size { length near.new ≡ length near.old }
+{
+    let mut i = 0;
+    while (i < near.len()) & (i < rows.len()) {
+        copy_into(&mut near[i], &rows[i]);
+        i += 1;
+    }
+}
+
+/// `count` rows of `width` zeros.
+pub fn lines(count: usize, width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.lines count width }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(zeros(width));
+        i += 1;
+    }
+    out
+}
+
+/// One pass through the rows, a block at a time, for a fit by least squares with these centers taken from the columns.
+/// Each row counts as much as its share.
+///
+/// It returns the slope at some weights, but for the penalties, and the lines of the second derivatives from `first` to
+/// before `last`.
+pub fn square_pass(
+    rows: &[Vec<F>],
+    centers: &[F],
+    aims: &[F],
+    shares: &[F],
+    weights: &[F],
+    first: usize,
+    last: usize,
+) -> (Vec<F>, Vec<Vec<F>>)
+    ensures slope {
+        result.0
+          ≡ specs.combination
+            (specs.residuals aims.now (specs.product (specs.shifted_rows centers.now rows.now) weights.now) shares.now)
+            (specs.shifted_rows centers.now rows.now) (length centers.now)
+    }
+    ensures bends {
+        specs.SameUpper first result.1
+          (specs.moment_lines shares.now (specs.shifted_rows centers.now rows.now) (length centers.now) first (last - first))
+    }
+{
+    let width = centers.len();
+    let count = last.saturating_sub(first);
+    let block = if width <= 32 { 64 } else { 128 };
+    let mut near = lines(block, width);
+    let mut sums = zeros(width);
+    let mut bends = lines(count, width);
+    let mut at = 0;
+    while at < rows.len() {
+        let end = if rows.len() - at < block { rows.len() } else { at + block };
+        shift_block(&mut near, centers, &rows[at..end]);
+        let some = &near[..end - at];
+        let left = residuals(part(aims, at, end), &product(some, weights), part(shares, at, end));
+        add_combination(&mut sums, &left, some);
+        if count != 0 {
+            add_moments(&mut bends, last, part(shares, at, end), some);
+        }
+        at = end;
+    }
+    (sums, bends)
+}
+
+/// How many products are enough work for a thread. To start one takes as long as many thousands of them.
+pub const SHARE: usize = 4000000;
+
+/// How many of the threads have enough to do in `square_split`.
+pub fn useful(threads: usize, rows: usize, width: usize) -> usize
+    ensures { result ≤ threads × result ≤ width }
+{
+    let most = rows.saturating_mul(width).saturating_mul(width) / SHARE;
+    let most = if most < width / 16 { most } else { width / 16 };
+    if most < threads { most } else { threads }
+}
+
+/// `square_pass` on several threads, which share the lines of the second derivatives out.
+pub fn square_split(
+    rows: &[Vec<F>],
+    centers: &[F],
+    aims: &[F],
+    shares: &[F],
+    weights: &[F],
+    first: usize,
+    last: usize,
+    threads: usize,
+) -> (Vec<F>, Vec<Vec<F>>)
+    ensures slope {
+        result.0
+          ≡ specs.combination
+            (specs.residuals aims.now (specs.product (specs.shifted_rows centers.now rows.now) weights.now) shares.now)
+            (specs.shifted_rows centers.now rows.now) (length centers.now)
+    }
+    ensures bends {
+        specs.SameUpper first result.1
+          (specs.moment_lines shares.now (specs.shifted_rows centers.now rows.now) (length centers.now) first (last - first))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return square_pass(rows, centers, aims, shares, weights, first, last);
+    }
+    // The first lines are the longest, so this thread gets fewer of them.
+    let share = last.saturating_sub(first) / 7 * 4 / threads;
+    let middle = first + share;
+    let others = threads - 1;
+    let ((sums, mut all), (_, mut rest)) = std::thread::join(
+        move || square_pass(rows, centers, aims, shares, weights, first, middle),
+        move || total_if { 2 < this-call.lock_limit } {
+            square_split(rows, centers, aims, shares, weights, middle, last, others)
+        },
+    );
+    all.append(&mut rest);
+    (sums, all)
+}
+
+/// The same for a logistic fit, whose rows get a 1 for the intercept.
+pub fn logistic_pass(
+    rows: &[Vec<F>],
+    width: usize,
+    targets: &[F],
+    scales: &[F],
+    weights: &[F],
+    bends: &mut [Vec<F>],
+) -> Vec<F>
+    ensures slope {
+        length weights.now ≡ width + 1 →
+          result
+            ≡ specs.combination
+              (specs.residuals targets.now (specs.chances (specs.with_ones rows.now width) weights.now) scales.now)
+              (specs.with_ones rows.now width) (width + 1)
+    }
+    ensures bends {
+        length weights.now ≡ width + 1 →
+          specs.SameUpper 0 bends.new
+            (specs.row_all 0 bends.old
+              (specs.curvatures (specs.chances (specs.with_ones rows.now width) weights.now) scales.now)
+              (specs.with_ones rows.now width))
+    }
+{
+    let block = if width <= 32 { 64 } else { 128 };
+    let mut near = lines(block, weights.len());
+    let mut sums = zeros(weights.len());
+    let mut at = 0;
+    while at < rows.len() {
+        let end = if rows.len() - at < block { rows.len() } else { at + block };
+        copy_block(&mut near, width, &rows[at..end]);
+        let some = &near[..end - at];
+        let chances = sigmoids(&product(some, weights));
+        add_combination(&mut sums, &residuals(part(targets, at, end), &chances, part(scales, at, end)), some);
+        if bends.len() != 0 {
+            let count = bends.len();
+            add_moments(bends, count, &curvatures(&chances, part(scales, at, end)), some);
+        }
+        at = end;
+    }
+    sums
+}
+
+/// The slope of a penalized fit along each column: how fast it still improves.
+pub fn penalized(sums: &[F], penalties: &[F], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.penalized sums.now penalties.now weights.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    let mut j = 0;
+    while j < sums.len() {
+        out.push(item(sums, j) - item(penalties, j) * item(weights, j));
+        j += 1;
+    }
+    out
+}
+
+/// What is left of the targets after the prediction, where each residual counts as often as `scales` says.
+pub fn residuals(targets: &[F], guesses: &[F], scales: &[F]) -> Vec<F>
+    ensures { result ≡ specs.residuals targets.now guesses.now scales.now }
+{
+    let mut out = Vec::with_capacity(targets.len());
+    let mut i = 0;
+    while i < targets.len() {
+        out.push(item(scales, i) * (item(targets, i) - item(guesses, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The largest slope that a fit may have along each column: `tolerance` times the product of the column's length and
+/// the targets' length. So it doesn't depend on the units of either.
+pub fn slope_bounds(bends: &[Vec<F>], targets: &[F], shares: &[F], tolerance: F) -> Vec<F>
+    ensures { result ≡ specs.slope_bounds bends.now targets.now shares.now tolerance }
+{
+    let size = dot(&times(shares, targets), targets).sqrt();
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < bends.len() {
+        out.push(tolerance * (item(line(bends, j), j).sqrt() * size));
+        j += 1;
+    }
+    out
+}
+
+/// The changes of some weights that are too small to matter.
+pub fn grains(weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.grains weights.now }
+{
+    let mut out = Vec::with_capacity(weights.len());
+    for &weight in weights {
+        out.push(weight.abs() * F::new(1e-13));
+    }
+    out
+}
+
+/// Fits a line to the targets by least squares, plus `alpha` times the sum of the squared weights.
+///
+/// `by` says how much each row counts. It is what `evenly` or `weighed` makes of the same rows and targets.
+///
+/// It stops once the next correction would hardly change the weights, and after `REFINEMENTS` rounds in any case.
+///
+/// Up to `threads` threads share the work if there is enough of it. The result doesn't depend on how many.
+///
+/// With `alpha` 0 this is `LinearRegression`, and otherwise `Ridge`. It gives `None` if the slope isn't within
+/// `slope_bounds`, as when a column depends on others and nothing is penalized, or when an input isn't finite.
+pub fn fit_ridge(rows: &[Vec<F>], targets: &[F], by: &Weighed, alpha: F, tolerance: F, threads: usize) -> Option<Linear>
+    ensures fitted {
+        (model : _) → result ≡ Some model →
+          (model.weights ≡ specs.ridge_weights rows.now targets.now by.now alpha)
+          × (model.intercept ≡ specs.ridge_intercept by.now model.weights)
+          × (specs.is_ridge_optimal rows.now targets.now by.now alpha tolerance model.weights ≡ true)
+    }
+    ensures refused {
+        result ≡ None →
+          specs.is_ridge_optimal rows.now targets.now by.now alpha tolerance (specs.ridge_weights rows.now targets.now by.now alpha)
+            ≡ false
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let width = by.centers.len();
+    let aims = lowered(targets, by.height);
+    let penalties = constant(alpha, width);
+    let mut weights = constant(0.0, width);
+    let threads = useful(threads, rows.len(), width);
+    let (sums, bends) = square_split(rows, &by.centers, &aims, &by.shares, &weights, 0, width, threads);
+    let mut slopes = penalized(&sums, &penalties, &weights);
+    let mut step = solution(equations(&bends, &penalties, &slopes));
+    let mut round = 0;
+    while (round < REFINEMENTS) && !is_flat(&step, &grains(&weights)) {
+        weights = plus(&weights, &step);
+        let (sums, _) = square_pass(rows, &by.centers, &aims, &by.shares, &weights, 0, 0);
+        slopes = penalized(&sums, &penalties, &weights);
+        step = solution(equations(&bends, &penalties, &slopes));
+        round += 1;
+    }
+    if !is_flat(&slopes, &slope_bounds(&bends, &aims, &by.shares, tolerance)) {
+        return None;
+    }
+    let intercept = intercept_for(by, &weights);
+    Some(Linear { weights, intercept })
+}
+
+/// What a fit by least squares with other penalties can start from: the slopes where all weights are 0, the matrix of
+/// Newton's equations with a last column that means nothing, and the bounds of `slope_bounds`.
+pub fn square_system(rows: &[Vec<F>], targets: &[F], by: &Weighed, alpha: F, tolerance: F, threads: usize) -> (Vec<F>, Vec<Vec<F>>, Vec<F>)
+    ensures slopes { result.0 ≡ specs.first_slopes rows.now targets.now by.now alpha }
+    ensures square { result.1 ≡ specs.ridge_matrix rows.now targets.now by.now alpha }
+    ensures bounds { result.2 ≡ specs.ridge_bounds rows.now targets.now by.now tolerance }
+    total_if { 2 < this-call.lock_limit }
+{
+    let width = by.centers.len();
+    let aims = lowered(targets, by.height);
+    let penalties = constant(alpha, width);
+    let weights = constant(0.0, width);
+    let (sums, bends) = square_split(rows, &by.centers, &aims, &by.shares, &weights, 0, width, useful(threads, rows.len(), width));
+    let slopes = penalized(&sums, &penalties, &weights);
+    let square = equations(&bends, &penalties, &slopes);
+    (slopes, square, slope_bounds(&bends, &aims, &by.shares, tolerance))
+}
+
+/// The slope of a fit by least squares at some weights, along each column, from the rows themselves.
+pub fn slope_at(rows: &[Vec<F>], targets: &[F], by: &Weighed, alpha: F, weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.slope_at rows.now targets.now by.now alpha weights.now }
+{
+    let (sums, _) = square_pass(rows, &by.centers, &lowered(targets, by.height), &by.shares, weights, 0, 0);
+    penalized(&sums, &constant(alpha, by.centers.len()), weights)
+}
+
+/// The intercept that suits some weights the best.
+pub fn intercept_for(by: &Weighed, weights: &[F]) -> F
+    ensures { result ≡ specs.ridge_intercept by.now weights.now }
+{
+    by.height - dot(weights, &by.centers)
+}
+
+impl Linear {
+    /// The prediction for a row, or a logistic model's score, which is above 0 for the class itself.
+    pub fn predict(&self, row: &[F]) -> F
+        ensures { result ≡ specs.prediction self.now.weights self.now.intercept row.now }
+    {
+        dot(row, &self.weights) + self.intercept
+    }
+
+    /// `predict` for each row. This takes four rows at a time, so it is faster than a call for each.
+    pub fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        ensures { result ≡ specs.predictions self.now.weights self.now.intercept rows.now }
+    {
+        let mut out = Vec::with_capacity(rows.len());
+        let mut i = 0;
+        'fours: while 4 <= rows.len() - i {
+            let (a, b, c, d) = four_dots(&rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3], &self.weights);
+            out.push(a + self.intercept);
+            out.push(b + self.intercept);
+            out.push(c + self.intercept);
+            out.push(d + self.intercept);
+            i += 4;
+        }
+        'ones: while i < rows.len() {
+            out.push(self.predict(line(rows, i)));
+            i += 1;
+        }
+        out
+    }
+
+    /// A logistic model's probability of the class.
+    pub fn probability(&self, row: &[F]) -> F
+        ensures { result ≡ specs.sigmoid (specs.prediction self.now.weights self.now.intercept row.now) }
+    {
+        sigmoid(self.predict(row))
+    }
+}
+
+/// The logistic function, `1 / (1 + e^-x)`.
+pub fn sigmoid(x: F) -> F
+    ensures { result ≡ specs.sigmoid x }
+{
+    F::new(1.0) / (F::new(1.0) + exp(F::new(0.0) - x))
+}
+
+/// The logistic function of each item.
+pub fn sigmoids(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.sigmoids xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    let one = F::new(1.0);
+    let zero = F::new(0.0);
+    'fours: while 4 <= xs.len() - i {
+        let (a, b, c, d) = four_exps(zero - xs[i], zero - xs[i + 1], zero - xs[i + 2], zero - xs[i + 3]);
+        out.push(one / (one + a));
+        out.push(one / (one + b));
+        out.push(one / (one + c));
+        out.push(one / (one + d));
+        i += 4;
+    }
+    'ones: while i < xs.len() {
+        out.push(sigmoid(item(xs, i)));
+        i += 1;
+    }
+    out
+}
+
+/// How fast the logistic loss's slope changes at each probability, where each sample counts as often as `scales` says.
+pub fn curvatures(chances: &[F], scales: &[F]) -> Vec<F>
+    ensures { result ≡ specs.curvatures chances.now scales.now }
+{
+    let mut out = Vec::with_capacity(chances.len());
+    let mut i = 0;
+    while i < chances.len() {
+        out.push(item(scales, i) * (item(chances, i) * (F::new(1.0) - item(chances, i))));
+        i += 1;
+    }
+    out
+}
+
+/// The first `count` items.
+pub fn front(xs: &[F], count: usize) -> Vec<F>
+    ensures { result ≡ specs.front xs.now count }
+{
+    let mut out = Vec::with_capacity(count.saturating_add(1));
+    let mut i = 0;
+    while i < count {
+        out.push(item(xs, i));
+        i += 1;
+    }
+    out
+}
+
+/// 1 for each sample of the class, and 0 for the others.
+pub fn indicators(labels: &[usize], class: usize) -> Vec<F>
+    ensures { result ≡ specs.indicators class labels.now }
+{
+    let mut out: Vec<F> = Vec::new();
+    for &label in labels {
+        out.push(if label == class { 1.0 } else { 0.0 });
+    }
+    out
+}
+
+/// How many rows to a column `quick_logistic` starts from, at least. If there are more, it takes only some of them.
+pub const SAMPLE: usize = 32;
+
+/// Each of how many rows `quick_logistic` starts from.
+pub fn stride(count: usize, size: usize) -> usize
+    ensures { result ≡ specs.stride count size }
+{
+    let step = if size == 0 { 0 } else { count / SAMPLE / size };
+    if step == 0 { 1 } else { step }
+}
+
+/// The first row and each `step`-th after it, or all if `step` is 0.
+pub fn sampled(rows: &[Vec<F>], step: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.sampled step 0 rows.now }
+{
+    let step = if step == 0 { 1 } else { step };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(copied(&rows[i]));
+        i = if rows.len() - i <= step { rows.len() } else { i + step };
+    }
+    out
+}
+
+/// `sampled`, for a list of numbers.
+pub fn sampled_items(xs: &[F], step: usize) -> Vec<F>
+    ensures { result ≡ specs.sampled step 0 xs.now }
+{
+    let step = if step == 0 { 1 } else { step };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(xs[i]);
+        i = if xs.len() - i <= step { xs.len() } else { i + step };
+    }
+    out
+}
+
+/// Some times each item.
+pub fn grown(factor: F, xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.grown factor xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(factor * x);
+    }
+    out
+}
+
+/// The scores of the rows. The last weight is the intercept.
+pub fn scores(rows: &[Vec<F>], weights: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.scores rows.now weights.now width }
+{
+    let model = Linear { weights: front(weights, width), intercept: item(weights, width) };
+    model.predict_all(rows)
+}
+
+/// The slope of a penalized logistic fit, from what is left of the targets. The last weight is the intercept.
+pub fn slope_of(rows: &[Vec<F>], width: usize, left: &[F], penalties: &[F], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.slope_of rows.now width left.now penalties.now weights.now }
+{
+    let mut sums = zeros(width);
+    add_combination(&mut sums, left, rows);
+    sums.push(sum(left));
+    penalized(&sums, penalties, weights)
+}
+
+/// How fast the slope along a step changes. `along` has what the step adds to each score.
+pub fn pull(chances: &[F], scales: &[F], along: &[F], penalties: &[F], step: &[F]) -> F
+    ensures { result ≡ specs.pull chances.now scales.now along.now penalties.now step.now }
+{
+    dot(&times(&curvatures(chances, scales), along), along) + dot(&times(penalties, step), step)
+}
+
+/// How far to go along a step, by two steps of Newton's method.
+pub fn reach(
+    targets: &[F],
+    scales: &[F],
+    penalties: &[F],
+    weights: &[F],
+    points: &[F],
+    chances: &[F],
+    slopes: &[F],
+    step: &[F],
+    along: &[F],
+) -> F
+    ensures {
+        result
+          ≡ specs.reach targets.now scales.now penalties.now weights.now points.now chances.now slopes.now step.now along.now
+    }
+{
+    let near = dot(slopes, step) / pull(chances, scales, along, penalties, step);
+    let some = sigmoids(&plus_scaled(points, near, along));
+    let still = dot(along, &residuals(targets, &some, scales))
+        - dot(&times(penalties, &plus_scaled(weights, near, step)), step);
+    near + still / pull(&some, scales, along, penalties, step)
+}
+
+/// The inverse of about the second derivatives of a logistic fit where all weights are 0, from some of the rows.
+pub fn first_inverse(rows: &[Vec<F>], width: usize, scales: &[F], penalties: &[F]) -> Vec<Vec<F>>
+    ensures { length penalties.now ≡ width + 1 → result ≡ specs.first_inverse rows.now width scales.now penalties.now }
+{
+    let size = penalties.len();
+    let step = stride(rows.len(), size);
+    let mut bends = lines(size, size);
+    // The slope is of no use here.
+    let some = grown(count(step), &sampled_items(scales, step));
+    logistic_pass(&sampled(rows, step), width, &[], &some, &constant(0.0, size), &mut bends);
+    inverse(&bends, penalties)
+}
+
+/// Fits a logistic model by BFGS, up to a flat enough slope or for `rounds` rounds. The last weight is the intercept.
+///
+/// It goes through the rows only twice in each round. The slope that it goes by gathers rounding errors, so whoever calls
+/// this has to check the answer.
+pub fn quick_logistic(rows: &[Vec<F>], targets: &[F], width: usize, scales: &[F], rounds: usize, tolerance: F) -> Vec<F>
+    ensures { result ≡ specs.quick_fit rows.now targets.now width scales.now rounds tolerance }
+    ensures size { length result ≡ width + 1 }
+{
+    let mut penalties = constant(1.0, width);
+    penalties.push(0.0);
+    let size = penalties.len();
+    let bounds = constant(tolerance, size);
+    let mut inverse = first_inverse(rows, width, scales, &penalties);
+    let mut weights = constant(0.0, size);
+    let mut points = constant(0.0, rows.len());
+    let mut chances = sigmoids(&points);
+    let mut slopes = slope_of(rows, width, &residuals(targets, &chances, scales), &penalties, &weights);
+    let mut round = 0;
+    let none: F = 0.0;
+    while (round < rounds) && !is_flat(&slopes, &bounds) {
+        let step = product(&inverse, &slopes);
+        let along = scores(rows, &step, width);
+        let far = reach(targets, scales, &penalties, &weights, &points, &chances, &slopes, &step, &along);
+        weights = plus_scaled(&weights, far, &step);
+        points = plus_scaled(&points, far, &along);
+        chances = sigmoids(&points);
+        let next = slope_of(rows, width, &residuals(targets, &chances, scales), &penalties, &weights);
+        let change = plus_scaled(&slopes, -1.0, &next);
+        let moved = plus_scaled(&constant(0.0, size), far, &step);
+        if !(none < dot(&moved, &change)) {
+            return weights;
+        }
+        improved(&mut inverse, &moved, &change);
+        slopes = next;
+        round += 1;
+    }
+    weights
+}
+
+/// Fits a logistic model to targets of 0 and 1, as `LogisticRegression` does. A row's scales is its `C`
+/// times the sample's weight.
+///
+/// It minimizes the sum of the losses, each times its row's number in `scales`, plus half the sum of the squared weights.
+/// The intercept has no penalty. It gives `None` if the slope isn't within `tolerance`, which is checked anew.
+///
+/// It tries `quick_logistic` first, with at most `rounds` rounds. If that doesn't get there, it starts over with `rounds`
+/// rounds of Newton's method, which take longer.
+pub fn fit_logistic(
+    rows: &[Vec<F>],
+    targets: &[F],
+    width: usize,
+    scales: &[F],
+    rounds: usize,
+    tolerance: F,
+) -> Option<Linear>
+    ensures fitted {
+        (model : _) → result ≡ Some model →
+          (model.weights ≡ specs.front (specs.logistic_fit rows.now targets.now width scales.now rounds tolerance) width)
+          × (model.intercept ≡ specs.item width (specs.logistic_fit rows.now targets.now width scales.now rounds tolerance))
+          × (specs.is_logistic_optimal rows.now targets.now width scales.now tolerance model.weights model.intercept ≡ true)
+    }
+    ensures refused {
+        result ≡ None →
+          specs.is_logistic_optimal rows.now targets.now width scales.now tolerance
+            (specs.front (specs.logistic_fit rows.now targets.now width scales.now rounds tolerance) width)
+            (specs.item width (specs.logistic_fit rows.now targets.now width scales.now rounds tolerance)) ≡ false
+    }
+{
+    let mut penalties = constant(1.0, width);
+    penalties.push(0.0);
+    let size = penalties.len();
+    let quick = quick_logistic(rows, targets, width, scales, rounds, tolerance);
+    let slopes = penalized(&logistic_pass(rows, width, targets, scales, &quick, &mut []), &penalties, &quick);
+    if is_flat(&slopes, &constant(tolerance, size)) {
+        return Some(Linear { weights: front(&quick, width), intercept: item(&quick, width) });
+    }
+    let mut weights = constant(0.0, size);
+    let mut round = 0;
+    while round < rounds {
+        let mut bends = lines(size, size);
+        let sums = logistic_pass(rows, width, targets, scales, &weights, &mut bends);
+        let slopes = penalized(&sums, &penalties, &weights);
+        weights = plus(&weights, &solution(equations(&bends, &penalties, &slopes)));
+        round += 1;
+    }
+    let slopes = penalized(&logistic_pass(rows, width, targets, scales, &weights, &mut []), &penalties, &weights);
+    if !is_flat(&slopes, &constant(tolerance, size)) {
+        return None;
+    }
+    Some(Linear { weights: front(&weights, width), intercept: item(&weights, width) })
+}

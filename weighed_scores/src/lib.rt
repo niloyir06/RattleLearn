@@ -1,0 +1,287 @@
+//! The scores again, where some samples count more than others, as with `sample_weight`.
+//!
+//! Each score is a NaN if the weights add up to 0. A sample without a weight has the weight 0.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.binning.specs use InOrder };
+
+use algebra::{line, zeros};
+use binning::{key_of, sorted_keys};
+use math::{F, column, dot, item, ln, mean, sum, weighed_mean};
+use metrics::constant;
+use neighbors::label_at;
+use scores::{below, chosen, clipped};
+use tree::tidied;
+
+/// 1 for each right answer, and 0 for each other.
+fn hits(truth: &[usize], guess: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.hits truth.now guess.now }
+{
+    let mut out = Vec::with_capacity(truth.len());
+    let mut i = 0;
+    while i < truth.len() {
+        let is_right = (i < guess.len()) & (label_at(truth, i) == label_at(guess, i));
+        out.push(if is_right { F::new(1.0) } else { F::new(0.0) });
+        i += 1;
+    }
+    out
+}
+
+/// How much the right answers weigh, out of all.
+pub fn accuracy_score(truth: &[usize], guess: &[usize], weights: &[F]) -> F
+    ensures { result ≡ specs.accuracy truth.now guess.now weights.now }
+{
+    weighed_mean(weights, &hits(truth, guess))
+}
+
+fn squares(xs: &[F], ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.squares xs.now ys.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        let gap = item(xs, i) - item(ys, i);
+        out.push(gap * gap);
+        i += 1;
+    }
+    out
+}
+
+pub fn mean_squared_error(truth: &[F], guess: &[F], weights: &[F]) -> F
+    ensures { result ≡ specs.mean_squared_error truth.now guess.now weights.now }
+{
+    weighed_mean(weights, &squares(truth, guess))
+}
+
+fn distances(xs: &[F], ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.distances xs.now ys.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        out.push((item(xs, i) - item(ys, i)).abs());
+        i += 1;
+    }
+    out
+}
+
+pub fn mean_absolute_error(truth: &[F], guess: &[F], weights: &[F]) -> F
+    ensures { result ≡ specs.mean_absolute_error truth.now guess.now weights.now }
+{
+    weighed_mean(weights, &distances(truth, guess))
+}
+
+fn squares_to(xs: &[F], center: F) -> Vec<F>
+    ensures { result ≡ specs.squares_to xs.now center }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        let gap = item(xs, i) - center;
+        out.push(gap * gap);
+        i += 1;
+    }
+    out
+}
+
+/// The numbers whose weight is above 0.
+fn present(xs: &[F], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.present 0 xs.now weights.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    for &x in xs {
+        if F::new(0.0) < item(weights, i) {
+            out.push(x);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The coefficient of determination. If the truth is constant, it is 1 for a perfect guess and 0 for any other.
+pub fn r2_score(truth: &[F], guess: &[F], weights: &[F]) -> F
+    ensures { result ≡ specs.r2 truth.now guess.now weights.now }
+{
+    let missed = dot(weights, &squares(truth, guess));
+    let spread = dot(weights, &squares_to(truth, weighed_mean(weights, truth)));
+    if constant(&present(truth, weights)) || spread == F::new(0.0) {
+        if missed == F::new(0.0) { 1.0 } else { 0.0 }
+    } else {
+        F::new(1.0) - missed / spread
+    }
+}
+
+/// The negative logarithm of the chance that each true class was given.
+fn losses(truth: &[usize], chances: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.losses truth.now chances.now }
+{
+    let mut out = Vec::with_capacity(truth.len());
+    let mut i = 0;
+    while i < truth.len() {
+        out.push(F::new(0.0) - ln(clipped(item(line(chances, i), label_at(truth, i)))));
+        i += 1;
+    }
+    out
+}
+
+/// The mean of the negative logarithms of the chances that the true classes were given. Less is better.
+pub fn log_loss(truth: &[usize], chances: &[Vec<F>], weights: &[F]) -> F
+    ensures { result ≡ specs.log_loss truth.now chances.now weights.now }
+{
+    weighed_mean(weights, &losses(truth, chances))
+}
+
+// ---- Counts of classes
+
+/// Adds to one of the sums. Past the end there is none.
+fn add_at(sums: &mut [F], at: usize, x: F)
+    ensures { sums.new ≡ specs.added_at sums.old at x }
+{
+    if at < sums.len() {
+        sums[at] = item(sums, at) + x;
+    }
+}
+
+fn blanks(classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.blanks classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(zeros(classes));
+        class += 1;
+    }
+    out
+}
+
+/// For each true class and each answer, how much the samples with them weigh. A class past the end counts nowhere.
+pub fn confusion_matrix(truth: &[usize], guess: &[usize], weights: &[F], classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.confusion truth.now guess.now weights.now classes }
+{
+    let mut cells = blanks(classes);
+    let mut i = 0;
+    while (i < truth.len()) & (i < guess.len()) {
+        let actual = truth[i];
+        let guessed = guess[i];
+        if actual < cells.len() {
+            add_at(&mut cells[actual], guessed, item(weights, i));
+        }
+        i += 1;
+    }
+    cells
+}
+
+/// A share, or 0 of nothing.
+fn share(part: F, whole: F) -> F
+    ensures { result ≡ specs.share part whole }
+{
+    if whole == F::new(0.0) { 0.0 } else { part / whole }
+}
+
+/// Of what was taken for this class, how much is of it. The cells are those of the `confusion_matrix`.
+pub fn precision(cells: &[Vec<F>], class: usize) -> F
+    ensures { result ≡ specs.precision cells.now class }
+{
+    share(item(line(cells, class), class), sum(&column(cells, class)))
+}
+
+/// Of what is of this class, how much was taken for it.
+pub fn recall(cells: &[Vec<F>], class: usize) -> F
+    ensures { result ≡ specs.recall cells.now class }
+{
+    share(item(line(cells, class), class), sum(line(cells, class)))
+}
+
+/// The harmonic mean of the two.
+pub fn f1_score(cells: &[Vec<F>], class: usize) -> F
+    ensures { result ≡ specs.f1 cells.now class }
+{
+    share(F::new(2.0) * item(line(cells, class), class), sum(line(cells, class)) + sum(&column(cells, class)))
+}
+
+/// The mean of the F1 scores of all classes.
+pub fn macro_f1_score(cells: &[Vec<F>]) -> F
+    ensures { result ≡ specs.macro_f1 cells.now }
+{
+    let mut all = Vec::with_capacity(cells.len());
+    let mut class = 0;
+    while class < cells.len() {
+        all.push(f1_score(cells, class));
+        class += 1;
+    }
+    mean(&all)
+}
+
+/// The mean of the recalls of those classes that weigh something.
+pub fn balanced_accuracy_score(cells: &[Vec<F>]) -> F
+    ensures { result ≡ specs.balanced_accuracy cells.now }
+{
+    let mut all = Vec::new();
+    let mut class = cells.len();
+    while 0 < class {
+        class -= 1;
+        if F::new(0.0) < sum(line(cells, class)) {
+            all.push(recall(cells, class));
+        }
+    }
+    mean(&all)
+}
+
+// ---- The area under the ROC curve
+
+/// For each place in the order of the keys, how much the samples weigh whose key is the first there.
+fn stacked(keys: &[u64], xs: &[F], weights: &[F]) -> Vec<F>
+    ensures { InOrder keys.now → result ≡ specs.stacked keys.now 0 (specs.zeros (length keys.now)) xs.now weights.now }
+{
+    let mut out = zeros(keys.len());
+    let mut i = 0;
+    for &x in xs {
+        add_at(&mut out, below(keys, key_of(x), false), item(weights, i));
+        i += 1;
+    }
+    out
+}
+
+/// The sum of the first items, for each number of them.
+fn running(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.running (specs.zero) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut total: F = 0.0;
+    for &x in xs {
+        out.push(total);
+        total = total + x;
+    }
+    out.push(total);
+    out
+}
+
+/// For each sample how much it beats, twice. What is as high counts half. `before` says how much the first keys weigh.
+fn wins(keys: &[u64], before: &[F], xs: &[F]) -> Vec<F>
+    ensures { InOrder keys.now → result ≡ specs.wins keys.now before.now xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        let key = key_of(x);
+        out.push(item(before, below(keys, key, false)) + item(before, below(keys, key, true)));
+    }
+    out
+}
+
+/// The area under the ROC curve: how often a sample of class 1 scores higher than one that isn't, for all such pairs,
+/// where each pair counts as much as the product of its weights. A draw counts half.
+pub fn roc_auc_score(truth: &[usize], scores: &[F], weights: &[F]) -> F
+    ensures { result ≡ specs.roc_auc truth.now scores.now weights.now }
+{
+    let ups = tidied(&chosen(truth, scores, 1, true));
+    let gains = chosen(truth, weights, 1, true);
+    let downs = tidied(&chosen(truth, scores, 1, false));
+    let costs = chosen(truth, weights, 1, false);
+    let keys = sorted_keys(&downs);
+    let before = running(&stacked(&keys, &downs, &costs));
+    dot(&gains, &wins(&keys, &before, &ups)) / (F::new(2.0) * (sum(&gains) * sum(&costs)))
+}

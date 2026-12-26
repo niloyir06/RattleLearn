@@ -1,0 +1,294 @@
+-- How a tree grows from binned features.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.algebra.specs use line
+from Rattle.grower.types use Cell, Cut, Limits, Room, Sample
+from Rattle.math.specs use count, item, zero
+from Rattle.math.specs.Tables use every, table
+from Rattle.random.specs use swapped
+from Rattle.tree.specs use places
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary64, inf
+from RattleGenerated.Prelude use bit_xor
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌, ◌++◌
+from std.Path use ◌≡◌
+
+-- ---- Sums that wrap at 2^64
+
+abbrev pub NONE : Cell
+NONE = record { pull = 0; weight = 0 }
+
+abbrev pub plus : Cell → Cell → Cell
+plus a b = record {
+  pull = (a.pull + b.pull) % 18446744073709551616;
+  weight = (a.weight + b.weight) % 18446744073709551616;
+}
+
+abbrev pub minus : Cell → Cell → Cell
+minus a b = record {
+  pull = (a.pull + 18446744073709551616 - b.pull) % 18446744073709551616;
+  weight = (a.weight + 18446744073709551616 - b.weight) % 18446744073709551616;
+}
+
+abbrev pub load : Sample → Cell
+load sample = record { pull = sample.pull; weight = sample.weight }
+
+abbrev pub weigh_from : ℕ → List Cell → ℕ
+weigh_from total [] = total
+weigh_from total (cell ∷ cells) = weigh_from ((total + cell.weight) % 18446744073709551616) cells
+
+abbrev pub weigh : List Cell → ℕ
+weigh cells = weigh_from 0 cells
+
+-- ---- What a leaf and a cut are worth
+
+abbrev pub value : ℕ → Float
+value sum = of_int binary64 (signed 64 sum)
+
+abbrev pub square : Cell → Float
+square cell = mul binary64 (value cell.pull) (value cell.pull)
+
+abbrev pub squares_from : Float → List Cell → Float
+squares_from total [] = total
+squares_from total (cell ∷ cells) = squares_from (add binary64 total (square cell)) cells
+
+abbrev pub squares : List Cell → Float
+squares [] = zero
+squares (cell ∷ cells) = squares_from (square cell) cells
+
+abbrev pub worth : (ridge : Float) → List Cell → Float
+worth ridge cells = div binary64 (squares cells) (add binary64 (value (weigh cells)) ridge)
+
+abbrev pub cut_worth : Limits → (left right : List Cell) → Float
+cut_worth limits left right =
+  cond (leb limits.least (weigh left) && leb limits.least (weigh right))
+    (add binary64 (worth limits.ridge left) (worth limits.ridge right)) (inf true)
+
+-- ---- The sums of the samples in a slot and a bin
+
+abbrev pub code_at : ℕ → List ℕ → ℕ
+code_at place codes = get_or codes place 0
+
+abbrev pub cell_at : ℕ → List Cell → Cell
+cell_at i cells = get_or cells i NONE
+
+abbrev pub is_in : List ℕ → (slot bin : ℕ) → Sample → Bool
+is_in codes slot bin sample = eqb sample.slot slot && eqb (code_at sample.place codes) bin
+
+abbrev pub gathered : Cell → List ℕ → (slot bin : ℕ) → List Sample → Cell
+gathered sum codes slot bin [] = sum
+gathered sum codes slot bin (sample ∷ samples) =
+  gathered (cond (is_in codes slot bin sample) (plus sum (load sample)) sum) codes slot bin samples
+
+abbrev pub total_from : Cell → (slot : ℕ) → List Sample → Cell
+total_from sum slot [] = sum
+total_from sum slot (sample ∷ samples) = total_from (cond (eqb sample.slot slot) (plus sum (load sample)) sum) slot samples
+
+abbrev pub totals : (slots : ℕ) → List Sample → List Cell
+totals slots samples = table (λ slot. total_from NONE slot samples) slots
+
+-- ---- The best cut by one feature. `sums bin slot` is what is in a bin.
+
+abbrev pub is_none : Cell → Bool
+is_none cell = eqb cell.pull 0 && eqb cell.weight 0
+
+abbrev pub is_empty : (slots : ℕ) → (ℕ → Cell) → Bool
+is_empty slots sums = every (λ slot. is_none (sums slot)) slots
+
+abbrev pub with_bin : List Cell → (ℕ → Cell) → List Cell
+with_bin left sums = table (λ slot. plus (cell_at slot left) (sums slot)) (length left)
+
+abbrev pub without_bin : List Cell → (ℕ → Cell) → List Cell
+without_bin right sums = table (λ slot. minus (cell_at slot right) (sums slot)) (length right)
+
+-- `left` has the samples of the bins before this one. A bin with nothing in it makes no cut of its own.
+abbrev pub scan : Limits → (count bin : ℕ) → (sums : ℕ → ℕ → Cell) → (left right : List Cell) → Float × ℕ → Float × ℕ
+scan limits none bin sums left right best = best
+scan limits (suc count) bin sums left right best =
+  cond (is_empty (length left) (sums bin)) (scan limits count (bin + 1) sums left right best)
+    (scan limits count (bin + 1) sums (with_bin left (sums bin)) (without_bin right (sums bin))
+      (cond (lt best.0 (cut_worth limits (with_bin left (sums bin)) (without_bin right (sums bin))))
+        (cut_worth limits (with_bin left (sums bin)) (without_bin right (sums bin)), bin) best))
+
+abbrev pub nones : ℕ → List Cell
+nones slots = table (λ _. NONE) slots
+
+abbrev pub best_cut : Limits → List Cell → (ℕ → ℕ → Cell) → Float × ℕ
+best_cut limits all sums = scan limits 256 0 sums (nones (length all)) all (inf true, 0)
+
+-- ---- The best one of some features
+
+-- The mixing step of SplitMix64.
+abbrev pub mix_first : ℕ → ℕ
+mix_first x = bit_xor x (x / 1073741824) * 13787848793156543929 % 18446744073709551616
+
+abbrev pub mix_second : ℕ → ℕ
+mix_second x = bit_xor x (x / 134217728) * 10723151780598845931 % 18446744073709551616
+
+abbrev pub mix_third : ℕ → ℕ
+mix_third x = bit_xor x (x / 2147483648)
+
+abbrev pub mix : ℕ → ℕ
+mix x = mix_third (mix_second (mix_first x))
+
+abbrev pub key_after : (key step : ℕ) → ℕ
+key_after key step = mix ((key + step) % 18446744073709551616)
+
+abbrev pub bins_at : ℕ → List (List ℕ) → List ℕ
+bins_at _ [] = []
+bins_at none (bins ∷ _) = bins
+bins_at (suc j) (_ ∷ codes) = bins_at j codes
+
+-- The next feature goes to place `i`. If all features are tried, they stay in their order.
+abbrev pub drawn : (tries base i : ℕ) → List ℕ → List ℕ
+drawn tries base i order =
+  cond (ltb tries (length order)) (swapped order i (i + key_after base i % (length order - i))) order
+
+abbrev pub better : Cut → (feature : ℕ) → Float × ℕ → Cut
+better best feature found =
+  cond (lt best.score found.0) (record { score = found.0; feature = feature; bin = found.1 }) best
+
+abbrev pub goes_on : (tries i : ℕ) → Cut → Bool
+goes_on tries i best = ltb i tries || not (lt (inf true) best.score)
+
+abbrev pub cut_by : Limits → List (List ℕ) → List Sample → List Cell → ℕ → Float × ℕ
+cut_by limits codes samples all feature =
+  best_cut limits all (λ bin slot. gathered NONE (bins_at feature codes) slot bin samples)
+
+abbrev pub search :
+  Limits → (cut_of : ℕ → Float × ℕ) → (base count i : ℕ) → (order : List ℕ) → Cut → Cut
+search limits cut_of base none i order best = best
+search limits cut_of base (suc count) i order best =
+  cond (goes_on limits.tries i best)
+    (search limits cut_of base count (i + 1) (drawn limits.tries base i order)
+      (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0))))
+    best
+
+abbrev pub no_cut : Cut
+no_cut = record { score = inf true; feature = 0; bin = 0 }
+
+abbrev pub best_split : Limits → List (List ℕ) → List Sample → List Cell → (key : ℕ) → Cut
+best_split limits codes samples all key =
+  search limits (cut_by limits codes samples all) (key_after key 3) (length codes) 0 (places (length codes)) no_cut
+
+-- ---- The tree
+
+abbrev pub matches : (first sample : Sample) → Bool
+matches first sample =
+  eqb sample.slot first.slot
+    && eq (div binary64 (value sample.pull) (value sample.weight)) (div binary64 (value first.pull) (value first.weight))
+
+abbrev pub all_match : Sample → List Sample → Bool
+all_match first [] = true
+all_match first (sample ∷ samples) = cond (matches first sample) (all_match first samples) false
+
+abbrev pub is_pure : List Sample → Bool
+is_pure [] = true
+is_pure (sample ∷ samples) = all_match sample (sample ∷ samples)
+
+-- Without weight there is nothing to divide by, and the answer is 0.
+abbrev pub leaf_value : Limits → List Cell → Cell → Float
+leaf_value limits all cell =
+  cond (eq (add binary64 (value (weigh all)) limits.ridge) zero) zero
+    (mul binary64 (div binary64 (value cell.pull) (add binary64 (value (weigh all)) limits.ridge)) limits.rate)
+
+abbrev pub leaf : Limits → List Cell → Tree
+leaf limits all =
+  Leaf (map (leaf_value limits all) all)
+
+abbrev pub side : List ℕ → (bin : ℕ) → (low : Bool) → List Sample → List Sample
+side codes bin low [] = []
+side codes bin low (sample ∷ samples) =
+  cond (cond low (leb (code_at sample.place codes) bin) (not (leb (code_at sample.place codes) bin)))
+    (sample ∷ side codes bin low samples) (side codes bin low samples)
+
+abbrev pub is_worth_it : Limits → List Cell → Cut → Bool
+is_worth_it limits all best = lt (add binary64 (worth limits.ridge all) limits.gain) best.score
+
+abbrev pub grow : List (List ℕ) → List (List Float) → (slots : ℕ) → Limits → (depth key : ℕ) → List Sample → Tree
+grow codes cuts slots limits none key samples = leaf limits (totals slots samples)
+grow codes cuts slots limits (suc depth) key samples =
+  let best : Cut = best_split limits codes samples (totals slots samples) key in
+  cond (is_pure samples) (leaf limits (totals slots samples))
+    (cond (is_worth_it limits (totals slots samples) best)
+      (Split best.feature (item best.bin (line best.feature cuts))
+        (grow codes cuts slots limits depth (key_after key 1) (side (bins_at best.feature codes) best.bin true samples))
+        (grow codes cuts slots limits depth (key_after key 2) (side (bins_at best.feature codes) best.bin false samples)))
+      (leaf limits (totals slots samples)))
+
+-- ---- What is in the room for one feature's sums
+
+abbrev pub sums_at : (slot bin : ℕ) → List (List Cell) → Cell
+sums_at slot bin cells = cell_at bin (get_or cells slot [])
+
+abbrev pub is_seen : ℕ → List Bool → Bool
+is_seen bin seen = get_or seen bin true
+
+abbrev pub Holds : (slots : ℕ) → List ℕ → List Sample → Room → Type 0
+Holds slots codes samples room =
+  (length room.cells ≡ slots)
+  × ((slot bin : ℕ) → slot < slots → bin < 256 → sums_at slot bin room.cells ≡ gathered NONE codes slot bin samples)
+  × ((slot bin : ℕ) → slot < slots → bin < 256 → is_seen bin room.seen ≡ false → sums_at slot bin room.cells ≡ NONE)
+
+abbrev pub IsClear : (slots : ℕ) → Room → Type 0
+IsClear slots room =
+  (length room.cells ≡ slots)
+  × ((slot bin : ℕ) → slot < slots → bin < 256 → sums_at slot bin room.cells ≡ NONE)
+  × ((bin : ℕ) → bin < 256 → is_seen bin room.seen ≡ false)
+
+abbrev pub Emptied : (bin : ℕ) → (old new : List (List Cell)) → Type 0
+Emptied bin old new =
+  (length new ≡ length old)
+  × ((slot other : ℕ) → slot < length old → sums_at slot other new ≡ cond (eqb bin other) NONE (sums_at slot other old))
+
+-- When the sweep over the bins is at `bin`: the bins before it are empty by now, and the others hold their sums.
+abbrev pub Swept : Limits → List Cell → (sums : ℕ → ℕ → Cell) → List (List Cell) → List Bool → (left right : List Cell) → Float × ℕ → ℕ → Type 0
+Swept limits all sums cells seen left right best bin =
+  (length cells ≡ length all) × (length left ≡ length all) × (length right ≡ length all)
+  × ((slot b : ℕ) → slot < length all → b < 256 → bin ≤ b →
+      (sums_at slot b cells ≡ sums b slot) × (is_seen b seen ≡ false → sums b slot ≡ NONE))
+  × ((slot b : ℕ) → slot < length all → b < bin → sums_at slot b cells ≡ NONE)
+  × ((b : ℕ) → b < bin → is_seen b seen ≡ false)
+  × (scan limits (256 - bin) bin sums left right best ≡ best_cut limits all sums)
+
+-- ---- With one slot, the sums of a node's features can be kept
+
+abbrev pub bin_sums : List ℕ → List Sample → List Cell
+bin_sums codes samples = table (λ bin. gathered NONE codes 0 bin samples) 256
+
+abbrev pub all_sums : List (List ℕ) → List Sample → List (List Cell)
+all_sums codes samples = table (λ j. bin_sums (bins_at j codes) samples) (length codes)
+
+-- The sums of the features `2 k` and `2 k + 1`.
+abbrev pub pair_sums : List (List ℕ) → List Sample → (k : ℕ) → List Cell × List Cell
+pair_sums codes samples k = (bin_sums (bins_at (k * 2) codes) samples, bin_sums (bins_at (k * 2 + 1) codes) samples)
+
+abbrev pub all_pairs : List (List ℕ) → List Sample → List (List Cell × List Cell)
+all_pairs codes samples = table (pair_sums codes samples) (length codes - length codes / 2)
+
+-- Adds the lists of all pairs to some, but no more than there are to be.
+abbrev pub unpaired : (count : ℕ) → (done : List (List Cell)) → List (List Cell × List Cell) → List (List Cell)
+unpaired count done [] = done
+unpaired count done (pair ∷ pairs) =
+  unpaired count (cond (ltb (length (done ++ [ pair.0 ])) count) ((done ++ [ pair.0 ]) ++ [ pair.1 ]) (done ++ [ pair.0 ])) pairs
+
+abbrev pub less : (whole part : List Cell) → List Cell
+less whole part = table (λ bin. minus (cell_at bin whole) (cell_at bin part)) 256
+
+abbrev pub all_less : (whole part : List (List Cell)) → List (List Cell)
+all_less whole part = table (λ j. less (get_or whole j []) (get_or part j [])) (length whole)
+
+abbrev pub one_cut : Limits → Cell → List Cell → Float × ℕ
+one_cut limits all bins = best_cut limits [ all ] (λ bin _. cell_at bin bins)
+
+abbrev pub first_from : Limits → Cell → (feature : ℕ) → List (List Cell) → Cut → Cut
+first_from limits all feature [] best = best
+first_from limits all feature (bins ∷ sums) best =
+  first_from limits all (feature + 1) sums (better best feature (one_cut limits all bins))

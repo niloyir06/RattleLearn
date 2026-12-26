@@ -1,0 +1,465 @@
+//! Predictions from the nearest samples, as in `sklearn.neighbors` with `algorithm="brute"`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use algebra::line;
+use math::{F, argmax, argmin, count, item, mean, plain, squared_distance};
+use std::simd::num::SimdFloat;
+use std::simd::{Simd, StdFloat};
+use metrics::tally;
+
+/// The squared distance of each row from a point.
+pub fn distances(rows: &[Vec<F>], point: &[F]) -> Vec<F>
+    ensures { result ≡ specs.distances rows.now point.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(squared_distance(point, line(rows, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The list with infinity at one place.
+pub fn blanked(xs: &[F], at: usize) -> Vec<F>
+    ensures { result ≡ specs.blanked at xs.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(if i == at { F::new(f64::INFINITY) } else { item(xs, i) });
+        i += 1;
+    }
+    out
+}
+
+/// The places of the `k` least items, the least first. Of equal ones it takes the first.
+///
+/// Each has to be finite, and there have to be `k` of them. Otherwise a place may come up again.
+pub fn nearest(xs: &[F], k: usize) -> Vec<usize>
+    ensures { result ≡ specs.nearest k xs.now }
+{
+    let mut left = blanked(xs, xs.len());
+    let mut out = Vec::new();
+    let mut taken = 0;
+    while taken < k {
+        let at = argmin(&left);
+        out.push(at);
+        left = blanked(&left, at);
+        taken += 1;
+    }
+    out
+}
+
+/// The items of the first 8 rows, column by column. Those of a row past the end are 0.
+pub fn packed(rows: &[Vec<F>], width: usize) -> Vec<[f64; 8]>
+    ensures { specs.IsPacked width rows.now result }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    'columns: while j < width {
+        let mut some = [0.0; 8];
+        let mut i = 0;
+        'items: while i < 8 {
+            some[i] = plain(item(line(rows, i), j));
+            i += 1;
+        }
+        out.push(some);
+        j += 1;
+    }
+    out
+}
+
+/// All rows, packed in groups of 8. Their items in one column fill one or two vectors.
+pub fn groups(rows: &[Vec<F>], width: usize) -> Vec<Vec<[f64; 8]>>
+    ensures { specs.ArePacked width rows.now result }
+{
+    let mut out = Vec::new();
+    let mut c = 0;
+    while c < rows.len() {
+        out.push(packed(&rows[c..], width));
+        c = if rows.len() - c < 8 { rows.len() } else { c + 8 };
+    }
+    out
+}
+
+/// Puts the squared distances of four points from some packed rows after others, row by row.
+///
+/// The sums stay in registers meanwhile. Each point has to have as many items as a row.
+pub fn put_reaches(near: &mut Vec<[f64; 4]>, x: &[F], y: &[F], z: &[F], w: &[F], some: &[[f64; 8]])
+    ensures {
+        specs.SameLength x.now y.now z.now w.now (length some.now) →
+          (specs.parts 0 near.new ≡ specs.parts 0 near.old ++ specs.group_reaches some.now x.now)
+          × (specs.parts 1 near.new ≡ specs.parts 1 near.old ++ specs.group_reaches some.now y.now)
+          × (specs.parts 2 near.new ≡ specs.parts 2 near.old ++ specs.group_reaches some.now z.now)
+          × (specs.parts 3 near.new ≡ specs.parts 3 near.old ++ specs.group_reaches some.now w.now)
+    }
+{
+    let width = some.len();
+    if (x.len() != width) | (y.len() != width) | (z.len() != width) | (w.len() != width) {
+        return;
+    }
+    let mut a: Simd<f64, 8> = Simd::splat(0.0);
+    let mut b: Simd<f64, 8> = Simd::splat(0.0);
+    let mut d: Simd<f64, 8> = Simd::splat(0.0);
+    let mut e: Simd<f64, 8> = Simd::splat(0.0);
+    let mut j = 0;
+    'sums: while j < width {
+        let row: Simd<f64, 8> = Simd::from_array(some[j]);
+        let p = Simd::splat(plain(x[j])) - row;
+        a = p.mul_add(p, a);
+        let q = Simd::splat(plain(y[j])) - row;
+        b = q.mul_add(q, b);
+        let r = Simd::splat(plain(z[j])) - row;
+        d = r.mul_add(r, d);
+        let s = Simd::splat(plain(w[j])) - row;
+        e = s.mul_add(s, e);
+        j += 1;
+    }
+    let a = a.to_array();
+    let b = b.to_array();
+    let d = d.to_array();
+    let e = e.to_array();
+    let mut i = 0;
+    'puts: while i < 8 {
+        near.push([a[i], b[i], d[i], e[i]]);
+        i += 1;
+    }
+}
+
+/// The squared distances of four points from all packed rows, row by row. `near` is only here to be used again.
+pub fn reach_four(near: &mut Vec<[f64; 4]>, x: &[F], y: &[F], z: &[F], w: &[F], groups: &[Vec<[f64; 8]>])
+    ensures {
+        specs.SameLength x.now y.now z.now w.now (length x.now) → specs.AllLong (length x.now) groups.now →
+          (specs.parts 0 near.new ≡ specs.all_reaches groups.now x.now)
+          × (specs.parts 1 near.new ≡ specs.all_reaches groups.now y.now)
+          × (specs.parts 2 near.new ≡ specs.all_reaches groups.now z.now)
+          × (specs.parts 3 near.new ≡ specs.all_reaches groups.now w.now)
+    }
+{
+    near.clear();
+    for some in groups {
+        put_reaches(near, x, y, z, w, some);
+    }
+}
+
+/// Only a distance under this can still get into the `k` best.
+pub fn limit(best: &[(F, usize)], k: usize) -> F
+    ensures { result ≡ specs.limit k best.now }
+{
+    if (best.len() == k) & (0 < k) { best[k - 1].0 } else { F::new(f64::INFINITY) }
+}
+
+/// Puts a distance in before the first greater one.
+pub fn place(best: &mut Vec<(F, usize)>, distance: F, at: usize)
+    ensures { best.new ≡ specs.placed (distance , at) best.old }
+{
+    let mut i = 0;
+    while i < best.len() {
+        if distance < best[i].0 {
+            break;
+        }
+        i += 1;
+    }
+    best.insert(i, (distance, at));
+}
+
+/// Takes some more distances in, the first of which is that of the sample at `at`.
+///
+/// It gives up with `false` at a distance that isn't finite, unless it is an infinity that is too far anyway.
+pub fn absorb(best: &mut Vec<(F, usize)>, k: usize, distances: &[[f64; 4]], t: usize, at: usize) -> bool
+    ensures {
+        result ≡ true → (seen : _) → length seen ≡ at → specs.Kept k best.old seen →
+          specs.Kept k best.new (seen ++ specs.parts t distances.now)
+    }
+{
+    if (k == 0) | (usize::MAX - at < distances.len()) | (4 <= t) {
+        return false;
+    }
+    let mut worst = limit(best, k);
+    let mut i = 0;
+    while i < distances.len() {
+        let distance = F::new(distances[i][t]);
+        if !(worst <= distance) {
+            if !(distance < F::new(f64::INFINITY)) {
+                return false;
+            }
+            if best.len() == k {
+                best.pop();
+            }
+            place(best, distance, at + i);
+            worst = limit(best, k);
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The place `t` after `q`, or `q` itself where there are only `count`.
+pub fn later(q: usize, t: usize, count: usize) -> usize
+    ensures { q + t < count → result ≡ q + t }
+    ensures within { q < count → result < count }
+{
+    if t < count.saturating_sub(q) { q + t } else { q }
+}
+
+/// Takes a block of rows in, for each point. The block is given by its packed rows.
+///
+/// It computes the distances of four points at a time.
+pub fn visit(
+    bests: &mut [Vec<(F, usize)>],
+    groups: &[Vec<[f64; 8]>],
+    points: &[Vec<F>],
+    size: usize,
+    k: usize,
+    at: usize,
+) -> bool
+    ensures { result ≡ true → specs.Visited k at size bests.old bests.new groups.now points.now }
+{
+    let count = points.len();
+    let mut near = Vec::with_capacity(size);
+    let mut q = 0;
+    let mut t = 4;
+    while (q < count) & (q < bests.len()) {
+        if t == 4 {
+            let (b, c, d) = (later(q, 1, count), later(q, 2, count), later(q, 3, count));
+            reach_four(&mut near, &points[q], &points[b], &points[c], &points[d], groups);
+            t = 0;
+        }
+        if near.len() < size {
+            return false;
+        }
+        if !absorb(&mut bests[q], k, &near[..size], t, at) {
+            return false;
+        }
+        q += 1;
+        t += 1;
+    }
+    true
+}
+
+/// Whether each row has this many items.
+pub fn is_full(rows: &[Vec<F>], width: usize) -> bool
+    ensures { result ≡ specs.is_full rows.now width }
+{
+    for row in rows {
+        if row.len() != width {
+            return false;
+        }
+    }
+    true
+}
+
+/// The places in some entries.
+pub fn places(best: &[(F, usize)]) -> Vec<usize>
+    ensures { result ≡ specs.places best.now }
+{
+    let mut out = Vec::with_capacity(best.len());
+    for entry in best {
+        out.push(entry.1);
+    }
+    out
+}
+
+/// `nearest_all`, or `None` if the rows and points aren't all equally long, there are fewer than `k` rows, or a
+/// distance isn't finite.
+pub fn quick_nearest(rows: &[Vec<F>], points: &[Vec<F>], k: usize) -> Option<Vec<Vec<usize>>>
+    ensures { (all : _) → result ≡ Some all → all ≡ specs.nearest_all rows.now points.now k }
+{
+    let width = line(points, 0).len();
+    if !is_full(rows, width) | !is_full(points, width) {
+        return None;
+    }
+    let mut bests: Vec<Vec<(F, usize)>> = Vec::with_capacity(points.len());
+    let mut q = 0;
+    'start: while q < points.len() {
+        bests.push(Vec::new());
+        q += 1;
+    }
+    // So many rows fit in the processor's nearest cache.
+    let block = if width <= 24 { 128 } else if width <= 48 { 64 } else { 32 };
+    let mut at = 0;
+    'blocks: while at < rows.len() {
+        let end = if rows.len() - at < block { rows.len() } else { at + block };
+        if !visit(&mut bests, &groups(&rows[at..end], width), points, end - at, k, at) {
+            return None;
+        }
+        at = end;
+    }
+    let mut out = Vec::with_capacity(points.len());
+    let mut q = 0;
+    'finish: while q < bests.len() {
+        if bests[q].len() != k {
+            return None;
+        }
+        out.push(places(&bests[q]));
+        q += 1;
+    }
+    Some(out)
+}
+
+/// The places of the `k` nearest rows to each point, the nearest first.
+///
+/// It goes through the rows once, in blocks. This is much faster than a call of `nearest` for each point.
+pub fn nearest_all(rows: &[Vec<F>], points: &[Vec<F>], k: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.nearest_all rows.now points.now k }
+{
+    match quick_nearest(rows, points, k) {
+        Some(all) => all,
+        None => {
+            let mut out = Vec::new();
+            for point in points {
+                out.push(nearest(&distances(rows, point), k));
+            }
+            out
+        }
+    }
+}
+
+/// How many distances are enough work for a thread. To start one takes as long as about 10,000 of them.
+pub const SHARE: usize = 65536;
+
+/// How many of the threads have enough to do.
+pub fn useful(threads: usize, rows: usize, points: usize) -> usize
+    ensures { result ≤ threads × result ≤ points }
+{
+    let most = rows.saturating_mul(points) / SHARE;
+    let most = if most < points { most } else { points };
+    if most < threads { most } else { threads }
+}
+
+/// `nearest_all` on several threads, which share the points out.
+pub fn nearest_split(rows: &[Vec<F>], points: &[Vec<F>], k: usize, threads: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.nearest_all rows.now points.now k }
+    total_if { 2 < this-call.lock_limit }
+{
+    let threads = useful(threads, rows.len(), points.len());
+    if threads < 2 {
+        return nearest_all(rows, points, k);
+    }
+    let (front, back) = points.split_at(points.len() - points.len() / threads);
+    let others = threads - 1;
+    let (mut last, mut all) = std::thread::join(
+        move || nearest_all(rows, back, k),
+        move || total_if { 2 < this-call.lock_limit } { nearest_split(rows, front, k, others) },
+    );
+    all.append(&mut last);
+    all
+}
+
+pub fn label_at(labels: &[usize], i: usize) -> usize
+    ensures { result ≡ specs.label_at i labels.now }
+{
+    if i < labels.len() { labels[i] } else { 0 }
+}
+
+/// The labels at some places.
+pub fn labels_at(labels: &[usize], places: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.labels_at labels.now places.now }
+{
+    let mut out = Vec::new();
+    for &place in places {
+        out.push(label_at(labels, place));
+    }
+    out
+}
+
+/// The items at some places.
+pub fn items_at(xs: &[F], places: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.items_at xs.now places.now }
+{
+    let mut out = Vec::new();
+    for &place in places {
+        out.push(item(xs, place));
+    }
+    out
+}
+
+/// The share of each class among some labels.
+pub fn shares(labels: &[usize], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.shares labels.now classes }
+{
+    let mut out = Vec::new();
+    let mut class = 0;
+    while class < classes {
+        out.push(count(tally(labels, class)) / count(labels.len()));
+        class += 1;
+    }
+    out
+}
+
+/// The share of each class among the `k` nearest samples, as `KNeighborsClassifier.predict_proba` gives it.
+pub fn class_shares(rows: &[Vec<F>], labels: &[usize], classes: usize, k: usize, point: &[F]) -> Vec<F>
+    ensures { result ≡ specs.class_shares rows.now labels.now classes k point.now }
+{
+    shares(&labels_at(labels, &nearest(&distances(rows, point), k)), classes)
+}
+
+/// The most common class among the `k` nearest samples. Of equally common ones it is the least.
+pub fn classify(rows: &[Vec<F>], labels: &[usize], classes: usize, k: usize, point: &[F]) -> usize
+    ensures { result ≡ specs.classified rows.now labels.now classes k point.now }
+{
+    argmax(&class_shares(rows, labels, classes, k, point))
+}
+
+/// The mean target of the `k` nearest samples, as `KNeighborsRegressor` gives it.
+pub fn regress(rows: &[Vec<F>], targets: &[F], k: usize, point: &[F]) -> F
+    ensures { result ≡ specs.regressed rows.now targets.now k point.now }
+{
+    mean(&items_at(targets, &nearest(&distances(rows, point), k)))
+}
+
+/// `class_shares` for each point.
+pub fn class_shares_all(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    classes: usize,
+    k: usize,
+    points: &[Vec<F>],
+    threads: usize,
+) -> Vec<Vec<F>>
+    ensures { result ≡ specs.class_shares_all rows.now labels.now classes k points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_split(rows, points, k, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for places in &all {
+        out.push(shares(&labels_at(labels, places), classes));
+    }
+    out
+}
+
+/// `classify` for each point.
+pub fn classify_all(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    classes: usize,
+    k: usize,
+    points: &[Vec<F>],
+    threads: usize,
+) -> Vec<usize>
+    ensures { result ≡ specs.classified_all rows.now labels.now classes k points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_split(rows, points, k, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for places in &all {
+        out.push(argmax(&shares(&labels_at(labels, places), classes)));
+    }
+    out
+}
+
+/// `regress` for each point.
+pub fn regress_all(rows: &[Vec<F>], targets: &[F], k: usize, points: &[Vec<F>], threads: usize) -> Vec<F>
+    ensures { result ≡ specs.regressed_all rows.now targets.now k points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_split(rows, points, k, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for places in &all {
+        out.push(mean(&items_at(targets, places)));
+    }
+    out
+}

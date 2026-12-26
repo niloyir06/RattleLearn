@@ -1,0 +1,481 @@
+-- Why the entries that are kept are the nearest samples, in the same order as the definition finds them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs.Sums use item_table
+from Rattle.math.specs use argmin, argmin_from, item
+from Rattle.math.specs.Every use All, All-append, All-back, All-both, All-front, All-map
+from Rattle.math.specs.Order use
+    le_of_lt, le_self, le_trans, lt_irrefl, lt_le_trans, lt_of_not_le, lt_trans, not_above, not_le, not_lt
+from Rattle.math.specs.Tables use length-over, over_shift
+from Rattle.neighbors.specs use
+    Before, Chain, Entry, Kept, Member, Real, blanked, last, limit, nearest, nearest_from, placed
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, inf
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, take_next
+from native.List use get_elem?, length, length-append, length-take_of_le, take, take_of_length-le
+from std.Option use some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+top : Float
+top = inf false
+
+-- ---- The first least item
+
+least_from : (best : Float) (at i : ℕ) (xs : List Float) → ((j : ℕ) → j < length xs → lt (item j xs) best ≡ false) →
+  argmin_from best at i xs ≡ at
+least_from best at i [] _ = refl
+least_from best at i (x ∷ xs) others =
+  ap (λ test. cond test (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs)) (others 0 omega)
+    ∙ least_from best at (i + 1) xs (λ j inside. others (suc j) omega)
+
+least_later : (best : Float) (at i : ℕ) (xs : List Float) (p : ℕ) → p < length xs → lt (item p xs) best ≡ true →
+  ((j : ℕ) → j < p → lt (item p xs) (item j xs) ≡ true) →
+  ((j : ℕ) → p < j → j < length xs → lt (item j xs) (item p xs) ≡ false) → argmin_from best at i xs ≡ i + p
+least_later best at i [] p inside _ _ _ = absurd omega
+least_later best at i (x ∷ xs) zero inside less _ after =
+  ap (λ test. cond test (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs)) less
+    ∙ least_from x i (i + 1) xs (λ j below. after (suc j) omega omega) ∙ omega
+least_later best at i (x ∷ xs) (suc p) inside less before after = go (lt x best)
+    (least_later x i (i + 1) xs p omega (before 0 omega) (λ j below. before (suc j) omega) (λ j above below. after (suc j) omega omega) ∙ omega)
+    (least_later best at (i + 1) xs p omega less (λ j below. before (suc j) omega) (λ j above below. after (suc j) omega omega) ∙ omega)
+  where
+    go : (test : Bool) → argmin_from x i (i + 1) xs ≡ i + suc p → argmin_from best at (i + 1) xs ≡ i + suc p → cond test (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs) ≡ i + suc p
+    go true one other = one
+    go false one other = other
+
+first_least : (xs : List Float) (p : ℕ) → p < length xs →
+  ((j : ℕ) → j < p → lt (item p xs) (item j xs) ≡ true) →
+  ((j : ℕ) → p < j → j < length xs → lt (item j xs) (item p xs) ≡ false) → argmin xs ≡ p
+first_least [] p inside _ _ = absurd omega
+first_least (x ∷ xs) zero _ _ after = least_from x 0 1 xs (λ j below. after (suc j) omega omega)
+first_least (x ∷ xs) (suc p) inside before after =
+  least_later x 0 1 xs p omega (before 0 omega) (λ j below. before (suc j) omega) (λ j above below. after (suc j) omega omega) ∙ omega
+
+-- ---- Blanking
+
+blank_same : (xs : List Float) (at i : ℕ) → i < length xs → i ≡ at → item i (blanked at xs) ≡ top
+unfolding top
+blank_same xs at i inside same =
+  item_table (λ i. cond (eqb i at) (inf false) (item i xs)) (length xs) i inside
+    ∙ ap (λ test. cond test (inf false) (item i xs)) (let e : eqb i at ≡ true = grind in e)
+
+blank_other : (xs : List Float) (at i : ℕ) → i < length xs → i ≢ at → item i (blanked at xs) ≡ item i xs
+blank_other xs at i inside differ =
+  item_table (λ i. cond (eqb i at) (inf false) (item i xs)) (length xs) i inside
+    ∙ ap (λ test. cond test (inf false) (item i xs)) (let e : eqb i at ≡ false = grind in e)
+
+-- ---- What `nearest_from` finds, when has items are blank
+
+Left : List Float → List Entry → Type 0
+Left left rest =
+  Chain rest × All (Real left) rest
+  × ((i : ℕ) → i < length left → Member i rest ⊎ All (λ entry. Before entry.0 entry.1 (item i left) i) rest)
+
+All-member : (Q : Entry → Type 0) (i : ℕ) (rest : List Entry) → Member i rest → All Q rest → (entry : Entry) × (entry.1 ≡ i) × Q entry
+All-member Q i [] never _ = absurd never
+All-member Q i (entry ∷ rest) (inl same) all = (entry, same, all.0)
+All-member Q i (entry ∷ rest) (inr member) all = All-member Q i rest member all.1
+
+never_itself : (d : Float) (p : ℕ) → Before d p d p → ⊥
+never_itself d p (inl less) = absurd (grind_qf only (less, lt_irrefl d))
+never_itself d p (inr both) = absurd omega
+
+goes_first : (x : Float) (p : ℕ) (left : List Float) (rest : List Entry) → All (λ other. Before x p other.0 other.1) rest → All (Real left) rest →
+  (j : ℕ) → Member j rest ⊎ Before x p (item j left) j → Before x p (item j left) j
+goes_first x p left rest chain real j (inr before) = before
+goes_first x p left rest chain real j (inl member) =
+  let found = All-member _ j rest member (All-both _ (Real left) rest chain real) in
+  subst (λ i. Before x p (item i left) i) found.1 (subst (λ y. Before x p y found.0.1) (sym found.2.1.1) found.2.0)
+
+drop_member : (i : ℕ) (entry : Entry) (rest : List Entry) → i ≢ entry.1 → Member i (entry ∷ rest) → Member i rest
+drop_member i entry rest differ (inl same) = absurd (differ (sym same))
+drop_member i entry rest differ (inr member) = member
+
+next_state : (left : List Float) (entry : Entry) (rest : List Entry) → Left left (entry ∷ rest) → Left (blanked entry.1 left) rest
+unfolding Left top
+next_state left entry rest state = (state.0.1, reals, others)
+  where
+    size : length (blanked entry.1 left) ≡ length left
+    size = length-over _ 0 (length left)
+
+    real_next : (e : Entry) → Before entry.0 entry.1 e.0 e.1 × Real left e → Real (blanked entry.1 left) e
+    real_next e both =
+      (subst (λ n. e.1 < n) (sym size) both.1.0,
+        blank_other left entry.1 e.1 both.1.0
+          (λ same. never_itself entry.0 entry.1
+            (subst (λ i. Before entry.0 entry.1 entry.0 i) same
+              (subst (λ y. Before entry.0 entry.1 y e.1)
+                (sym both.1.1 ∙ ap (λ i. item i left) same ∙ state.1.0.1) both.0)))
+          ∙ both.1.1,
+        both.1.2)
+
+    reals : All (Real (blanked entry.1 left)) rest
+    reals = All-map _ _ rest real_next (All-both _ (Real left) rest state.0.0 state.1.1)
+
+    others : (i : ℕ) → i < length (blanked entry.1 left) →
+      Member i rest ⊎ All (λ e. Before e.0 e.1 (item i (blanked entry.1 left)) i) rest
+    others i inside = go (ℕ_discrete i entry.1)
+      where
+        in_left : i < length left
+        in_left = subst (λ n. i < n) size inside
+
+        go : Dec (i ≡ entry.1) → Member i rest ⊎ All (λ e. Before e.0 e.1 (item i (blanked entry.1 left)) i) rest
+        go (yes same) = inr (All-map _ _ rest
+          (λ e real. inl (subst (λ y. lt e.0 y ≡ true) (sym (blank_same left entry.1 i in_left same)) real.2)) state.1.1)
+        go (no differ) = elim (state.2 i in_left) [
+            inl member ↦ inl (drop_member i entry rest differ member)
+          | inr all ↦ inr (subst (λ y. All (λ e. Before e.0 e.1 y i) rest) (sym (blank_other left entry.1 i in_left differ)) all.1)
+          ]
+
+finds_first : (left : List Float) (entry : Entry) (rest : List Entry) → Left left (entry ∷ rest) → argmin left ≡ entry.1
+unfolding Left
+finds_first left entry rest state =
+  first_least left entry.1 state.1.0.0
+    (λ j below. subst (λ x. lt x (item j left) ≡ true) (sym is_x) (earlier j below (first j omega omega)))
+    (λ j above inside. subst (λ x. lt (item j left) x ≡ false) (sym is_x) (later j (first j inside omega)))
+  where
+    is_x : item entry.1 left ≡ entry.0
+    is_x = state.1.0.1
+
+    first : (j : ℕ) → j < length left → j ≢ entry.1 → Before entry.0 entry.1 (item j left) j
+    first j inside differ = goes_first entry.0 entry.1 left rest state.0.0 state.1.1 j
+      (elim (state.2 j inside) [
+          inl member ↦ inl (drop_member j entry rest differ member)
+        | inr all ↦ inr all.0
+        ])
+
+    earlier : (j : ℕ) → j < entry.1 → Before entry.0 entry.1 (item j left) j → lt entry.0 (item j left) ≡ true
+    earlier j below (inl less) = less
+    earlier j below (inr both) = absurd omega
+
+    later : (j : ℕ) → Before entry.0 entry.1 (item j left) j → lt (item j left) entry.0 ≡ false
+    later j (inl less) = not_lt (item j left) entry.0 less
+    later j (inr both) = not_above entry.0 (item j left) both.0
+
+found_next : (left : List Float) (rest : List Entry) → Left left rest → nearest_from (length rest) left ≡ map (λ entry. entry.1) rest
+found_next left [] _ = refl
+found_next left (entry ∷ rest) state =
+  (λ i. finds_first left entry rest state i ∷ nearest_from (length rest) (blanked (finds_first left entry rest state i) left))
+    ∙ ap (λ l. entry.1 ∷ l) (found_next (blanked entry.1 left) rest (next_state left entry rest state))
+
+pub kept_nearest : (k : ℕ) (best : List Entry) (xs : List Float) → Kept k best xs → length best ≡ k →
+  map (λ entry. entry.1) best ≡ nearest k xs
+unfolding Left
+kept_nearest k best xs kept full =
+  sym (ap (λ n. nearest_from n (blanked (length xs) xs)) (sym full) ∙ found_next (blanked (length xs) xs) best
+    (kept.0,
+      All-map _ _ best (λ e real. (subst (λ n. e.1 < n) (sym size) real.0, same e.1 real.0 ∙ real.1, real.2)) kept.1,
+      λ i inside. (let in_xs : i < length xs = subst (λ n. i < n) size inside in elim (kept.2 i in_xs) [
+          inl member ↦ inl member
+        | inr both ↦ inr (subst (λ y. All (λ e. Before e.0 e.1 y i) best) (sym (same i in_xs)) both.1)
+        ])))
+  where
+    size : length (blanked (length xs) xs) ≡ length xs
+    size = length-over _ 0 (length xs)
+
+    same : (i : ℕ) → i < length xs → item i (blanked (length xs) xs) ≡ item i xs
+    same i inside = blank_other xs (length xs) i inside (λ e. absurd (omega only (e, inside)))
+
+-- ---- One more distance
+
+item-front : (xs : List Float) (x : Float) (i : ℕ) → i < length xs → item i (xs ++ [ x ]) ≡ item i xs
+item-front [] x i inside = absurd omega
+item-front (y ∷ xs) x zero inside = refl
+item-front (y ∷ xs) x (suc i) inside = item-front xs x i omega
+
+item-back : (xs : List Float) (x : Float) → item (length xs) (xs ++ [ x ]) ≡ x
+item-back [] x = refl
+item-back (_ ∷ xs) x = item-back xs x
+
+size-snoc : (seen : List Float) (d : Float) → length (seen ++ [ d ]) ≡ suc (length seen)
+size-snoc seen d = length-append seen [ d ] ∙ omega
+
+real-snoc : (seen : List Float) (d : Float) (e : Entry) → Real seen e → Real (seen ++ [ d ]) e
+real-snoc seen d e real =
+  (omega only (real.0, size-snoc seen d), item-front seen d e.1 real.0 ∙ real.1, real.2)
+
+-- The same as `Kept`, for any bound.
+Held : Float → List Entry → List Float → Type 0
+Held b best seen =
+  Chain best × All (Real seen) best × All (λ e. le e.0 b ≡ true) best
+  × ((i : ℕ) → i < length seen → Member i best ⊎ ((le b (item i seen) ≡ true) × All (λ e. Before e.0 e.1 (item i seen) i) best))
+
+at_most_last : (best : List Entry) → Chain best → All (λ e. lt e.0 (inf false) ≡ true) best → All (λ e. le e.0 (last best) ≡ true) best
+at_most_last [] _ _ = tt
+at_most_last (e ∷ []) _ reals = (le_self e.0 (inf false) (le_of_lt e.0 (inf false) reals.0), tt)
+at_most_last (e ∷ f ∷ rest) chain reals =
+  let later = at_most_last (f ∷ rest) chain.1 reals.1 in
+  (le_trans e.0 f.0 (last (f ∷ rest)) (weaken chain.0.0) later.0, later)
+  where
+    weaken : Before e.0 e.1 f.0 f.1 → le e.0 f.0 ≡ true
+    weaken (inl less) = le_of_lt e.0 f.0 less
+    weaken (inr both) = both.0
+
+finite_reals : (seen : List Float) (best : List Entry) → All (Real seen) best → All (λ e. lt e.0 (inf false) ≡ true) best
+finite_reals seen best = All-map _ _ best (λ e real. real.2)
+
+below_limit : (k : ℕ) (best : List Entry) (seen : List Float) → Chain best → All (Real seen) best → All (λ e. le e.0 (limit k best) ≡ true) best
+below_limit k best seen chain reals = go (eqb (length best) k)
+  where
+    go : (test : Bool) → All (λ e. le e.0 (cond test (last best) (inf false)) ≡ true) best
+    go true = at_most_last best chain (finite_reals seen best reals)
+    go false = All-map _ _ best (λ e less. le_of_lt e.0 (inf false) less) (finite_reals seen best reals)
+
+to_held : (k : ℕ) (best : List Entry) (seen : List Float) → Kept k best seen → Held (limit k best) best seen
+unfolding Held
+to_held k best seen kept = (kept.0, kept.1, below_limit k best seen kept.0 kept.1, kept.2)
+
+-- A distance that isn't under the limit changes nothing.
+pub kept_skip : (k : ℕ) (best : List Entry) (seen : List Float) (d : Float) → Kept k best seen → le (limit k best) d ≡ true →
+  Kept k best (seen ++ [ d ])
+kept_skip k best seen d kept over = (kept.0, All-map _ _ best (real-snoc seen d) kept.1, λ i inside. go i (ℕ_discrete i (length seen)) inside)
+  where
+    go : (i : ℕ) → Dec (i ≡ length seen) → i < length (seen ++ [ d ]) →
+      Member i best ⊎ ((le (limit k best) (item i (seen ++ [ d ])) ≡ true) × All (λ e. Before e.0 e.1 (item i (seen ++ [ d ])) i) best)
+    go i (yes same) inside =
+      let is_d : d ≡ item i (seen ++ [ d ]) = sym (ap (λ j. item j (seen ++ [ d ])) same ∙ item-back seen d) in
+      inr (subst (λ y. (le (limit k best) y ≡ true) × All (λ e. Before e.0 e.1 y i) best) is_d
+        (over, All-map _ _ best
+          (λ e both. inr (le_trans e.0 (limit k best) d both.1 over, omega only (both.0.0, same)))
+          (All-both (Real seen) _ best kept.1 (below_limit k best seen kept.0 kept.1))))
+    go i (no differ) inside =
+      let in_seen : i < length seen = omega only (inside, differ, size-snoc seen d) in
+      subst (λ y. Member i best ⊎ ((le (limit k best) y ≡ true) × All (λ e. Before e.0 e.1 y i) best)) (sym (item-front seen d i in_seen)) (kept.2 i in_seen)
+
+-- ---- Taking the last entry out
+
+chain-front : (best : List Entry) (w : Entry) → Chain (best ++ [ w ]) → Chain best × All (λ e. Before e.0 e.1 w.0 w.1) best
+chain-front [] w _ = (tt, tt)
+chain-front (e ∷ best) w chain =
+  let rest = chain-front best w chain.1 in
+  ((All-front _ best [ w ] chain.0, rest.0), ((All-back _ best [ w ] chain.0).0, rest.1))
+
+member-front : (i : ℕ) (best : List Entry) (w : Entry) → Member i (best ++ [ w ]) → Member i best ⊎ (w.1 ≡ i)
+member-front i [] w (inl same) = inr same
+member-front i [] w (inr never) = absurd never
+member-front i (e ∷ best) w (inl same) = inl (inl same)
+member-front i (e ∷ best) w (inr member) = elim (member-front i best w member) [ inl m ↦ inl (inr m) | inr same ↦ inr same ]
+
+last-snoc : (best : List Entry) (w : Entry) → last (best ++ [ w ]) ≡ w.0
+last-snoc [] w = refl
+last-snoc (e ∷ []) w = refl
+last-snoc (e ∷ f ∷ best) w = last-snoc (f ∷ best) w
+
+held_pop : (best : List Entry) (w : Entry) (seen : List Float) → Held w.0 (best ++ [ w ]) seen → Held w.0 best seen
+unfolding Held
+held_pop best w seen held =
+  let front = chain-front best w held.0 in
+  let real = (All-back _ best [ w ] held.1).0 in
+  (front.0, All-front _ best [ w ] held.1, All-front _ best [ w ] held.2,
+    λ i inside. elim (held.3 i inside) [
+      inl member ↦ elim (member-front i best w member) [
+          inl m ↦ inl m
+        | inr same ↦ inr (subst (λ j. (le w.0 (item j seen) ≡ true) × All (λ e. Before e.0 e.1 (item j seen) j) best) same
+            (subst (λ y. (le w.0 y ≡ true) × All (λ e. Before e.0 e.1 y w.1) best) (sym real.1)
+              ((All-back _ best [ w ] held.2).0, front.1)))
+        ]
+    | inr both ↦ inr (both.0, All-front _ best [ w ] both.1)
+    ])
+
+-- ---- Putting a new one in
+
+All-placed : (Q : Entry → Type 0) (new : Entry) (best : List Entry) → Q new → All Q best → All Q (placed new best)
+All-placed Q new [] q _ = (q, tt)
+All-placed Q new (e ∷ best) q all = go (lt new.0 e.0) (All-placed Q new best q all.1)
+  where
+    go : (test : Bool) → All Q (placed new best) → All Q (cond test (new ∷ e ∷ best) (e ∷ placed new best))
+    go true _ = (q, all)
+    go false later = (all.0, later)
+
+member_new : (new : Entry) (best : List Entry) → Member new.1 (placed new best)
+member_new new [] = inl refl
+member_new new (e ∷ best) = go (lt new.0 e.0) (member_new new best)
+  where
+    go : (test : Bool) → Member new.1 (placed new best) → Member new.1 (cond test (new ∷ e ∷ best) (e ∷ placed new best))
+    go true _ = inl refl
+    go false later = inr later
+
+member_old : (i : ℕ) (new : Entry) (best : List Entry) → Member i best → Member i (placed new best)
+member_old i new [] never = absurd never
+member_old i new (e ∷ best) member = go (lt new.0 e.0) member (member_old i new best)
+  where
+    go : (test : Bool) → Member i (e ∷ best) → (Member i best → Member i (placed new best)) → Member i (cond test (new ∷ e ∷ best) (e ∷ placed new best))
+    go true m _ = inr m
+    go false (inl same) _ = inl same
+    go false (inr m) later = inr (later m)
+
+chain_placed : (new : Entry) (best : List Entry) → lt new.0 (inf false) ≡ true → Chain best →
+  All (λ e. (e.1 < new.1) × (lt e.0 (inf false) ≡ true)) best → Chain (placed new best)
+chain_placed new [] _ _ _ = (tt, tt)
+chain_placed new (e ∷ best) new_real chain reals = go (lt new.0 e.0) refl (chain_placed new best new_real chain.1 reals.1)
+  where
+    onward : (d : Float) → lt new.0 e.0 ≡ true → (p : ℕ) → Before e.0 e.1 d p → Before new.0 new.1 d p
+    onward d less p (inl more) = inl (lt_trans new.0 e.0 d less more)
+    onward d less p (inr both) = inl (lt_le_trans new.0 e.0 d less both.0)
+
+    go : (test : Bool) → lt new.0 e.0 ≡ test → Chain (placed new best) → Chain (cond test (new ∷ e ∷ best) (e ∷ placed new best))
+    go true less _ = ((inl less, All-map _ _ best (λ f before. onward f.0 less f.1 before) chain.0), chain)
+    go false not_less later =
+      (All-placed _ new best
+        (inr (at_most not_less, reals.0.0)) chain.0,
+        later)
+      where
+        at_most : lt new.0 e.0 ≡ false → le e.0 new.0 ≡ true
+        at_most fails = decide (le e.0 new.0) refl
+          where
+            decide : (test : Bool) → le e.0 new.0 ≡ test → test ≡ true
+            decide true _ = refl
+            decide false over = absurd (grind_qf only (fails,
+              lt_of_not_le e.0 new.0 (le_self e.0 (inf false) (le_of_lt e.0 (inf false) reals.0.1))
+                (le_self new.0 (inf false) (le_of_lt new.0 (inf false) new_real)) over))
+
+held_placed : (b d : Float) (best : List Entry) (seen : List Float) → Held b best seen → lt d b ≡ true → lt d (inf false) ≡ true →
+  Held b (placed (d, length seen) best) (seen ++ [ d ])
+unfolding Held
+held_placed b d best seen held under real =
+  (chain_placed (d, length seen) best real held.0 (All-map _ _ best (λ e r. (r.0, r.2)) held.1),
+    All-placed _ (d, length seen) best (omega only (size-snoc seen d), item-back seen d, real) (All-map _ _ best (real-snoc seen d) held.1),
+    All-placed _ (d, length seen) best (le_of_lt d b under) held.2,
+    λ i inside. go i (ℕ_discrete i (length seen)) inside)
+  where
+    go : (i : ℕ) → Dec (i ≡ length seen) → i < length (seen ++ [ d ]) →
+      Member i (placed (d, length seen) best)
+        ⊎ ((le b (item i (seen ++ [ d ])) ≡ true) × All (λ e. Before e.0 e.1 (item i (seen ++ [ d ])) i) (placed (d, length seen) best))
+    go i (yes same) inside = inl (subst (λ j. Member j (placed (d, length seen) best)) (sym same) (member_new (d, length seen) best))
+    go i (no differ) inside =
+      let in_seen : i < length seen = omega only (inside, differ, size-snoc seen d) in
+      elim (held.3 i in_seen) [
+        inl member ↦ inl (member_old i (d, length seen) best member)
+      | inr both ↦ inr (subst (λ y. (le b y ≡ true) × All (λ e. Before e.0 e.1 y i) (placed (d, length seen) best)) (sym (item-front seen d i in_seen))
+          (both.0, All-placed _ (d, length seen) best (inl (lt_le_trans d b (item i seen) under both.0)) both.1))
+      ]
+
+length_placed : (new : Entry) (best : List Entry) → length (placed new best) ≡ suc (length best)
+length_placed new [] = refl
+length_placed new (e ∷ best) = go (lt new.0 e.0) (length_placed new best)
+  where
+    go : (test : Bool) → length (placed new best) ≡ suc (length best) → length (cond test (new ∷ e ∷ best) (e ∷ placed new best)) ≡ suc (suc (length best))
+    go true _ = refl
+    go false later = ap suc later
+
+last_in : (Q : Entry → Type 0) (best : List Entry) → length best ≢ 0 → All Q best → (e : Entry) × (last best ≡ e.0) × Q e
+last_in Q [] has _ = absurd (has refl)
+last_in Q (e ∷ []) _ all = (e, refl, all.0)
+last_in Q (e ∷ f ∷ best) _ all = last_in Q (f ∷ best) (λ e. absurd omega) all.1
+
+to_kept : (k : ℕ) (b : Float) (best : List Entry) (seen : List Float) → length best ≢ 0 → (b ≡ inf false) ⊎ (length best ≡ k) →
+  Held b best seen → Kept k best seen
+unfolding Held
+to_kept k b best seen has full held =
+  (held.0, held.1, λ i inside. elim (held.3 i inside) [
+      inl member ↦ inl member
+    | inr both ↦ inr (le_trans (limit k best) b (item i seen) lower both.0, both.1)
+    ])
+  where
+    lower : le (limit k best) b ≡ true
+    lower = go (eqb (length best) k) refl
+      where
+        go : (test : Bool) → eqb (length best) k ≡ test → le (cond test (last best) (inf false)) b ≡ true
+        go true _ = let found = last_in _ best has held.2 in subst (λ x. le x b ≡ true) (sym found.1) found.2
+        go false other = elim full [
+            inl is_top ↦ subst (λ x. le (inf false) x ≡ true) (sym is_top) refl
+          | inr same ↦ absurd (grind only (other, same))
+          ]
+
+-- The two ways to put a distance under the limit in.
+pub kept_more : (k : ℕ) (best : List Entry) (seen : List Float) (d : Float) → Kept k best seen → length best ≢ k →
+  lt d (inf false) ≡ true → Kept k (placed (d, length seen) best) (seen ++ [ d ])
+kept_more k best seen d kept room real =
+  to_kept k (inf false) (placed (d, length seen) best) (seen ++ [ d ]) (λ e. absurd (omega only (e, length_placed (d, length seen) best))) (inl refl)
+    (held_placed (inf false) d best seen (subst (λ b. Held b best seen) no_limit (to_held k best seen kept)) real real)
+  where
+    no_limit : limit k best ≡ inf false
+    no_limit = ap (λ test. cond test (last best) (inf false)) (let e : eqb (length best) k ≡ false = grind in e)
+
+pub kept_swap : (k : ℕ) (best : List Entry) (w : Entry) (seen : List Float) (d : Float) → Kept k (best ++ [ w ]) seen →
+  length (best ++ [ w ]) ≡ k → lt d w.0 ≡ true → lt d (inf false) ≡ true → Kept k (placed (d, length seen) best) (seen ++ [ d ])
+kept_swap k best w seen d kept full under real =
+  to_kept k w.0 (placed (d, length seen) best) (seen ++ [ d ]) (λ e. absurd (omega only (e, length_placed (d, length seen) best)))
+    (inr (omega only (length_placed (d, length seen) best, full, length-append best [ w ])))
+    (held_placed w.0 d best seen
+      (held_pop best w seen (subst (λ b. Held b (best ++ [ w ]) seen) is_limit (to_held k (best ++ [ w ]) seen kept))) under real)
+  where
+    is_limit : limit k (best ++ [ w ]) ≡ w.0
+    is_limit = ap (λ test. cond test (last (best ++ [ w ])) (inf false)) (let e : eqb (length (best ++ [ w ])) k ≡ true = grind in e) ∙ last-snoc best w
+
+-- ---- The steps of the loop that keeps them
+
+last_at : (best : List Entry) (n : ℕ) {w : Entry} → length best ≡ suc n → get_elem? best n ≡ some w → last best ≡ w.0
+last_at [] n size _ = absurd grind_qf
+last_at (e ∷ []) zero size found = grind_qf only (found)
+last_at (e ∷ []) (suc n) size _ = absurd omega
+last_at (e ∷ f ∷ best) zero size _ = absurd omega
+last_at (e ∷ f ∷ best) (suc n) size found = last_at (f ∷ best) n omega found
+
+pub limit_full : (k : ℕ) (best : List Entry) {w : Entry} → length best ≡ k → 0 < k → get_elem? best (k - 1) ≡ some w → w.0 ≡ limit k best
+limit_full k best full some_k found =
+  sym (ap (λ test. cond test (last best) (inf false)) (let e : eqb (length best) k ≡ true = grind in e)
+    ∙ last_at best (k - 1) (omega only (full, some_k)) found)
+
+pub limit_open : (k : ℕ) (best : List Entry) → (length best ≢ k) ⊎ (k ≡ 0) → inf false ≡ limit k best
+limit_open k best (inl room) = sym (ap (λ test. cond test (last best) (inf false)) (let e : eqb (length best) k ≡ false = grind in e))
+limit_open k [] (inr none) = go (eqb 0 k)
+  where
+    go : (test : Bool) → inf false ≡ cond test (inf false) (inf false)
+    go true = refl
+    go false = refl
+limit_open k (e ∷ best) (inr none) = sym (ap (λ test. cond test (last (e ∷ best)) (inf false)) (let e : eqb (suc (length best)) k ≡ false = grind in e))
+
+-- One more distance, `d`, that is under the limit. A full list first loses its last entry.
+pub kept_in : (k : ℕ) (best less : List Entry) (seen : List Float) (d : Float) → Kept k best seen → 0 < k →
+  le (limit k best) d ≡ false → lt d (inf false) ≡ true →
+  ((length best ≢ k) × (less ≡ best)) ⊎ ((length best ≡ k) × (less ≡ take (length best - 1) best)) →
+  Kept k (placed (d, length seen) less) (seen ++ [ d ])
+kept_in k best less seen d kept some_k under real (inl way) =
+  subst (λ l. Kept k (placed (d, length seen) l) (seen ++ [ d ])) (sym way.1) (kept_more k best seen d kept way.0 real)
+kept_in k best less seen d kept some_k under real (inr way) =
+  subst (λ l. Kept k (placed (d, length seen) l) (seen ++ [ d ])) (sym way.1) (go (has_some best (length best - 1) (omega only (way.0, some_k))))
+  where
+    go : (w : Entry) × (get_elem? best (length best - 1) ≡ some w) → Kept k (placed (d, length seen) (take (length best - 1) best)) (seen ++ [ d ])
+    go (w, found) =
+      let whole : take (length best - 1) best ++ [ w ] ≡ best =
+        sym (take_next best (length best - 1) found) ∙ take_of_length-le best (omega only (way.0, some_k)) in
+      let edge : last best ≡ w.0 = last_at best (length best - 1) (omega only (way.0, some_k)) found in
+      let at_limit : limit k best ≡ w.0 = ap (λ test. cond test (last best) (inf false)) (let e : eqb (length best) k ≡ true = grind only (way.0) in e) ∙ edge in
+      let w_real : lt w.0 (inf false) ≡ true =
+        (let one = last_in (λ e. lt e.0 (inf false) ≡ true) best (λ none. absurd (omega only (none, way.0, some_k)))
+            (All-map _ _ best (λ e r. r.2) kept.1) in
+          subst (λ x. lt x (inf false) ≡ true) (sym one.1 ∙ edge) one.2) in
+      let d_under : lt d w.0 ≡ true =
+        lt_of_not_le w.0 d (le_self w.0 (inf false) (le_of_lt w.0 (inf false) w_real)) (le_self d (inf false) (le_of_lt d (inf false) real))
+          (subst (λ x. le x d ≡ false) at_limit under) in
+      kept_swap k (take (length best - 1) best) w seen d (subst (λ b. Kept k b seen) (sym whole) kept) (ap length whole ∙ way.0) d_under real
+
+next_seen : (seen ds : List Float) (i next : ℕ) {d : Float} → get_elem? ds i ≡ some d → next ≡ i + 1 →
+  (seen ++ take i ds) ++ [ d ] ≡ seen ++ take next ds
+next_seen seen ds i next {d} found step =
+  append_assoc seen (take i ds) [ d ] ∙ ap (λ l. seen ++ l) (sym (take_next ds i found) ∙ ap (λ n. take n ds) (sym step))
+
+size_seen : (seen ds : List Float) (i at : ℕ) {d : Float} → get_elem? ds i ≡ some d → length seen ≡ at → length (seen ++ take i ds) ≡ at + i
+size_seen seen ds i at found size =
+  length-append seen (take i ds) ∙ omega only (size, length-take_of_le i ds (omega only (at_bound ds i found)))
+
+pub kept_pass : (k i next : ℕ) (best new : List Entry) (seen ds : List Float) {d : Float} → get_elem? ds i ≡ some d → next ≡ i + 1 →
+  Kept k best (seen ++ take i ds) → le (limit k best) d ≡ true → new ≡ best → Kept k new (seen ++ take next ds)
+kept_pass k i next best new seen ds {d} found step kept over same =
+  subst (λ b. Kept k b (seen ++ take next ds)) (sym same)
+    (subst (Kept k best) (next_seen seen ds i next found step) (kept_skip k best (seen ++ take i ds) d kept over))
+
+pub kept_step : (k at i next : ℕ) (best less new : List Entry) (seen ds : List Float) {d : Float} → get_elem? ds i ≡ some d → next ≡ i + 1 →
+  length seen ≡ at → Kept k best (seen ++ take i ds) → 0 < k → le (limit k best) d ≡ false → lt d (inf false) ≡ true →
+  ((length best ≢ k) × (less ≡ best)) ⊎ ((length best ≡ k) × (less ≡ take (length best - 1) best)) →
+  new ≡ placed (d, at + i) less → Kept k new (seen ++ take next ds)
+kept_step k at i next best less new seen ds {d} found step size kept has_k under real way same =
+  subst (λ b. Kept k b (seen ++ take next ds)) (ap (λ n. placed (d, n) less) (size_seen seen ds i at found size) ∙ sym same)
+    (subst (Kept k (placed (d, length (seen ++ take i ds)) less)) (next_seen seen ds i next found step)
+      (kept_in k best less (seen ++ take i ds) d kept has_k under real way))

@@ -1,0 +1,269 @@
+-- The sums of one half of the samples are those of all less those of the other half.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from Rattle.grower.crate.proofs.Sums use every_same, get_or_table
+from Rattle.grower.specs use
+    NONE, all_less, all_sums, best_cut, better, bin_sums, bins_at, cell_at, code_at, cut_by, cut_worth, drawn, first_from, gathered, is_empty, is_in, is_none, key_after, weigh, worth,
+    less, load, minus, nones, one_cut, plus, scan, search, side, total_from, value, with_bin, without_bin
+from Rattle.grower.types use Cell, Cut, Limits, Sample
+from Rattle.math.specs.Tables use every_from, length-over, over, table, table_same
+from Rattle.random.specs use swapped
+from Rattle.tree.specs use places
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, fin, inf, nan
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Small : Cell → Type 0
+Small cell = (cell.pull < 18446744073709551616) × (cell.weight < 18446744073709551616)
+
+add_swap : (s t x : ℕ) → ((s + t) % 18446744073709551616 + x) % 18446744073709551616 ≡ ((s + x) % 18446744073709551616 + t) % 18446744073709551616
+add_swap s t x = omega
+
+add_later : (s t x : ℕ) → ((s + t) % 18446744073709551616 + x) % 18446744073709551616 ≡ (s + (t + x) % 18446744073709551616) % 18446744073709551616
+add_later s t x = omega
+
+plus_swap : (s t x : Cell) → plus (plus s t) x ≡ plus (plus s x) t
+plus_swap s t x = λ i. record { pull = add_swap s.pull t.pull x.pull i; weight = add_swap s.weight t.weight x.weight i }
+
+plus_later : (s t x : Cell) → plus (plus s t) x ≡ plus s (plus t x)
+plus_later s t x = λ i. record { pull = add_later s.pull t.pull x.pull i; weight = add_later s.weight t.weight x.weight i }
+
+minus_first : (a b : Cell) → Small a → Small b → minus (plus a b) a ≡ b
+minus_first a b small_a small_b = λ i. record {
+  pull = (let e : (minus (plus a b) a).pull ≡ b.pull = omega only (small_a.0, small_b.0) in e) i;
+  weight = (let e : (minus (plus a b) a).weight ≡ b.weight = omega only (small_a.1, small_b.1) in e) i;
+}
+
+minus_second : (a b : Cell) → Small a → Small b → minus (plus a b) b ≡ a
+minus_second a b small_a small_b = λ i. record {
+  pull = (let e : (minus (plus a b) b).pull ≡ a.pull = omega only (small_a.0, small_b.0) in e) i;
+  weight = (let e : (minus (plus a b) b).weight ≡ a.weight = omega only (small_a.1, small_b.1) in e) i;
+}
+
+plus_none : plus NONE NONE ≡ NONE
+plus_none = refl
+
+small_plus : (a b : Cell) → Small (plus a b)
+small_plus a b = (omega, omega)
+
+small_if : (t : Bool) (a b : Cell) → Small a → Small b → Small (cond t a b)
+small_if true a b one two = one
+small_if false a b one two = two
+
+gathered_small : (sum : Cell) (codes : List ℕ) (slot bin : ℕ) (samples : List Sample) → Small sum → Small (gathered sum codes slot bin samples)
+gathered_small sum codes slot bin [] small = small
+gathered_small sum codes slot bin (sample ∷ samples) small =
+  gathered_small (cond (is_in codes slot bin sample) (plus sum (load sample)) sum) codes slot bin samples
+    (small_if (is_in codes slot bin sample) (plus sum (load sample)) sum (small_plus sum (load sample)) small)
+
+total_small : (sum : Cell) (slot : ℕ) (samples : List Sample) → Small sum → Small (total_from sum slot samples)
+total_small sum slot [] small = small
+total_small sum slot (sample ∷ samples) small =
+  total_small (cond (eqb sample.slot slot) (plus sum (load sample)) sum) slot samples
+    (small_if (eqb sample.slot slot) (plus sum (load sample)) sum (small_plus sum (load sample)) small)
+
+-- One sample goes to the first sum or to the second one.
+to_first : (t : Bool) (s u x : Cell) → cond t (plus (plus s u) x) (plus s u) ≡ plus (cond t (plus s x) s) u
+to_first true s u x = plus_swap s u x
+to_first false s u x = refl
+
+to_second : (t : Bool) (s u x : Cell) → cond t (plus (plus s u) x) (plus s u) ≡ plus s (cond t (plus u x) u)
+to_second true s u x = plus_later s u x
+to_second false s u x = refl
+
+pub gathered_halves : (s u : Cell) (codes split : List ℕ) (slot bin at : ℕ) (samples : List Sample) →
+  gathered (plus s u) codes slot bin samples
+    ≡ plus (gathered s codes slot bin (side split at true samples)) (gathered u codes slot bin (side split at false samples))
+gathered_halves s u codes split slot bin at [] = refl
+gathered_halves s u codes split slot bin at (sample ∷ samples) = go (leb (code_at sample.place split) at)
+    (gathered_halves (cond (is_in codes slot bin sample) (plus s (load sample)) s) u codes split slot bin at samples)
+    (gathered_halves s (cond (is_in codes slot bin sample) (plus u (load sample)) u) codes split slot bin at samples)
+  where
+    go : (first : Bool) →
+      gathered (plus (cond (is_in codes slot bin sample) (plus s (load sample)) s) u) codes slot bin samples
+        ≡ plus (gathered (cond (is_in codes slot bin sample) (plus s (load sample)) s) codes slot bin (side split at true samples)) (gathered u codes slot bin (side split at false samples)) →
+      gathered (plus s (cond (is_in codes slot bin sample) (plus u (load sample)) u)) codes slot bin samples
+        ≡ plus (gathered s codes slot bin (side split at true samples)) (gathered (cond (is_in codes slot bin sample) (plus u (load sample)) u) codes slot bin (side split at false samples)) →
+      gathered (cond (is_in codes slot bin sample) (plus (plus s u) (load sample)) (plus s u)) codes slot bin samples
+        ≡ plus (gathered s codes slot bin (cond first (sample ∷ side split at true samples) (side split at true samples)))
+            (gathered u codes slot bin (cond (not first) (sample ∷ side split at false samples) (side split at false samples)))
+    go true low _ = ap (λ sum. gathered sum codes slot bin samples) (to_first (is_in codes slot bin sample) s u (load sample)) ∙ low
+    go false _ high = ap (λ sum. gathered sum codes slot bin samples) (to_second (is_in codes slot bin sample) s u (load sample)) ∙ high
+
+pub total_halves : (s u : Cell) (split : List ℕ) (slot at : ℕ) (samples : List Sample) →
+  total_from (plus s u) slot samples ≡ plus (total_from s slot (side split at true samples)) (total_from u slot (side split at false samples))
+total_halves s u split slot at [] = refl
+total_halves s u split slot at (sample ∷ samples) = go (leb (code_at sample.place split) at)
+    (total_halves (cond (eqb sample.slot slot) (plus s (load sample)) s) u split slot at samples)
+    (total_halves s (cond (eqb sample.slot slot) (plus u (load sample)) u) split slot at samples)
+  where
+    go : (first : Bool) →
+      total_from (plus (cond (eqb sample.slot slot) (plus s (load sample)) s) u) slot samples
+        ≡ plus (total_from (cond (eqb sample.slot slot) (plus s (load sample)) s) slot (side split at true samples)) (total_from u slot (side split at false samples)) →
+      total_from (plus s (cond (eqb sample.slot slot) (plus u (load sample)) u)) slot samples
+        ≡ plus (total_from s slot (side split at true samples)) (total_from (cond (eqb sample.slot slot) (plus u (load sample)) u) slot (side split at false samples)) →
+      total_from (cond (eqb sample.slot slot) (plus (plus s u) (load sample)) (plus s u)) slot samples
+        ≡ plus (total_from s slot (cond first (sample ∷ side split at true samples) (side split at true samples)))
+            (total_from u slot (cond (not first) (sample ∷ side split at false samples) (side split at false samples)))
+    go true low _ = ap (λ sum. total_from sum slot samples) (to_first (eqb sample.slot slot) s u (load sample)) ∙ low
+    go false _ high = ap (λ sum. total_from sum slot samples) (to_second (eqb sample.slot slot) s u (load sample)) ∙ high
+
+pub total_rest : (split : List ℕ) (at : ℕ) (samples : List Sample) →
+  minus (total_from NONE 0 samples) (total_from NONE 0 (side split at true samples)) ≡ total_from NONE 0 (side split at false samples)
+total_rest split at samples =
+  ap (λ sum. minus sum (total_from NONE 0 (side split at true samples))) (total_halves NONE NONE split 0 at samples)
+    ∙ minus_first _ _ (total_small NONE 0 (side split at true samples) (omega, omega)) (total_small NONE 0 (side split at false samples) (omega, omega))
+
+-- What is left of the sums of all without those of one half.
+less_is : (codes : List ℕ) (all some rest : List Sample) →
+  ((bin : ℕ) → minus (gathered NONE codes 0 bin all) (gathered NONE codes 0 bin some) ≡ gathered NONE codes 0 bin rest) →
+  less (bin_sums codes all) (bin_sums codes some) ≡ bin_sums codes rest
+less_is codes all some rest is = table_same _ _ 256 (λ bin inside.
+  (λ k. minus (get_or_table (λ bin. gathered NONE codes 0 bin all) 256 bin NONE inside k) (get_or_table (λ bin. gathered NONE codes 0 bin some) 256 bin NONE inside k))
+    ∙ is bin)
+
+all_less_is : (codes : List (List ℕ)) (all some rest : List Sample) →
+  ((j bin : ℕ) → minus (gathered NONE (bins_at j codes) 0 bin all) (gathered NONE (bins_at j codes) 0 bin some) ≡ gathered NONE (bins_at j codes) 0 bin rest) →
+  all_less (all_sums codes all) (all_sums codes some) ≡ all_sums codes rest
+all_less_is codes all some rest is =
+  ap (table (λ j. less (get_or (all_sums codes all) j []) (get_or (all_sums codes some) j []))) (length-over (λ j. bin_sums (bins_at j codes) all) 0 (length codes))
+    ∙ table_same _ _ (length codes) (λ j inside.
+        (λ k. less (get_or_table (λ j. bin_sums (bins_at j codes) all) (length codes) j [] inside k) (get_or_table (λ j. bin_sums (bins_at j codes) some) (length codes) j [] inside k))
+          ∙ less_is (bins_at j codes) all some rest (is j))
+
+pub without_low : (codes : List (List ℕ)) (split : List ℕ) (at : ℕ) (samples : List Sample) →
+  all_less (all_sums codes samples) (all_sums codes (side split at true samples)) ≡ all_sums codes (side split at false samples)
+without_low codes split at samples = all_less_is codes samples (side split at true samples) (side split at false samples) (λ j bin.
+  ap (λ sum. minus sum (gathered NONE (bins_at j codes) 0 bin (side split at true samples))) (gathered_halves NONE NONE (bins_at j codes) split 0 bin at samples)
+    ∙ minus_first _ _ (gathered_small NONE (bins_at j codes) 0 bin (side split at true samples) (omega, omega)) (gathered_small NONE (bins_at j codes) 0 bin (side split at false samples) (omega, omega)))
+
+pub without_high : (codes : List (List ℕ)) (split : List ℕ) (at : ℕ) (samples : List Sample) →
+  all_less (all_sums codes samples) (all_sums codes (side split at false samples)) ≡ all_sums codes (side split at true samples)
+without_high codes split at samples = all_less_is codes samples (side split at false samples) (side split at true samples) (λ j bin.
+  ap (λ sum. minus sum (gathered NONE (bins_at j codes) 0 bin (side split at false samples))) (gathered_halves NONE NONE (bins_at j codes) split 0 bin at samples)
+    ∙ minus_second _ _ (gathered_small NONE (bins_at j codes) 0 bin (side split at true samples) (omega, omega)) (gathered_small NONE (bins_at j codes) 0 bin (side split at false samples) (omega, omega)))
+
+-- ---- The best cut, from the sums that a node keeps
+
+-- A sweep only looks at the sums of its slots, up to the last bin.
+pub scan_same : (limits : Limits) (count bin : ℕ) (f g : ℕ → ℕ → Cell) (left right : List Cell) (best : Float × ℕ) → bin + count ≤ 256 →
+  length left ≡ 1 → length right ≡ 1 → ((b slot : ℕ) → b < 256 → slot < 1 → f b slot ≡ g b slot) →
+  scan limits count bin f left right best ≡ scan limits count bin g left right best
+scan_same limits zero bin f g left right best room one two same = refl
+scan_same limits (suc count) bin f g left right best room one two same =
+  let here : (slot : ℕ) → slot < 1 → f bin slot ≡ g bin slot = λ slot inside. same bin slot (omega only room) inside in
+  let empty : is_empty (length left) (f bin) ≡ is_empty (length left) (g bin) =
+    every_same (λ c. is_none (f bin c)) (λ c. is_none (g bin c)) 0 (length left) (λ i _ to. ap is_none (here i (omega only (to, one)))) in
+  let new_left : with_bin left (f bin) ≡ with_bin left (g bin) = table_same _ _ (length left) (λ i to. ap (plus (cell_at i left)) (here i (omega only (to, one)))) in
+  let new_right : without_bin right (f bin) ≡ without_bin right (g bin) = table_same _ _ (length right) (λ i to. ap (minus (cell_at i right)) (here i (omega only (to, two)))) in
+  (λ k. cond (empty k) (scan_same limits count (bin + 1) f g left right best (omega only room) one two same k)
+    (scan limits count (bin + 1) f (new_left k) (new_right k)
+      (cond (lt best.0 (cut_worth limits (new_left k) (new_right k))) (cut_worth limits (new_left k) (new_right k), bin) best)))
+    ∙ ap (λ rest. cond (is_empty (length left) (g bin)) (scan limits count (bin + 1) g left right best) rest)
+        (scan_same limits count (bin + 1) f g (with_bin left (g bin)) (without_bin right (g bin))
+          (cond (lt best.0 (cut_worth limits (with_bin left (g bin)) (without_bin right (g bin)))) (cut_worth limits (with_bin left (g bin)) (without_bin right (g bin)), bin) best)
+          (omega only room) (length-over (λ slot. plus (cell_at slot left) (g bin slot)) 0 (length left) ∙ one)
+          (length-over (λ slot. minus (cell_at slot right) (g bin slot)) 0 (length right) ∙ two) same)
+
+cut_same : (limits : Limits) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (j : ℕ) →
+  one_cut limits all (bin_sums (bins_at j codes) samples) ≡ cut_by limits codes samples [ all ] j
+cut_same limits codes samples all j =
+  scan_same limits 256 0 (λ bin _. cell_at bin (bin_sums (bins_at j codes) samples)) (λ bin slot. gathered NONE (bins_at j codes) slot bin samples)
+    (nones 1) [ all ] _ (omega) refl refl (λ b slot in_bin in_slot.
+      get_or_table (λ bin. gathered NONE (bins_at j codes) 0 bin samples) 256 b NONE in_bin
+        ∙ ap (λ slot. gathered NONE (bins_at j codes) slot b samples) (let e : 0 ≡ slot = omega only in_slot in e))
+
+unshuffled : (tries base i : ℕ) (order : List ℕ) → length order ≤ tries → drawn tries base i order ≡ order
+unshuffled tries base i order enough =
+  ap (λ t. cond t (swapped order i (i + key_after base i % (length order - i))) order) (let e : ltb tries (length order) ≡ false = grind only (enough) in e)
+
+pub search_is_first : (limits : Limits) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (base left i : ℕ) (best : Cut) →
+  left + i ≡ length codes → length codes ≤ limits.tries →
+  first_from limits all i (over (λ j. bin_sums (bins_at j codes) samples) i left) best
+    ≡ search limits (cut_by limits codes samples [ all ]) base left i (places (length codes)) best
+search_is_first limits codes samples all base zero i best size enough = refl
+search_is_first limits codes samples all base (suc left) i best size enough =
+  let order : List ℕ = places (length codes) in
+  let same : drawn limits.tries base i order ≡ order =
+    unshuffled limits.tries base i order (subst (λ n. n ≤ limits.tries) (sym (length-over (λ i. i) 0 (length codes))) enough) in
+  let here : get_or (drawn limits.tries base i order) i 0 ≡ i = ap (λ l. get_or l i 0) same ∙ get_or_table (λ i. i) (length codes) i 0 (omega only size) in
+  ap (λ found. first_from limits all (i + 1) (over (λ j. bin_sums (bins_at j codes) samples) (i + 1) left) (better best i found)) (cut_same limits codes samples all i)
+    ∙ search_is_first limits codes samples all base left (i + 1) (better best i (cut_by limits codes samples [ all ] i)) (omega only size) enough
+    ∙ (λ k. search limits (cut_by limits codes samples [ all ]) base left (i + 1) (sym same k)
+          (better best (sym here k) (cut_by limits codes samples [ all ] (sym here k))))
+    ∙ ap (λ t. cond t (search limits (cut_by limits codes samples [ all ]) base left (i + 1) (drawn limits.tries base i order)
+        (better best (get_or (drawn limits.tries base i order) i 0) (cut_by limits codes samples [ all ] (get_or (drawn limits.tries base i order) i 0)))) best)
+        (let e : true ≡ (ltb i limits.tries || not (lt (inf true) best.score)) = ap (λ t. t || not (lt (inf true) best.score)) (let e : true ≡ ltb i limits.tries = grind only (size, enough) in e) in e)
+
+-- ---- The sweep over the sums of one feature
+
+lt_lowest : (x : Float) → lt x (inf true) ≡ false
+lt_lowest (nan _ _ _) = refl
+lt_lowest (inf true) = refl
+lt_lowest (inf false) = refl
+lt_lowest (fin true m e) = refl
+lt_lowest (fin false m e) = refl
+
+pub one_skip : (limits : Limits) (bins : List Cell) (bin : ℕ) (cell left right : Cell) (best : Float × ℕ) → bin < 256 → cell_at bin bins ≡ cell → is_none cell ≡ true →
+  scan limits (256 - bin) bin (λ bin _. cell_at bin bins) [ left ] [ right ] best
+    ≡ scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ left ] [ right ] best
+one_skip limits bins bin cell left right best inside is none =
+  let empty : is_empty 1 (λ _. cell_at bin bins) ≡ true = ap (λ c. is_empty 1 (λ _. c)) is ∙ ap (λ t. cond t true false) none in
+  ap (λ n. scan limits n bin (λ bin _. cell_at bin bins) [ left ] [ right ] best) (let e : 256 - bin ≡ suc (256 - (bin + 1)) = omega only inside in e)
+    ∙ ap (λ t. cond t (scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ left ] [ right ] best)
+        (scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ plus left (cell_at bin bins) ] [ minus right (cell_at bin bins) ]
+          (cond (lt best.0 (cut_worth limits [ plus left (cell_at bin bins) ] [ minus right (cell_at bin bins) ]))
+            (cut_worth limits [ plus left (cell_at bin bins) ] [ minus right (cell_at bin bins) ], bin) best))) empty
+
+pub one_move : (limits : Limits) (bins : List Cell) (bin : ℕ) (cell left right l r : Cell) (best new : Float × ℕ) → bin < 256 → cell_at bin bins ≡ cell → is_none cell ≡ false →
+  l ≡ plus left cell → r ≡ minus right cell → new ≡ cond (lt best.0 (cut_worth limits [ l ] [ r ])) (cut_worth limits [ l ] [ r ], bin) best →
+  scan limits (256 - bin) bin (λ bin _. cell_at bin bins) [ left ] [ right ] best
+    ≡ scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ l ] [ r ] new
+one_move limits bins bin cell left right l r best new inside is full l_is r_is new_is =
+  let empty : is_empty 1 (λ _. cell_at bin bins) ≡ false = ap (λ c. is_empty 1 (λ _. c)) is ∙ ap (λ t. cond t true false) full in
+  ap (λ n. scan limits n bin (λ bin _. cell_at bin bins) [ left ] [ right ] best) (let e : 256 - bin ≡ suc (256 - (bin + 1)) = omega only inside in e)
+    ∙ ap (λ t. cond t (scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ left ] [ right ] best)
+        (scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ plus left (cell_at bin bins) ] [ minus right (cell_at bin bins) ]
+          (cond (lt best.0 (cut_worth limits [ plus left (cell_at bin bins) ] [ minus right (cell_at bin bins) ]))
+            (cut_worth limits [ plus left (cell_at bin bins) ] [ minus right (cell_at bin bins) ], bin) best))) empty
+    ∙ (λ k. scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ (ap (plus left) is ∙ sym l_is) k ] [ (ap (minus right) is ∙ sym r_is) k ]
+        (cond (lt best.0 (cut_worth limits [ (ap (plus left) is ∙ sym l_is) k ] [ (ap (minus right) is ∙ sym r_is) k ]))
+          (cut_worth limits [ (ap (plus left) is ∙ sym l_is) k ] [ (ap (minus right) is ∙ sym r_is) k ], bin) best))
+    ∙ ap (scan limits (256 - (bin + 1)) (bin + 1) (λ bin _. cell_at bin bins) [ l ] [ r ]) (sym new_is)
+
+weigh_one : (cell : Cell) → cell.weight < 18446744073709551616 → weigh [ cell ] ≡ cell.weight
+weigh_one cell fits = omega only fits
+
+-- What the code computes for a cut, if both sides are heavy enough, and if one isn't.
+pub heavy : (limits : Limits) (l r : Cell) (a b v u score : Float) → l.weight < 18446744073709551616 → r.weight < 18446744073709551616 →
+  (leb limits.least l.weight && leb limits.least r.weight) ≡ true → a ≡ value l.pull → b ≡ value r.pull → v ≡ value l.weight → u ≡ value r.weight →
+  score ≡ add binary64 (div binary64 (mul binary64 a a) (add binary64 v limits.ridge)) (div binary64 (mul binary64 b b) (add binary64 u limits.ridge)) →
+  score ≡ cut_worth limits [ l ] [ r ]
+heavy limits l r a b v u score small_l small_r test a_is b_is v_is u_is score_is =
+  score_is
+    ∙ (λ k. add binary64 (div binary64 (mul binary64 (a_is k) (a_is k)) (add binary64 ((v_is ∙ ap value (sym (weigh_one l small_l))) k) limits.ridge))
+        (div binary64 (mul binary64 (b_is k) (b_is k)) (add binary64 ((u_is ∙ ap value (sym (weigh_one r small_r))) k) limits.ridge)))
+    ∙ ap (λ t. cond t (add binary64 (worth limits.ridge [ l ]) (worth limits.ridge [ r ])) (inf true))
+        (sym ((λ k. leb limits.least (weigh_one l small_l k) && leb limits.least (weigh_one r small_r k)) ∙ test))
+
+pub light : (limits : Limits) (l r : Cell) (best : Float × ℕ) (bin : ℕ) → l.weight < 18446744073709551616 → r.weight < 18446744073709551616 →
+  (leb limits.least l.weight && leb limits.least r.weight) ≡ false →
+  best ≡ cond (lt best.0 (cut_worth limits [ l ] [ r ])) (cut_worth limits [ l ] [ r ], bin) best
+light limits l r best bin small_l small_r test =
+  let lowest : cut_worth limits [ l ] [ r ] ≡ inf true =
+    ap (λ t. cond t (add binary64 (worth limits.ridge [ l ]) (worth limits.ridge [ r ])) (inf true))
+      ((λ k. leb limits.least (weigh_one l small_l k) && leb limits.least (weigh_one r small_r k)) ∙ test) in
+  sym (ap (λ w. cond (lt best.0 w) (w, bin) best) lowest ∙ ap (λ t. cond t (inf true, bin) best) (lt_lowest best.0))
+
+-- ---- The sums of a list that grows at its end
+
+pub total_push : (sum : Cell) (slot : ℕ) (samples : List Sample) (sample : Sample) →
+  total_from sum slot (samples ++ [ sample ]) ≡ cond (eqb sample.slot slot) (plus (total_from sum slot samples) (load sample)) (total_from sum slot samples)
+total_push sum slot [] sample = refl
+total_push sum slot (first ∷ samples) sample = total_push (cond (eqb first.slot slot) (plus sum (load first)) sum) slot samples sample

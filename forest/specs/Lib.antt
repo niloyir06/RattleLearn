@@ -1,0 +1,177 @@
+-- How a forest grows, and what it answers.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use add_all, add_to, quotients
+from Rattle.binning.specs use bin_all
+from Rattle.fixed.specs use scale_for, whole
+from Rattle.flat.specs use flatten
+from Rattle.forest.types use Forest, Mark, Plan
+from Rattle.grower.specs use grow, key_after
+from Rattle.grower.types use Limits, Sample
+from Rattle.math.specs use argmax, count, item, maximum, minimum, one, weighed_mean, zero
+from Rattle.math.specs.Tables use table
+from Rattle.random.specs use below
+from Rattle.flat.types use Flat
+from Rattle.tree.types use Tree
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, ltb
+from native.List use get_or, length, set
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+
+pub from Rattle.algebra.specs use zeros
+pub from Rattle.flat.specs use leaf_of
+pub from Rattle.random.specs use seeded
+
+-- ---- The rows of one tree
+
+abbrev pub copies : (x size : ℕ) → List ℕ
+copies x size = table (λ _. x) size
+
+abbrev pub bumped : List ℕ → ℕ → List ℕ
+bumped counts i = set counts i ((get_or counts i 0 + 1) % 18446744073709551616)
+
+abbrev pub drawn_counts : (left size : ℕ) → (words counts : List ℕ) → List ℕ
+drawn_counts none size words counts = counts
+drawn_counts (suc left) size words counts =
+  drawn_counts left size (below size words).1 (bumped counts (below size words).0)
+
+abbrev pub sample_of : Mark → (place often : ℕ) → Sample
+sample_of mark place often = record {
+  place = place;
+  slot = mark.slot;
+  pull = mark.pull * often % 18446744073709551616;
+  weight = mark.weight * often % 18446744073709551616;
+}
+
+abbrev pub sampled : (place : ℕ) → List Mark → (counts : List ℕ) → List Sample
+sampled place [] counts = []
+sampled place (mark ∷ marks) counts =
+  cond (eqb (mark.weight * get_or counts place 0 % 18446744073709551616) 0) (sampled (place + 1) marks counts)
+    (sample_of mark place (get_or counts place 0) ∷ sampled (place + 1) marks counts)
+
+abbrev pub counts_for : Plan → (size key : ℕ) → List ℕ
+counts_for plan size key =
+  cond plan.bootstrap (drawn_counts size size (seeded (key % 4294967296)) (copies 0 size)) (copies 1 size)
+
+-- ---- The trees
+
+abbrev pub tree_of :
+  List (List ℕ) → List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Tree
+tree_of codes cuts slots limits marks plan i =
+  grow codes cuts slots limits plan.depth (key_after plan.seed i)
+    (sampled 0 marks (counts_for plan (length marks) (key_after plan.seed i)))
+
+abbrev pub flat_tree : List (List ℕ) → List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Flat
+flat_tree codes cuts slots limits marks plan i = flatten slots (tree_of codes cuts slots limits marks plan i)
+
+abbrev pub lightest_from : Float → List Float → Float
+lightest_from best [] = best
+lightest_from best (weight ∷ weights) = lightest_from (cond (lt zero weight && lt weight best) weight best) weights
+
+-- The least weight above 0, or infinity if there is none.
+abbrev pub lightest : List Float → Float
+lightest weights = lightest_from (inf false) weights
+
+abbrev pub MOST : ℕ
+MOST = 18446744073709551615
+
+-- The product, but at most the greatest word.
+abbrev pub capped : (a b : ℕ) → ℕ
+capped a b = cond (ltb 0 b && ltb (MOST / b) a) MOST (a * b)
+
+abbrev pub least_weight : Plan → (weights : List Float) → (unit : Float) → ℕ
+least_weight plan weights unit = capped plan.least (whole (lightest weights) unit)
+
+abbrev pub limits_of : Plan → (least : ℕ) → (rate : Float) → Limits
+limits_of plan least rate = record { least = least; tries = plan.tries; ridge = zero; gain = inf true; rate = rate }
+
+abbrev pub grown : List (List Float) → List Mark → (width slots least : ℕ) → (rate : Float) → Plan → List Flat
+grown rows marks width slots least rate plan =
+  table
+    (flat_tree (map (λ column. column.codes) (bin_all rows width plan.bins))
+      (map (λ column. column.cuts) (bin_all rows width plan.bins)) slots (limits_of plan least rate) marks plan)
+    plan.trees
+
+abbrev pub farthest : List Float → Float
+farthest xs = cond (lt (add binary64 (minimum xs) (maximum xs)) zero) (minimum xs) (maximum xs)
+
+abbrev pub scale_of : List Float → Float
+scale_of xs = scale_for (mul binary64 (count (length xs)) (farthest xs))
+
+abbrev pub class_marks : (i : ℕ) → List ℕ → (weights : List Float) → (unit : Float) → List Mark
+class_marks i [] weights unit = []
+class_marks i (label ∷ labels) weights unit =
+  (record { slot = label; pull = whole (item i weights) unit; weight = whole (item i weights) unit }) ∷ class_marks (i + 1) labels weights unit
+
+abbrev pub fit_classes : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → Forest
+fit_classes rows labels weights width classes plan = record {
+  base = zero;
+  slots = classes;
+  trees = grown rows (class_marks 0 labels weights (scale_of weights)) width classes (least_weight plan weights (scale_of weights)) one plan;
+}
+
+abbrev pub pulls : (i : ℕ) → (targets weights : List Float) → (base : Float) → List Float
+pulls i [] weights base = []
+pulls i (target ∷ targets) weights base = mul binary64 (item i weights) (sub binary64 target base) ∷ pulls (i + 1) targets weights base
+
+abbrev pub number_marks : (i : ℕ) → (pulls weights : List Float) → (scale unit : Float) → List Mark
+number_marks i [] weights scale unit = []
+number_marks i (pull ∷ pulls) weights scale unit =
+  (record { slot = 0; pull = whole pull scale; weight = whole (item i weights) unit }) ∷ number_marks (i + 1) pulls weights scale unit
+
+abbrev pub fit_numbers : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → Forest
+fit_numbers rows targets weights width plan = record {
+  base = weighed_mean weights targets;
+  slots = 1;
+  trees =
+    grown rows
+      (number_marks 0 (pulls 0 targets weights (weighed_mean weights targets)) weights
+        (scale_of (pulls 0 targets weights (weighed_mean weights targets))) (scale_of weights))
+      width 1 (least_weight plan weights (scale_of weights)) (div binary64 (scale_of weights) (scale_of (pulls 0 targets weights (weighed_mean weights targets)))) plan;
+}
+
+-- ---- The answers
+
+abbrev pub first_share : List Float → Flat → Float
+first_share row tree = item 0 (leaf_of tree row)
+
+abbrev pub piled_up : Flat → List (List Float) → List Float → List Float
+piled_up tree _ [] = []
+piled_up tree [] (sum ∷ sums) = sum ∷ sums
+piled_up tree (row ∷ rows) (sum ∷ sums) = add binary64 sum (first_share row tree) ∷ piled_up tree rows sums
+
+-- A sum with the answers of some trees added to it, one after the other.
+abbrev pub piled : Float → List Flat → List Float → Float
+piled sum [] row = sum
+piled sum (tree ∷ trees) row = piled (add binary64 sum (first_share row tree)) trees row
+
+-- The same for all rows at once, a tree at a time.
+abbrev pub piled_all : List Flat → List (List Float) → List Float → List Float
+piled_all [] rows sums = sums
+piled_all (tree ∷ trees) rows sums = piled_all trees rows (piled_up tree rows sums)
+
+abbrev pub shares_from : List Float → List Flat → List Float → List Float
+shares_from sums trees row = add_all sums (map (λ tree. leaf_of tree row) trees)
+
+abbrev pub shares : Forest → List Float → List Float
+shares forest row = quotients (shares_from (zeros forest.slots) forest.trees row) (length forest.trees)
+
+abbrev pub class_of : Forest → List Float → ℕ
+class_of forest row = argmax (shares_from (zeros forest.slots) forest.trees row)
+
+abbrev pub number : Forest → List Float → Float
+number forest row = add binary64 forest.base (div binary64 (piled zero forest.trees row) (count (length forest.trees)))
+
+abbrev pub shared_up : Flat → (rows sums : List (List Float)) → List (List Float)
+shared_up tree _ [] = []
+shared_up tree [] (sum ∷ sums) = sum ∷ sums
+shared_up tree (row ∷ rows) (sum ∷ sums) = add_to sum (leaf_of tree row) ∷ shared_up tree rows sums
+
+abbrev pub shared_all : List Flat → (rows sums : List (List Float)) → List (List Float)
+shared_all [] rows sums = sums
+shared_all (tree ∷ trees) rows sums = shared_all trees rows (shared_up tree rows sums)

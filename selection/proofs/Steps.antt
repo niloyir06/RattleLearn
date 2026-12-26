@@ -1,0 +1,72 @@
+-- One step of each loop, and its end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.selection.specs use copies, folds, folds_from, is_wanted, picked, placed_in, share
+from RattleGenerated.Prelude use Some, inl, inr, ◌⊎◌
+from native.List use drop, drop_of_length-le, get_elem?, length, set, set_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub folds_next : (size count fold next : ℕ) (out new all : List ℕ) → fold < count → next ≡ fold + 1 →
+  new ≡ out ++ copies (share size count fold) fold → out ++ folds_from size count (count - fold) fold ≡ all →
+  new ++ folds_from size count (count - next) next ≡ all
+folds_next size count fold next out new all inside step added so_far =
+  (λ i. added i ++ folds_from size count (count - step i) (step i))
+    ∙ append_assoc out (copies (share size count fold) fold) (folds_from size count (count - (fold + 1)) (fold + 1))
+    ∙ ap (λ left. out ++ folds_from size count left fold) (let e : suc (count - (fold + 1)) ≡ count - fold = omega in e)
+    ∙ so_far
+
+pub folds_done : (size count fold : ℕ) (out all : List ℕ) → count ≤ fold →
+  out ++ folds_from size count (count - fold) fold ≡ all → out ≡ all
+folds_done size count fold out all past so_far =
+  sym (append-nil out) ∙ ap (λ left. out ++ folds_from size count left fold) (let e : 0 ≡ count - fold = omega in e) ∙ so_far
+
+pub placed_next : (out new order labels : List ℕ) (p next at label : ℕ) → next ≡ p + 1 → get_elem? order p ≡ Some at →
+  get_elem? labels p ≡ Some label → (new ≡ set out at label) ⊎ ((length out ≤ at) × (new ≡ out)) →
+  placed_in new (drop next order) (drop next labels) ≡ placed_in out (drop p order) (drop p labels)
+placed_next out new order labels p next at label step at_p label_p way =
+  (λ i. placed_in (is i) (drop (step i) order) (drop (step i) labels))
+    ∙ sym (λ i. placed_in out (drop_next order p at_p i) (drop_next labels p label_p i))
+  where
+    is : new ≡ set out at label
+    is = elim way [ inl done ↦ done | inr past ↦ past.1 ∙ sym (set_of_length-le out at label past.0) ]
+
+placed_short : (out order : List ℕ) → placed_in out order [] ≡ out
+placed_short out [] = refl
+placed_short out (_ ∷ _) = refl
+
+pub placed_done : (out order labels : List ℕ) (p : ℕ) → (length order ≤ p) ⊎ (length labels ≤ p) →
+  placed_in out (drop p order) (drop p labels) ≡ out
+placed_done out order labels p (inl past) = ap (λ l. placed_in out l (drop p labels)) (drop_of_length-le order past)
+placed_done out order labels p (inr past) =
+  ap (placed_in out (drop p order)) (drop_of_length-le labels past) ∙ placed_short out (drop p order)
+
+pub picked_next : {A : Type 0} (fold : ℕ) (inside wanted : Bool) (out new : List A) (labels : List ℕ) (xs : List A)
+  (i next label : ℕ) (x : A) → next ≡ i + 1 → get_elem? labels i ≡ Some label → get_elem? xs i ≡ Some x →
+  wanted ≡ is_wanted fold inside label → ((wanted ≡ true) × (new ≡ out ++ [ x ])) ⊎ ((wanted ≡ false) × (new ≡ out)) →
+  new ++ picked fold inside (drop next labels) (drop next xs) ≡ out ++ picked fold inside (drop i labels) (drop i xs)
+picked_next {A} fold inside wanted out new labels xs i next label x step at_label at_x is way =
+  ap (λ n. new ++ picked fold inside (drop n labels) (drop n xs)) step ∙ go way
+    ∙ sym (λ k. out ++ picked fold inside (drop_next labels i at_label k) (drop_next xs i at_x k))
+  where
+    rest : List A
+    rest = picked fold inside (drop (i + 1) labels) (drop (i + 1) xs)
+    go : ((wanted ≡ true) × (new ≡ out ++ [ x ])) ⊎ ((wanted ≡ false) × (new ≡ out)) →
+      new ++ rest ≡ out ++ cond (is_wanted fold inside label) (x ∷ rest) rest
+    go (inl (yes_is, pushed)) = ap (λ l. l ++ rest) pushed ∙ append_assoc out [ x ] rest
+      ∙ ap (λ b. out ++ cond b (x ∷ rest) rest) (sym yes_is ∙ is)
+    go (inr (no_is, kept)) = ap (λ l. l ++ rest) kept ∙ ap (λ b. out ++ cond b (x ∷ rest) rest) (sym no_is ∙ is)
+
+picked_short : {A : Type 0} (fold : ℕ) (inside : Bool) (labels : List ℕ) → picked {A = A} fold inside labels [] ≡ []
+picked_short fold inside [] = refl
+picked_short fold inside (_ ∷ _) = refl
+
+pub picked_done : {A : Type 0} (fold : ℕ) (inside : Bool) (out : List A) (labels : List ℕ) (xs : List A) (i : ℕ) →
+  (length labels ≤ i) ⊎ (length xs ≤ i) → out ++ picked fold inside (drop i labels) (drop i xs) ≡ out
+picked_done fold inside out labels xs i (inl past) =
+  ap (λ l. out ++ picked fold inside l (drop i xs)) (drop_of_length-le labels past) ∙ append-nil out
+picked_done fold inside out labels xs i (inr past) =
+  ap (λ l. out ++ picked fold inside (drop i labels) l) (drop_of_length-le xs past)
+    ∙ ap (λ l. out ++ l) (picked_short fold inside (drop i labels)) ∙ append-nil out

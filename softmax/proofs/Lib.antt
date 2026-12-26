@@ -1,0 +1,48 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use exp
+use Rattle.softmax.specs as specs
+from Rattle.softmax.crate.needs use exps-fours-preserved-goal, exps-ones-preserved-goal
+from RattleGenerated.Prelude use Some, length, ◌+◌, ◌++◌, ◌≡◌
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop, get_elem?
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+one_more : (xs : List Float) (from : Float) (i j : ℕ) (x : Float) (out new : List Float) → get_elem? xs i ≡ Some x → j ≡ i + 1 →
+  new ≡ out ++ [ exp (sub binary64 x from) ] → new ++ specs.exps (drop j xs) from ≡ out ++ specs.exps (drop i xs) from
+one_more xs from i j x out new at next is =
+  (λ k. is k ++ specs.exps (drop (next k) xs) from) ∙ append_assoc out [ exp (sub binary64 x from) ] (specs.exps (drop (i + 1) xs) from)
+    ∙ ap (λ l. out ++ specs.exps l from) (sym (drop_next xs i at))
+
+pub exps-ones-preserved {𝓁} : exps-ones-preserved-goal {𝓁}
+exps-ones-preserved known =
+  one_more known.args.xs.now known.args.from known.ones.i known.i.result known.element-xs.value known.ones.out known.borrow-push-5.new known.element-xs.is known.i.is
+      (known.push-5.ensures.value ∙ ap (λ y. known.ones.out ++ [ y ]) known.exp.ensures.value) ∙ known.ones.invariant
+
+pub exps-fours-preserved {𝓁} : exps-fours-preserved-goal {𝓁}
+exps-fours-preserved known =
+  let xs : List Float = known.args.xs.now in
+  let from : Float = known.args.from in
+  let i : ℕ = known.fours.i in
+  let out : List Float = known.fours.out in
+  let e = known.four_exps-a.ensures in
+  let end : i + 4 ≡ i + 3 + 1 = omega in
+  (omega only (known.i.is, known.fours-test.is, known.fours.invariant.0, known.len-2.ensures.value),
+   ap (λ j. known.borrow-push-4.new ++ specs.exps (drop j xs) from) (known.i.is ∙ end)
+     ∙ one_more xs from (i + 3) (i + 3 + 1) known.element-xs-4.value known.borrow-push-3.new known.borrow-push-4.new known.element-xs-4.is (λ _. i + 3 + 1)
+         (known.push-4.ensures.value ∙ ap (λ y. known.borrow-push-3.new ++ [ y ]) e.fourth)
+     ∙ one_more xs from (i + 2) (i + 3) known.element-xs-3.value known.borrow-push-2.new known.borrow-push-3.new known.element-xs-3.is (omega)
+         (known.push-3.ensures.value ∙ ap (λ y. known.borrow-push-2.new ++ [ y ]) e.third)
+     ∙ one_more xs from (i + 1) (i + 2) known.element-xs-2.value known.borrow-push.new known.borrow-push-2.new known.element-xs-2.is (omega)
+         (known.push-2.ensures.value ∙ ap (λ y. known.borrow-push.new ++ [ y ]) e.second)
+     ∙ one_more xs from i (i + 1) known.element-xs.value out known.borrow-push.new known.element-xs.is (λ _. i + 1)
+         (known.push.ensures.value ∙ ap (λ y. out ++ [ y ]) e.first)
+     ∙ known.fours.invariant.1)

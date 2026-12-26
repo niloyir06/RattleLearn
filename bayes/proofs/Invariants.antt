@@ -1,0 +1,179 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come.
+
+from Prim.Native.Nat use ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs use argmax, chosen, count, exp, item, ln, maximum, mean, sum, sum_from, variance
+from Rattle.metrics.specs use tally
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use binary64
+from Rattle.bayes.crate.given use
+    add_weighed_gaps-given, all_averaged-given, averaged-given, blanks-given, gather_gaps-given, gather_weighed-given, gather_weighed_gaps-given, fit-given, impl-Gaussian-joint-given, impl-Gaussian-joint_all-given,
+    impl-Gaussian-joint_by-given, impl-Gaussian-predict_all-given, impl-Gaussian-probabilities_all-given, logs-given,
+    norms-given, surprise-given, normalized-given, priors-given, relative-given,
+    surprises-given
+use Rattle.bayes.specs as specs
+from Rattle.math.specs.Tables use Filled, over, table
+from native.List use drop
+from std.List use map
+from RattleGenerated.Prelude use length, ◌++◌, ◌≡◌
+
+abbrev pub priors {𝓁} : priors-given {𝓁, _}
+priors = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. div binary64 (count (tally class now.labels.now)) (count (length now.labels.now))) now.class (now.classes - now.class)
+      ≡ table (λ class. div binary64 (count (tally class now.labels.now)) (count (length now.labels.now))) (now.classes);
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub surprises {𝓁} : surprises-given {𝓁, _}
+surprises = record {
+  loop-j = λ now.
+    now.out ++ over (specs.surprise now.means.now now.variances.now now.point.now) now.j (length now.point.now - now.j)
+      ≡ table (specs.surprise now.means.now now.variances.now now.point.now) (length now.point.now);
+  loop-j-measure = λ now. length now.point - now.j;
+}
+
+abbrev pub impl-Gaussian-joint {𝓁} : impl-Gaussian-joint-given {𝓁, _}
+impl-Gaussian-joint = record {
+  loop-class = λ now.
+    now.out ++ over (specs.joint_item now.self.now.priors now.self.now.means now.self.now.variances now.point.now) now.class (length now.self.now.priors - now.class)
+      ≡ table (specs.joint_item now.self.now.priors now.self.now.means now.self.now.variances now.point.now) (length now.self.now.priors);
+  loop-class-measure = λ now. length now.self.priors - now.class;
+}
+
+abbrev pub relative {𝓁} : relative-given {𝓁, _}
+relative = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. exp (sub binary64 (item i now.xs.now) (maximum now.xs.now))) now.i (length now.xs.now - now.i)
+      ≡ table (λ i. exp (sub binary64 (item i now.xs.now) (maximum now.xs.now))) (length now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub normalized {𝓁} : normalized-given {𝓁, _}
+normalized = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. div binary64 (item i now.xs.now) (sum now.xs.now)) now.i (length now.xs.now - now.i)
+      ≡ table (λ i. div binary64 (item i now.xs.now) (sum now.xs.now)) (length now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub gather_gaps {𝓁} : gather_gaps-given {𝓁, _}
+gather_gaps = record {
+  loop-i = λ now.
+    specs.gather_gaps now.means.now now.sums.old (drop now.i now.owners.now) (drop now.i now.rows.now)
+      ≡ specs.gather_gaps now.means.now now.args.sums.old now.owners.now now.rows.now;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub averaged {𝓁} : averaged-given {𝓁, _}
+averaged = record { loop-sum = λ now. now.out ++ specs.averaged now.sum-iterator now.by now.more ≡ specs.averaged now.sums.now now.by now.more }
+
+abbrev pub add_weighed_gaps {𝓁} : add_weighed_gaps-given {𝓁, _}
+add_weighed_gaps = record {
+  loop-i = λ now.
+    Filled
+      (λ j. add binary64 (item j now.args.sums.old)
+          (mul binary64 now.weight (mul binary64 (sub binary64 (item j now.xs.now) (item j now.centers.now)) (sub binary64 (item j now.xs.now) (item j now.centers.now)))))
+      now.sums.old now.args.sums.old now.i;
+  loop-i-measure = λ now. length now.sums - now.i;
+}
+
+abbrev pub gather_weighed {𝓁} : gather_weighed-given {𝓁, _}
+gather_weighed = record {
+  loop-i = λ now.
+    specs.gathered (specs.with_row now.weights.now) now.i now.sums.old (drop now.i now.labels.now) (drop now.i now.rows.now)
+      ≡ specs.gathered (specs.with_row now.weights.now) 0 now.args.sums.old now.labels.now now.rows.now;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub gather_weighed_gaps {𝓁} : gather_weighed_gaps-given {𝓁, _}
+gather_weighed_gaps = record {
+  loop-i = λ now.
+    specs.gathered (specs.with_gaps now.means.now now.weights.now) now.i now.sums.old (drop now.i now.labels.now) (drop now.i now.rows.now)
+      ≡ specs.gathered (specs.with_gaps now.means.now now.weights.now) 0 now.args.sums.old now.labels.now now.rows.now;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub blanks {𝓁} : blanks-given {𝓁, _}
+blanks = record {
+  loop-class = λ now. now.out ++ over (λ _. specs.zeros now.width) now.class (now.classes - now.class) ≡ specs.blanks now.classes now.width;
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub all_averaged {𝓁} : all_averaged-given {𝓁, _}
+all_averaged = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. specs.averaged (line class now.sums.now) (specs.divisor (item class now.totals.now)) now.more) now.class (length now.totals.now - now.class)
+      ≡ specs.all_averaged now.sums.now now.totals.now now.more;
+  loop-class-measure = λ now. length now.totals - now.class;
+}
+
+abbrev pub fit {𝓁} : fit-given {𝓁, _}
+fit = record {
+  start = λ now.
+    (now.sums ++ over (λ _. specs.zeros now.width) now.class (now.classes - now.class) ≡ table (λ _. specs.zeros now.width) now.classes)
+    × (now.gaps ++ over (λ _. specs.zeros now.width) now.class (now.classes - now.class) ≡ table (λ _. specs.zeros now.width) now.classes)
+    × (now.sizes ++ over (λ _. 0) now.class (now.classes - now.class) ≡ table (λ _. 0) now.classes);
+  start-measure = λ now. now.classes - now.class;
+  middles = λ now.
+    now.means ++ over (specs.class_means (specs.columns now.rows.now now.width) now.labels.now) now.class (now.classes - now.class) ≡ specs.all_means (specs.columns now.rows.now now.width) now.labels.now now.classes;
+  middles-measure = λ now. now.classes - now.class;
+  widths = λ now.
+    now.variances ++ over (specs.class_variances (specs.columns now.rows.now now.width) now.labels.now now.extra) now.class (now.classes - now.class) ≡ specs.all_variances (specs.columns now.rows.now now.width) now.labels.now now.extra now.classes;
+  widths-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub logs {𝓁} : logs-given {𝓁, _}
+logs = record {
+  loop-x = λ now. now.out ++ specs.logs now.x-iterator ≡ specs.logs now.xs.now;
+}
+
+abbrev pub norms {𝓁} : norms-given {𝓁, _}
+norms = record {
+  loop-j = λ now.
+    now.out ++ over (λ j. ln (mul binary64 specs.two_pi (item j now.variances.now))) now.j (now.width - now.j)
+      ≡ specs.norms now.width now.variances.now;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub surprise {𝓁} : surprise-given {𝓁, _}
+surprise = record {
+  loop-j = λ now.
+    sum_from now.total (over (specs.normed_surprise now.means.now now.variances.now now.norms.now now.point.now) now.j (length now.point.now - now.j))
+      ≡ specs.total_surprise now.means.now now.variances.now now.norms.now now.point.now;
+  loop-j-measure = λ now. length now.point - now.j;
+}
+
+abbrev pub impl-Gaussian-joint_by {𝓁} : impl-Gaussian-joint_by-given {𝓁, _}
+impl-Gaussian-joint_by = record {
+  loop-class = λ now.
+    now.out ++ over (specs.joint_item_by now.logs.now now.self.now.means now.self.now.variances now.norms.now now.point.now) now.class (length now.logs.now - now.class)
+      ≡ specs.joint_by now.logs.now now.self.now.means now.self.now.variances now.norms.now now.point.now;
+  loop-class-measure = λ now. length now.logs - now.class;
+}
+
+abbrev pub impl-Gaussian-joint_all {𝓁} : impl-Gaussian-joint_all-given {𝓁, _}
+impl-Gaussian-joint_all = record {
+  loop-class = λ now.
+    now.all_norms ++ over (λ class. specs.norms now.width (line class now.self.now.variances)) now.class (length now.logs - now.class)
+      ≡ table (λ class. specs.norms now.width (line class now.self.now.variances)) (length now.logs);
+  loop-class-measure = λ now. length now.logs - now.class;
+  loop-point = λ now.
+    now.out ++ specs.joint_all now.self.now.priors now.self.now.means now.self.now.variances now.point-iterator
+      ≡ specs.joint_all now.self.now.priors now.self.now.means now.self.now.variances now.points.now;
+}
+
+abbrev pub impl-Gaussian-predict_all {𝓁} : impl-Gaussian-predict_all-given {𝓁, _}
+impl-Gaussian-predict_all = record {
+  loop-joint = λ now. now.out ++ map argmax now.joint-iterator ≡ map argmax now.all;
+}
+
+abbrev pub impl-Gaussian-probabilities_all {𝓁} : impl-Gaussian-probabilities_all-given {𝓁, _}
+impl-Gaussian-probabilities_all = record {
+  loop-joint = λ now.
+    now.out ++ map (λ joint. specs.normalized (specs.relative joint)) now.joint-iterator
+      ≡ map (λ joint. specs.normalized (specs.relative joint)) now.all;
+}

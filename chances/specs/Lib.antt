@@ -1,0 +1,76 @@
+-- How likely each model finds the classes.
+
+from Prim.Native.Nat use ℕ
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
+from Rattle.bayes.specs use joint, normalized, relative
+use Rattle.boosting.specs as of_boosting
+from Rattle.boosting.types use Boosted
+from Rattle.estimators.specs use heights
+from Rattle.estimators.types use Booster, ClassForest, Grown, Likeliest, Many, Side, Softmaxed, Two, Votes
+use Rattle.forest.specs as of_forest
+from Rattle.linear.specs use prediction, sigmoid, sigmoids
+from Rattle.linear.types use Linear
+from Rattle.math.specs use item, one
+pub from Rattle.math.specs.Tables use over, table
+use Rattle.neighbors.specs as of_neighbors
+from Rattle.scores.specs use log_loss, roc_auc
+from Rattle.selection.specs use picked, taught
+from Rattle.softmax.specs use softmax
+use Rattle.tree.specs as of_tree
+from std.Bool use true
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub both : Float → List Float
+both chance = [ sub binary64 one chance, chance ]
+
+abbrev pub side_chances : Side → List Float → List Float
+side_chances it row = both (sigmoid (prediction it.line.weights it.line.intercept row))
+
+abbrev pub highest_chances : List Linear → List Float → List Float
+highest_chances lines row = normalized (sigmoids (heights lines row))
+
+abbrev pub softmaxed_chances : Softmaxed → List Float → List Float
+softmaxed_chances it row = softmax (heights it.highest.lines row)
+
+abbrev pub votes_chances : Votes → List Float → List Float
+votes_chances it row = of_neighbors.class_shares it.rows it.labels it.settings.classes it.settings.k row
+
+abbrev pub likeliest_chances : Likeliest → List Float → List Float
+likeliest_chances it row = normalized (relative (joint it.shape.priors it.shape.means it.shape.variances row))
+
+abbrev pub grown_chances : Grown → List Float → List Float
+grown_chances it row = of_tree.probabilities it.tree row
+
+abbrev pub forest_chances : ClassForest → List Float → List Float
+forest_chances it row = of_forest.shares it.forest row
+
+abbrev pub two_chances : Boosted → List Float → List Float
+two_chances model row = both (of_boosting.chance model row)
+
+abbrev pub boosted_chances : Booster → List Float → List Float
+boosted_chances (Two model) row = two_chances model row
+boosted_chances (Many model) row = of_boosting.many_chances model row
+
+-- ---- Scores
+
+abbrev pub chance_of : (class : ℕ) → List Float → Float
+chance_of class chances = item class chances
+
+abbrev pub area_under : List ℕ → List (List Float) → Float
+area_under truth chances = roc_auc truth (map (chance_of 1) chances)
+
+abbrev pub loss : List ℕ → List (List Float) → Float
+loss truth chances = log_loss truth chances
+
+abbrev pub scored : {M : Type 0} → (chances : M → List Float → List Float) → (worth : List ℕ → List (List Float) → Float) →
+  (rows : List (List Float)) → (labels : List ℕ) → Option M → Option Float
+scored chances worth rows labels none = none
+scored chances worth rows labels (some model) = some (worth labels (map (chances model) rows))
+
+abbrev pub fold_score : {M : Type 0} → (learned : List (List Float) → List ℕ → ℕ → Option M) →
+  (chances : M → List Float → List Float) → (worth : List ℕ → List (List Float) → Float) →
+  List (List Float) → List ℕ → ℕ → List ℕ → (fold : ℕ) → Option Float
+fold_score learned chances worth rows labels width folds fold =
+  scored chances worth (picked fold true folds rows) (picked fold true folds labels) (taught learned rows labels width folds fold)

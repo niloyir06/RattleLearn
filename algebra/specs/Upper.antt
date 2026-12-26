@@ -1,0 +1,190 @@
+-- Newton's equations need just the upper half of the moments, so only that half is summed.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use SameFrom, SameUpper, bend, cleared_from, coefficient, equation, equations, inverse, unit, widened, line, parts, row_all, scale_all, times
+from Rattle.algebra.specs.Sums use item_table, line_table, row_all_is, scale_all_is
+from Rattle.algebra.specs.Tiles use four_sets, item_past, line_of, sum_of
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_other, at_set_same
+from Rattle.math.specs use column, dot_from, item
+from Rattle.math.specs.Tables use length-over, table, table_same
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The relation
+
+pub upper_same : (first : ℕ) {xs ys : List (List Float)} → xs ≡ ys → SameUpper first xs ys
+upper_same first {xs} same = subst (SameUpper first xs) same (refl, λ i. (refl, λ _ _. refl))
+
+pub upper_then : (first : ℕ) (xs ys zs : List (List Float)) → SameUpper first xs ys → SameUpper first ys zs → SameUpper first xs zs
+upper_then first xs ys zs left right =
+  (left.0 ∙ right.0, λ i. ((left.1 i).0 ∙ (right.1 i).0, λ j above. (left.1 i).1 j above ∙ (right.1 i).1 j above))
+
+-- Lines that go on where the others end.
+pub upper_append : (first next : ℕ) (xs ys xs' ys' : List (List Float)) → next ≡ first + length xs → SameUpper first xs ys → SameUpper next xs' ys' →
+  SameUpper first (xs ++ xs') (ys ++ ys')
+upper_append first next [] [] xs' ys' place left right = subst (λ n. SameUpper n xs' ys') (let e : next ≡ first = omega only (place) in e) right
+upper_append first next [] (_ ∷ _) xs' ys' place left right = absurd (omega only (left.0))
+upper_append first next (_ ∷ _) [] xs' ys' place left right = absurd (omega only (left.0))
+upper_append first next (x ∷ xs) (y ∷ ys) xs' ys' place left right =
+  let rest = upper_append (first + 1) next xs ys xs' ys' (omega only (place))
+        ((let e : length xs ≡ length ys = omega only (left.0) in e),
+         λ i. subst (λ n. SameFrom n (line i xs) (line i ys)) (let e : first + suc i ≡ first + 1 + i = omega in e) (left.1 (suc i))) right in
+  (ap suc rest.0, lines rest.1)
+  where
+    lines : ((i : ℕ) → SameFrom (first + 1 + i) (line i (xs ++ xs')) (line i (ys ++ ys'))) →
+      (i : ℕ) → SameFrom (first + i) (line i (x ∷ xs ++ xs')) (line i (y ∷ ys ++ ys'))
+    lines rest none = left.1 none
+    lines rest (suc i) = subst (λ n. SameFrom n (line i (xs ++ xs')) (line i (ys ++ ys'))) (let e : first + 1 + i ≡ first + suc i = omega in e) (rest i)
+
+pub line_past : (rows : List (List Float)) (i : ℕ) → length rows ≤ i → line i rows ≡ []
+line_past [] i past = refl
+line_past (y ∷ rows) none past = absurd omega
+line_past (y ∷ rows) (suc i) past = line_past rows i omega
+
+pub line_at : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ some row → line i rows ≡ row
+line_at [] i found = absurd grind_qf
+line_at (y ∷ rows) none found = grind_qf only (found)
+line_at (y ∷ rows) (suc i) found = line_at rows i found
+
+pub line_same : (xs ys : List (List Float)) (i : ℕ) → get_elem? xs i ≡ get_elem? ys i → line i xs ≡ line i ys
+line_same [] [] i same = refl
+line_same [] (y ∷ ys) none same = absurd grind_qf
+line_same [] (y ∷ ys) (suc i) same = line_same [] ys i same
+line_same (x ∷ xs) [] none same = absurd grind_qf
+line_same (x ∷ xs) [] (suc i) same = line_same xs [] i same
+line_same (x ∷ xs) (y ∷ ys) none same = grind_qf only (same)
+line_same (x ∷ xs) (y ∷ ys) (suc i) same = line_same xs ys i same
+
+pub from_same : (from : ℕ) {xs ys : List Float} → xs ≡ ys → SameFrom from xs ys
+from_same from {xs} same = subst (SameFrom from xs) same (refl, λ _ _. refl)
+
+-- ---- What depends on the upper half alone
+
+pub bend_same : (xs ys : List (List Float)) (i j : ℕ) → SameUpper 0 xs ys → bend xs i j ≡ bend ys i j
+bend_same xs ys i j same =
+  let cases : (i < j) ⊎ (j ≤ i) = omega in elim cases [
+      inl below ↦ let test : ltb i j ≡ true = grind only (below) in
+        ap (λ t. cond t (item j (line i xs)) (item i (line j xs))) test ∙ (same.1 i).1 j (omega only (below))
+          ∙ sym (ap (λ t. cond t (item j (line i ys)) (item i (line j ys))) test)
+    | inr above ↦ let test : ltb i j ≡ false = grind only (above) in
+        ap (λ t. cond t (item j (line i xs)) (item i (line j xs))) test ∙ (same.1 j).1 i (omega only (above))
+          ∙ sym (ap (λ t. cond t (item j (line i ys)) (item i (line j ys))) test) ]
+
+pub equations_same : (xs ys : List (List Float)) (penalties slopes : List Float) → SameUpper 0 xs ys → equations xs penalties slopes ≡ equations ys penalties slopes
+equations_same xs ys penalties slopes same =
+  let one : (i j : ℕ) → coefficient xs penalties i j ≡ coefficient ys penalties i j = λ i j k.
+    cond (eqb i j) (add binary64 (bend_same xs ys i j same k) (item i penalties)) (bend_same xs ys i j same k) in
+  let row : (i : ℕ) → equation xs penalties slopes i ≡ equation ys penalties slopes i = λ i.
+    (λ k. table (λ j. one i j k) (same.0 k) ++ [ item i slopes ]) in
+  λ k. table (λ i. row i k) (same.0 k)
+
+pub row_all_same : (first : ℕ) (xs ys : List (List Float)) (factors : List Float) (rows : List (List Float)) → SameUpper first xs ys →
+  SameUpper first (row_all first xs factors rows) (row_all first ys factors rows)
+row_all_same first xs ys factors rows same =
+  let size : (s : List (List Float)) → length (row_all first s factors rows) ≡ length s = λ s. ap length (row_all_is first s factors rows) ∙ length-over _ 0 (length s) in
+  (size xs ∙ same.0 ∙ sym (size ys),
+   λ i. let cases : (i < length xs) ⊎ (length xs ≤ i) = omega in elim cases [
+       inl inside ↦
+         subst (λ l. SameFrom (first + i) l (line i (row_all first ys factors rows))) (sym (ap (line i) (row_all_is first xs factors rows) ∙ line_table (line_of first xs factors rows) (length xs) i inside))
+           (subst (SameFrom (first + i) (line_of first xs factors rows i)) (sym (ap (line i) (row_all_is first ys factors rows) ∙ line_table (line_of first ys factors rows) (length ys) i (omega only (inside, same.0))))
+             (scaled_same (first + i) (line i xs) (line i ys) (times factors (column (first + i) rows)) (same.1 i)))
+     | inr outside ↦
+         subst (λ l. SameFrom (first + i) l (line i (row_all first ys factors rows))) (sym (line_past (row_all first xs factors rows) i (omega only (outside, size xs))))
+           (subst (SameFrom (first + i) []) (sym (line_past (row_all first ys factors rows) i (omega only (outside, size ys, same.0)))) (refl, λ _ _. refl)) ])
+  where
+    scaled_same : (from : ℕ) (s t factors : List Float) → SameFrom from s t → SameFrom from (scale_all s factors rows) (scale_all t factors rows)
+    scaled_same from s t factors same =
+      let long : (s : List Float) → length (scale_all s factors rows) ≡ length s = λ s. ap length (scale_all_is s factors rows) ∙ length-over _ 0 (length s) in
+      (long s ∙ same.0 ∙ sym (long t),
+       λ j low. let cases : (j < length s) ⊎ (length s ≤ j) = omega in elim cases [
+           inl inside ↦ ap (item j) (scale_all_is s factors rows) ∙ item_table (sum_of s factors rows) (length s) j inside
+             ∙ ap (λ x. dot_from x factors (column j rows)) (same.1 j low)
+             ∙ sym (ap (item j) (scale_all_is t factors rows) ∙ item_table (sum_of t factors rows) (length t) j (omega only (inside, same.0)))
+         | inr outside ↦ item_past (scale_all s factors rows) j (omega only (outside, long s))
+             ∙ sym (item_past (scale_all t factors rows) j (omega only (outside, long t, same.0))) ])
+
+pub inverse_same : (xs ys : List (List Float)) (penalties : List Float) → SameUpper 0 xs ys → inverse xs penalties ≡ inverse ys penalties
+inverse_same xs ys penalties same =
+  let one : (i j : ℕ) → coefficient xs penalties i j ≡ coefficient ys penalties i j = λ i j k.
+    cond (eqb i j) (add binary64 (bend_same xs ys i j same k) (item i penalties)) (bend_same xs ys i j same k) in
+  let all : widened xs penalties ≡ widened ys penalties = λ k.
+    table (λ i. table (λ j. one i j k) (same.0 k) ++ unit i (same.0 k)) (same.0 k) in
+  λ k. map (drop (same.0 k)) (cleared_from 0 (same.0 k) (all k))
+
+-- ---- Line by line
+
+-- The first `i` lines are right from the diagonal on, and the others are still old.
+abbrev pub Halfway : (first : ℕ) (now old : List (List Float)) (factors : List Float) (rows : List (List Float)) (i : ℕ) → Type 0
+Halfway first now old factors rows i =
+  (length now ≡ length old) × ((c : ℕ) → c < i → SameFrom (first + c) (line c now) (line_of first old factors rows c))
+    × ((c : ℕ) → i ≤ c → get_elem? now c ≡ get_elem? old c)
+
+pub half_start : (first : ℕ) (old : List (List Float)) (factors : List Float) (rows : List (List Float)) → Halfway first old old factors rows 0
+half_start first old factors rows = (refl, λ c below. absurd omega, λ _ _. refl)
+
+pub half_next : (first : ℕ) (now old : List (List Float)) (factors : List Float) (rows : List (List Float)) (i next : ℕ) (x : List Float) →
+  Halfway first now old factors rows i → i < length old → next ≡ i + 1 → SameFrom (first + i) x (line_of first old factors rows i) →
+  Halfway first (set now i x) old factors rows next
+half_next first now old factors rows i next x half inside step right =
+  (length-set now i x ∙ half.0,
+   λ c below. let cases : (c < i) ⊎ (i ≡ c) = omega only (below, step) in elim cases [
+       inl before ↦ subst (λ l. SameFrom (first + c) l (line_of first old factors rows c)) (sym (line_same (set now i x) now c (at_set_other now i c x (λ e. absurd (omega only (e, before)))))) (half.1 c before)
+     | inr here ↦ subst (λ c. SameFrom (first + c) (line c (set now i x)) (line_of first old factors rows c)) here
+         (subst (λ l. SameFrom (first + i) l (line_of first old factors rows i)) (sym (line_at (set now i x) i (at_set_same now i x (omega only (inside, half.0))))) right) ],
+   λ c past. at_set_other now i c x (λ e. absurd (omega only (e, past, step))) ∙ half.2 c (omega only (past, step)))
+
+pub half_done : (first : ℕ) (now old : List (List Float)) (factors : List Float) (rows : List (List Float)) (i : ℕ) →
+  Halfway first now old factors rows i → length old ≤ i → SameUpper first now (row_all first old factors rows)
+half_done first now old factors rows i half past =
+  let size : length (row_all first old factors rows) ≡ length old = ap length (row_all_is first old factors rows) ∙ length-over _ 0 (length old) in
+  (half.0 ∙ sym size,
+   λ c. let cases : (c < length old) ⊎ (length old ≤ c) = omega in elim cases [
+       inl inside ↦ subst (SameFrom (first + c) (line c now)) (sym (ap (line c) (row_all_is first old factors rows) ∙ line_table (line_of first old factors rows) (length old) c inside)) (half.1 c (omega only (inside, past)))
+     | inr outside ↦ subst (λ l. SameFrom (first + c) l (line c (row_all first old factors rows))) (sym (line_past now c (omega only (outside, half.0))))
+         (subst (SameFrom (first + c) []) (sym (line_past (row_all first old factors rows) c (omega only (outside, size)))) (refl, λ _ _. refl)) ])
+
+-- Four lines that are taken out and put back.
+pub half_four : (first : ℕ) (now old : List (List Float)) (factors : List Float) (rows : List (List Float)) (i next : ℕ) (d0 d1 d2 d3 a b c d : List Float) →
+  Halfway first now old factors rows i → i + 4 ≤ length old → next ≡ i + 4 →
+  SameFrom (first + i) a (line_of first old factors rows i) → SameFrom (first + (i + 1)) b (line_of first old factors rows (i + 1)) →
+  SameFrom (first + (i + 2)) c (line_of first old factors rows (i + 2)) → SameFrom (first + (i + 3)) d (line_of first old factors rows (i + 3)) →
+  Halfway first (set (set (set (set (set (set (set (set now i d0) (i + 1) d1) (i + 2) d2) (i + 3) d3) i a) (i + 1) b) (i + 2) c) (i + 3) d) old factors rows next
+half_four first now old factors rows i next d0 d1 d2 d3 a b c d half inside step a_is b_is c_is d_is =
+  subst (λ l. Halfway first l old factors rows next) (sym (four_sets now i d0 d1 d2 d3 a b c d))
+    (half_next first (set (set (set now i a) (i + 1) b) (i + 2) c) old factors rows (i + 3) next d
+      (half_next first (set (set now i a) (i + 1) b) old factors rows (i + 2) (i + 3) c
+        (half_next first (set now i a) old factors rows (i + 1) (i + 2) b
+          (half_next first now old factors rows i (i + 1) a half omega refl a_is) omega omega b_is) omega omega c_is) omega omega d_is)
+
+-- They are still old when they are taken.
+pub four_old : (first : ℕ) (now old : List (List Float)) (factors : List Float) (rows : List (List Float)) (i : ℕ) (d0 d1 d2 a b c d : List Float) → Halfway first now old factors rows i →
+  get_elem? now i ≡ some a → get_elem? (set now i d0) (i + 1) ≡ some b → get_elem? (set (set now i d0) (i + 1) d1) (i + 2) ≡ some c →
+  get_elem? (set (set (set now i d0) (i + 1) d1) (i + 2) d2) (i + 3) ≡ some d →
+  (get_elem? old i ≡ some a) × (get_elem? old (i + 1) ≡ some b) × (get_elem? old (i + 2) ≡ some c) × (get_elem? old (i + 3) ≡ some d)
+four_old first now old factors rows i d0 d1 d2 a b c d half at_a at_b at_c at_d =
+  (sym (half.2 i omega) ∙ at_a,
+   sym (half.2 (i + 1) omega) ∙ sym (at_set_other now i (i + 1) d0 (λ e. absurd omega)) ∙ at_b,
+   sym (half.2 (i + 2) omega) ∙ sym (at_set_other now i (i + 2) d0 (λ e. absurd omega))
+     ∙ sym (at_set_other (set now i d0) (i + 1) (i + 2) d1 (λ e. absurd omega)) ∙ at_c,
+   sym (half.2 (i + 3) omega) ∙ sym (at_set_other now i (i + 3) d0 (λ e. absurd omega))
+     ∙ sym (at_set_other (set now i d0) (i + 1) (i + 3) d1 (λ e. absurd omega))
+     ∙ sym (at_set_other (set (set now i d0) (i + 1) d1) (i + 2) (i + 3) d2 (λ e. absurd omega)) ∙ at_d)
+
+-- One of four lines after the rows were added to it, from the column `first + i` of the first of them on.
+pub line_right : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) (i at t : ℕ) (by by' : List (List Float)) (old start end new : List Float) →
+  get_elem? sums at ≡ some old → at ≡ i + t → parts t by ≡ times factors (column (first + i + t) rows) → by' ≡ by → start ≡ old → new ≡ end →
+  SameFrom (first + i) end (scale_all start (parts t by') rows) → SameFrom (first + at) new (line_of first sums factors rows at)
+line_right first sums factors rows i at t by by' old start end new found place by_is by_same start_is new_is right =
+  let target : scale_all start (parts t by') rows ≡ line_of first sums factors rows at = λ k.
+    scale_all ((start_is ∙ sym (line_at sums at found)) k)
+      ((ap (parts t) by_same ∙ by_is ∙ ap (λ n. times factors (column n rows)) (let e : first + i + t ≡ first + at = omega only (place) in e)) k) rows in
+  let there : SameFrom (first + i) new (line_of first sums factors rows at) =
+    subst (λ l. SameFrom (first + i) l (line_of first sums factors rows at)) (sym new_is) (subst (SameFrom (first + i) end) target right) in
+  (there.0, λ j low. there.1 j (omega only (low, place)))

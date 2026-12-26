@@ -1,0 +1,125 @@
+//! Finds the best settings of a model by testing all of them, as `sklearn.model_selection.GridSearchCV` does.
+//!
+//! The candidates are a list of estimators, so any settings can differ between them, and a grid is made by loops.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? as item_at };
+ghost { from std.List use map };
+
+use math::F;
+use model::{Estimator, Score};
+use selection::cross_val_score;
+
+/// The mean of the scores on all folds. It is a NaN if there was no good model for one of them.
+pub fn mean_score(scores: &[Option<F>]) -> F
+    ensures { result ≡ specs.mean_score scores.now }
+{
+    let mut out = Vec::with_capacity(scores.len());
+    for &one in scores {
+        match one {
+            None => return F::new(f64::NAN),
+            Some(score) => out.push(score),
+        }
+    }
+    math::mean(&out)
+}
+
+/// Whether one score is better than another. Any number is better than a NaN.
+pub fn is_better(one: F, other: F, is_loss: bool) -> bool
+    ensures { result ≡ specs.is_better is_loss one other }
+{
+    if one.is_nan() {
+        return false;
+    }
+    if other.is_nan() {
+        return true;
+    }
+    if is_loss { one < other } else { other < one }
+}
+
+/// Where the best score is, and the first of them if there are several. For no scores it is 0.
+pub fn best_of(means: &[F], is_loss: bool) -> usize
+    ensures value { result ≡ specs.best_of is_loss means.now }
+    ensures best {
+        (i : ℕ) (mean best : Float) → item_at means.now i ≡ Some mean → item_at means.now result ≡ Some best → specs.is_better is_loss mean best ≡ false
+    }
+    ensures inside { 0 < length means.now → result < length means.now }
+{
+    if means.len() == 0 {
+        return 0;
+    }
+    let mut best = means[0];
+    let mut at = 0;
+    let mut i = 1;
+    while i < means.len() {
+        if is_better(means[i], best, is_loss) {
+            best = means[i];
+            at = i;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// What a search has found: the place of the best candidate, the mean score of each, and what the best one learns from
+/// all rows.
+#[derive(Drop)]
+pub struct Found<M: Drop> {
+    pub best: usize,
+    pub means: Vec<F>,
+    pub model: Option<M>,
+}
+
+/// The mean score of each candidate on the first `count` folds.
+pub fn mean_scores<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<F>
+    ensures {
+        result
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(mean_score(&cross_val_score(candidate, score, rows, targets, width, folds, count)));
+    }
+    out
+}
+
+/// Scores each candidate on the first `count` folds, and lets the best one learn from all rows.
+pub fn grid_search<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Found<E::Model>
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ specs.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+{
+    let means = mean_scores(candidates, score, rows, targets, width, folds, count);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Found { best, means, model }
+}

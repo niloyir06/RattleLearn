@@ -1,0 +1,252 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Steps
+pub mod Strata
+
+from Rattle.math.specs.Tables use table_done, table_push
+from Rattle.selection.crate.needs use
+    add_places-loop-label-preserved-goal, add_places-returns-goal, dealt-loop-fold-preserved-goal, dealt-returns-goal,
+    stratified_folds-loop-class-preserved-goal, stratified_folds-returns-goal, shuffled_stratified_folds-loop-class-preserved-goal,
+    shuffled_stratified_folds-returns-goal, shuffled_stratified_folds-returns-clause-rest-goal,
+    cross_val_score-loop-fold-preserved-goal, cross_val_score-returns-goal, folds-loop-fold-preserved-goal,
+    folds-returns-clause-each-goal, folds-returns-goal, held_out-loop-p-preserved-goal, held_out-returns-goal,
+    picked-loop-i-preserved-goal, picked-returns-goal, picked_rows-loop-i-preserved-goal, picked_rows-returns-goal,
+    placed-loop-p-preserved-goal, placed-returns-goal, repeat-loop-i-preserved-goal, repeat-returns-goal
+from Rattle.selection.crate.proofs.Steps use
+    folds_done, folds_next, picked_done, picked_next, placed_done, placed_next
+from Rattle.selection.crate.proofs.Strata use dealt_done, dealt_next, next_start, order_next, places_next, shuffled_next, strata_next
+from Rattle.random.specs use shuffled
+use Rattle.selection.specs as specs
+from Rattle.selection.specs use folds, order, placed, table
+from Rattle.selection.specs.Shares use length-folds
+from RattleGenerated.Prelude use ℕ, eqb, Some, cond, false, inl, inr, length, ltb, true, ◌++◌, ◌≡◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from native.List use get_elem?
+from std.List use [], append-nil, List, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub repeat-loop-i-preserved {𝓁} : repeat-loop-i-preserved-goal {𝓁}
+repeat-loop-i-preserved known =
+  table_push (λ _. known.args.item) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result known.args.count
+    known.args.item known.loop-i-test.is known.i.is known.push.ensures.value refl known.loop-i.invariant
+
+pub repeat-returns {𝓁} : repeat-returns-goal {𝓁}
+repeat-returns known =
+  known.end-out ∙ sym (table_done (λ _. known.args.item) known.loop-i.out known.loop-i.i known.args.count
+    (omega only known.loop-i-test.is)) ∙ known.loop-i.invariant
+
+pub folds-loop-fold-preserved {𝓁} : folds-loop-fold-preserved-goal {𝓁}
+folds-loop-fold-preserved known =
+  folds_next known.args.size known.args.count known.loop-fold.fold known.fold.result known.loop-fold.out known.borrow-repeat.new
+    (folds known.args.size known.args.count) known.loop-fold-test.is known.fold.is
+    (grind only (known.repeat.ensures.value, known.share.ensures.value)) known.loop-fold.invariant
+
+pub folds-returns {𝓁} : folds-returns-goal {𝓁}
+folds-returns known =
+  folds_done known.args.size known.args.count known.loop-fold.fold known.loop-fold.out (folds known.args.size known.args.count)
+    known.loop-fold-test.is known.loop-fold.invariant
+
+pub folds-returns-clause-each {𝓁} : folds-returns-clause-each-goal {𝓁}
+folds-returns-clause-each known some =
+  ap length (folds_done known.args.size known.args.count known.loop-fold.fold known.loop-fold.out
+    (folds known.args.size known.args.count) known.loop-fold-test.is known.loop-fold.invariant)
+    ∙ length-folds known.args.size known.args.count some
+
+pub placed-loop-p-preserved {𝓁} : placed-loop-p-preserved-goal {𝓁}
+placed-loop-p-preserved known =
+  placed_next known.loop-p.out known.if-at-len.out known.args.order.now known.args.labels.now known.loop-p.p known.p.result
+    known.element-order.value known.element-labels.value known.p.is known.element-order.is known.element-labels.is
+    (elim known.if-at-len.branch [
+        inl way ↦ inl (grind only (way.out-is, way.end-value, way.deref_mut.ensures.before, way.deref_mut.ensures.after))
+      | inr way ↦ inr (grind only (way.if-at-len.is, known.len-then-p-len-2.ensures.value), way.out-is)
+      ])
+    ∙ known.loop-p.invariant
+
+pub placed-returns {𝓁} : placed-returns-goal {𝓁}
+placed-returns known =
+  sym (placed_done known.loop-p.out known.args.order.now known.args.labels.now known.loop-p.p
+    (elim known.not-then-p-len.branch [
+        inl way ↦ inl (grind only (way.if-p-len.is, known.len-3.ensures.value))
+      | inr way ↦ inr (grind only (way.if-p-len-then-p-len.is, way.len-then-p-len.ensures.value))
+      ])) ∙ known.loop-p.invariant
+
+pub held_out-loop-p-preserved {𝓁} : held_out-loop-p-preserved-goal {𝓁}
+held_out-loop-p-preserved known =
+  let label : known.if-p-held.value ≡ cond (ltb known.loop-p.p known.args.held) 0 1 = elim known.if-p-held.branch [
+      inl way ↦ grind only (way.value-is, way.if-p-held.is)
+    | inr way ↦ grind only (way.value-is, way.if-p-held.is)
+    ] in
+  table_push (λ p. cond (ltb p known.args.held) 0 1) known.loop-p.labels known.borrow-push.new known.loop-p.p known.p.result
+    known.args.size known.if-p-held.value known.loop-p-test.is known.p.is known.push.ensures.value label known.loop-p.invariant
+
+pub held_out-returns {𝓁} : held_out-returns-goal {𝓁}
+held_out-returns known =
+  let labels : known.loop-p.labels ≡ table (λ p. cond (ltb p known.args.held) 0 1) known.args.size =
+    sym (table_done (λ p. cond (ltb p known.args.held) 0 1) known.loop-p.labels known.loop-p.p known.args.size
+      (omega only known.loop-p-test.is)) ∙ known.loop-p.invariant in
+  let first : known.deref.result.now ≡ (order known.args.size known.args.random.old).0 =
+    known.deref.ensures.value ∙ known.order.ensures.value in
+  let second : known.deref-2.result.now ≡ table (λ p. cond (ltb p known.args.held) 0 1) known.args.size =
+    known.deref-2.ensures.value ∙ labels in
+  known.placed.ensures.value ∙ (λ i. placed (first i) (second i))
+
+pub picked-loop-i-preserved {𝓁} : picked-loop-i-preserved-goal {𝓁}
+picked-loop-i-preserved generics known =
+  let step : (x : _) → get_elem? known.args.items.now known.loop-i.i ≡ Some x →
+      ((known.is_wanted.result ≡ true) × (known.if-is_wanted.out ≡ known.loop-i.out ++ [ x ]))
+        ⊎ ((known.is_wanted.result ≡ false) × (known.if-is_wanted.out ≡ known.loop-i.out)) → _ =
+    λ x at_x way. picked_next known.args.fold known.args.inside known.is_wanted.result known.loop-i.out known.if-is_wanted.out
+      known.args.folds.now known.args.items.now known.loop-i.i known.i.result known.element-folds.value x known.i.is
+      known.element-folds.is at_x known.is_wanted.ensures.value way ∙ known.loop-i.invariant in
+  elim known.if-is_wanted.branch [
+      inl way ↦ step way.element-items.value way.element-items.is
+        (inl (way.if-is_wanted.is, way.out-is ∙ way.push.ensures.value))
+    | inr way ↦
+        let found = has_some known.args.items.now known.loop-i.i
+          (grind only (known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value)) in
+        step found.0 found.1 (inr (way.if-is_wanted.is, way.out-is))
+    ]
+
+pub picked-returns {𝓁} : picked-returns-goal {𝓁}
+picked-returns generics known =
+  sym (picked_done known.args.fold known.args.inside known.loop-i.out known.args.folds.now known.args.items.now known.loop-i.i
+    (elim known.not-then-i-len.branch [
+        inl way ↦ inl (grind only (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr (grind only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value))
+      ])) ∙ known.loop-i.invariant
+
+pub picked_rows-loop-i-preserved {𝓁} : picked_rows-loop-i-preserved-goal {𝓁}
+picked_rows-loop-i-preserved known =
+  let step : (x : _) → get_elem? known.args.rows.now known.loop-i.i ≡ Some x →
+      ((known.is_wanted.result ≡ true) × (known.if-is_wanted.out ≡ known.loop-i.out ++ [ x ]))
+        ⊎ ((known.is_wanted.result ≡ false) × (known.if-is_wanted.out ≡ known.loop-i.out)) → _ =
+    λ x at_x way. picked_next known.args.fold known.args.inside known.is_wanted.result known.loop-i.out known.if-is_wanted.out
+      known.args.folds.now known.args.rows.now known.loop-i.i known.i.result known.element-folds.value x known.i.is
+      known.element-folds.is at_x known.is_wanted.ensures.value way ∙ known.loop-i.invariant in
+  elim known.if-is_wanted.branch [
+      inl way ↦ step way.element-rows.value way.element-rows.is
+        (inl (way.if-is_wanted.is, way.out-is ∙ way.push.ensures.value
+          ∙ ap (λ row. known.loop-i.out ++ [ row ]) (grind only (way.copied.ensures.value, way.deref.ensures.value))))
+    | inr way ↦
+        let found = has_some known.args.rows.now known.loop-i.i
+          (grind only (known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value)) in
+        step found.0 found.1 (inr (way.if-is_wanted.is, way.out-is))
+    ]
+
+pub picked_rows-returns {𝓁} : picked_rows-returns-goal {𝓁}
+picked_rows-returns known =
+  sym (picked_done known.args.fold known.args.inside known.loop-i.out known.args.folds.now known.args.rows.now known.loop-i.i
+    (elim known.not-then-i-len.branch [
+        inl way ↦ inl (grind only (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr (grind only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value))
+      ])) ∙ known.loop-i.invariant
+
+pub cross_val_score-loop-fold-preserved {𝓁} : cross_val_score-loop-fold-preserved-goal {𝓁}
+cross_val_score-loop-fold-preserved generics known =
+  table_push _ known.loop-fold.out known.borrow-push.new known.loop-fold.fold known.fold.result known.args.count
+    known.score_fold.result known.loop-fold-test.is known.fold.is known.push.ensures.value known.score_fold.ensures.value
+    known.loop-fold.invariant
+
+pub cross_val_score-returns {𝓁} : cross_val_score-returns-goal {𝓁}
+cross_val_score-returns generics known =
+  sym (table_done _ known.loop-fold.out known.loop-fold.fold known.args.count (omega only known.loop-fold-test.is))
+    ∙ known.loop-fold.invariant
+
+pub add_places-loop-label-preserved {𝓁} : add_places-loop-label-preserved-goal {𝓁}
+add_places-loop-label-preserved known =
+  let class : ℕ = known.args.class in
+  let label : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let split : known.loop-label.label-iterator ≡ label ∷ rest = grind in
+  let added : known.if-label-class.out ≡ known.loop-label.out ++ cond (eqb label class) [ known.loop-label.i ] [] = elim known.if-label-class.branch [
+      inl way ↦ grind only (way.out-is, way.push.ensures.value, way.if-label-class.is)
+    | inr way ↦ grind only (way.out-is, append-nil known.loop-label.out, way.if-label-class.is)
+    ] in
+  (grind only (known.i.is, known.loop-label.invariant.0, ap length split),
+   places_next class known.loop-label.i known.i.result label rest known.loop-label.out known.if-label-class.out known.i.is added
+     ∙ ap (λ xs. known.loop-label.out ++ specs.places class known.loop-label.i xs) (sym split) ∙ known.loop-label.invariant.1)
+
+pub add_places-returns {𝓁} : add_places-returns-goal {𝓁}
+add_places-returns known =
+  let ended : known.loop-label.label-iterator ≡ [] = grind in
+  known.end-out ∙ sym (append-nil known.loop-label.out)
+    ∙ ap (λ xs. known.loop-label.out ++ specs.places known.args.class known.loop-label.i xs) (sym ended) ∙ known.loop-label.invariant.1
+
+pub dealt-loop-fold-preserved {𝓁} : dealt-loop-fold-preserved-goal {𝓁}
+dealt-loop-fold-preserved known =
+  dealt_next known.args.start known.args.end known.args.count known.loop-fold.fold known.fold.result known.loop-fold.out known.borrow-repeat.new
+    (specs.dealt known.args.start known.args.end known.args.count) known.loop-fold-test.is known.fold.is
+    (grind only (known.repeat.ensures.value, known.saturating_sub.ensures.value, known.share.ensures.value, known.share-2.ensures.value)) known.loop-fold.invariant
+
+pub dealt-returns {𝓁} : dealt-returns-goal {𝓁}
+dealt-returns known =
+  dealt_done known.args.start known.args.end known.args.count known.loop-fold.fold known.loop-fold.out
+    (specs.dealt known.args.start known.args.end known.args.count) known.loop-fold-test.is known.loop-fold.invariant
+
+pub stratified_folds-loop-class-preserved {𝓁} : stratified_folds-loop-class-preserved-goal {𝓁}
+stratified_folds-loop-class-preserved known =
+  let labels : List ℕ = known.args.labels.now in
+  let class : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let split : known.loop-class.class-iterator ≡ class ∷ rest = grind in
+  let start : known.len-start.result ≡ length known.loop-class.order = known.len-start.ensures.value in
+  let end : length known.borrow-add_places.new ≡ known.len-start.result + length (specs.places class 0 labels) =
+    next_start labels class known.loop-class.order known.borrow-add_places.new known.add_places.ensures.value ∙ ap (λ n. n + length (specs.places class 0 labels)) (sym start) in
+  (order_next labels class rest known.loop-class.order known.borrow-add_places.new known.add_places.ensures.value
+     ∙ ap (λ xs. known.loop-class.order ++ specs.by_class labels xs) (sym split) ∙ known.loop-class.invariant.0,
+   strata_next labels known.args.count class known.len-start.result (length known.borrow-add_places.new) rest known.loop-class.folds known.dealt-some.result
+     known.borrow-append-2.new end (known.dealt-some.ensures.value ∙ ap (λ e. specs.dealt known.len-start.result e known.args.count) known.len.ensures.value)
+     known.append.ensures.elements
+     ∙ (λ k. known.loop-class.folds ++ specs.strata labels known.args.count (start k) (sym split k)) ∙ known.loop-class.invariant.1)
+
+pub stratified_folds-returns {𝓁} : stratified_folds-returns-goal {𝓁}
+stratified_folds-returns known =
+  let labels : List ℕ = known.args.labels.now in
+  let ended : known.loop-class.class-iterator ≡ [] = grind in
+  let classes : known.classes_of-classes.result ≡ specs.firsts [] labels = known.classes_of-classes.ensures.value in
+  let order : known.deref.result.now ≡ specs.by_class labels (specs.firsts [] labels) =
+    grind_qf only (known.deref.ensures.value) ∙ sym (append-nil known.loop-class.order) ∙ ap (λ xs. known.loop-class.order ++ specs.by_class labels xs) (sym ended)
+      ∙ known.loop-class.invariant.0 ∙ ap (specs.by_class labels) classes in
+  let folds : known.deref-2.result.now ≡ specs.strata labels known.args.count 0 (specs.firsts [] labels) =
+    grind_qf only (known.deref-2.ensures.value) ∙ sym (append-nil known.loop-class.folds)
+      ∙ ap (λ xs. known.loop-class.folds ++ specs.strata labels known.args.count (length known.loop-class.order) xs) (sym ended)
+      ∙ known.loop-class.invariant.1 ∙ ap (specs.strata labels known.args.count 0) classes in
+  known.placed.ensures.value ∙ (λ k. placed (order k) (folds k))
+
+pub shuffled_stratified_folds-loop-class-preserved {𝓁} : shuffled_stratified_folds-loop-class-preserved-goal {𝓁}
+shuffled_stratified_folds-loop-class-preserved known =
+  let labels : List ℕ = known.args.labels.now in
+  let count : ℕ = known.args.count in
+  let class : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let split : known.loop-class.class-iterator ≡ class ∷ rest = grind in
+  let start : known.len-start.result ≡ length known.loop-class.order = known.len-start.ensures.value in
+  let end : length known.borrow-add_places.new ≡ known.len-start.result + length (specs.places class 0 labels) =
+    next_start labels class known.loop-class.order known.borrow-add_places.new known.add_places.ensures.value ∙ ap (λ n. n + length (specs.places class 0 labels)) (sym start) in
+  let given : known.deref_mut.result.old ≡ specs.dealt known.len-start.result (length known.borrow-add_places.new) count =
+    grind_qf only (known.deref_mut.ensures) ∙ known.dealt-some.ensures.value ∙ ap (λ e. specs.dealt known.len-start.result e count) known.len.ensures.value in
+  let some : known.borrow-deref_mut.new ≡ (shuffled (specs.dealt known.len-start.result (length known.borrow-add_places.new) count) known.loop-class.random).0 = grind_qf only (known.deref_mut.ensures) ∙ known.shuffle.ensures.value ∙ ap (λ xs. (shuffled xs known.loop-class.random).0) given in
+  let both = shuffled_next labels count class known.len-start.result (length known.borrow-add_places.new) rest known.loop-class.folds known.borrow-deref_mut.new
+     known.borrow-append-2.new known.loop-class.random known.borrow-shuffle.new end some
+     (known.shuffle.ensures.rest ∙ ap (λ xs. (shuffled xs known.loop-class.random).1) given) known.append.ensures.elements in
+  (order_next labels class rest known.loop-class.order known.borrow-add_places.new known.add_places.ensures.value
+     ∙ ap (λ xs. known.loop-class.order ++ specs.by_class labels xs) (sym split) ∙ known.loop-class.invariant.0,
+   both.0 ∙ (λ k. known.loop-class.folds ++ (specs.shuffled_strata labels count (start k) (sym split k) known.loop-class.random).0) ∙ known.loop-class.invariant.1,
+   both.1 ∙ (λ k. (specs.shuffled_strata labels count (start k) (sym split k) known.loop-class.random).1) ∙ known.loop-class.invariant.2)
+
+pub shuffled_stratified_folds-returns {𝓁} : shuffled_stratified_folds-returns-goal {𝓁}
+shuffled_stratified_folds-returns known =
+  let labels : List ℕ = known.args.labels.now in
+  let words : List ℕ = known.args.random.old in
+  let ended : known.loop-class.class-iterator ≡ [] = grind in
+  let classes : known.classes_of-classes.result ≡ specs.firsts [] labels = known.classes_of-classes.ensures.value in
+  let order : known.deref.result.now ≡ specs.by_class labels (specs.firsts [] labels) =
+    grind_qf only (known.deref.ensures.value) ∙ sym (append-nil known.loop-class.order) ∙ ap (λ xs. known.loop-class.order ++ specs.by_class labels xs) (sym ended)
+      ∙ known.loop-class.invariant.0 ∙ ap (specs.by_class labels) classes in
+  let folds : known.deref-2.result.now ≡ (specs.shuffled_strata labels known.args.count 0 (specs.firsts [] labels) words).0 =
+    grind_qf only (known.deref-2.ensures.value) ∙ sym (append-nil known.loop-class.folds)
+      ∙ ap (λ xs. known.loop-class.folds ++ (specs.shuffled_strata labels known.args.count (length known.loop-class.order) xs known.loop-class.random).0) (sym ended)
+      ∙ known.loop-class.invariant.1 ∙ ap (λ xs. (specs.shuffled_strata labels known.args.count 0 xs words).0) classes in
+  known.placed.ensures.value ∙ (λ k. placed (order k) (folds k))

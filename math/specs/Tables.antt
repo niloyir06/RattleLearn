@@ -1,0 +1,157 @@
+-- Lists that are given by a function of the index, as `[f(start), f(start + 1), ..]`, and how a loop fills one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, length-drop, set, take, take-append-drop, take-take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub over : {A : Type 0} → (ℕ → A) → (start count : ℕ) → List A
+over f start zero = []
+over f start (suc count) = f start ∷ over f (start + 1) count
+
+abbrev pub table : {A : Type 0} → (ℕ → A) → ℕ → List A
+table f count = over f 0 count
+
+pub over_next : {A : Type 0} (f : ℕ → A) (i n : ℕ) → i < n → over f i (n - i) ≡ f i ∷ over f (i + 1) (n - (i + 1))
+over_next f i n inside = ap (over f i) (let step : n - i ≡ suc (n - (i + 1)) = omega in step)
+
+pub length-over : {A : Type 0} (f : ℕ → A) (start count : ℕ) → length (over f start count) ≡ count
+length-over f start zero = refl
+length-over f start (suc count) = ap suc (length-over f (start + 1) count)
+
+pub over_append : {A : Type 0} (f : ℕ → A) (start m n : ℕ) → over f start m ++ over f (start + m) n ≡ over f start (m + n)
+over_append f start zero n = ap (λ s. over f s n) (let e : start + 0 ≡ start = omega in e) ∙ ap (over f start) (let e : n ≡ 0 + n = omega in e)
+over_append f start (suc m) n =
+  ap (λ l. f start ∷ l) (ap (λ s. over f (start + 1) m ++ over f s n) (let e : start + suc m ≡ start + 1 + m = omega in e) ∙ over_append f (start + 1) m n)
+    ∙ ap (over f start) (let e : suc (m + n) ≡ suc m + n = omega in e)
+
+-- The step of a loop that pushes `f i`.
+pub table_step : {A : Type 0} (f : ℕ → A) (done : List A) (i n : ℕ) → i < n →
+  (done ++ [ f i ]) ++ over f (i + 1) (n - (i + 1)) ≡ done ++ over f i (n - i)
+table_step f done i n inside = append_assoc done [ f i ] (over f (i + 1) (n - (i + 1))) ∙ ap (λ rest. done ++ rest) (sym (over_next f i n inside))
+
+-- The same for a loop that pushes `x`.
+pub table_push : {A : Type 0} (f : ℕ → A) (done new : List A) (i next n : ℕ) (x : A) {all : List A} → i < n → next ≡ i + 1 →
+  new ≡ done ++ [ x ] → x ≡ f i → done ++ over f i (n - i) ≡ all → new ++ over f next (n - next) ≡ all
+table_push f done new i next n x inside step pushed is so_far =
+  (λ k. (pushed ∙ ap (λ y. done ++ [ y ]) is) k ++ over f (step k) (n - step k)) ∙ table_step f done i n inside ∙ so_far
+
+-- The same for a loop that pushes four at a time.
+pub table_push_four : {A : Type 0} (f : ℕ → A) (done one two three new : List A) (i next n : ℕ) (a b c d : A) {all : List A} →
+  4 ≤ n - i → next ≡ i + 4 → one ≡ done ++ [ a ] → two ≡ one ++ [ b ] → three ≡ two ++ [ c ] → new ≡ three ++ [ d ] →
+  a ≡ f i → b ≡ f (i + 1) → c ≡ f (i + 2) → d ≡ f (i + 3) →
+  done ++ over f i (n - i) ≡ all → new ++ over f next (n - next) ≡ all
+table_push_four f done one two three new i next n a b c d inside step p q r s a_is b_is c_is d_is so_far =
+  table_push f three new (i + 3) next n d omega omega s d_is
+    (table_push f two three (i + 2) (i + 3) n c omega omega r c_is
+      (table_push f one two (i + 1) (i + 2) n b omega omega q b_is
+        (table_push f done one i (i + 1) n a omega refl p a_is so_far)))
+
+-- Its end.
+pub table_done : {A : Type 0} (f : ℕ → A) (done : List A) (i n : ℕ) → n - i ≡ 0 → done ++ over f i (n - i) ≡ done
+table_done f done i n past = ap (λ count. done ++ over f i count) past ∙ append-nil done
+
+-- Whether a test holds at each index, from `start` on or from 0.
+abbrev pub every_from : (ℕ → Bool) → (start count : ℕ) → Bool
+every_from test start zero = true
+every_from test start (suc count) = cond (test start) (every_from test (start + 1) count) false
+
+abbrev pub every : (ℕ → Bool) → ℕ → Bool
+every test count = every_from test 0 count
+
+pub every_next : (test : ℕ → Bool) (i n : ℕ) → i < n →
+  every_from test i (n - i) ≡ cond (test i) (every_from test (i + 1) (n - (i + 1))) false
+every_next test i n inside = ap (every_from test i) (let step : n - i ≡ suc (n - (i + 1)) = omega in step)
+
+pub every_done : (test : ℕ → Bool) (i n : ℕ) → n - i ≡ 0 → every_from test i (n - i) ≡ true
+every_done test i n past = ap (every_from test i) past
+
+pub over_same : {A : Type 0} (f g : ℕ → A) (start count : ℕ) →
+  ((i : ℕ) → start ≤ i → i < start + count → f i ≡ g i) → over f start count ≡ over g start count
+over_same f g start zero same = refl
+over_same f g start (suc count) same =
+  λ i. same start omega omega i ∷ over_same f g (start + 1) count (λ j low high. same j omega omega) i
+
+pub table_same : {A : Type 0} (f g : ℕ → A) (count : ℕ) → ((i : ℕ) → i < count → f i ≡ g i) → table f count ≡ table g count
+table_same f g count same = over_same f g 0 count (λ i _ high. same i omega)
+
+pub over_shift : {A : Type 0} (f : ℕ → A) (start count : ℕ) → over f (start + 1) count ≡ over (λ i. f (suc i)) start count
+over_shift f start zero = refl
+over_shift f start (suc count) = λ i. f ((let e : start + 1 ≡ suc start = omega in e) i) ∷ over_shift f (start + 1) count i
+
+-- ---- A loop that replaces the items of a list `old` by a table's, in place
+
+abbrev pub Filled : {A : Type 0} (f : ℕ → A) (now old : List A) (i : ℕ) → Type 0
+Filled f now old i = (now ≡ over f 0 i ++ drop i old) × (i ≤ length old)
+
+pub over_last : {A : Type 0} (f : ℕ → A) (start count : ℕ) → over f start count ++ [ f (start + count) ] ≡ over f start (suc count)
+over_last f start zero = ap (λ i. [ f i ]) (let e : start + zero ≡ start = omega in e)
+over_last f start (suc count) =
+  ap (λ rest. f start ∷ rest)
+    (ap (λ i. over f (start + 1) count ++ [ f i ]) (let e : start + suc count ≡ start + 1 + count = omega in e)
+      ∙ over_last f (start + 1) count)
+
+set_after : {A : Type 0} (front : List A) (x y : A) (rest : List A) (i : ℕ) → length front ≡ i →
+  set (front ++ x ∷ rest) i y ≡ (front ++ [ y ]) ++ rest
+set_after [] x y rest zero _ = refl
+set_after [] x y rest (suc i) size = absurd omega
+set_after (z ∷ front) x y rest zero size = absurd omega
+set_after (z ∷ front) x y rest (suc i) size = ap (λ l. z ∷ l) (set_after front x y rest i omega)
+
+get_after : {A : Type 0} (front : List A) (x : A) (rest : List A) (i : ℕ) → length front ≡ i →
+  get_elem? (front ++ x ∷ rest) i ≡ some x
+get_after [] x rest zero _ = refl
+get_after [] x rest (suc i) size = absurd omega
+get_after (z ∷ front) x rest zero size = absurd omega
+get_after (z ∷ front) x rest (suc i) size = get_after front x rest i omega
+
+drop_at : {A : Type 0} (list : List A) (i : ℕ) → i < length list → (x : A) × (drop i list ≡ x ∷ drop (i + 1) list) × (get_elem? list i ≡ some x)
+drop_at [] i inside = absurd omega
+drop_at (x ∷ list) zero inside = (x, refl, refl)
+drop_at (x ∷ list) (suc i) inside =
+  let next = drop_at list i omega in
+  (next.0, next.1 ∙ ap (λ j. next.0 ∷ drop j (x ∷ list)) (let e : suc (i + 1) ≡ suc i + 1 = omega in e), next.2)
+
+-- What the loop reads is still the old item, and writing the table's keeps the shape.
+pub fill_reads : {A : Type 0} (f : ℕ → A) (now old : List A) (i : ℕ) → Filled f now old i → i < length old →
+  get_elem? now i ≡ get_elem? old i
+fill_reads f now old i filled inside =
+  let next = drop_at old i inside in
+  ap (λ l. get_elem? l i) (filled.0 ∙ ap (λ l. over f 0 i ++ l) next.1)
+    ∙ get_after (over f 0 i) next.0 (drop (i + 1) old) i (length-over f 0 i) ∙ sym next.2
+
+pub fill_step : {A : Type 0} (f : ℕ → A) (now old : List A) (i : ℕ) → Filled f now old i → i < length old →
+  Filled f (set now i (f i)) old (i + 1)
+fill_step f now old i filled inside =
+  let next = drop_at old i inside in
+  (ap (λ l. set l i (f i)) (filled.0 ∙ ap (λ l. over f 0 i ++ l) next.1)
+     ∙ set_after (over f 0 i) next.0 (f i) (drop (i + 1) old) i (length-over f 0 i)
+     ∙ ap (λ l. l ++ drop (i + 1) old)
+         (ap (λ j. over f 0 i ++ [ f j ]) (let e : i ≡ 0 + i = omega in e) ∙ over_last f 0 i
+           ∙ ap (over f 0) (let e : suc i ≡ i + 1 = omega in e)),
+   omega only (inside))
+
+pub fill_next : {A : Type 0} (f : ℕ → A) (now old : List A) (i j : ℕ) (x : A) → Filled f now old i → i < length old →
+  x ≡ f i → j ≡ i + 1 → Filled f (set now i x) old j
+fill_next f now old i j x filled inside is next =
+  subst (Filled f (set now i x) old) (sym next)
+    (subst (λ y. Filled f (set now i y) old (i + 1)) (sym is) (fill_step f now old i filled inside))
+
+pub fill_length : {A : Type 0} (f : ℕ → A) (now old : List A) (i : ℕ) → Filled f now old i → length now ≡ length old
+fill_length f now old i filled =
+  ap length filled.0 ∙ length-append (over f 0 i) (drop i old)
+    ∙ omega only (length-over f 0 i, length-drop i old, filled.1)
+
+pub fill_done : {A : Type 0} (f : ℕ → A) (now old : List A) (i : ℕ) → Filled f now old i → length old ≤ i →
+  now ≡ table f (length old)
+fill_done f now old i filled past =
+  filled.0 ∙ ap (λ l. over f 0 i ++ l) (drop_of_length-le old past) ∙ append-nil _
+    ∙ ap (over f 0) (let e : i ≡ length old = omega only (filled.1, past) in e)
+
+-- A list to `end`, split at `start`.
+pub block_parts : {A : Type 0} (rows : List A) (start end : ℕ) → start ≤ end → take end rows ≡ take start rows ++ drop start (take end rows)
+block_parts rows start end order =
+  sym (take-append-drop start (take end rows))
+    ∙ ap (λ l. l ++ drop start (take end rows)) (take-take start end rows ∙ ap (λ n. take n rows) (grind))

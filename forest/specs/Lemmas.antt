@@ -1,0 +1,157 @@
+-- Facts about lists, and about adding up what trees answer.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.algebra.specs use add_to, line
+use Rattle.forest.specs as specs
+from Rattle.forest.specs use leaf_of
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use Filled, fill_next, fill_reads, over, over_same, over_shift, table, table_same
+from Rattle.flat.types use Flat
+from RattleGenerated.Prelude use Some, cond, false, length, true, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+from native.Bool use ltb
+from native.List use get_elem?, get_or, set
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Reading lists
+
+pub get_or_at : {A : Type 0} (l : List A) (i : ℕ) (x d : A) → get_elem? l i ≡ Some x → get_or l i d ≡ x
+get_or_at [] i x d at = absurd grind
+get_or_at (y ∷ l) zero x d at = grind
+get_or_at (y ∷ l) (suc i) x d at = get_or_at l i x d at
+
+pub get_or_past : {A : Type 0} (l : List A) (i : ℕ) (d : A) → length l ≤ i → get_or l i d ≡ d
+get_or_past [] i d past = refl
+get_or_past (y ∷ l) zero d past = absurd omega
+get_or_past (y ∷ l) (suc i) d past = get_or_past l i d omega
+
+pub inside_of : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ Some x → i < length l
+inside_of [] i x at = absurd grind
+inside_of (y ∷ l) zero x at = omega
+inside_of (y ∷ l) (suc i) x at = let rest : i < length l = inside_of l i x at in omega only rest
+
+pub item_at : (l : List Float) (i : ℕ) (x : Float) → get_elem? l i ≡ Some x → item i l ≡ x
+item_at [] i x at = absurd grind
+item_at (y ∷ l) zero x at = grind
+item_at (y ∷ l) (suc i) x at = item_at l i x at
+
+pub line_at : (l : List (List Float)) (i : ℕ) (x : List Float) → get_elem? l i ≡ Some x → line i l ≡ x
+line_at [] i x at = absurd grind
+line_at (y ∷ l) zero x at = grind
+line_at (y ∷ l) (suc i) x at = line_at l i x at
+
+pub all_items : (l : List Float) → table (λ i. item i l) (length l) ≡ l
+all_items [] = refl
+all_items (x ∷ l) = ap (λ rest. x ∷ rest) (over_shift (λ i. item i (x ∷ l)) 0 (length l) ∙ all_items l)
+
+pub all_lines : (l : List (List Float)) → table (λ i. line i l) (length l) ≡ l
+all_lines [] = refl
+all_lines (x ∷ l) = ap (λ rest. x ∷ rest) (over_shift (λ i. line i (x ∷ l)) 0 (length l) ∙ all_lines l)
+
+pub when_true : {A : Type 0} {t : _} (x y : A) → t ≡ true → cond t x y ≡ x
+when_true x y is = ap (λ t. cond t x y) is
+
+pub when_false : {A : Type 0} {t : _} (x y : A) → t ≡ false → cond t x y ≡ y
+when_false x y is = ap (λ t. cond t x y) is
+
+pub mapped_at : {A : Type 0} (f : List Float → A) (rows : List (List Float)) (i : ℕ) (x : A) → get_elem? (map f rows) i ≡ Some x → x ≡ f (line i rows)
+mapped_at f [] i x at = absurd grind
+mapped_at f (row ∷ rows) zero x at = grind
+mapped_at f (row ∷ rows) (suc i) x at = mapped_at f rows i x at
+
+pub length-mapped : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+length-mapped f [] = refl
+length-mapped f (x ∷ xs) = ap suc (length-mapped f xs)
+
+-- ---- One tree, for all rows
+
+pub piled_is : (tree : Flat) (rows : List (List Float)) (sums : List Float) →
+  table (λ i. cond (ltb i (length rows)) (add binary64 (item i sums) (specs.first_share (line i rows) tree)) (item i sums)) (length sums)
+    ≡ specs.piled_up tree rows sums
+piled_is tree _ [] = refl
+piled_is tree [] (sum ∷ sums) =
+  table_same (λ i. cond (ltb i 0) (add binary64 (item i (sum ∷ sums)) (specs.first_share (line i []) tree)) (item i (sum ∷ sums))) (λ i. item i (sum ∷ sums))
+    (length (sum ∷ sums)) (λ i inside. when_false _ _ (let e : ltb i 0 ≡ false = grind in e))
+    ∙ all_items (sum ∷ sums)
+piled_is tree (row ∷ rows) (sum ∷ sums) =
+  let f : ℕ → Float = λ i. cond (ltb i (length (row ∷ rows))) (add binary64 (item i (sum ∷ sums)) (specs.first_share (line i (row ∷ rows)) tree)) (item i (sum ∷ sums)) in
+  (λ k. when_true (add binary64 sum (specs.first_share row tree)) sum (let e : ltb 0 (suc (length rows)) ≡ true = grind in e) k ∷ over f 1 (length sums))
+    ∙ ap (λ rest. add binary64 sum (specs.first_share row tree) ∷ rest)
+        (over_shift f 0 (length sums)
+          ∙ over_same (λ i. f (suc i)) (λ i. cond (ltb i (length rows)) (add binary64 (item i sums) (specs.first_share (line i rows) tree)) (item i sums)) 0 (length sums)
+              (λ i _ _. ap (λ t. cond t (add binary64 (item i sums) (specs.first_share (line i rows) tree)) (item i sums)) (let e : ltb (suc i) (suc (length rows)) ≡ ltb i (length rows) = grind in e))
+          ∙ piled_is tree rows sums)
+
+pub shared_is : (tree : Flat) (rows sums : List (List Float)) →
+  table (λ i. cond (ltb i (length rows)) (add_to (line i sums) (leaf_of tree (line i rows))) (line i sums)) (length sums)
+    ≡ specs.shared_up tree rows sums
+shared_is tree _ [] = refl
+shared_is tree [] (sum ∷ sums) =
+  table_same (λ i. cond (ltb i 0) (add_to (line i (sum ∷ sums)) (leaf_of tree (line i []))) (line i (sum ∷ sums))) (λ i. line i (sum ∷ sums))
+    (length (sum ∷ sums)) (λ i inside. when_false _ _ (let e : ltb i 0 ≡ false = grind in e))
+    ∙ all_lines (sum ∷ sums)
+shared_is tree (row ∷ rows) (sum ∷ sums) =
+  let f : ℕ → List Float = λ i. cond (ltb i (length (row ∷ rows))) (add_to (line i (sum ∷ sums)) (leaf_of tree (line i (row ∷ rows)))) (line i (sum ∷ sums)) in
+  (λ k. when_true (add_to sum (leaf_of tree row)) sum (let e : ltb 0 (suc (length rows)) ≡ true = grind in e) k ∷ over f 1 (length sums))
+    ∙ ap (λ rest. add_to sum (leaf_of tree row) ∷ rest)
+        (over_shift f 0 (length sums)
+          ∙ over_same (λ i. f (suc i)) (λ i. cond (ltb i (length rows)) (add_to (line i sums) (leaf_of tree (line i rows))) (line i sums)) 0 (length sums)
+              (λ i _ _. ap (λ t. cond t (add_to (line i sums) (leaf_of tree (line i rows))) (line i sums)) (let e : ltb (suc i) (suc (length rows)) ≡ ltb i (length rows) = grind in e))
+          ∙ shared_is tree rows sums)
+
+-- ---- All trees for all rows are, for each row, all trees
+
+pub piled_step : (tree : Flat) (rows : List (List Float)) (g : List Float → Float) →
+  specs.piled_up tree rows (map g rows) ≡ map (λ row. add binary64 (g row) (specs.first_share row tree)) rows
+piled_step tree [] g = refl
+piled_step tree (row ∷ rows) g = ap (λ rest. add binary64 (g row) (specs.first_share row tree) ∷ rest) (piled_step tree rows g)
+
+pub piled_rows : (trees : List Flat) (rows : List (List Float)) (g : List Float → Float) →
+  specs.piled_all trees rows (map g rows) ≡ map (λ row. specs.piled (g row) trees row) rows
+piled_rows [] rows g = refl
+piled_rows (tree ∷ trees) rows g =
+  ap (specs.piled_all trees rows) (piled_step tree rows g) ∙ piled_rows trees rows (λ row. add binary64 (g row) (specs.first_share row tree))
+
+pub shared_step : (tree : Flat) (rows : List (List Float)) (g : List Float → List Float) →
+  specs.shared_up tree rows (map g rows) ≡ map (λ row. add_to (g row) (leaf_of tree row)) rows
+shared_step tree [] g = refl
+shared_step tree (row ∷ rows) g = ap (λ rest. add_to (g row) (leaf_of tree row) ∷ rest) (shared_step tree rows g)
+
+pub shared_rows : (trees : List Flat) (rows : List (List Float)) (g : List Float → List Float) →
+  specs.shared_all trees rows (map g rows) ≡ map (λ row. specs.shares_from (g row) trees row) rows
+shared_rows [] rows g = refl
+shared_rows (tree ∷ trees) rows g =
+  ap (specs.shared_all trees rows) (shared_step tree rows g) ∙ shared_rows trees rows (λ row. add_to (g row) (leaf_of tree row))
+
+pub same_for_all : {A B : Type 0} (x : B) (rows : List A) (start : ℕ) → over (λ _. x) start (length rows) ≡ map (λ _. x) rows
+same_for_all x [] start = refl
+same_for_all x (row ∷ rows) start = ap (λ rest. x ∷ rest) (same_for_all x rows (start + 1))
+
+pub mapped_twice : {A B C : Type 0} (f : A → B) (g : B → C) (xs : List A) → map g (map f xs) ≡ map (λ x. g (f x)) xs
+mapped_twice f g [] = refl
+mapped_twice f g (x ∷ xs) = ap (λ rest. g (f x) ∷ rest) (mapped_twice f g xs)
+
+-- ---- Loops that change some of the items
+
+pub item_in : (l : List Float) (i : ℕ) → i < length l → get_elem? l i ≡ Some (item i l)
+item_in [] i inside = absurd omega
+item_in (y ∷ l) zero inside = refl
+item_in (y ∷ l) (suc i) inside = item_in l i omega
+
+pub line_in : (l : List (List Float)) (i : ℕ) → i < length l → get_elem? l i ≡ Some (line i l)
+line_in [] i inside = absurd omega
+line_in (y ∷ l) zero inside = refl
+line_in (y ∷ l) (suc i) inside = line_in l i omega
+
+pub set_same : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ Some x → set l i x ≡ l
+set_same [] i x at = refl
+set_same (y ∷ l) zero x at = let same : x ≡ y = grind in ap (λ z. z ∷ l) same
+set_same (y ∷ l) (suc i) x at = ap (λ rest. y ∷ rest) (set_same l i x at)
+
+-- A step of a loop that leaves the item as it is.
+pub fill_skip : {A : Type 0} (f : ℕ → A) (now old : List A) (i j : ℕ) (x : A) → Filled f now old i → i < length old → get_elem? old i ≡ Some x → x ≡ f i →
+  j ≡ i + 1 → Filled f now old j
+fill_skip f now old i j x filled inside at is next =
+  subst (λ l. Filled f l old j) (set_same now i x (fill_reads f now old i filled inside ∙ at)) (fill_next f now old i j x filled inside is next)

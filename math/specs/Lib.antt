@@ -1,0 +1,172 @@
+-- What the functions of this crate return. Each operation rounds to binary64, from left to right.
+
+pub mod Every
+pub mod Lanes
+pub mod Order
+pub mod Parts
+pub mod Products
+pub mod Reading
+pub mod Tables
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌/◌
+from RattleIeee.Arithmetic use add, div, mul, mul_add, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Convert use of_int
+from RattleIeee.Float use Float, binary64, canonical_nan, fin, inf, is_nan
+from RattleIntegers.Integer use pos
+pub from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.F64.Plain use greatest, least
+use Rattle.core.specs.Numbers.Elementary.Faithful.Model as Model
+from native.Bool use eqb, ltb
+from Rattle.math.specs.Tables use over
+from native.List use drop, length, take
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub zero : Float
+zero = fin false 0 (pos 0)
+
+abbrev pub one : Float
+one = fin false 1 (pos 0)
+
+abbrev pub two : Float
+two = fin false 1 (pos 1)
+
+abbrev pub sum_from : Float → List Float → Float
+sum_from total [] = total
+sum_from total (x ∷ xs) = sum_from (add binary64 total x) xs
+
+abbrev pub sum : List Float → Float
+sum xs = sum_from zero xs
+
+-- `x * y + z`, rounded just once.
+abbrev pub fused : Float → Float → Float → Float
+fused = mul_add binary64
+
+abbrev pub dot_from : Float → List Float → List Float → Float
+dot_from total [] _ = total
+dot_from total (_ ∷ _) [] = total
+dot_from total (x ∷ xs) (y ∷ ys) = dot_from (fused x y total) xs ys
+
+-- The sum of the products from left to right. Sums over the rows of a matrix go like this.
+abbrev pub chain : List Float → List Float → Float
+chain xs ys = dot_from zero xs ys
+
+-- An item, or 0 past the end.
+abbrev pub item : ℕ → List Float → Float
+item _ [] = zero
+item none (x ∷ _) = x
+item (suc i) (_ ∷ xs) = item i xs
+
+-- The length of the shorter list.
+abbrev pub common : List Float → List Float → ℕ
+common xs ys = cond (ltb (length xs) (length ys)) (length xs) (length ys)
+
+-- The sum of every eighth product, from the one at `c` on, for some blocks of 8 products.
+abbrev pub lane_sum : List Float → List Float → ℕ → ℕ → Float
+lane_sum xs ys none c = zero
+lane_sum xs ys (suc blocks) c = fused (item (8 * blocks + c) xs) (item (8 * blocks + c) ys) (lane_sum xs ys blocks c)
+
+-- The sum of 8 numbers, by halves.
+abbrev pub gathered : (ℕ → Float) → Float
+gathered f =
+  add binary64 (add binary64 (add binary64 (f 0) (f 4)) (add binary64 (f 2) (f 6)))
+    (add binary64 (add binary64 (f 1) (f 5)) (add binary64 (f 3) (f 7)))
+
+-- Those 8 sums, and then what is left.
+abbrev pub dot_blocks : List Float → List Float → ℕ → Float
+dot_blocks xs ys blocks = dot_from (gathered (lane_sum xs ys blocks)) (drop (8 * blocks) xs) (drop (8 * blocks) ys)
+
+-- The sum of the products, up to the shorter length. Within a row the sums go like this, since a vector has several lanes.
+abbrev pub dot : List Float → List Float → Float
+dot xs ys = dot_blocks xs ys (common xs ys / 8)
+
+abbrev pub distance_from : Float → List Float → List Float → Float
+distance_from total [] _ = total
+distance_from total (_ ∷ _) [] = total
+distance_from total (x ∷ xs) (y ∷ ys) = distance_from (fused (sub binary64 x y) (sub binary64 x y) total) xs ys
+
+abbrev pub squared_distance : List Float → List Float → Float
+squared_distance xs ys = distance_from zero xs ys
+
+abbrev pub count : ℕ → Float
+count n = of_int binary64 (pos n)
+
+abbrev pub mean : List Float → Float
+mean xs = div binary64 (sum xs) (count (length xs))
+
+abbrev pub weighed_mean : (shares xs : List Float) → Float
+weighed_mean shares xs = div binary64 (dot shares xs) (sum shares)
+
+abbrev pub gaps_from : Float → Float → List Float → Float
+gaps_from _ total [] = total
+gaps_from center total (x ∷ xs) =
+  gaps_from center (add binary64 total (mul binary64 (sub binary64 x center) (sub binary64 x center))) xs
+
+abbrev pub squared_gaps : Float → List Float → Float
+squared_gaps center xs = gaps_from center zero xs
+
+abbrev pub variance : List Float → Float
+variance xs = div binary64 (squared_gaps (mean xs) xs) (count (length xs))
+
+-- The items from `at` to before `end`.
+abbrev pub part : {A : Type 0} → (at end : ℕ) → List A → List A
+part at end xs = drop at (take end xs)
+
+abbrev pub column : ℕ → List (List Float) → List Float
+column j rows = map (item j) rows
+
+-- The least item so far is `best`, which stood at `at`. The next one stands at `i`.
+abbrev pub argmin_from : (best : Float) (at i : ℕ) → List Float → ℕ
+argmin_from _ at _ [] = at
+argmin_from best at i (x ∷ xs) = cond (lt x best) (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs)
+
+abbrev pub argmin : List Float → ℕ
+argmin [] = 0
+argmin (x ∷ xs) = argmin_from x 0 1 xs
+
+abbrev pub argmax_from : (best : Float) (at i : ℕ) → List Float → ℕ
+argmax_from _ at _ [] = at
+argmax_from best at i (x ∷ xs) = cond (lt best x) (argmax_from x i (i + 1) xs) (argmax_from best at (i + 1) xs)
+
+abbrev pub argmax : List Float → ℕ
+argmax [] = 0
+argmax (x ∷ xs) = argmax_from x 0 1 xs
+
+-- The least and the greatest number. These ignore a NaN, and those of nothing are the infinities.
+abbrev pub minimum_from : Float → List Float → Float
+minimum_from best [] = best
+minimum_from best (x ∷ xs) = minimum_from (least x best) xs
+
+abbrev pub minimum : List Float → Float
+minimum xs = minimum_from (inf false) xs
+
+abbrev pub maximum_from : Float → List Float → Float
+maximum_from best [] = best
+maximum_from best (x ∷ xs) = maximum_from (greatest x best) xs
+
+abbrev pub maximum : List Float → Float
+maximum xs = maximum_from (inf true) xs
+
+-- The library's own model of each function. It proves that these are next to the real exponential and logarithm.
+abbrev pub exp : Float → Float
+exp x = cond (is_nan x) canonical_nan (Model.exp binary64 x)
+
+abbrev pub ln : Float → Float
+ln x = cond (is_nan x) canonical_nan (Model.ln binary64 x)
+
+-- The items whose labels are this class.
+abbrev pub chosen : ℕ → List ℕ → List Float → List Float
+chosen class [] _ = []
+chosen class (_ ∷ _) [] = []
+chosen class (label ∷ labels) (x ∷ xs) = cond (eqb label class) (x ∷ chosen class labels xs) (chosen class labels xs)
+
+-- Plain floats without the bits of their NaNs.
+abbrev pub plain_items : List Float → List Float
+plain_items = map forget_nan_bits
+
+abbrev pub items_from : List Float → (at count : ℕ) → List Float
+items_from xs at count = over (λ c. item c xs) at count
+
+abbrev pub first_eight : (ℕ → Float) → List Float
+first_eight f = over f 0 8

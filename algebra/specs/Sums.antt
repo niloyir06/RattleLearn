@@ -1,0 +1,185 @@
+-- The sums that a loop over the rows builds, and why they are the sums over each column.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+pub from Rattle.algebra.specs use add_all, row_all, scale_all
+from Rattle.algebra.specs use
+    add_square_gaps, column_gaps, column_means, column_variances, quotients,
+    add_row, add_scaled, add_to, append_block, column_sums, columns, combination, line, moment_lines, moments, times, zeros
+from Rattle.math.specs use column, count, dot_from, fused, gaps_from, item, mean, squared_gaps, sum, sum_from, zero
+pub from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Reading use over_from
+from Rattle.math.specs.Tables use length-over, over, over_shift, table, table_same
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop, drop_of_length-le, get_elem?, length, length-map
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub item_table : (f : ℕ → Float) (count j : ℕ) → j < count → item j (table f count) ≡ f j
+item_table f none j inside = absurd omega
+item_table f (suc count) none inside = refl
+item_table f (suc count) (suc j) inside =
+  ap (item j) (over_shift f 0 count) ∙ item_table (λ i. f (suc i)) count j omega
+
+pub line_table : (f : ℕ → List Float) (count i : ℕ) → i < count → line i (table f count) ≡ f i
+line_table f none i inside = absurd omega
+line_table f (suc count) none inside = refl
+line_table f (suc count) (suc i) inside =
+  ap (line i) (over_shift f 0 count) ∙ line_table (λ i. f (suc i)) count i omega
+
+pub table_items : (xs : List Float) → table (λ j. item j xs) (length xs) ≡ xs
+table_items [] = refl
+table_items (x ∷ xs) = ap (λ rest. x ∷ rest) (over_shift (λ j. item j (x ∷ xs)) 0 (length xs) ∙ table_items xs)
+
+pub table_lines : (rows : List (List Float)) → table (λ i. line i rows) (length rows) ≡ rows
+table_lines [] = refl
+table_lines (x ∷ xs) = ap (λ rest. x ∷ rest) (over_shift (λ j. line j (x ∷ xs)) 0 (length xs) ∙ table_lines xs)
+
+pub scaled_twice : (sums : List Float) (factor : Float) (xs : List Float) (other : Float) (ys : List Float) →
+  table (λ j. fused other (item j ys) (fused factor (item j xs) (item j sums))) (length sums)
+    ≡ add_scaled (add_scaled sums factor xs) other ys
+scaled_twice sums factor xs other ys =
+  sym (ap (table (λ j. fused other (item j ys) (item j (add_scaled sums factor xs)))) (length-over _ 0 (length sums))
+    ∙ table_same _ _ (length sums) (λ j inside.
+        ap (λ x. fused other (item j ys) x)
+          (item_table (λ j. fused factor (item j xs) (item j sums)) (length sums) j inside)))
+
+pub add_all_is : (sums : List Float) (rows : List (List Float)) →
+  add_all sums rows ≡ table (λ j. sum_from (item j sums) (column j rows)) (length sums)
+add_all_is sums [] = sym (table_items sums)
+add_all_is sums (row ∷ rows) =
+  add_all_is (add_to sums row) rows
+    ∙ ap (table (λ j. sum_from (item j (add_to sums row)) (column j rows))) (length-over _ 0 (length sums))
+    ∙ table_same _ _ (length sums) (λ j inside.
+        ap (λ x. sum_from x (column j rows)) (item_table (λ j. add binary64 (item j sums) (item j row)) (length sums) j inside))
+
+pub scale_all_is : (sums factors : List Float) (rows : List (List Float)) →
+  scale_all sums factors rows ≡ table (λ j. dot_from (item j sums) factors (column j rows)) (length sums)
+scale_all_is sums [] rows = sym (table_items sums)
+scale_all_is sums (_ ∷ _) [] = sym (table_items sums)
+scale_all_is sums (factor ∷ factors) (row ∷ rows) =
+  scale_all_is (add_scaled sums factor row) factors rows
+    ∙ ap (table (λ j. dot_from (item j (add_scaled sums factor row)) factors (column j rows))) (length-over _ 0 (length sums))
+    ∙ table_same _ _ (length sums) (λ j inside.
+        ap (λ x. dot_from x factors (column j rows))
+          (item_table (λ j. fused factor (item j row) (item j sums)) (length sums) j inside))
+
+-- At the end of the factors or of the rows, no row is left to add.
+pub row_all_end : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) (k : ℕ) →
+  (length factors ≤ k) ⊎ (length rows ≤ k) → row_all first sums (drop k factors) (drop k rows) ≡ sums
+row_all_end first sums factors rows k (inl past) = ap (λ l. row_all first sums l (drop k rows)) (drop_of_length-le factors past)
+row_all_end first sums factors rows k (inr past) =
+  ap (row_all first sums (drop k factors)) (drop_of_length-le rows past) ∙ nothing (drop k factors)
+  where
+    nothing : (factors : List Float) → row_all first sums factors [] ≡ sums
+    nothing [] = refl
+    nothing (_ ∷ _) = refl
+
+pub scale_all_end : (sums factors : List Float) (rows : List (List Float)) (k : ℕ) →
+  (length factors ≤ k) ⊎ (length rows ≤ k) → scale_all sums (drop k factors) (drop k rows) ≡ sums
+scale_all_end sums factors rows k (inl past) = ap (λ l. scale_all sums l (drop k rows)) (drop_of_length-le factors past)
+scale_all_end sums factors rows k (inr past) =
+  ap (scale_all sums (drop k factors)) (drop_of_length-le rows past) ∙ nothing (drop k factors)
+  where
+    nothing : (factors : List Float) → scale_all sums factors [] ≡ sums
+    nothing [] = refl
+    nothing (_ ∷ _) = refl
+
+pub row_all_next : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) (k : ℕ) {factor : Float} {row : List Float} →
+  get_elem? factors k ≡ some factor → get_elem? rows k ≡ some row →
+  row_all first sums (drop k factors) (drop k rows) ≡ row_all first (add_row first sums factor row) (drop (k + 1) factors) (drop (k + 1) rows)
+row_all_next first sums factors rows k one other = λ i. row_all first sums (drop_next factors k one i) (drop_next rows k other i)
+
+pub scale_all_next : (sums factors : List Float) (rows : List (List Float)) (k : ℕ) {factor : Float} {row : List Float} →
+  get_elem? factors k ≡ some factor → get_elem? rows k ≡ some row →
+  scale_all sums (drop k factors) (drop k rows) ≡ scale_all (add_scaled sums factor row) (drop (k + 1) factors) (drop (k + 1) rows)
+scale_all_next sums factors rows k one other = λ i. scale_all sums (drop_next factors k one i) (drop_next rows k other i)
+
+pub row_all_is : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) →
+  row_all first sums factors rows ≡ table (λ i. scale_all (line i sums) (times factors (column (first + i) rows)) rows) (length sums)
+row_all_is first sums [] rows = sym (table_lines sums)
+row_all_is first sums (_ ∷ _) [] = sym (table_lines sums)
+row_all_is first sums (factor ∷ factors) (row ∷ rows) =
+  row_all_is first (add_row first sums factor row) factors rows
+    ∙ ap (table (λ i. scale_all (line i (add_row first sums factor row)) (times factors (column (first + i) rows)) rows)) (length-over _ 0 (length sums))
+    ∙ table_same _ _ (length sums) (λ i inside.
+        ap (λ x. scale_all x (times factors (column (first + i) rows)) rows)
+          (line_table (λ i. add_scaled (line i sums) (mul binary64 factor (item (first + i) row)) row) (length sums) i inside))
+
+pub column_sums_is : (rows : List (List Float)) (width : ℕ) → add_all (zeros width) rows ≡ column_sums rows width
+column_sums_is rows width =
+  add_all_is (zeros width) rows ∙ ap (table (λ j. sum_from (item j (zeros width)) (column j rows))) (length-over _ 0 width)
+    ∙ table_same _ _ width (λ j inside. ap (λ x. sum_from x (column j rows)) (item_table (λ _. zero) width j inside))
+
+pub combination_is : (factors : List Float) (rows : List (List Float)) (width : ℕ) →
+  scale_all (zeros width) factors rows ≡ combination factors rows width
+combination_is factors rows width =
+  scale_all_is (zeros width) factors rows
+    ∙ ap (table (λ j. dot_from (item j (zeros width)) factors (column j rows))) (length-over _ 0 width)
+    ∙ table_same _ _ width (λ j inside. ap (λ x. dot_from x factors (column j rows)) (item_table (λ _. zero) width j inside))
+
+pub moments_is : (factors : List Float) (rows : List (List Float)) (width first count : ℕ) →
+  row_all first (table (λ _. zeros width) count) factors rows ≡ moment_lines factors rows width first count
+moments_is factors rows width first count =
+  row_all_is first (table (λ _. zeros width) count) factors rows
+    ∙ ap (table (λ i. scale_all (line i (table (λ _. zeros width) count)) (times factors (column (first + i) rows)) rows)) (length-over _ 0 count)
+    ∙ table_same _ _ count (λ i inside.
+        ap (λ x. scale_all x (times factors (column (first + i) rows)) rows) (line_table (λ _. zeros width) count i inside)
+          ∙ combination_is (times factors (column (first + i) rows)) rows width)
+    ∙ over_from (λ i. combination (times factors (column i rows)) rows width) first 0 count
+    ∙ ap (λ n. moment_lines factors rows width n count) (let e : first + 0 ≡ first = omega in e)
+
+abbrev pub gaps_all : (sums centers : List Float) → List (List Float) → List Float
+gaps_all sums centers [] = sums
+gaps_all sums centers (row ∷ rows) = gaps_all (add_square_gaps sums centers row) centers rows
+
+gaps_all_is : (sums centers : List Float) (rows : List (List Float)) →
+  gaps_all sums centers rows ≡ table (λ j. gaps_from (item j centers) (item j sums) (column j rows)) (length sums)
+gaps_all_is sums centers [] = sym (table_items sums)
+gaps_all_is sums centers (row ∷ rows) =
+  gaps_all_is (add_square_gaps sums centers row) centers rows
+    ∙ ap (table (λ j. gaps_from (item j centers) (item j (add_square_gaps sums centers row)) (column j rows))) (length-over _ 0 (length sums))
+    ∙ table_same _ _ (length sums) (λ j inside.
+        ap (λ x. gaps_from (item j centers) x (column j rows))
+          (item_table (λ j. add binary64 (item j sums) (mul binary64 (sub binary64 (item j row) (item j centers)) (sub binary64 (item j row) (item j centers)))) (length sums) j inside))
+
+pub column_gaps_is : (rows : List (List Float)) (centers : List Float) (width : ℕ) →
+  gaps_all (zeros width) centers rows ≡ column_gaps rows centers width
+column_gaps_is rows centers width =
+  gaps_all_is (zeros width) centers rows
+    ∙ ap (table (λ j. gaps_from (item j centers) (item j (zeros width)) (column j rows))) (length-over _ 0 width)
+    ∙ table_same _ _ width (λ j inside. ap (λ x. gaps_from (item j centers) x (column j rows)) (item_table (λ _. zero) width j inside))
+
+-- ---- Columns
+
+pub column_append : (j : ℕ) (xs ys : List (List Float)) → column j (xs ++ ys) ≡ column j xs ++ column j ys
+column_append j [] ys = refl
+column_append j (row ∷ xs) ys = ap (λ l. item j row ∷ l) (column_append j xs ys)
+
+pub columns_more : (xs ys : List (List Float)) (width : ℕ) → append_block (columns xs width) ys ≡ columns (xs ++ ys) width
+columns_more xs ys width =
+  ap (table (λ j. line j (columns xs width) ++ column j ys)) (length-over _ 0 width)
+    ∙ table_same _ _ width (λ j inside. ap (λ l. l ++ column j ys) (line_table (λ j. column j xs) width j inside) ∙ sym (column_append j xs ys))
+
+-- ---- Means and variances
+
+pub map_over : (f : Float → Float) (g : ℕ → Float) (start n : ℕ) → map f (over g start n) ≡ over (λ j. f (g j)) start n
+map_over f g start none = refl
+map_over f g start (suc n) = ap (λ l. f (g start) ∷ l) (map_over f g (start + 1) n)
+
+pub means_are : (rows : List (List Float)) (width : ℕ) → quotients (column_sums rows width) (length rows) ≡ column_means rows width
+means_are rows width =
+  map_over (λ x. div binary64 x (count (length rows))) (λ j. sum (column j rows)) 0 width
+    ∙ table_same _ _ width (λ j _. ap (λ n. div binary64 (sum (column j rows)) (count n)) (sym (length-map rows (item j))))
+
+pub variances_are : (rows : List (List Float)) (width : ℕ) → quotients (column_gaps rows (column_means rows width) width) (length rows) ≡ column_variances rows width
+variances_are rows width =
+  map_over (λ x. div binary64 x (count (length rows))) (λ j. squared_gaps (item j (column_means rows width)) (column j rows)) 0 width
+    ∙ table_same _ _ width (λ j inside k.
+        div binary64 (squared_gaps (item_table (λ j. mean (column j rows)) width j inside k) (column j rows)) (count (sym (length-map rows (item j)) k)))
+
+pub row_all_size : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) → length (row_all first sums factors rows) ≡ length sums
+row_all_size first sums factors rows = ap length (row_all_is first sums factors rows) ∙ length-over _ 0 (length sums)

@@ -1,0 +1,604 @@
+//! Tables that are kept as text, with commas between the cells, as in a CSV file.
+//!
+//! A cell may stand in quotes, and then it may hold commas, line breaks, and quotes that are written twice. Lines end with
+//! `\n` or `\r\n`, and lines with nothing on them are skipped. A cell that is empty or says `NA`, `null` and the like is a
+//! NaN, so that `preparing::Fill` can fill it in. These rules are those of pandas, but every row needs as many cells.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use drop };
+ghost { from std.List use map };
+ghost { from Rattle.math.specs.Tables use table };
+
+use parallel::{Job, run};
+use math::{F, count};
+use std::str;
+
+// ---- Cells
+
+/// What can be made of a cell's text.
+pub trait Cell {
+    ghost made: { List ℕ → Self };
+
+    fn read(text: &[u8]) -> Self
+        ensures { result ≡ made text.now };
+}
+
+/// The text itself.
+#[derive(Drop)]
+pub struct Raw {
+    pub text: Vec<u8>,
+}
+
+impl Cell for Raw {
+    ghost made = { λ text. record { text = text } };
+
+    fn read(text: &[u8]) -> Raw {
+        Raw { text: copied(text) }
+    }
+}
+
+/// A number, which is a NaN if it is missing, or else a text.
+#[derive(Drop)]
+pub enum Value {
+    Number(F),
+    Text(Vec<u8>),
+}
+
+impl Cell for Value {
+    ghost made = { λ text. specs.value_of text };
+
+    fn read(text: &[u8]) -> Value {
+        match number(text) {
+            Some(x) => Value::Number(x),
+            None => {
+                if is_missing(text) {
+                    Value::Number(F::new(f64::NAN))
+                } else {
+                    Value::Text(copied(text))
+                }
+            }
+        }
+    }
+}
+
+pub fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::with_capacity(text.len());
+    for &byte in text {
+        out.push(byte);
+    }
+    out
+}
+
+/// The number that a text writes, perhaps between spaces. Other than ASCII text writes none.
+pub fn number(text: &[u8]) -> Option<F>
+    ensures { result ≡ specs.number text.now }
+{
+    let mut from = 0;
+    while from < text.len() && text[from] == b' ' {
+        from += 1;
+    }
+    let rest = &text[from..];
+    let mut end = rest.len();
+    while 0 < end && rest[end - 1] == b' ' {
+        end -= 1;
+    }
+    let inner = &rest[..end];
+    if !inner.is_ascii() {
+        return None;
+    }
+    match str::from_utf8(inner) {
+        Err(_) => None,
+        Ok(inner) => match inner.parse::<f64>() {
+            Err(_) => None,
+            Ok(x) => Some(F::new(x)),
+        },
+    }
+}
+
+/// Whether this is what people write for a missing value.
+pub fn is_missing(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_missing text.now }
+{
+    text == b""
+        || text == b"NA"
+        || text == b"N/A"
+        || text == b"n/a"
+        || text == b"#N/A"
+        || text == b"<NA>"
+        || text == b"null"
+        || text == b"NULL"
+        || text == b"None"
+}
+
+// ---- Rows
+
+/// Where in a cell the reading stands.
+#[derive(Clone, Copy)]
+pub enum Place {
+    Fresh,
+    Plain,
+    Quoted,
+    /// After a quote in quotes, which may be the end of them or the first of two.
+    Closed,
+}
+
+/// What a byte does.
+#[derive(Clone, Copy)]
+pub enum Turn {
+    Goes(Place),
+    Adds(Place),
+    EndsCell,
+    EndsRow,
+}
+
+pub fn turn(place: Place, comma: u8, byte: u8, line_next: bool) -> Turn
+    ensures { result ≡ specs.turn place comma byte line_next }
+{
+    if let Place::Quoted = place {
+        return if byte == b'"' { Turn::Goes(Place::Closed) } else { Turn::Adds(Place::Quoted) };
+    }
+    if byte == comma {
+        return Turn::EndsCell;
+    }
+    if byte == b'\n' {
+        return Turn::EndsRow;
+    }
+    if byte == b'\r' && line_next {
+        return Turn::Goes(place);
+    }
+    if byte == b'"' {
+        return match place {
+            Place::Fresh => Turn::Goes(Place::Quoted),
+            Place::Closed => Turn::Adds(Place::Quoted),
+            _ => Turn::Adds(Place::Plain),
+        };
+    }
+    Turn::Adds(Place::Plain)
+}
+
+/// The first place from `i` on where something other than a plain byte of a cell stands, or the end.
+fn run_end(text: &[u8], comma: u8, i: usize) -> usize
+    requires { i ≤ length text.now }
+    ensures { result ≡ i + specs.run_length comma (drop i text.now) }
+{
+    let mut j = i;
+    while j < text.len() && is_plain(text[j], comma) {
+        j += 1;
+    }
+    j
+}
+
+/// Whether a byte is a part of a cell wherever it stands. Most bytes come after the comma.
+#[inline]
+fn is_plain(byte: u8, comma: u8) -> bool
+    ensures { result ≡ specs.is_plain comma byte }
+{
+    byte != comma && (34 < byte || (byte != b'\n' && byte != b'\r' && byte != b'"'))
+}
+
+fn is_fresh(place: Place) -> bool
+    ensures { result ≡ specs.is_fresh place }
+{
+    match place {
+        Place::Fresh => true,
+        _ => false,
+    }
+}
+
+/// The rows of a text from a place on, and the place after them. It stops at the first end of a row that isn't before
+/// `stop`, or else at the end of the text. There are none if a quote stays open.
+pub fn rows<C: Cell + Drop>(text: &[u8], comma: u8, start: usize, stop: usize) -> Option<(Vec<Vec<C>>, usize)>
+    requires { start ≤ length text.now }
+    ensures { result ≡ specs.placed (length text.now) (specs.rows C-Cell.made comma types.Fresh [] [] (stop - start) (drop start text.now)) }
+{
+    let mut out = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = Vec::new();
+    let mut place = Place::Fresh;
+    let mut i = start;
+    while i < text.len() {
+        if is_fresh(place) {
+            // Most cells hold plain bytes alone, and need no copy.
+            let j = run_end(text, comma, i);
+            if j < text.len() {
+                if text[j] == comma {
+                    row.push(C::read(&text[i..j]));
+                    i = j + 1;
+                    continue;
+                }
+                if text[j] == b'\n' && (i < j || 0 < row.len()) {
+                    row.push(C::read(&text[i..j]));
+                    i = j + 1;
+                    let width = row.len();
+                    out.push(row);
+                    row = Vec::with_capacity(width);
+                    if stop <= i {
+                        return Some((out, i));
+                    }
+                    continue;
+                }
+            }
+        }
+        let byte = text[i];
+        let line_next = i + 1 < text.len() && text[i + 1] == b'\n';
+        i += 1;
+        match turn(place, comma, byte, line_next) {
+            Turn::Goes(to) => place = to,
+            Turn::Adds(to) => {
+                cell.push(byte);
+                place = to;
+            }
+            Turn::EndsCell => {
+                row.push(C::read(&cell));
+                cell.clear();
+                place = Place::Fresh;
+            }
+            Turn::EndsRow => {
+                if is_empty(place, row.len()) {
+                    continue;
+                }
+                row.push(C::read(&cell));
+                let width = row.len();
+                out.push(row);
+                row = Vec::with_capacity(width);
+                cell.clear();
+                place = Place::Fresh;
+                if stop <= i {
+                    return Some((out, i));
+                }
+            }
+        }
+    }
+    if let Place::Quoted = place {
+        return None;
+    }
+    if !is_empty(place, row.len()) {
+        row.push(C::read(&cell));
+        out.push(row);
+    }
+    Some((out, i))
+}
+
+/// Whether a line has nothing on it so far.
+fn is_empty(place: Place, cells: usize) -> bool
+    ensures { result ≡ specs.is_empty place cells }
+{
+    match place {
+        Place::Fresh => cells == 0,
+        _ => false,
+    }
+}
+
+// ---- Rows on many threads
+
+/// A text in pieces, each of which is read as if a row began there.
+#[derive(Drop)]
+struct Pieces<'a> {
+    text: &'a [u8],
+    comma: u8,
+    starts: &'a [usize],
+}
+
+impl Job for Pieces<'_> {
+    type Out = Option<(Vec<Vec<Value>>, usize)>;
+
+    ghost made = { λ it i. specs.piece it.text.now it.comma it.starts.now i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Option<(Vec<Vec<Value>>, usize)> {
+        let starts = self.starts;
+        if i < starts.len() {
+            let from = starts[i];
+            if from <= self.text.len() {
+                let stop = if i + 1 < starts.len() { starts[i + 1] } else { self.text.len() };
+                return rows::<Value>(self.text, self.comma, from, stop);
+            }
+        }
+        None
+    }
+}
+
+/// Where rows may begin, some way from each other. A line may also begin in quotes, so these are guesses.
+fn guesses(text: &[u8], start: usize, count: usize) -> Vec<usize>
+    requires { start ≤ length text.now }
+{
+    let step = if count == 0 { 0 } else { (text.len() - start) / count };
+    let mut starts = Vec::new();
+    starts.push(start);
+    let mut at = start;
+    for _ in 1..count {
+        at = if step < text.len() - at { at + step } else { text.len() };
+        while at < text.len() && text[at] != b'\n' {
+            at += 1;
+        }
+        if at < text.len() {
+            at += 1;
+        }
+        starts.push(at);
+    }
+    starts
+}
+
+/// Puts the rows of a piece behind others, and gives the place after them.
+fn further(out: &mut Vec<Vec<Value>>, at: usize, piece: Option<(Vec<Vec<Value>>, usize)>) -> usize
+    ensures rows { out.new ≡ (specs.further out.old at piece).0 }
+    ensures place { result ≡ (specs.further out.old at piece).1 }
+{
+    match piece {
+        None => at,
+        Some((mut more, end)) => {
+            out.append(&mut more);
+            end
+        }
+    }
+}
+
+/// Texts shorter than this aren't worth a thread.
+const FEW: usize = 65536;
+
+/// All rows from a place on, and the end of the text. The threads read pieces that begin at a guess. A piece counts if the
+/// rows before it end where it begins, and else it is read again.
+fn all_rows(text: &[u8], comma: u8, start: usize, threads: usize) -> Option<(Vec<Vec<Value>>, usize)>
+    requires { start ≤ length text.now }
+    ensures { result ≡ specs.placed (length text.now) (specs.rows specs.value_of comma types.Fresh [] [] (length text.now - start) (drop start text.now)) }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    let mut out = Vec::new();
+    let mut at = start;
+    if 1 < threads && FEW < text.len() {
+        let starts = guesses(text, start, threads);
+        let pieces = run(&Pieces { text, comma, starts: &starts }, starts.len(), threads);
+        let mut i = 0;
+        for piece in pieces {
+            if i < starts.len() {
+                let from = starts[i];
+                if at < from {
+                    at = further(&mut out, at, rows::<Value>(text, comma, at, from));
+                }
+                if at == from {
+                    at = further(&mut out, at, piece);
+                }
+                i += 1;
+            }
+        }
+    }
+    match rows::<Value>(text, comma, at, text.len()) {
+        None => None,
+        Some((mut more, end)) => {
+            out.append(&mut more);
+            Some((out, end))
+        }
+    }
+}
+
+// ---- Sheets
+
+/// A table with as many cells in each row as it has columns. Without a line of names there are no names.
+#[derive(Drop)]
+pub struct Sheet {
+    pub names: Vec<Raw>,
+    pub rows: Vec<Vec<Value>>,
+    pub width: usize,
+}
+
+/// Why a text is no table.
+#[derive(Drop)]
+pub enum Trouble {
+    /// A quote that nothing closes.
+    Quote,
+    /// This row, counted from 0 and without the names, has more or fewer cells than there are columns.
+    Width(usize),
+}
+
+/// The first row that isn't this wide.
+pub fn first_other(rows: &[Vec<Value>], width: usize) -> Option<usize>
+    ensures { result ≡ specs.first_other 0 width rows.now }
+{
+    let mut i = 0;
+    for row in rows {
+        if row.len() != width {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Where the text begins after the mark that some programs put in front of it.
+fn after_mark(text: &[u8]) -> usize
+    ensures value { result ≡ specs.after_mark text.now }
+    ensures fits { result ≤ length text.now }
+{
+    if 3 <= text.len() && text[0] == 0xef && text[1] == 0xbb && text[2] == 0xbf { 3 } else { 0 }
+}
+
+fn sheet_of(names: Vec<Raw>, width: usize, rows: Vec<Vec<Value>>) -> Result<Sheet, Trouble>
+    ensures { result ≡ specs.sheet_of names width rows }
+{
+    match first_other(&rows, width) {
+        Some(i) => Err(Trouble::Width(i)),
+        None => Ok(Sheet { names, rows, width }),
+    }
+}
+
+fn unnamed(text: &[u8], comma: u8, at: usize, threads: usize) -> Result<Sheet, Trouble>
+    requires { at ≤ length text.now }
+    ensures { result ≡ specs.unnamed comma (drop at text.now) }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    match all_rows(text, comma, at, threads) {
+        None => Err(Trouble::Quote),
+        Some((rows, _)) => {
+            let width = if rows.len() == 0 { 0 } else { rows[0].len() };
+            sheet_of(Vec::new(), width, rows)
+        }
+    }
+}
+
+fn named(text: &[u8], comma: u8, at: usize, threads: usize) -> Result<Sheet, Trouble>
+    requires { at ≤ length text.now }
+    ensures { result ≡ specs.named comma (drop at text.now) }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    match rows::<Raw>(text, comma, at, at) {
+        None => Err(Trouble::Quote),
+        Some((mut first, end)) => {
+            let names = match first.pop() {
+                None => Vec::new(),
+                Some(names) => names,
+            };
+            match all_rows(text, comma, end, threads) {
+                None => Err(Trouble::Quote),
+                Some((rows, _)) => {
+                    let width = names.len();
+                    sheet_of(names, width, rows)
+                }
+            }
+        }
+    }
+}
+
+/// Reads a table on at most this many threads. With `has_names`, its first line names the columns.
+pub fn read(text: &[u8], comma: u8, has_names: bool, threads: usize) -> Result<Sheet, Trouble>
+    ensures { result ≡ specs.read text.now comma has_names }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    let at = after_mark(text);
+    if has_names { named(text, comma, at, threads) } else { unnamed(text, comma, at, threads) }
+}
+
+/// The first column of this name.
+pub fn find(names: &[Raw], name: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.find 0 name.now names.now }
+{
+    let mut i = 0;
+    for one in names {
+        if one.text.as_slice() == name {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+// ---- Texts as numbers
+
+/// Whether a text comes before another by its bytes.
+pub fn is_before(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.is_before a.now b.now }
+{
+    let mut i = 0;
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    i < b.len()
+}
+
+/// Puts a text at its place among others that are in order, unless it is there.
+fn put(levels: &mut Vec<Raw>, text: &[u8])
+    ensures { levels.new ≡ specs.put text.now levels.old }
+{
+    let mut i = 0;
+    while i < levels.len() && is_before(&levels[i].text, text) {
+        i += 1;
+    }
+    if i < levels.len() && levels[i].text.as_slice() == text {
+        return;
+    }
+    levels.insert(i, Raw { text: copied(text) });
+}
+
+/// The texts of a column, each once and in order. There are none in a column of numbers.
+pub fn levels(rows: &[Vec<Value>], j: usize) -> Vec<Raw>
+    ensures { result ≡ specs.levels j rows.now [] }
+{
+    let mut out = Vec::new();
+    for row in rows {
+        if j < row.len() {
+            if let Value::Text(text) = &row[j] {
+                put(&mut out, text);
+            }
+        }
+    }
+    out
+}
+
+/// The texts of each column.
+pub fn all_levels(sheet: &Sheet) -> Vec<Vec<Raw>>
+    ensures { result ≡ table (λ j. specs.levels j sheet.now.rows []) sheet.now.width }
+{
+    let mut out = Vec::with_capacity(sheet.width);
+    let mut j = 0;
+    while j < sheet.width {
+        out.push(levels(&sheet.rows, j));
+        j += 1;
+    }
+    out
+}
+
+/// A number, or the place of a text among those of its column. For a text that isn't among them, it is a NaN.
+fn code(value: &Value, levels: &[Raw]) -> F
+    ensures { result ≡ specs.code levels.now value.now }
+{
+    match value {
+        Value::Number(x) => *x,
+        Value::Text(text) => match find(levels, text) {
+            None => F::new(f64::NAN),
+            Some(i) => count(i),
+        },
+    }
+}
+
+/// The table as numbers. In a column of texts, a number stands for each of these `levels`, which come from `all_levels`.
+///
+/// Numbers in a column that has texts too stay as they are, and may be mistaken for places.
+pub fn numbers(rows: &[Vec<Value>], levels: &[Vec<Raw>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.codes levels.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut codes = Vec::with_capacity(row.len());
+        let mut j = 0;
+        for value in row {
+            if j < levels.len() {
+                codes.push(code(value, &levels[j]));
+            } else {
+                codes.push(code(value, &[]));
+            }
+            j += 1;
+        }
+        out.push(codes);
+    }
+    out
+}
+
+/// The rows without one column, which is what remains when that is the target.
+pub fn without(rows: &[Vec<F>], j: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.without j) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut rest = Vec::with_capacity(row.len());
+        let mut k = 0;
+        for &x in row {
+            if k != j {
+                rest.push(x);
+            }
+            k += 1;
+        }
+        out.push(rest);
+    }
+    out
+}

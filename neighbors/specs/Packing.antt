@@ -1,0 +1,172 @@
+-- Rows that are packed in groups of 8, and the distances of points from them.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line, parts
+from Rattle.algebra.specs.Tiles use parts_push
+from Rattle.math.specs.Reading use item_found
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.math.specs use distance_from, forget_nan_bits, fused, item, squared_distance, zero
+from Rattle.math.specs.Lanes use lanes_gap, splat_is
+from Rattle.math.specs.Tables use length-over, over, over_shift, table, table_done, table_push, table_same
+from Rattle.neighbors.specs use AllLong, ArePacked, IsPacked, SameLength, all_reaches, distances, group_reaches, is_full, reach
+from Rattle.neighbors.specs.Rows use both, distances_map, full_line
+from RattleIeee.Arithmetic use sub
+from Rattle.core.specs.Numbers.Simd use zip_with3
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, length-drop, map-take, replicate, set, take
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, map, zip_with, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub floats_table : (q : List Float) → floats q ≡ table (λ i. forget_nan_bits (item i q)) (length q)
+floats_table [] = refl
+floats_table (y ∷ q) = ap (λ l. forget_nan_bits y ∷ l) (floats_table q ∙ sym (over_shift (λ i. forget_nan_bits (item i (y ∷ q))) 0 (length q)))
+
+-- ---- One group of rows
+
+reach_same : (total : Float) (x : List Float) (packed : List (List Float)) (i : ℕ) (row : List Float) →
+  length packed ≡ length x → length row ≡ length x → ((j : ℕ) → j < length x → forget_nan_bits (item i (line j packed)) ≡ item j row) →
+  reach total x packed i ≡ distance_from total x row
+reach_same total [] packed i row _ _ _ = refl
+reach_same total (x ∷ xs) [] i row long _ _ = absurd omega
+reach_same total (x ∷ xs) (p ∷ packed) i [] _ long _ = absurd omega
+reach_same total (x ∷ xs) (p ∷ packed) i (y ∷ row) long wide same =
+  (λ k. reach (fused (sub binary64 x (same 0 omega k)) (sub binary64 x (same 0 omega k)) total) xs packed i)
+    ∙ reach_same (fused (sub binary64 x y) (sub binary64 x y) total) xs packed i row omega omega (λ j inside. same (suc j) omega)
+
+-- The first items of a table and what follows are those of the rows.
+taken : (f : ℕ → Float) (g : List Float → Float) (m : ℕ) (rows : List (List Float)) (rest : List Float) →
+  ((i : ℕ) → i < m → i < length rows → f i ≡ g (line i rows)) →
+  take (length (drop m rows)) rest ≡ map g (drop m rows) → take (length rows) (table f m ++ rest) ≡ map g rows
+taken f g none rows rest same after = after
+taken f g (suc m) [] rest same after = refl
+taken f g (suc m) (row ∷ rows) rest same after =
+  λ k. same 0 omega omega k
+    ∷ (ap (λ l. take (length rows) (l ++ rest)) (over_shift f 0 m)
+        ∙ taken (λ i. f (suc i)) g m rows rest (λ i below inside. same (suc i) omega omega) after) k
+
+full_drop : (rows : List (List Float)) (width m : ℕ) → is_full rows width ≡ true → is_full (drop m rows) width ≡ true
+full_drop rows width none full = full
+full_drop [] width (suc m) full = refl
+full_drop (row ∷ rows) width (suc m) full = full_drop rows width m (both (eqb (length row) width) (is_full rows width) full).1
+
+pub reaches_are : (rows : List (List Float)) (groups : List (List (List Float))) (x : List Float) →
+  ArePacked (length x) rows groups → is_full rows (length x) ≡ true →
+  take (length rows) (all_reaches groups x) ≡ map (squared_distance x) rows
+reaches_are [] [] x packed full = refl
+reaches_are (_ ∷ _) [] x packed full = absurd omega
+reaches_are rows (g ∷ groups) x packed full =
+  taken (reach zero x g) (squared_distance x) 8 rows (all_reaches groups x)
+    (λ i below inside. reach_same zero x g i (line i rows) packed.0.0 (full_line rows (length x) i full inside) (λ j wide. packed.0.1 j i wide below))
+    (reaches_are (drop 8 rows) groups x packed.1 (full_drop rows (length x) 8 full))
+
+pub packed_long : (width : ℕ) (rows : List (List Float)) (groups : List (List (List Float))) → ArePacked width rows groups → AllLong width groups
+packed_long width rows [] packed = tt
+packed_long width rows (g ∷ groups) packed = (packed.0.0, packed_long width (drop 8 rows) groups packed.1)
+
+-- After `j` columns, the lanes of `p` are sums that become the distances with the other columns.
+abbrev pub Reaching : (p x : List Float) (packed : List (List Float)) (j : ℕ) → Type 0
+Reaching p x packed j =
+  (f : ℕ → Float) × (floats p ≡ over f 0 8) × ((i : ℕ) → reach (f i) (drop j x) (drop j packed) i ≡ reach zero x packed i)
+
+pub reaching_next : (p x : List Float) (packed : List (List Float)) (j next : ℕ) (v w : Float) (q lanes ws d r : List Float) → Reaching p x packed j →
+  get_elem? x j ≡ some v → get_elem? packed j ≡ some q → length q ≡ 8 → next ≡ j + 1 → forget_nan_bits w ≡ v →
+  lanes ≡ q → ws ≡ replicate 8 w → floats d ≡ zip_with (sub binary64) ws lanes → floats r ≡ zip_with3 fused d d p → Reaching r x packed next
+reaching_next p x packed j next v w q lanes ws d r reaching at_x at_q eight step plain lanes_are ws_is d_is r_is =
+  let f = reaching.0 in
+  let g : (ℕ → Float) = λ i. forget_nan_bits (item i q) in
+  (λ i. fused (sub binary64 v (g i)) (sub binary64 v (g i)) (f i),
+   lanes_gap f g 0 8 w p lanes ws d r reaching.1 (ap floats lanes_are ∙ floats_table q ∙ ap (table g) eight) ws_is d_is r_is
+     ∙ (λ k. over (λ i. fused (sub binary64 (plain k) (g i)) (sub binary64 (plain k) (g i)) (f i)) 0 8),
+   λ i. ap (λ n. reach (fused (sub binary64 v (g i)) (sub binary64 v (g i)) (f i)) (drop n x) (drop n packed) i) step
+     ∙ sym (λ k. reach (f i) (drop_next x j at_x k) (drop_next packed j at_q k) i)
+     ∙ reaching.2 i)
+
+pub reaching_start : (p x : List Float) (packed : List (List Float)) (w : Float) → p ≡ replicate 8 w → forget_nan_bits w ≡ zero → Reaching p x packed 0
+reaching_start p x packed w p_is nought =
+  (λ _. zero, ap floats p_is ∙ splat_is w 0 8 ∙ (λ k. over (λ _. nought k) 0 8), λ i. refl)
+
+pub reaching_done : (p out x : List Float) (packed : List (List Float)) (j : ℕ) → Reaching p x packed j → length x ≤ j → length packed ≤ j →
+  out ≡ p → length p ≡ 8 → table (λ i. forget_nan_bits (item i out)) 8 ≡ group_reaches packed x
+reaching_done p out x packed j reaching past past' out_is eight =
+  sym (ap (table (λ i. forget_nan_bits (item i out))) (ap length out_is ∙ eight)) ∙ sym (floats_table out) ∙ ap floats out_is ∙ reaching.1
+    ∙ table_same _ _ 8 (λ i _.
+        sym (λ k. reach (reaching.0 i) (drop_of_length-le x past k) (drop_of_length-le packed past' k) i) ∙ reaching.2 i)
+
+pub put_next : (t : ℕ) (near near' : List (List Float)) (four lanes all : List Float) (i next : ℕ) {x : Float} → i < 8 → next ≡ i + 1 →
+  near' ≡ near ++ [ four ] → item t four ≡ x → get_elem? lanes i ≡ some x →
+  parts t near ++ over (λ i. forget_nan_bits (item i lanes)) i (8 - i) ≡ all → parts t near' ++ over (λ i. forget_nan_bits (item i lanes)) next (8 - next) ≡ all
+put_next t near near' four lanes all i next inside step pushed is at_i so_far =
+  table_push (λ i. forget_nan_bits (item i lanes)) (parts t near) (parts t near') i next 8 (forget_nan_bits (item t four)) inside step
+    (ap (parts t) pushed ∙ parts_push t near four) (ap forget_nan_bits (is ∙ item_found lanes i at_i)) so_far
+
+pub put_done : (t : ℕ) (near end start : List (List Float)) (lanes reaches : List Float) (i : ℕ) → 8 ≤ i → end ≡ near →
+  parts t near ++ over (λ i. forget_nan_bits (item i lanes)) i (8 - i) ≡ parts t start ++ table (λ i. forget_nan_bits (item i lanes)) 8 →
+  table (λ i. forget_nan_bits (item i lanes)) 8 ≡ reaches → parts t end ≡ parts t start ++ reaches
+put_done t near end start lanes reaches i past end_is so_far is =
+  ap (parts t) end_is ∙ sym (table_done (λ i. forget_nan_bits (item i lanes)) (parts t near) i 8 omega) ∙ so_far ∙ ap (λ l. parts t start ++ l) is
+
+pub parts_take : (t n : ℕ) (near : List (List Float)) → parts t (take n near) ≡ take n (parts t near)
+parts_take t n near = map-take (λ four. forget_nan_bits (item t four)) n near
+
+pub reaches_long : (groups : List (List (List Float))) (x : List Float) (rows : List (List Float)) → ArePacked (length x) rows groups →
+  length rows ≤ length (all_reaches groups x)
+reaches_long [] x rows packed = omega only (packed)
+reaches_long (g ∷ groups) x rows packed =
+  omega only (reaches_long groups x (drop 8 rows) packed.1, length-drop 8 rows, length-over (reach zero x g) 0 8,
+    length-append (group_reaches g x) (all_reaches groups x))
+
+-- ---- Packing
+
+pub item_set : (xs : List Float) (i j : ℕ) (x : Float) → i < length xs → item j (set xs i x) ≡ cond (eqb j i) x (item j xs)
+item_set [] i j x inside = absurd omega
+item_set (y ∷ xs) none none x inside = refl
+item_set (y ∷ xs) none (suc j) x inside = sym (ap (λ test. cond test x (item j xs)) (let e : eqb (suc j) (none) ≡ false = grind in e))
+item_set (y ∷ xs) (suc i) none x inside = sym (ap (λ test. cond test x y) (let e : eqb (none) (suc i) ≡ false = grind in e))
+item_set (y ∷ xs) (suc i) (suc j) x inside = item_set xs i j x omega ∙ ap (λ test. cond test x (item j xs)) (let e : eqb j i ≡ eqb (suc j) (suc i) = grind in e)
+
+pub line_push : (rows : List (List Float)) (row : List Float) (j : ℕ) → line j (rows ++ [ row ]) ≡ cond (eqb j (length rows)) row (line j rows)
+line_push [] row none = refl
+line_push [] row (suc j) = sym (ap (λ test. cond test row []) (let e : eqb (suc j) (none) ≡ false = grind in e))
+line_push (x ∷ rows) row none = sym (ap (λ test. cond test row x) (let e : eqb (none) (suc (length rows)) ≡ false = grind in e))
+line_push (x ∷ rows) row (suc j) = line_push rows row j ∙ ap (λ test. cond test row (line j rows)) (let e : eqb j (length rows) ≡ eqb (suc j) (suc (length rows)) = grind in e)
+
+-- ---- Four points
+
+-- What `reach_four` gives for each point from `q` on, as far as there are any.
+pub four_points : (width q b c d : ℕ) (points block : List (List Float)) (groups : List (List (List Float))) (near : List (List Float)) (x y z w : List Float) →
+  is_full points width ≡ true → is_full block width ≡ true → ArePacked width block groups → q < length points →
+  (q + 1 < length points → b ≡ q + 1) × (b < length points) → (q + 2 < length points → c ≡ q + 2) × (c < length points) →
+  (q + 3 < length points → d ≡ q + 3) × (d < length points) →
+  x ≡ line q points → y ≡ line b points → z ≡ line c points → w ≡ line d points →
+  (SameLength x y z w (length x) → AllLong (length x) groups →
+    (parts 0 near ≡ all_reaches groups x) × (parts 1 near ≡ all_reaches groups y) × (parts 2 near ≡ all_reaches groups z) × (parts 3 near ≡ all_reaches groups w)) →
+  (s : ℕ) → s < 4 → q + s < length points → take (length block) (parts s near) ≡ distances block (line (q + s) points)
+four_points width q b c d points block groups near x y z w points_full block_full packed inside at_b at_c at_d x_is y_is z_is w_is reached =
+  let wide : (i : ℕ) (v : List Float) → v ≡ line i points → i < length points → length v ≡ width = λ i v is below. ap length is ∙ full_line points width i points_full below in
+  let size : length x ≡ width = wide q x x_is inside in
+  let all = reached (refl, wide b y y_is at_b.1 ∙ sym size, wide c z z_is at_c.1 ∙ sym size, wide d w w_is at_d.1 ∙ sym size)
+      (subst (λ n. AllLong n groups) (sym size) (packed_long width block groups packed)) in
+  let one : (s i : ℕ) (v : List Float) → v ≡ line i points → i < length points → parts s near ≡ all_reaches groups v →
+      take (length block) (parts s near) ≡ distances block (line i points) = λ s i v is below puts.
+    ap (take (length block)) puts
+      ∙ reaches_are block groups v (subst (λ n. ArePacked n block groups) (sym (wide i v is below)) packed) (ap (is_full block) (wide i v is below) ∙ block_full)
+      ∙ sym (distances_map block v) ∙ ap (distances block) is in
+  λ s below there. go s below there (one 0 q x x_is inside all.0)
+    (λ e. one 1 b y y_is at_b.1 all.1 ∙ ap (λ i. distances block (line i points)) (at_b.0 e))
+    (λ e. one 2 c z z_is at_c.1 all.2 ∙ ap (λ i. distances block (line i points)) (at_c.0 e))
+    (λ e. one 3 d w w_is at_d.1 all.3 ∙ ap (λ i. distances block (line i points)) (at_d.0 e))
+  where
+    go : (s : ℕ) → s < 4 → q + s < length points → take (length block) (parts 0 near) ≡ distances block (line q points) →
+      (q + 1 < length points → take (length block) (parts 1 near) ≡ distances block (line (q + 1) points)) →
+      (q + 2 < length points → take (length block) (parts 2 near) ≡ distances block (line (q + 2) points)) →
+      (q + 3 < length points → take (length block) (parts 3 near) ≡ distances block (line (q + 3) points)) →
+      take (length block) (parts s near) ≡ distances block (line (q + s) points)
+    go none below there zeroth first second third = zeroth ∙ ap (λ i. distances block (line i points)) (let e : q ≡ q + 0 = omega in e)
+    go (suc none) below there zeroth first second third = first there
+    go (suc (suc none)) below there zeroth first second third = second there
+    go (suc (suc (suc none))) below there zeroth first second third = third there
+    go (suc (suc (suc (suc s)))) below there zeroth first second third = absurd omega

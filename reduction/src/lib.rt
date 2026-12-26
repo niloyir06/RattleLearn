@@ -1,0 +1,532 @@
+//! Principal component analysis: fewer columns that keep as much of the variance as they can.
+//!
+//! It works on the matrix of the columns' products. First it mirrors space, once for each column, such that all but three
+//! diagonals become 0. Then the QL method turns two neighbouring directions at a time until only one diagonal is left.
+//! That holds the variances, and what all this made of the unit matrix are the directions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { from native.List use set };
+
+use algebra::{add_both, add_combination, add_scaled, copied, line, product, zeros};
+use linear::{Linear, evenly, square_system};
+use math::{F, argmax, count, dot, four_dots, fused, item, sum};
+use model::{Transform, Transformer};
+use parallel::Rowwise;
+
+/// The distance from 1 to the next float.
+const EPSILON: f64 = 2.220446049250313e-16;
+
+/// A multiple of one row plus a multiple of another.
+pub fn mixed(a: F, xs: &[F], b: F, ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.mixed a xs.now b ys.now }
+{
+    let size = xs.len();
+    let mut out = zeros(size);
+    let mut j = 0;
+    if ys.len() < size {
+        'short: while j < size {
+            out[j] = fused(b, item(ys, j), a * item(xs, j));
+            j += 1;
+        }
+        return out;
+    }
+    'long: while j < size {
+        out[j] = fused(b, ys[j], a * xs[j]);
+        j += 1;
+    }
+    out
+}
+
+/// Puts a row at a place, if there is one.
+fn put(rows: &mut [Vec<F>], i: usize, row: Vec<F>)
+    ensures { rows.new ≡ set rows.old i row }
+{
+    if i < rows.len() {
+        rows[i] = row;
+    }
+}
+
+/// Turns two rows of the same length in their plane.
+fn turn_both(xs: &mut [F], ys: &mut [F], cosine: F, sine: F)
+    ensures first { length xs.old ≡ length ys.old → xs.new ≡ specs.mixed cosine xs.old (specs.minus sine) ys.old }
+    ensures second { length xs.old ≡ length ys.old → ys.new ≡ specs.mixed sine xs.old cosine ys.old }
+{
+    let size = xs.len();
+    if ys.len() != size {
+        return;
+    }
+    let back = F::new(0.0) - sine;
+    let mut j = 0;
+    while j < size {
+        let (x, y) = (xs[j], ys[j]);
+        xs[j] = fused(back, y, cosine * x);
+        ys[j] = fused(cosine, y, sine * x);
+        j += 1;
+    }
+}
+
+/// Turns two rows in their plane.
+fn turn(rows: &mut [Vec<F>], p: usize, q: usize, cosine: F, sine: F)
+    ensures { rows.new ≡ specs.turn p q cosine sine rows.old }
+{
+    if (p < q) & (q < rows.len()) {
+        if rows[p].len() == rows[q].len() {
+            let (front, rest) = rows.split_at_mut(q);
+            turn_both(&mut front[p], &mut rest[0], cosine, sine);
+            return;
+        }
+    }
+    let first = mixed(cosine, line(rows, p), F::new(0.0) - sine, line(rows, q));
+    let second = mixed(sine, line(rows, p), cosine, line(rows, q));
+    put(rows, p, first);
+    put(rows, q, second);
+}
+
+/// Puts a number at a place, if there is one.
+fn put_item(xs: &mut [F], i: usize, x: F)
+    ensures { xs.new ≡ set xs.old i x }
+{
+    if i < xs.len() {
+        xs[i] = x;
+    }
+}
+
+// ---- Three diagonals
+
+/// The first items of a list, or all if there are fewer.
+fn front_of<T>(items: &[T], count: usize) -> &[T]
+    ensures { result.now ≡ take count items.now }
+{
+    if count <= items.len() { &items[..count] } else { items }
+}
+
+/// The row's first `size` items, but its last one is changed: a mirror that has this at a right angle sends the row's
+/// part to the last place. The number is what is there then.
+pub fn mirror(row: &[F], size: usize) -> (Vec<F>, F)
+    ensures { result ≡ specs.mirror row.now size }
+{
+    let mut out = copied(front_of(row, size));
+    let last = size.saturating_sub(1);
+    let near = item(&out, last);
+    let long = dot(&out, &out).sqrt();
+    let side = if near < F::new(0.0) { long } else { F::new(0.0) - long };
+    put_item(&mut out, last, near - side);
+    (out, side)
+}
+
+/// Adds two scaled rows to the first items of another one.
+fn add_front(row: &mut [F], count: usize, factor: F, xs: &[F], other: F, ys: &[F])
+    ensures { row.new ≡ specs.front_added count factor xs.now other ys.now row.old }
+{
+    if count <= row.len() {
+        add_both(&mut row[..count], factor, xs, other, ys);
+    } else {
+        add_both(row, factor, xs, other, ys);
+    }
+}
+
+/// Mirrors the first rows and columns of a symmetric matrix, as many as `across` has items. `across` is at a right angle
+/// to the mirror, and `by` is 2 over the square of its length.
+fn strike(square: &mut [Vec<F>], across: &[F], by: F)
+    ensures { square.new ≡ specs.struck across.now by square.old }
+{
+    let count = across.len();
+    let there = product(front_of(square, count), across);
+    let pull = F::new(0.0) - by * by * dot(across, &there) / F::new(2.0);
+    let other = mixed(by, &there, pull, across);
+    let mut i = 0;
+    while (i < square.len()) & (i < count) {
+        let (x, y) = (item(across, i), item(&other, i));
+        add_front(&mut square[i], count, F::new(0.0) - x, &other, F::new(0.0) - y, across);
+        i += 1;
+    }
+}
+
+/// Mirrors the columns of a matrix. Only the first rows change, as many as `across` has items.
+fn flip(turns: &mut [Vec<F>], width: usize, across: &[F], by: F)
+    ensures { turns.new ≡ specs.flipped width across.now by turns.old }
+{
+    let mut there = zeros(width);
+    add_combination(&mut there, across, turns);
+    let mut i = 0;
+    while (i < turns.len()) & (i < across.len()) {
+        let factor = F::new(0.0) - by * item(across, i);
+        add_scaled(&mut turns[i], factor, &there);
+        i += 1;
+    }
+}
+
+/// A symmetric matrix of which only three diagonals are left: the middle one, and the one next to it. The turns are what
+/// has been made of the unit matrix on the way.
+#[derive(Drop)]
+pub struct Bent {
+    pub heights: Vec<F>,
+    pub sides: Vec<F>,
+    pub turns: Vec<Vec<F>>,
+}
+
+/// The items on the diagonal.
+fn diagonal(square: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.diagonal square.now size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(item(line(square, i), i));
+        i += 1;
+    }
+    out
+}
+
+/// Mirrors a symmetric matrix until all but three diagonals are 0, up to rounding errors. It goes from the last row to
+/// the first one, so what is left to do gets smaller.
+pub fn bent(square: Vec<Vec<F>>, size: usize) -> Bent
+    ensures { result ≡ specs.bent square size }
+{
+    let mut square = square;
+    let mut turns = unit(size);
+    let mut sides = zeros(size);
+    let mut k = size;
+    while 1 < k {
+        k -= 1;
+        let (across, side) = mirror(line(&square, k), k);
+        let long = dot(&across, &across);
+        if F::new(0.0) < long {
+            let by = F::new(2.0) / long;
+            strike(&mut square, &across, by);
+            flip(&mut turns, size, &across, by);
+        }
+        put_item(&mut sides, k - 1, side);
+    }
+    Bent { heights: diagonal(&square, size), sides, turns }
+}
+
+// ---- One diagonal
+
+/// What a wave of turns carries from one pair of directions to the next.
+#[derive(Clone, Copy)]
+pub struct Wave {
+    pub sine: F,
+    pub cosine: F,
+    pub shift: F,
+    pub height: F,
+}
+
+/// Turns the directions `i` and `next`, such that the item that the last turn put beside the diagonals becomes 0.
+fn wave_on(at: &mut Bent, wave: Wave, i: usize, next: usize) -> Wave
+    ensures at { at.new ≡ (specs.wave_on i next at.old wave).0 }
+    ensures wave { result ≡ (specs.wave_on i next at.old wave).1 }
+{
+    let side = item(&at.sides, i);
+    let (f, b) = (wave.sine * side, wave.cosine * side);
+    let long = (f * f + wave.height * wave.height).sqrt();
+    let sine = if long == F::new(0.0) { F::new(0.0) } else { f / long };
+    let cosine = if long == F::new(0.0) { F::new(1.0) } else { wave.height / long };
+    let height = item(&at.heights, next) - wave.shift;
+    let far = (item(&at.heights, i) - height) * sine + F::new(2.0) * cosine * b;
+    let shift = sine * far;
+    put_item(&mut at.sides, next, long);
+    put_item(&mut at.heights, next, height + shift);
+    turn(&mut at.turns, i, next, cosine, sine);
+    Wave { sine, cosine, shift, height: cosine * far - b }
+}
+
+/// A round of the QL method on the directions from `first` to `last`, which makes the side at `first` smaller.
+fn chase(at: &mut Bent, first: usize, last: usize)
+    ensures { at.new ≡ specs.chased first last at.old }
+{
+    if last <= first {
+        return;
+    }
+    let (near, side) = (item(&at.heights, first), item(&at.sides, first));
+    let half = (item(&at.heights, first + 1) - near) / (F::new(2.0) * side);
+    let root = (half * half + F::new(1.0)).sqrt();
+    let far = if half < F::new(0.0) { half - root } else { half + root };
+    let height = item(&at.heights, last) - near + side / far;
+    let mut wave = Wave { sine: F::new(1.0), cosine: F::new(1.0), shift: F::new(0.0), height };
+    let mut i = last;
+    while first < i {
+        let next = i;
+        i -= 1;
+        wave = wave_on(at, wave, i, next);
+    }
+    let rest = item(&at.heights, first) - wave.shift;
+    put_item(&mut at.heights, first, rest);
+    put_item(&mut at.sides, first, wave.height);
+    put_item(&mut at.sides, last, F::new(0.0));
+}
+
+/// The first place from `first` on whose side is as good as 0 beside its two heights, or `last`.
+fn end_of(at: &Bent, first: usize, last: usize) -> usize
+    ensures { result ≡ specs.end_of first last at.now }
+{
+    let mut i = first;
+    while i < last {
+        let sum = item(&at.heights, i).abs() + item(&at.heights, i + 1).abs();
+        if !(F::new(EPSILON) * sum < item(&at.sides, i).abs()) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// How many rounds a direction gets at most. Usually fewer than 3 are enough, but if many columns depend on others, some
+/// directions need about as many as there are columns.
+const ROUNDS: usize = 10000;
+
+/// Turns directions until the side at `first` is as good as 0, or for `rounds` rounds.
+fn settle(at: &mut Bent, first: usize, last: usize, rounds: usize)
+    ensures { at.new ≡ specs.settled first last rounds at.old }
+{
+    let mut round = 0;
+    let mut end = end_of(at, first, last);
+    while (round < rounds) && (first < end) {
+        chase(at, first, end);
+        end = end_of(at, first, last);
+        round += 1;
+    }
+}
+
+/// Turns directions until all sides are as good as 0.
+fn straighten(at: &mut Bent, size: usize, rounds: usize)
+    ensures { at.new ≡ specs.straight rounds size at.old }
+{
+    let last = size.saturating_sub(1);
+    let mut first = 0;
+    while first < size {
+        settle(at, first, last, rounds);
+        first += 1;
+    }
+}
+
+/// The unit matrix.
+pub fn unit(size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.unit size }
+{
+    let mut rows = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        let mut row = Vec::with_capacity(size);
+        let mut j = 0;
+        while j < size {
+            row.push(if i == j { F::new(1.0) } else { F::new(0.0) });
+            j += 1;
+        }
+        rows.push(row);
+        i += 1;
+    }
+    rows
+}
+
+/// The greatest size of any item, or 1 if there is none above 0.
+fn grade(rows: &[Vec<F>]) -> F
+    ensures { result ≡ specs.grade rows.now }
+{
+    let mut best = F::new(0.0);
+    for row in rows {
+        for &x in row {
+            best = if best < x.abs() { x.abs() } else { best };
+        }
+    }
+    if F::new(0.0) < best { best } else { F::new(1.0) }
+}
+
+/// Each item over a number.
+fn graded(rows: &[Vec<F>], by: F) -> Vec<Vec<F>>
+    ensures { result ≡ map (map (specs.over_by by)) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut some = Vec::with_capacity(row.len());
+        for &x in row {
+            some.push(x / by);
+        }
+        out.push(some);
+    }
+    out
+}
+
+/// Each number times another one, but 0 for one below 0.
+fn stretched(xs: &[F], by: F) -> Vec<F>
+    ensures { result ≡ map (specs.stretched by) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(if x < F::new(0.0) { F::new(0.0) } else { x * by });
+    }
+    out
+}
+
+/// Directions at right angles to each other, and how much a symmetric matrix stretches each.
+#[derive(Drop)]
+pub struct Turning {
+    pub lengths: Vec<F>,
+    pub turns: Vec<Vec<F>>,
+}
+
+/// The directions that a symmetric matrix only stretches, up to rounding errors. What is below 0 counts as 0.
+pub fn turned(square: &[Vec<F>], size: usize) -> Turning
+    ensures { result ≡ specs.turned square.now size }
+{
+    let grade = grade(square);
+    let mut at = bent(graded(square, grade), size);
+    straighten(&mut at, size, ROUNDS);
+    Turning { lengths: stretched(&at.heights, grade), turns: at.turns }
+}
+
+/// The places of the greatest numbers, from the greatest on. After each one it takes a number below all others there.
+pub fn greatest(xs: &[F], most: usize) -> Vec<usize>
+    ensures { result ≡ specs.greatest most xs.now }
+{
+    let mut left = copied(xs);
+    let mut out = Vec::new();
+    let mut k = 0;
+    while (k < most) && (k < xs.len()) {
+        let at = argmax(&left);
+        out.push(at);
+        if at < left.len() {
+            left[at] = F::new(f64::NEG_INFINITY);
+        }
+        k += 1;
+    }
+    out
+}
+
+/// A direction or its opposite, such that its greatest item isn't below 0. scikit-learn chooses the same one.
+pub fn upright(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.upright xs.now }
+{
+    let mut sizes = Vec::with_capacity(xs.len());
+    'size: for &x in xs {
+        sizes.push(x.abs());
+    }
+    let sign = if item(xs, argmax(&sizes)) < F::new(0.0) { F::new(-1.0) } else { F::new(1.0) };
+    let mut out = Vec::with_capacity(xs.len());
+    'turn: for &x in xs {
+        out.push(sign * x);
+    }
+    out
+}
+
+/// `PCA`: keeps `count` directions at most.
+#[derive(Clone, Copy)]
+pub struct Principal {
+    pub count: usize,
+    pub threads: usize,
+}
+
+/// The directions of the most variance, from the most on.
+#[derive(Drop)]
+pub struct Projection {
+    pub centers: Vec<F>,
+    /// The weights are a direction. The intercept moves the centers to 0.
+    pub lines: Vec<Linear>,
+    pub variances: Vec<F>,
+    /// The sum of the variances of all columns.
+    pub total: F,
+    pub threads: usize,
+}
+
+impl Projection {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.projected self.now.lines row.now }
+    {
+        let mut out = Vec::with_capacity(self.lines.len());
+        let lines = &self.lines[..];
+        let mut k = 0;
+        'fours: while 4 <= lines.len() - k {
+            let (a, b, c, d) = (&lines[k], &lines[k + 1], &lines[k + 2], &lines[k + 3]);
+            let (p, q, r, s) = four_dots(&a.weights, &b.weights, &c.weights, &d.weights, row);
+            out.push(p + a.intercept);
+            out.push(q + b.intercept);
+            out.push(r + c.intercept);
+            out.push(s + d.intercept);
+            k += 4;
+        }
+        'ones: while k < lines.len() {
+            out.push(dot(&lines[k].weights, row) + lines[k].intercept);
+            k += 1;
+        }
+        out
+    }
+
+    /// About the row that `change` made this of. The less variance is lost, the nearer it is.
+    pub fn restored(&self, point: &[F]) -> Vec<F>
+        ensures { result ≡ specs.restored 0 self.now.lines point.now self.now.centers }
+    {
+        let mut out = copied(&self.centers);
+        let mut k = 0;
+        for line in &self.lines {
+            add_scaled(&mut out, item(point, k), &line.weights);
+            k += 1;
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Projecting<'a> {
+    by: &'a Projection,
+}
+
+impl Rowwise for Projecting<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it. specs.projected it.by.now.lines };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.by.change(row));
+        }
+        out
+    }
+}
+
+impl Transform for Projection {
+    ghost changed = { λ it. specs.projected it.lines };
+    ghost new_width = { λ it _. length it.lines };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Projecting { by: self }, rows, self.threads)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.lines.len()
+    }
+}
+
+impl Transformer for Principal {
+    type Fitted = Projection;
+
+    ghost prepared = { λ it rows width. specs.principal it.count it.threads rows width };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Projection
+        total_if { 2 < this-call.lock_limit }
+    {
+        let nothing = zeros(rows.len());
+        let by = evenly(rows, &nothing, width);
+        let (_, square, _) = square_system(rows, &nothing, &by, F::new(0.0), F::new(0.0), self.threads);
+        let at = turned(&square, width);
+        let lengths = &at.lengths;
+        let less = count(rows.len()) - F::new(1.0);
+        let centers = by.centers;
+        let mut lines = Vec::new();
+        let mut variances = Vec::new();
+        for &place in &greatest(lengths, self.count) {
+            let weights = upright(line(&at.turns, place));
+            let intercept = F::new(0.0) - dot(&weights, &centers);
+            lines.push(Linear { weights, intercept });
+            variances.push(item(lengths, place) / less);
+        }
+        Projection { centers, lines, variances, total: sum(lengths) / less, threads: self.threads }
+    }
+}

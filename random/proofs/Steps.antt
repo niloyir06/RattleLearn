@@ -1,0 +1,73 @@
+-- One step of each loop, and its end.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.random.specs use below, drawn, mask, mask_from, output, seeds, step, swapped, swapped_values, top_of
+from RattleGenerated.Prelude use Some, bit_and, bit_xor, inl, inr, ◌⊎◌
+from native.Bool use leb, ltb
+from std.Bool use cond, false, true
+from std.List use List, Perm, [], ◌∷◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use swap_permutes
+from native.List use get_elem?, set
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+less : (n i : ℕ) → i < n → n - i ≡ suc (n - (i + 1))
+less n i inside = omega
+
+pub mask_more : (bits mask top : ℕ) → bits < 32 → mask < top →
+  mask_from (32 - bits) mask top ≡ mask_from (32 - (bits + 1)) (mask * 2 + 1) top
+mask_more bits mask top inside low =
+  ap (λ fuel. mask_from fuel mask top) (less 32 bits inside)
+    ∙ ap (λ b. cond b (mask_from (32 - (bits + 1)) (mask * 2 + 1) top) mask) (let e : ltb mask top ≡ true = grind in e)
+
+pub mask_stops : (fuel mask top : ℕ) → top ≤ mask → mask_from fuel mask top ≡ mask
+mask_stops zero mask top high = refl
+mask_stops (suc fuel) mask top high =
+  ap (λ b. cond b (mask_from fuel (mask * 2 + 1) top) mask) (let e : ltb mask top ≡ false = grind in e)
+
+pub mask_done : (bits mask top : ℕ) → (32 ≤ bits) ⊎ (top ≤ mask) → mask_from (32 - bits) mask top ≡ mask
+mask_done bits mask top (inl past) = ap (λ fuel. mask_from fuel mask top) (let e : 32 - bits ≡ 0 = omega in e)
+mask_done bits mask top (inr high) = mask_stops (32 - bits) mask top high
+
+pub seeds_next : (i word : ℕ) → i < 624 →
+  seeds (624 - i) i word
+    ≡ word ∷ seeds (624 - (i + 1)) (i + 1) ((1812433253 * bit_xor word (word / 2 ^ 30) + (i + 1)) % 4294967296)
+seeds_next i word inside = ap (λ n. seeds n i word) (less 624 i inside)
+
+pub seeds_done : (i word : ℕ) → 624 ≤ i → seeds (624 - i) i word ≡ []
+seeds_done i word past = ap (λ n. seeds n i word) (let e : 624 - i ≡ 0 = omega in e)
+
+pub drawn_next : (tries mask top : ℕ) (words : List ℕ) → tries < 100 →
+  drawn (100 - tries) mask top words
+    ≡ cond (leb (bit_and (output words) mask) top) (bit_and (output words) mask, step words)
+        (drawn (100 - (tries + 1)) mask top (step words))
+drawn_next tries mask top words inside = ap (λ n. drawn n mask top words) (less 100 tries inside)
+
+pub drawn_done : (tries mask top : ℕ) (words : List ℕ) → 100 ≤ tries → drawn (100 - tries) mask top words ≡ (0, words)
+drawn_done tries mask top words past = ap (λ n. drawn n mask top words) (let e : 100 - tries ≡ 0 = omega in e)
+
+pub below_is : (limit top bits : ℕ) (words : List ℕ) → 1 < limit → top ≡ top_of limit → bits ≡ mask top →
+  below limit words ≡ drawn 100 bits top words
+below_is limit top bits words more is_top is_bits =
+  ap (λ b. cond b (0, words) (drawn 100 (mask (top_of limit)) (top_of limit) words)) (let e : leb limit 1 ≡ false = grind in e)
+    ∙ (λ i. drawn 100 (mask (sym is_top i)) (sym is_top i) words)
+    ∙ ap (λ m. drawn 100 m top words) (sym is_bits)
+
+pub drawn_found : (tries bits top : ℕ) (words : List ℕ) → tries < 100 → bit_and (output words) bits ≤ top →
+  drawn (100 - tries) bits top words ≡ (bit_and (output words) bits, step words)
+drawn_found tries bits top words inside low =
+  drawn_next tries bits top words inside
+    ∙ ap (λ b. cond b (bit_and (output words) bits, step words) (drawn (100 - (tries + 1)) bits top (step words)))
+        (let e : leb (bit_and (output words) bits) top ≡ true = grind in e)
+
+pub drawn_more : (tries bits top : ℕ) (words : List ℕ) → tries < 100 → top < bit_and (output words) bits →
+  drawn (100 - tries) bits top words ≡ drawn (100 - (tries + 1)) bits top (step words)
+drawn_more tries bits top words inside high =
+  drawn_next tries bits top words inside
+    ∙ ap (λ b. cond b (bit_and (output words) bits, step words) (drawn (100 - (tries + 1)) bits top (step words)))
+        (let e : leb (bit_and (output words) bits) top ≡ false = grind in e)
+
+pub swapped_is : {A : Type 0} (xs new : List A) (i j : ℕ) (x y : A) → get_elem? xs i ≡ Some x → get_elem? xs j ≡ Some y →
+  new ≡ set (set xs i y) j x → (new ≡ swapped xs i j) × Perm new xs
+swapped_is xs new i j x y at_i at_j is = (
+  is ∙ (λ k. swapped_values xs i j (sym at_i k) (sym at_j k)),
+  subst (λ l. Perm l xs) (sym is) (swap_permutes xs i j at_i at_j))

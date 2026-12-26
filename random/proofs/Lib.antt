@@ -1,0 +1,204 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Ring
+pub mod Steps
+
+from Rattle.random.crate.needs use
+    impl-Random-below-known-10, impl-Random-below-known-14, impl-Random-below-loop-tries-preserved-goal, impl-Random-below-returns-clause-rest-goal, impl-Random-below-returns-goal,
+    impl-Random-below-returns-then-drawn-top-clause-rest-goal, impl-Random-below-returns-then-drawn-top-goal,
+    impl-Random-new-loop-i-preserved-goal, impl-Random-new-returns-goal, impl-Random-next-returns-clause-rest-goal,
+    impl-Random-next-returns-goal, impl-Random-next-known-16, impl-Random-order-known-7, impl-Random-order-loop-i-preserved-goal, impl-Random-order-returns-clause-rest-goal,
+    impl-Random-order-returns-clause-same-goal, impl-Random-order-returns-goal, impl-Random-shuffle-loop-left-init-goal,
+    impl-Random-shuffle-loop-left-preserved-goal, impl-Random-shuffle-known-7, impl-Random-shuffle-returns-clause-rest-goal, impl-Random-shuffle-returns-goal, mask-loop-bits-preserved-goal, mask-returns-goal
+from Rattle.random.crate.proofs.Ring use fresh_is, read, shuffle_done, shuffle_next, written
+from Rattle.random.crate.proofs.Steps use below_is, drawn_done, drawn_found, drawn_more, mask_done, mask_more, seeds_next, swapped_is
+from Rattle.math.specs.Tables use table_done, table_push
+from RattleGenerated.Prelude use inl, inr
+use std.List.Perm
+from std.List use Perm, [], ◌∷◌, append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+use Rattle.random.specs as specs
+from Rattle.random.specs use below, drawn, fresh, output, shuffled, shuffled_from, swapped, tempered, window
+from RattleGenerated.Prelude use Some, bit_and, bit_xor, drop, length, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, get_or, length-append, set
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub mask-loop-bits-preserved {𝓁} : mask-loop-bits-preserved-goal {𝓁}
+mask-loop-bits-preserved known = (
+  grind (known.mask.is, known.bits.is, known.loop-bits.invariant.0,
+    mask_more known.loop-bits.bits known.loop-bits.mask known.args.top known.if-bits-lt32.is known.if-mask-top.is),
+  omega (known.mask.is, known.if-mask-top.is, known.ranges.top))
+
+pub mask-returns {𝓁} : mask-returns-goal {𝓁}
+mask-returns known =
+  sym (mask_done known.loop-bits.bits known.loop-bits.mask known.args.top (elim known.not-then-bits-lt32.branch [
+      inl way ↦ inl way.if-bits-lt32.is
+    | inr way ↦ inr way.if-mask-top.is
+    ])) ∙ known.loop-bits.invariant.0
+
+pub impl-Random-new-loop-i-preserved {𝓁} : impl-Random-new-loop-i-preserved-goal {𝓁}
+impl-Random-new-loop-i-preserved known = (
+  grind (known.push.ensures.value, known.i.is, known.loop-i.invariant.0, append_assoc,
+    seeds_next known.loop-i.i known.loop-i.word known.loop-i-test.is),
+  grind (known.push.ensures.value, known.i.is, known.loop-i.invariant.1, length-append), grind)
+
+-- The word that `next` makes.
+word_is {𝓁} : (known : impl-Random-next-known-16 {𝓁}) → known.word.result ≡ fresh known.args.self.old
+word_is known =
+  let s = known.fields_of-self.state in
+  let at = known.fields_of-self.at in
+  let whole : length s ≡ 624 = known.invariant_of-self.whole.0 in
+  let inside = known.invariant_of-self.whole.1 in
+  let first : get_elem? s at ≡ Some known.element-value.value =
+    grind only (known.element-value.is, known.deref.ensures.value) in
+  let second : get_elem? s known.if-at-lt623.after ≡ Some known.element-value-2.value =
+    grind only (known.element-value-2.is, known.deref-2.ensures.value) in
+  let third : get_elem? s known.if-at-lt227.far ≡ Some known.element-value-3.value =
+    grind only (known.element-value-3.is, known.deref-3.ensures.value) in
+  let oldest : get_or (window s at) 0 0 ≡ known.element-value.value =
+    read s at 0 at (omega (whole, inside)) first (inl omega) in
+  let next : get_or (window s at) 1 0 ≡ known.element-value-2.value =
+    read s at 1 known.if-at-lt623.after (omega (whole, inside)) second (elim known.if-at-lt623.branch [
+        inl way ↦ inl (omega (way.after-is, way.after.is))
+      | inr way ↦ inr (omega (way.after-is, way.if-at-lt623.is, whole, inside), omega (way.after-is, way.if-at-lt623.is))
+      ]) in
+  let far : get_or (window s at) 397 0 ≡ known.element-value-3.value =
+    read s at 397 known.if-at-lt227.far (omega (whole, inside)) third (elim known.if-at-lt227.branch [
+        inl way ↦ inl (omega (way.far-is, way.far.is))
+      | inr way ↦ inr (omega (way.far-is, way.far.is, way.if-at-lt227.is, whole), omega (way.far-is, way.far.is, way.if-at-lt227.is))
+      ]) in
+  known.word.is
+    ∙ ap (bit_xor known.element-value-3.value) (known.twisted.ensures.value ∙ ap specs.twisted known.joined.is)
+    ∙ fresh_is (window s at) oldest next far
+    ∙ ap fresh (sym known.fields_of-self.is)
+
+pub impl-Random-next-returns {𝓁} : impl-Random-next-returns-goal {𝓁}
+impl-Random-next-returns known = known.tempered.ensures.value ∙ ap tempered (word_is known)
+
+pub impl-Random-next-returns-clause-rest {𝓁} : impl-Random-next-returns-clause-rest-goal {𝓁}
+impl-Random-next-returns-clause-rest known =
+  let s = known.fields_of-self.state in
+  let at = known.fields_of-self.at in
+  let whole : length s ≡ 624 = known.invariant_of-self.whole.0 in
+  let inside = known.invariant_of-self.whole.1 in
+  let ring : known.borrow-deref_mut.new ≡ set s at known.word.result =
+    grind only (known.end-value, known.deref_mut.ensures.before, known.deref_mut.ensures.after) in
+  known.end-self
+    ∙ ap (λ state. window state known.if-at-lt623.after) ring
+    ∙ written s at known.if-at-lt623.after known.word.result (omega (whole, inside)) (elim known.if-at-lt623.branch [
+        inl way ↦ inl (omega (way.after-is, way.after.is))
+      | inr way ↦ inr (omega (way.after-is), omega (way.if-at-lt623.is, whole, inside))
+      ])
+    ∙ (λ i. drop 1 (sym known.fields_of-self.is i) ++ [ (word_is known) i ])
+
+-- What `below` gives if a draw is good, and if none is.
+found_is {𝓁} : (known : impl-Random-below-known-10 {𝓁}) →
+  below known.args.limit known.args.self.old ≡ (known.drawn.result, known.borrow-next.new)
+found_is known =
+  let bits = known.mask-mask.result in
+  let top = known.if-limit-le4294967296.top in
+  let is : known.drawn.result ≡ bit_and (output known.loop-tries.self) bits =
+    known.drawn.is ∙ ap (λ word. bit_and word bits) known.next.ensures.value in
+  below_is known.args.limit top bits known.args.self.old known.if-limit-le1.is (elim known.if-limit-le4294967296.branch [
+        inl way ↦ grind only (way.top-is, way.top.is, way.if-limit-le4294967296.is)
+      | inr way ↦ grind only (way.top-is, way.if-limit-le4294967296.is)
+      ]) known.mask-mask.ensures.value
+    ∙ sym known.loop-tries.invariant
+    ∙ drawn_found known.loop-tries.tries bits top known.loop-tries.self known.loop-tries-test.is
+        (subst (λ n. n ≤ top) is known.if-drawn-top.is)
+    ∙ (λ i. (sym is i, sym known.next.ensures.rest i))
+
+none_is {𝓁} : (known : impl-Random-below-known-14 {𝓁}) → below known.args.limit known.args.self.old ≡ (0, known.loop-tries.self)
+none_is known =
+  let bits = known.mask-mask.result in
+  let top = known.if-limit-le4294967296.top in
+  below_is known.args.limit top bits known.args.self.old known.if-limit-le1.is (elim known.if-limit-le4294967296.branch [
+        inl way ↦ grind only (way.top-is, way.top.is, way.if-limit-le4294967296.is)
+      | inr way ↦ grind only (way.top-is, way.if-limit-le4294967296.is)
+      ]) known.mask-mask.ensures.value
+    ∙ sym known.loop-tries.invariant
+    ∙ drawn_done known.loop-tries.tries bits top known.loop-tries.self known.loop-tries-test.is
+
+pub impl-Random-below-returns-then-drawn-top {𝓁} : impl-Random-below-returns-then-drawn-top-goal {𝓁}
+impl-Random-below-returns-then-drawn-top known = ap (λ pair. pair.0) (sym (found_is known))
+
+pub impl-Random-below-returns-then-drawn-top-clause-rest {𝓁} : impl-Random-below-returns-then-drawn-top-clause-rest-goal {𝓁}
+impl-Random-below-returns-then-drawn-top-clause-rest known = known.end-self ∙ ap (λ pair. pair.1) (sym (found_is known))
+
+pub impl-Random-below-loop-tries-preserved {𝓁} : impl-Random-below-loop-tries-preserved-goal {𝓁}
+impl-Random-below-loop-tries-preserved known =
+  let bits = known.mask-mask.result in
+  let top = known.if-limit-le4294967296.top in
+  (λ i. drawn (100 - known.tries.is i) bits top (known.next.ensures.rest i))
+    ∙ sym (drawn_more known.loop-tries.tries bits top known.loop-tries.self known.loop-tries-test.is (
+        subst (λ word. top < bit_and word bits) known.next.ensures.value (grind only (known.if-drawn-top.is, known.drawn.is))))
+    ∙ known.loop-tries.invariant
+
+pub impl-Random-below-returns {𝓁} : impl-Random-below-returns-goal {𝓁}
+impl-Random-below-returns known = ap (λ pair. pair.0) (sym (none_is known))
+
+pub impl-Random-below-returns-clause-rest {𝓁} : impl-Random-below-returns-clause-rest-goal {𝓁}
+impl-Random-below-returns-clause-rest known = known.end-self ∙ ap (λ pair. pair.1) (sym (none_is known))
+
+pub impl-Random-shuffle-loop-left-init {𝓁} : impl-Random-shuffle-loop-left-init-goal {𝓁}
+impl-Random-shuffle-loop-left-init generics known = (
+  ap (λ n. shuffled_from n known.args.items.old known.args.self.old) known.len-left.ensures.value,
+  omega known.len-left.ensures.value,
+  Perm.refl known.args.items.old)
+
+pub impl-Random-shuffle-loop-left-preserved {𝓁} : impl-Random-shuffle-loop-left-preserved-goal {𝓁}
+impl-Random-shuffle-loop-left-preserved generics known =
+  let left = known.loop-left.left in
+  let xs = known.loop-left.items in
+  let words = known.loop-left.self in
+  let new = known.borrow-swap.new in
+  let swap = known.swap.ensures.value in
+  let is = swapped_is xs new known.left.result known.below-other.result swap.0 swap.1 swap.2 swap.3 swap.4 in
+  let step : new ≡ swapped xs (left - 1) (below left words).0 =
+    is.0 ∙ (λ i. swapped xs (known.left.is i) (known.below-other.ensures.value i)) in
+  ((λ i. shuffled_from (known.left.is i) (step i) (known.below-other.ensures.rest i))
+     ∙ sym (shuffle_next left xs words known.loop-left-test.is) ∙ known.loop-left.invariant.0,
+   omega (known.left.is, known.borrow-swap.length, known.loop-left.invariant.1),
+   Perm.trans is.1 known.loop-left.invariant.2)
+
+shuffled_is {𝓁} : (generics : _) (known : impl-Random-shuffle-known-7 {𝓁} generics) →
+  (known.loop-left.items, known.loop-left.self) ≡ shuffled known.args.items.old known.args.self.old
+shuffled_is generics known =
+  sym (shuffle_done known.loop-left.left known.loop-left.items known.loop-left.self known.loop-left-test.is)
+    ∙ known.loop-left.invariant.0
+
+pub impl-Random-shuffle-returns {𝓁} : impl-Random-shuffle-returns-goal {𝓁}
+impl-Random-shuffle-returns generics known = known.end-items ∙ ap (λ pair. pair.0) (shuffled_is generics known)
+
+pub impl-Random-shuffle-returns-clause-rest {𝓁} : impl-Random-shuffle-returns-clause-rest-goal {𝓁}
+impl-Random-shuffle-returns-clause-rest generics known = known.end-self ∙ ap (λ pair. pair.1) (shuffled_is generics known)
+
+pub impl-Random-order-loop-i-preserved {𝓁} : impl-Random-order-loop-i-preserved-goal {𝓁}
+impl-Random-order-loop-i-preserved known =
+  table_push (λ i. i) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result known.args.size known.loop-i.i
+    known.loop-i-test.is known.i.is known.push.ensures.value refl known.loop-i.invariant
+
+-- What `order` shuffles.
+filled_is {𝓁} : (known : impl-Random-order-known-7 {𝓁}) → known.deref_mut.result.old ≡ specs.table (λ i. i) known.args.size
+filled_is known =
+  let size = known.args.size in
+  let past : size - known.loop-i.i ≡ 0 = omega only known.loop-i-test.is in
+  let out : known.deref_mut.result.old ≡ known.loop-i.out = grind only known.deref_mut.ensures.before in
+  out ∙ sym (table_done (λ i. i) known.loop-i.out known.loop-i.i size past) ∙ known.loop-i.invariant
+
+given_back {𝓁} : (known : impl-Random-order-known-7 {𝓁}) → known.borrow-deref_mut.new ≡ known.deref_mut.result.new
+given_back known = grind only known.deref_mut.ensures.after
+
+pub impl-Random-order-returns {𝓁} : impl-Random-order-returns-goal {𝓁}
+impl-Random-order-returns known =
+  given_back known ∙ known.shuffle.ensures.value ∙ ap (λ xs. (shuffled xs known.args.self.old).0) (filled_is known)
+
+pub impl-Random-order-returns-clause-rest {𝓁} : impl-Random-order-returns-clause-rest-goal {𝓁}
+impl-Random-order-returns-clause-rest known =
+  known.shuffle.ensures.rest ∙ ap (λ xs. (shuffled xs known.args.self.old).1) (filled_is known)
+
+pub impl-Random-order-returns-clause-same {𝓁} : impl-Random-order-returns-clause-same-goal {𝓁}
+impl-Random-order-returns-clause-same known =
+  subst (λ xs. Perm known.borrow-deref_mut.new xs) (filled_is known)
+    (subst (λ xs. Perm xs known.deref_mut.result.old) (sym (given_back known)) known.shuffle.ensures.same)

@@ -1,0 +1,125 @@
+-- What each estimator learns.
+
+from Prim.Native.Nat use ℕ
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from Rattle.algebra.specs use columns, line
+from Rattle.bayes.specs use all_means, all_variances, extra, priors
+from Rattle.bayes.types use Gaussian
+use Rattle.boosting.specs as of_boosting
+from Rattle.boosting.types use Plan
+from Rattle.estimators.types use Booster, Highest, Many, Multinomial, OneVsRest, Regression, Side, Softmaxed, Two
+from Rattle.linear.specs use constant, front, indicators, is_logistic_optimal, is_ridge_optimal, logistic_fit, prediction, ridge_intercept, ridge_weights
+from Rattle.linear.types use Linear, Weighed
+from Rattle.math.specs use argmax, item, zero
+from Rattle.math.specs.Tables use table
+use Rattle.multinomial.specs as of_multinomial
+from Rattle.preprocessing.specs use deviations, means, range_offsets, range_scales
+from Rattle.preprocessing.types use MinMaxScaler, StandardScaler
+from Rattle.random.specs use seeded, shuffled
+from Rattle.sparse.specs use elastic_weights, is_elastic_optimal
+from Rattle.seeding.specs use spread_starts
+from native.Bool use eqb, leb
+from native.List use length, take
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- The line with these weights and this intercept, if it is good enough.
+abbrev pub ridge : (alpha tolerance : Float) → List (List Float) → List Float → Weighed → Option Regression
+ridge alpha tolerance rows targets by =
+  cond (is_ridge_optimal rows targets by alpha tolerance (ridge_weights rows targets by alpha))
+    (some (record { line = record { weights = ridge_weights rows targets by alpha; intercept = ridge_intercept by (ridge_weights rows targets by alpha) } }))
+    none
+
+abbrev pub side_of : Float → ℕ
+side_of height = cond (lt zero height) 1 0
+
+-- The line that `logistic_fit` finds for these numbers, its weights and then its intercept, if it is good enough.
+abbrev pub side_from : (scales : List Float) (tolerance : Float) → List (List Float) → List Float → ℕ → List Float → Option Side
+side_from scales tolerance rows ones width found =
+  cond (is_logistic_optimal rows ones width scales tolerance (front found width) (item width found))
+    (some (record { line = record { weights = front found width; intercept = item width found } })) none
+
+abbrev pub logistic : (scales : List Float) (rounds : ℕ) (tolerance : Float) → List (List Float) → List ℕ → ℕ → Option Side
+logistic scales rounds tolerance rows labels width =
+  side_from scales tolerance rows (indicators 1 labels) width (logistic_fit rows (indicators 1 labels) width scales rounds tolerance)
+
+abbrev pub elastic : (alpha share tolerance : Float) → (rounds : ℕ) → List (List Float) → List Float → Weighed → Option Regression
+elastic alpha share tolerance rounds rows targets by =
+  let weights = elastic_weights rows targets by alpha share tolerance rounds in
+  cond (is_elastic_optimal rows targets by alpha share tolerance weights)
+    (some (record { line = record { weights = weights; intercept = ridge_intercept by weights } })) none
+
+-- The line that tells a class from all others, if it is good enough.
+abbrev pub against : (scales : List Float) (rounds : ℕ) (tolerance : Float) → List (List Float) → List ℕ → (width class : ℕ) → Option Linear
+against scales rounds tolerance rows labels width class =
+  let found = logistic_fit rows (indicators class labels) width scales rounds tolerance in
+  cond (is_logistic_optimal rows (indicators class labels) width scales tolerance (front found width) (item width found))
+    (some (record { weights = front found width; intercept = item width found })) none
+
+-- `line`, and then all of `rest`.
+abbrev pub joined : Option Linear → Option (List Linear) → Option (List Linear)
+joined none rest = none
+joined (some line) none = none
+joined (some line) (some rest) = some (line ∷ rest)
+
+abbrev pub all_there : List (Option Linear) → Option (List Linear)
+all_there [] = some []
+all_there (one ∷ found) = joined one (all_there found)
+
+-- What a loop has found so far, and then the rest.
+abbrev pub after : List Linear → Option (List Linear) → Option (List Linear)
+after lines none = none
+after lines (some rest) = some (lines ++ rest)
+
+abbrev pub heights : List Linear → List Float → List Float
+heights lines row = map (λ line. prediction line.weights line.intercept row) lines
+
+abbrev pub highest : List Linear → List Float → ℕ
+highest lines row = argmax (heights lines row)
+
+abbrev pub with_threads : ℕ → Option (List Linear) → Option Highest
+with_threads threads none = none
+with_threads threads (some lines) = some (record { lines = lines; threads = threads })
+
+abbrev pub one_vs_rest : OneVsRest → (scales : List Float) → List (List Float) → List ℕ → ℕ → Option Highest
+one_vs_rest it scales rows labels width =
+  with_threads it.threads (all_there (table (against scales it.line.rounds it.line.tolerance rows labels width) it.classes))
+
+abbrev pub softmaxed : ℕ → Option (List Linear) → Option Softmaxed
+softmaxed threads none = none
+softmaxed threads (some lines) = some (record { highest = record { lines = lines; threads = threads } })
+
+abbrev pub multinomial : Multinomial → (scales : List Float) → List (List Float) → List ℕ → ℕ → Option Softmaxed
+multinomial it scales rows labels width =
+  softmaxed it.threads
+    (of_multinomial.fit (of_multinomial.problem (record { now = rows }) labels width it.classes scales it.tolerance it.threads) it.classes it.rounds)
+
+abbrev pub gaussian : ℕ → (smoothing : Float) → List (List Float) → List ℕ → ℕ → Gaussian
+gaussian classes smoothing rows labels width = record {
+  priors = priors labels classes;
+  means = all_means (columns rows width) labels classes;
+  variances = all_variances (columns rows width) labels (extra smoothing (columns rows width)) classes;
+}
+
+-- The samples at the first places of a random order.
+abbrev pub starts : List (List Float) → (clusters seed : ℕ) → List (List Float)
+starts rows clusters seed = map (λ i. line i rows) (take clusters (shuffled (table (λ i. i) (length rows)) (seeded seed)).0)
+
+abbrev pub first_centers : List (List Float) → (clusters tries seed : ℕ) → List (List Float)
+first_centers rows clusters tries seed = cond (eqb tries 0) (starts rows clusters seed) (spread_starts rows clusters tries seed)
+
+abbrev pub standard : List (List Float) → ℕ → StandardScaler
+standard rows width = record { means = means rows width; scales = deviations rows width }
+
+abbrev pub min_max : (low high : Float) → List (List Float) → ℕ → MinMaxScaler
+min_max low high rows width = record { scales = range_scales low high rows width; offsets = range_offsets low high rows width }
+
+abbrev pub boosted : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → Booster
+boosted rows labels weights width classes plan =
+  cond (leb classes 2) (Two (of_boosting.fit_chances rows (indicators 1 labels) weights width plan)) (Many (of_boosting.fit_classes rows labels weights width classes plan))
+
+abbrev pub boosted_class : Booster → List Float → ℕ
+boosted_class (Two model) row = side_of (of_boosting.answer model row)
+boosted_class (Many model) row = of_boosting.class_of model row

@@ -1,0 +1,72 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.math.specs.Tables use over, over_append, table_done, table_push
+from Rattle.parallel.crate.needs use each-returns-goal, each_here-loop-rest-preserved-goal, each_here-returns-goal, run_here-loop-i-preserved-goal, run_here-returns-goal, run_split-returns-goal
+from RattleGenerated.Prelude use length, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌≡◌, ◌≤◌
+from native.List use drop, take
+from native.Nat use div-le_self
+from std.List use List, append-nil, append_assoc, map, ◌∷◌, []
+from Prim.Native.Nat use suc, zero, ℕ
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub run_here-loop-i-preserved {𝓁} : run_here-loop-i-preserved-goal {𝓁}
+run_here-loop-i-preserved generics known =
+  table_push (generics.J-Job.made known.args.job.now) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result known.args.end
+    known.make.result known.loop-i-test.is known.i.is known.push.ensures.value known.make.ensures.value known.loop-i.invariant
+
+pub run_here-returns {𝓁} : run_here-returns-goal {𝓁}
+run_here-returns generics known =
+  sym (table_done (generics.J-Job.made known.args.job.now) known.loop-i.out known.loop-i.i known.args.end (omega only known.loop-i-test.is))
+    ∙ known.loop-i.invariant
+
+pub run_split-returns {𝓁} : run_split-returns-goal {𝓁}
+run_split-returns generics known =
+  let made = generics.J-Job.made known.args.job.now in
+  let (back, front) = known.join-last.ensures.value in
+  let start = known.args.start in
+  let middle = known.middle.result in
+  let size = (known.args.end - start) / known.args.threads in
+  let small : size ≤ known.args.end - start = div-le_self (known.args.end - start) known.args.threads in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.run_split.ensures) i ++ (back.lower.self-returns ∙ back.lower.run_here.ensures) i)
+    ∙ ap (λ from. over made start (middle - start) ++ over made from (known.args.end - middle))
+        (let e : middle ≡ start + (middle - start) = omega only (known.middle.is, small, known.if-end-start.is) in e)
+    ∙ over_append made start (middle - start) (known.args.end - middle)
+    ∙ ap (over made start) (let e : (middle - start) + (known.args.end - middle) ≡ known.args.end - start = omega only (known.middle.is, small, known.if-end-start.is) in e)
+
+-- The answers for the first rows, and then those for the others.
+map_split : {A B : Type 0} (f : A → B) (rows : List A) (n : ℕ) → map f (take n rows) ++ map f (drop n rows) ≡ map f rows
+map_split f rows zero = refl
+map_split f [] (suc n) = refl
+map_split f (row ∷ rows) (suc n) = ap (λ l. f row ∷ l) (map_split f rows n)
+
+pub each_here-loop-rest-preserved {𝓁} : each_here-loop-rest-preserved-goal {𝓁}
+each_here-loop-rest-preserved generics known =
+  let f = generics.J-Rowwise.answered known.args.job.now in
+  let rows = known.loop-rest.rest.now in
+  (λ i. (known.append.ensures.elements ∙ ap (λ l. known.loop-rest.out ++ l) (known.answer_all-answers.ensures.value ∙ ap (map f) known.split_at-block.ensures.front)) i
+        ++ map f (known.split_at-block.ensures.rest i))
+    ∙ append_assoc known.loop-rest.out (map f (take known.if-len.size rows)) (map f (drop known.if-len.size rows))
+    ∙ ap (λ l. known.loop-rest.out ++ l) (map_split f rows known.if-len.size) ∙ known.loop-rest.invariant
+
+pub each-returns {𝓁} : each-returns-goal {𝓁}
+each-returns generics known =
+  let f = generics.J-Rowwise.answered known.args.job.now in
+  let (front, back) = known.join-first.ensures.value in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.each_here.ensures ∙ ap (map f) known.split_at-front.ensures.front) i
+          ++ (back.lower.self-returns ∙ back.lower.each.ensures ∙ ap (map f) known.split_at-front.ensures.rest) i)
+    ∙ map_split f known.args.rows.now _
+
+-- What is left once nothing is left.
+nothing : {A B : Type 0} (f : A → B) (done : List B) (rest : List A) → length rest ≤ 0 → done ≡ done ++ map f rest
+nothing f done [] none = sym (append-nil done)
+nothing f done (x ∷ rest) none = absurd (omega none)
+
+pub each_here-returns {𝓁} : each_here-returns-goal {𝓁}
+each_here-returns generics known =
+  nothing (generics.J-Rowwise.answered known.args.job.now) known.loop-rest.out known.loop-rest.rest.now
+      (grind) ∙ known.loop-rest.invariant

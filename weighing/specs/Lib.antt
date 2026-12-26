@@ -1,0 +1,54 @@
+-- Which weights are usable, and what balanced ones are.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌
+from Rattle.math.specs use chosen, count, item, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.metrics.specs use one_if, tally
+from RattleIeee.Arithmetic use div, mul
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+
+pub from Rattle.algebra.specs use times
+
+abbrev pub all_fine : List Float → Bool
+all_fine [] = true
+all_fine (weight ∷ weights) = cond (le zero weight) (all_fine weights) false
+
+abbrev pub usable : List Float → ℕ → Bool
+usable weights size = cond (eqb (length weights) size) (cond (all_fine weights) (lt zero (sum weights) && lt (sum weights) (inf false)) false) false
+
+abbrev pub present : List ℕ → ℕ → ℕ
+present labels none = 0
+present labels (suc class) = one_if (ltb 0 (tally class labels)) + present labels class
+
+abbrev pub balanced_weight : List ℕ → (classes class : ℕ) → Float
+balanced_weight labels classes class =
+  cond (eqb (tally class labels) 0) zero
+    (div binary64 (count (length labels)) (mul binary64 (count (present labels classes)) (count (tally class labels))))
+
+abbrev pub balanced : List ℕ → (classes : ℕ) → List Float
+balanced labels classes = table (balanced_weight labels classes) classes
+
+abbrev pub totals : List ℕ → (weights : List Float) → ℕ → List Float
+totals labels weights classes = table (λ class. sum (chosen class labels weights)) classes
+
+-- How many of the first classes weigh something.
+abbrev pub heavy : List Float → ℕ
+heavy [] = 0
+heavy (total ∷ totals) = one_if (lt zero total) + heavy totals
+
+-- The weight of a class with this total, where `all` is what all rows weigh.
+abbrev pub evened : (all : Float) → (classes : ℕ) → (total : Float) → Float
+evened all classes total = cond (lt zero total) (div binary64 all (mul binary64 (count classes) total)) zero
+
+abbrev pub evened_all : (all : Float) → List Float → List Float
+evened_all all totals = map (evened all (heavy totals)) totals
+
+abbrev pub balanced_by : List ℕ → (weights : List Float) → (classes : ℕ) → List Float
+balanced_by labels weights classes = evened_all (sum weights) (totals labels weights classes)
+abbrev pub by_class : List Float → List ℕ → List Float
+by_class weights labels = map (λ label. item label weights) labels

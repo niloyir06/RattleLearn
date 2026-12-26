@@ -1,0 +1,172 @@
+//! Scores of predictions, as in `sklearn.metrics`. A class is a number from 0.
+//!
+//! Two lists of different lengths are compared up to the end of the shorter one.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use math::{F, count, mean, squared_distance, squared_gaps};
+
+/// How many predictions are right.
+pub fn matches(truth: &[usize], guess: &[usize]) -> usize
+    ensures value { result ≡ specs.matches truth.now guess.now }
+    ensures bound { result ≤ length truth.now }
+{
+    let mut total = 0;
+    let mut i = 0;
+    while i < truth.len() && i < guess.len() {
+        if truth[i] == guess[i] {
+            total += 1;
+        }
+        i += 1;
+    }
+    total
+}
+
+/// How many samples of class `actual` were taken for class `guessed`: one cell of the confusion matrix.
+pub fn confused(truth: &[usize], guess: &[usize], actual: usize, guessed: usize) -> usize
+    ensures value { result ≡ specs.confused actual guessed truth.now guess.now }
+    ensures bound { result ≤ length truth.now }
+{
+    let mut total = 0;
+    let mut i = 0;
+    while i < truth.len() && i < guess.len() {
+        let (t, g) = (truth[i], guess[i]);
+        if (t == actual) & (g == guessed) {
+            total += 1;
+        }
+        i += 1;
+    }
+    total
+}
+
+/// How many items are of this class.
+pub fn tally(labels: &[usize], class: usize) -> usize
+    ensures value { result ≡ specs.tally class labels.now }
+    ensures bound { result ≤ length labels.now }
+{
+    let mut total = 0;
+    let mut i = 0;
+    while i < labels.len() {
+        if labels[i] == class {
+            total += 1;
+        }
+        i += 1;
+    }
+    total
+}
+
+pub fn accuracy_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.accuracy truth.now guess.now }
+{
+    count(matches(truth, guess)) / count(truth.len())
+}
+
+/// A row for each actual class, with a column for each guessed one.
+pub fn confusion_matrix(truth: &[usize], guess: &[usize], classes: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.confusion truth.now guess.now classes }
+{
+    let mut rows = Vec::new();
+    let mut a = 0;
+    while a < classes {
+        rows.push(confusion_row(truth, guess, classes, a));
+        a += 1;
+    }
+    rows
+}
+
+pub fn confusion_row(truth: &[usize], guess: &[usize], classes: usize, actual: usize) -> Vec<usize>
+    ensures { result ≡ specs.confusion_row truth.now guess.now classes actual }
+{
+    let mut row = Vec::new();
+    let mut b = 0;
+    while b < classes {
+        row.push(confused(truth, guess, actual, b));
+        b += 1;
+    }
+    row
+}
+
+/// A share, or 0 of nothing.
+pub fn share(part: usize, whole: usize) -> F
+    ensures { result ≡ specs.share part whole }
+{
+    if whole == 0 { 0.0 } else { count(part) / count(whole) }
+}
+
+/// Of what was taken for this class, how much is of it.
+pub fn precision(truth: &[usize], guess: &[usize], class: usize) -> F
+    ensures { result ≡ specs.precision truth.now guess.now class }
+{
+    share(confused(truth, guess, class, class), tally(guess, class))
+}
+
+/// Of what is of this class, how much was taken for it.
+pub fn recall(truth: &[usize], guess: &[usize], class: usize) -> F
+    ensures { result ≡ specs.recall truth.now guess.now class }
+{
+    share(confused(truth, guess, class, class), tally(truth, class))
+}
+
+/// The harmonic mean of the two.
+pub fn f1_score(truth: &[usize], guess: &[usize], class: usize) -> F
+    ensures { result ≡ specs.f1 truth.now guess.now class }
+{
+    let hits = count(confused(truth, guess, class, class));
+    let whole = count(tally(truth, class)) + count(tally(guess, class));
+    if whole == F::new(0.0) { 0.0 } else { F::new(2.0) * hits / whole }
+}
+
+pub fn mean_squared_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.mean_squared_error truth.now guess.now }
+{
+    squared_distance(truth, guess) / count(truth.len())
+}
+
+/// The sum of the absolute differences.
+pub fn absolute_distance(xs: &[F], ys: &[F]) -> F
+    ensures { result ≡ specs.absolute_distance xs.now ys.now }
+{
+    let mut total: F = 0.0;
+    let mut i = 0;
+    while i < xs.len() && i < ys.len() {
+        total = total + (xs[i] - ys[i]).abs();
+        i += 1;
+    }
+    total
+}
+
+pub fn mean_absolute_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.mean_absolute_error truth.now guess.now }
+{
+    absolute_distance(truth, guess) / count(truth.len())
+}
+
+/// Whether there are numbers, and all are equal.
+pub fn constant(xs: &[F]) -> bool
+    ensures { result ≡ specs.constant xs.now }
+{
+    if xs.len() == 0 {
+        return false;
+    }
+    let first = xs[0];
+    for &x in xs {
+        if first != x {
+            return false;
+        }
+    }
+    true
+}
+
+/// The coefficient of determination. If the truth is constant, it is 1 for a perfect guess and 0 for any other.
+pub fn r2_score(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.r2 truth.now guess.now }
+{
+    let missed = squared_distance(truth, guess);
+    let spread = squared_gaps(truth, mean(truth));
+    if constant(truth) || spread == F::new(0.0) {
+        if missed == F::new(0.0) { 1.0 } else { 0.0 }
+    } else {
+        F::new(1.0) - missed / spread
+    }
+}

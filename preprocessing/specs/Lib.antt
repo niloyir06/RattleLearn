@@ -1,0 +1,80 @@
+-- What the scalers compute. A column is given by its index, and each operation rounds to binary64.
+
+from Prim.Native.Nat use ℕ
+from Rattle.math.specs use column, count, item, maximum, mean, minimum, one, variance
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc, pos
+from native.List use length
+from std.Bool use Bool, cond, false
+from std.List use List, map
+
+-- 2^-52.
+abbrev pub epsilon : Float
+epsilon = fin false 1 (negsuc 51)
+
+abbrev pub ten : Float
+ten = fin false 5 (pos 1)
+
+abbrev pub is_constant : (variance mean n : Float) → Bool
+is_constant spread middle n =
+  le spread
+    (add binary64 (mul binary64 (mul binary64 n epsilon) spread)
+      (mul binary64 (mul binary64 (mul binary64 n middle) epsilon) (mul binary64 (mul binary64 n middle) epsilon)))
+
+abbrev pub deviation : List Float → Float
+deviation xs = cond (is_constant (variance xs) (mean xs) (count (length xs))) one (sqrt binary64 (variance xs))
+
+abbrev pub means : List (List Float) → ℕ → List Float
+means rows width = table (λ j. mean (column j rows)) width
+
+abbrev pub deviations : List (List Float) → ℕ → List Float
+deviations rows width = table (λ j. deviation (column j rows)) width
+
+abbrev pub standardized_item : (means scales row : List Float) → ℕ → Float
+standardized_item middles scales row j = div binary64 (sub binary64 (item j row) (item j middles)) (item j scales)
+
+-- A row of `size` items, whatever the length of `row`.
+abbrev pub scale : ℕ → (means scales row : List Float) → List Float
+scale size middles scales row = table (standardized_item middles scales row) size
+
+abbrev pub standardized : (means scales row : List Float) → List Float
+standardized middles scales row = table (standardized_item middles scales row) (length row)
+
+abbrev pub standardized_all : (means scales : List Float) → (rows : List (List Float)) → List (List Float)
+standardized_all middles scales rows = map (standardized middles scales) rows
+
+abbrev pub unstandardized_item : (means scales row : List Float) → ℕ → Float
+unstandardized_item middles scales row j = add binary64 (mul binary64 (item j row) (item j scales)) (item j middles)
+
+abbrev pub unstandardized : (means scales row : List Float) → List Float
+unstandardized middles scales row = table (unstandardized_item middles scales row) (length row)
+
+abbrev pub range_scale : (low high : Float) → List Float → Float
+range_scale low high xs =
+  div binary64 (sub binary64 high low)
+    (cond (lt (sub binary64 (maximum xs) (minimum xs)) (mul binary64 ten epsilon)) one
+      (sub binary64 (maximum xs) (minimum xs)))
+
+abbrev pub range_offset : (low high : Float) → List Float → Float
+range_offset low high xs = sub binary64 low (mul binary64 (minimum xs) (range_scale low high xs))
+
+abbrev pub range_scales : (low high : Float) → List (List Float) → ℕ → List Float
+range_scales low high rows width = table (λ j. range_scale low high (column j rows)) width
+
+abbrev pub range_offsets : (low high : Float) → List (List Float) → ℕ → List Float
+range_offsets low high rows width = table (λ j. range_offset low high (column j rows)) width
+
+abbrev pub ranged_item : (scales offsets row : List Float) → ℕ → Float
+ranged_item scales offsets row j = add binary64 (mul binary64 (item j row) (item j scales)) (item j offsets)
+
+abbrev pub ranged : (scales offsets row : List Float) → List Float
+ranged scales offsets row = table (ranged_item scales offsets row) (length row)
+
+abbrev pub unranged_item : (scales offsets row : List Float) → ℕ → Float
+unranged_item scales offsets row j = div binary64 (sub binary64 (item j row) (item j offsets)) (item j scales)
+
+abbrev pub unranged : (scales offsets row : List Float) → List Float
+unranged scales offsets row = table (unranged_item scales offsets row) (length row)

@@ -1,0 +1,36 @@
+-- The folds have as many rows as there are.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.math.specs.Tables use length-over
+from Rattle.selection.specs use copies, folds, folds_from, share
+from native.Bool use eqb, ltb
+from native.List use length, length-append
+from std.Bool use cond, false, true
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- How many of the folds before `fold` have one row more.
+more : (extra fold : ℕ) → ℕ
+more extra fold = cond (ltb fold extra) fold extra
+
+share_is : (size count fold : ℕ) → 0 < count → share size count fold ≡ size / count + cond (ltb fold (size % count)) 1 0
+share_is size count fold some =
+  ap (λ b. cond b 0 (size / count + cond (ltb fold (size % count)) 1 0)) (let e : eqb count 0 ≡ false = grind in e)
+
+one_more : (extra fold : ℕ) → more extra (fold + 1) ≡ more extra fold + cond (ltb fold extra) 1 0
+unfolding more
+one_more extra fold = grind
+
+long_from : (size count left fold : ℕ) → 0 < count →
+  length (folds_from size count left fold) + more (size % count) fold ≡ left * (size / count) + more (size % count) (fold + left)
+long_from size count zero fold some = grind
+long_from size count (suc left) fold some =
+  let rest = long_from size count left (fold + 1) some in
+  let first : length (copies (share size count fold) fold) ≡ share size count fold = length-over (λ _. fold) 0 (share size count fold) in
+  let both = length-append (copies (share size count fold) fold) (folds_from size count left (fold + 1)) in
+  let same : more (size % count) (fold + suc left) ≡ more (size % count) (fold + 1 + left) =
+    ap (more (size % count)) (let e : fold + suc left ≡ fold + 1 + left = omega in e) in
+  omega (rest, first, both, same, share_is size count fold some, one_more (size % count) fold)
+
+pub length-folds : (size count : ℕ) → 0 < count → length (folds size count) ≡ size
+unfolding more
+length-folds size count some = grind (long_from size count count 0 some)

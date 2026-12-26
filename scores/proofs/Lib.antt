@@ -1,0 +1,242 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use InOrder, inserted, key_of, sorted
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some
+use Rattle.math.specs as math
+from Rattle.math.specs use count
+from Rattle.math.specs.Tables use length-over, table_push
+from Rattle.metrics.specs use f1, one_if, recall, tally
+from Rattle.scores.crate.needs use
+    balanced_accuracy_score-loop-class-preserved-goal, below-loop-low-init-goal, below-loop-low-preserved-goal, below-returns-goal,
+    chosen-loop-label-preserved-goal, macro_f1_score-loop-class-preserved-goal, roc_auc_score-loop-x-preserved-goal, roc_auc_score-returns-goal
+use Rattle.scores.specs as specs
+from Rattle.tree.specs use tidied
+from RattleGenerated.Prelude use Bool, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Float use Float, binary64
+from native.List use drop_of_length-le, get_elem?, get_elem?-eq-none
+from std.Bool use beq
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- How many keys are below another
+
+-- If those before `n` pass and no other one does, then `n` pass.
+split_count : (closed : Bool) (key : ℕ) (keys : List ℕ) (n : ℕ) → n ≤ length keys →
+  ((i k : ℕ) → i < n → get_elem? keys i ≡ Some k → specs.passes closed key k ≡ true) →
+  ((i k : ℕ) → n ≤ i → get_elem? keys i ≡ Some k → specs.passes closed key k ≡ false) → n ≡ specs.below closed key keys
+split_count closed key [] n inside front back = omega only (inside)
+split_count closed key (k ∷ keys) zero inside front back =
+  split_count closed key keys zero omega (λ i x less. absurd omega) (λ i x _ at. back (suc i) x omega at)
+    ∙ sym (ap (λ t. one_if t + specs.below closed key keys) (back 0 k omega refl) ∙ omega)
+split_count closed key (k ∷ keys) (suc n) inside front back =
+  let rest : n ≡ specs.below closed key keys = split_count closed key keys n (omega only (inside)) (λ i x less at. front (suc i) x (omega only (less)) at)
+    (λ i x past at. back (suc i) x (omega only (past)) at) in
+  (let e : suc n ≡ 1 + specs.below closed key keys = omega only (rest) in e) ∙ sym (ap (λ t. one_if t + specs.below closed key keys) (front 0 k omega refl))
+
+-- What is below a key that passes also passes.
+down : (closed : Bool) (key a b : ℕ) → a ≤ b → specs.passes closed key b ≡ true → specs.passes closed key a ≡ true
+down true key a b less is = grind
+down false key a b less is = grind
+
+up : (closed : Bool) (key a b : ℕ) → a ≤ b → specs.passes closed key a ≡ false → specs.passes closed key b ≡ false
+up true key a b less is = grind
+up false key a b less is = grind
+
+at_most : (keys : List ℕ) → InOrder keys → (i j x y : ℕ) → i ≤ j → get_elem? keys i ≡ Some x → get_elem? keys j ≡ Some y → x ≤ y
+at_most keys order i j x y less at_i at_j =
+  let cases : (i < j) ⊎ (i ≡ j) = omega only (less) in
+  elim cases [
+      inl below ↦ order i j x y below at_i at_j
+    | inr same ↦ let equal : x ≡ y = cc only (at_i, at_j, same) in omega only (equal)
+    ]
+
+pub below-loop-low-init {𝓁} : below-loop-low-init-goal {𝓁}
+below-loop-low-init known =
+  (omega, grind only (known.len-high.ensures.value), λ _ i k less. absurd omega,
+   λ _ i k past at. absurd (grind only (known.len-high.ensures.value, past, at, get_elem?-eq-none)))
+
+pub below-loop-low-preserved {𝓁} : below-loop-low-preserved-goal {𝓁}
+below-loop-low-preserved known =
+  let keys : List ℕ = known.args.keys.now in
+  let key : ℕ = known.args.key in
+  let closed : Bool = known.args.closed in
+  let m : ℕ = known.middle.result in
+  let old = known.loop-low.invariant in
+  let inside : (known.loop-low.low ≤ m) × (m < known.loop-low.high) = (omega only (known.middle.is, known.loop-low-test.is), omega only (known.middle.is, known.loop-low-test.is)) in
+  let there : (x : ℕ) × (get_elem? keys m ≡ Some x) × (known.if-closed.passes ≡ specs.passes closed key x) = elim known.if-closed.branch [
+      inl way ↦ (way.element-keys.value, way.element-keys.is, way.passes-is ∙ way.passes.is ∙ sym (ap (λ c. cond c (leb way.element-keys.value key) (ltb way.element-keys.value key)) way.if-closed.is))
+    | inr way ↦ (way.element-keys.value, way.element-keys.is, way.passes-is ∙ way.passes.is ∙ sym (ap (λ c. cond c (leb way.element-keys.value key) (ltb way.element-keys.value key)) way.if-closed.is))
+    ] in
+  elim known.if-passes.branch [
+      inl way ↦
+        (omega only (way.low-is, way.low.is, way.high-is, inside.1), omega only (way.high-is, old.1),
+         λ order i k less at. down closed key k there.0 (at_most keys order i m k there.0 (omega only (less, way.low-is, way.low.is)) at there.1) (sym there.2 ∙ way.if-passes.is),
+         λ order i k past at. old.3 order i k (omega only (past, way.high-is)) at)
+    | inr way ↦
+        (omega only (way.low-is, way.high-is, inside.0), omega only (way.high-is, inside.1, old.1),
+         λ order i k less at. old.2 order i k (omega only (less, way.low-is)) at,
+         λ order i k past at. up closed key there.0 k (at_most keys order m i there.0 k (omega only (past, way.high-is)) there.1 at) (sym there.2 ∙ way.if-passes.is))
+    ]
+
+pub below-returns {𝓁} : below-returns-goal {𝓁}
+below-returns known order =
+  let old = known.loop-low.invariant in
+  split_count known.args.closed known.args.key known.args.keys.now known.loop-low.low (omega only (old.0, old.1)) (old.2 order)
+    (λ i k past at. old.3 order i k (omega only (past, known.loop-low-test.is)) at)
+
+-- ---- Sorting changes no count
+
+below_inserted : (closed : Bool) (key x : ℕ) (xs : List ℕ) →
+  specs.below closed key (inserted x xs) ≡ one_if (specs.passes closed key x) + specs.below closed key xs
+below_inserted closed key x [] = refl
+below_inserted closed key x (y ∷ xs) = go (below_inserted closed key x xs) (leb x y)
+  where
+    go : specs.below closed key (inserted x xs) ≡ one_if (specs.passes closed key x) + specs.below closed key xs →
+      (t : Bool) → specs.below closed key (cond t (x ∷ y ∷ xs) (y ∷ inserted x xs))
+      ≡ one_if (specs.passes closed key x) + (one_if (specs.passes closed key y) + specs.below closed key xs)
+    go rest true = refl
+    go rest false = ap (λ n. one_if (specs.passes closed key y) + n) rest ∙ omega
+
+below_sorted : (closed : Bool) (key : ℕ) (xs : List ℕ) → specs.below closed key (sorted xs) ≡ specs.below closed key xs
+below_sorted closed key [] = refl
+below_sorted closed key (x ∷ xs) = below_inserted closed key x (sorted xs) ∙ ap (λ n. one_if (specs.passes closed key x) + n) (below_sorted closed key xs)
+
+length_inserted : (x : ℕ) (xs : List ℕ) → length (inserted x xs) ≡ suc (length xs)
+length_inserted x [] = refl
+length_inserted x (y ∷ xs) = go (length_inserted x xs) (leb x y)
+  where
+    go : length (inserted x xs) ≡ suc (length xs) → (t : Bool) → length (cond t (x ∷ y ∷ xs) (y ∷ inserted x xs)) ≡ suc (suc (length xs))
+    go rest true = refl
+    go rest false = ap suc rest
+
+length_sorted : (xs : List ℕ) → length (sorted xs) ≡ length xs
+length_sorted [] = refl
+length_sorted (x ∷ xs) = length_inserted x (sorted xs) ∙ ap suc (length_sorted xs)
+
+length_map : {A B : Type 0} (f : A → B) (xs : List A) → length (map f xs) ≡ length xs
+length_map f [] = refl
+length_map f (x ∷ xs) = ap suc (length_map f xs)
+
+beaten_sorted : (keys : List ℕ) (xs : List Float) → map (specs.beaten (sorted keys)) xs ≡ map (specs.beaten keys) xs
+beaten_sorted keys [] = refl
+beaten_sorted keys (x ∷ xs) =
+  λ k. add binary64 (count (below_sorted false (key_of x) keys k)) (count (below_sorted true (key_of x) keys k)) ∷ beaten_sorted keys xs k
+
+pub roc_auc_score-loop-x-preserved {𝓁} : roc_auc_score-loop-x-preserved-goal {𝓁}
+roc_auc_score-loop-x-preserved known =
+  let downs : List ℕ = known.sorted_keys-downs.result in
+  let first : known.below.result ≡ specs.below false (key_of known.in-Some.field-0.now) downs =
+    known.below.ensures.value (λ i j x y less at_i at_j. known.sorted_keys-downs.ensures.order i j x y less (grind only (known.deref-4.ensures.value, at_i)) (grind only (known.deref-4.ensures.value, at_j)))
+      ∙ (λ k. specs.below false (known.key_of-key.ensures.value k) ((let same : known.deref-4.result.now ≡ downs = grind_qf only (known.deref-4.ensures.value) in same) k)) in
+  let second : known.below-2.result ≡ specs.below true (key_of known.in-Some.field-0.now) downs =
+    known.below-2.ensures.value (λ i j x y less at_i at_j. known.sorted_keys-downs.ensures.order i j x y less (grind only (known.deref-5.ensures.value, at_i)) (grind only (known.deref-5.ensures.value, at_j)))
+      ∙ (λ k. specs.below true (known.key_of-key.ensures.value k) ((let same : known.deref-5.result.now ≡ downs = grind_qf only (known.deref-5.ensures.value) in same) k)) in
+  let added : known.total.result ≡ add binary64 known.loop-x.total (specs.beaten downs known.in-Some.field-0.now) =
+    known.total.is ∙ (λ k. add binary64 known.loop-x.total (add binary64 ((known.count.ensures.value ∙ ap count first) k) ((known.count-2.ensures.value ∙ ap count second) k))) in
+  let next : known.loop-x.x-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  (λ k. math.sum_from (added k) (map (specs.beaten downs) known.borrow-next.new)) ∙ sym (ap (λ l. math.sum_from known.loop-x.total (map (specs.beaten downs) l)) next)
+    ∙ known.loop-x.invariant
+
+pub roc_auc_score-returns {𝓁} : roc_auc_score-returns-goal {𝓁}
+roc_auc_score-returns known =
+  let ups : List Float = tidied (specs.chosen 1 true known.args.truth.now known.args.scores.now) in
+  let others : List Float = tidied (specs.chosen 1 false known.args.truth.now known.args.scores.now) in
+  let seen : known.deref.result.now ≡ known.chosen.result = grind_qf only (known.deref.ensures.value) in
+  let seen_2 : known.deref-2.result.now ≡ known.chosen-2.result = grind_qf only (known.deref-2.ensures.value) in
+  let seen_3 : known.deref-3.result.now ≡ known.tidied.result = grind_qf only (known.deref-3.ensures.value) in
+  let ups_are : known.tidied-ups.result ≡ ups = known.tidied-ups.ensures.value ∙ ap tidied (seen ∙ known.chosen.ensures.value) in
+  let downs_are : known.sorted_keys-downs.result ≡ sorted (map key_of others) =
+    known.sorted_keys-downs.ensures.value ∙ ap (λ l. sorted (map key_of l)) (seen_3 ∙ known.tidied.ensures.value ∙ ap tidied (seen_2 ∙ known.chosen-2.ensures.value)) in
+  let ended : known.loop-x.x-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+  let total_is : known.loop-x.total ≡ math.sum_from math.zero (map (specs.beaten (map key_of others)) ups) =
+    sym (ap (λ l. math.sum_from known.loop-x.total (map (specs.beaten known.sorted_keys-downs.result) l)) ended) ∙ known.loop-x.invariant
+      ∙ (λ k. math.sum_from math.zero (map (specs.beaten (downs_are k)) (ups_are k))) ∙ ap (math.sum_from math.zero) (beaten_sorted (map key_of others) ups) in
+  let many : known.count-3.result ≡ count (length ups) = known.count-3.ensures.value ∙ ap count (known.len.ensures.value ∙ ap length ups_are) in
+  let few : known.count-4.result ≡ count (length others) =
+    known.count-4.ensures.value ∙ ap count (known.len-2.ensures.value ∙ ap length downs_are ∙ length_sorted (map key_of others) ∙ length_map key_of others) in
+  λ k. div binary64 (total_is k) (mul binary64 (known.new.ensures.value k) (mul binary64 (many k) (few k)))
+
+-- ---- The other loops
+
+wanted_is : (is wanted : Bool) → beq is wanted ≡ specs.is_wanted is wanted
+wanted_is true true = refl
+wanted_is true false = refl
+wanted_is false true = refl
+wanted_is false false = refl
+
+none_chosen : (class : ℕ) (wanted : Bool) (truth : List ℕ) → specs.chosen class wanted truth [] ≡ []
+none_chosen class wanted [] = refl
+none_chosen class wanted (_ ∷ _) = refl
+
+pub macro_f1_score-loop-class-preserved {𝓁} : macro_f1_score-loop-class-preserved-goal {𝓁}
+macro_f1_score-loop-class-preserved known =
+  table_push (f1 known.args.truth.now known.args.guess.now) known.loop-class.all known.borrow-push.new known.loop-class.class known.class.result known.args.classes
+    known.f1_score.result known.loop-class-test.is known.class.is known.push.ensures.value known.f1_score.ensures.value known.loop-class.invariant
+
+recalls_next : (truth guess : List ℕ) (out new : List Float) (class next classes : ℕ) → class < classes → next ≡ class + 1 →
+  new ≡ out ++ cond (ltb 0 (tally class truth)) [ recall truth guess class ] [] →
+  new ++ specs.recalls truth guess next (classes - next) ≡ out ++ specs.recalls truth guess class (classes - class)
+recalls_next truth guess out new class next classes inside step added =
+  let some : List Float = cond (ltb 0 (tally class truth)) [ recall truth guess class ] [] in
+  (λ k. added k ++ specs.recalls truth guess (step k) (classes - step k))
+    ∙ append_assoc out some (specs.recalls truth guess (class + 1) (classes - (class + 1)))
+    ∙ ap (λ n. out ++ specs.recalls truth guess class n) (let e : suc (classes - (class + 1)) ≡ classes - class = omega in e)
+
+pub balanced_accuracy_score-loop-class-preserved {𝓁} : balanced_accuracy_score-loop-class-preserved-goal {𝓁}
+balanced_accuracy_score-loop-class-preserved known =
+  let truth : List ℕ = known.args.truth.now in
+  let guess : List ℕ = known.args.guess.now in
+  let class : ℕ = known.loop-class.class in
+  let added : known.if-tally.all ≡ known.loop-class.all ++ cond (ltb 0 (tally class truth)) [ recall truth guess class ] [] = elim known.if-tally.branch [
+      inl way ↦ way.all-is ∙ way.push.ensures.value ∙ ap (λ x. known.loop-class.all ++ [ x ]) way.recall.ensures.value
+        ∙ sym (ap (λ t. known.loop-class.all ++ cond t [ recall truth guess class ] [])
+            (let t : ltb 0 (tally class truth) ≡ true = grind only (way.if-tally.is, known.tally.ensures.value) in t))
+    | inr way ↦ way.all-is ∙ sym (append-nil known.loop-class.all)
+        ∙ sym (ap (λ t. known.loop-class.all ++ cond t [ recall truth guess class ] [])
+            (let t : ltb 0 (tally class truth) ≡ false = grind only (way.if-tally.is, known.tally.ensures.value) in t))
+    ] in
+  recalls_next truth guess known.loop-class.all known.if-tally.all class known.class.result known.args.classes known.loop-class-test.is known.class.is added
+    ∙ known.loop-class.invariant
+
+pub chosen-loop-label-preserved {𝓁} : chosen-loop-label-preserved-goal {𝓁}
+chosen-loop-label-preserved known =
+  let class : ℕ = known.args.class in
+  let wanted : Bool = known.args.wanted in
+  let scores : List Float = known.args.scores.now in
+  let label : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let i : ℕ = known.loop-label.i in
+  let next : known.loop-label.label-iterator ≡ label ∷ rest = grind only (known.next.ensures.value, known.in-Some.is) in
+  let before : known.loop-label.out ++ specs.chosen class wanted (label ∷ rest) (drop i scores) ≡ specs.chosen class wanted known.args.truth.now scores =
+    sym (ap (λ l. known.loop-label.out ++ specs.chosen class wanted l (drop i scores)) next) ∙ known.loop-label.invariant.1 in
+  let step : (x : Float) → get_elem? scores i ≡ Some x →
+      known.loop-label.out ++ (cond (specs.is_wanted (eqb label class) wanted) [ x ] [] ++ specs.chosen class wanted rest (drop (i + 1) scores))
+        ≡ specs.chosen class wanted known.args.truth.now scores =
+    λ x at. sym (ap (λ l. known.loop-label.out ++ specs.chosen class wanted (label ∷ rest) l) (drop_next scores i at)) ∙ before in
+  let past : length scores ≤ i → known.loop-label.out ++ specs.chosen class wanted rest (drop (i + 1) scores) ≡ specs.chosen class wanted known.args.truth.now scores =
+    λ after. ap (λ l. known.loop-label.out ++ specs.chosen class wanted rest l) (drop_of_length-le scores (omega only (after)))
+      ∙ ap (λ l. known.loop-label.out ++ l) (none_chosen class wanted rest)
+      ∙ sym (ap (λ l. known.loop-label.out ++ specs.chosen class wanted (label ∷ rest) l) (drop_of_length-le scores after)) ∙ before in
+  let size : length known.loop-label.label-iterator ≡ suc (length rest) = ap length next in
+  (omega only (known.i.is, size, known.loop-label.invariant.0),
+   (λ k. known.after-if-i-len.out ++ specs.chosen class wanted rest (drop (known.i.is k) scores)) ∙ elim known.after-if-i-len.branch [
+       inl way ↦
+         let is : specs.is_wanted (eqb label class) wanted ≡ true = sym (wanted_is (eqb label class) wanted) ∙ way.if-label-wanted.is in
+         ap (λ l. l ++ specs.chosen class wanted rest (drop (i + 1) scores)) (way.out-is ∙ way.push.ensures.value)
+           ∙ append_assoc known.loop-label.out [ way.element-scores.value ] (specs.chosen class wanted rest (drop (i + 1) scores))
+           ∙ sym (ap (λ t. known.loop-label.out ++ (cond t [ way.element-scores.value ] [] ++ specs.chosen class wanted rest (drop (i + 1) scores))) is)
+           ∙ step way.element-scores.value way.element-scores.is
+     | inr way ↦ ap (λ l. l ++ specs.chosen class wanted rest (drop (i + 1) scores)) way.out-is ∙ elim way.not-then-i-len.branch [
+           inl not_so ↦ past (grind only (not_so.if-i-len.is, known.len-2.ensures.value))
+         | inr not_so ↦
+             let is : specs.is_wanted (eqb label class) wanted ≡ false = sym (wanted_is (eqb label class) wanted) ∙ not_so.if-label-wanted.is in
+             let there : (x : Float) × (get_elem? scores i ≡ Some x) = has_some scores i (grind only (not_so.if-i-len.is, known.len-2.ensures.value)) in
+             sym (ap (λ t. known.loop-label.out ++ (cond t [ there.0 ] [] ++ specs.chosen class wanted rest (drop (i + 1) scores))) is) ∙ step there.0 there.1
+         ]
+     ])

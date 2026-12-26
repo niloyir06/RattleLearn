@@ -1,0 +1,168 @@
+-- The model and its predictions. `cols` is the matrix of the samples by its columns.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+pub from Rattle.algebra.specs use columns, zeros
+from Rattle.algebra.specs use add_scaled, add_square_gaps, line
+from Rattle.bayes.types use Gaussian
+pub from Rattle.weighing.specs use totals
+from Rattle.math.specs use argmax, chosen, count, exp, item, ln, maximum, mean, one, sum, variance, zero
+from Rattle.math.specs.Tables use table
+from Rattle.metrics.specs use tally
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc
+from native.List use length, set
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌∷◌
+
+-- The float nearest to 2π, which is 6.283185307179586, and one half.
+abbrev pub two_pi : Float
+two_pi = fin false 884279719003555 (negsuc 46)
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub spreads : List (List Float) → List Float
+spreads cols = table (λ j. variance (line j cols)) (length cols)
+
+abbrev pub extra : Float → List (List Float) → Float
+extra smoothing cols = mul binary64 smoothing (maximum (spreads cols))
+
+abbrev pub priors : List ℕ → ℕ → List Float
+priors labels classes = table (λ class. div binary64 (count (tally class labels)) (count (length labels))) classes
+
+abbrev pub class_means : List (List Float) → List ℕ → ℕ → List Float
+class_means cols labels class = table (λ j. mean (chosen class labels (line j cols))) (length cols)
+
+abbrev pub class_variances : List (List Float) → List ℕ → Float → ℕ → List Float
+class_variances cols labels more class =
+  table (λ j. add binary64 (variance (chosen class labels (line j cols))) more) (length cols)
+
+-- ---- How the fit goes through the rows
+
+abbrev pub gather_gaps : (means sums : List (List Float)) → List ℕ → (rows : List (List Float)) → List (List Float)
+gather_gaps middles sums [] _ = sums
+gather_gaps middles sums (_ ∷ _) [] = sums
+gather_gaps middles sums (owner ∷ owners) (row ∷ rows) =
+  gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) owners rows
+
+abbrev pub averaged : (sums : List Float) (by more : Float) → List Float
+averaged sums by more = map (λ x. add binary64 (div binary64 x by) more) sums
+
+abbrev pub raised : (sums : List Float) (size : ℕ) (more : Float) → List Float
+raised sums size more = averaged sums (count size) more
+
+abbrev pub all_means : List (List Float) → List ℕ → ℕ → List (List Float)
+all_means cols labels classes = table (class_means cols labels) classes
+
+abbrev pub all_variances : List (List Float) → List ℕ → Float → ℕ → List (List Float)
+all_variances cols labels more classes = table (class_variances cols labels more) classes
+
+-- ---- With weights
+
+abbrev pub add_weighed_gaps : (sums : List Float) (weight : Float) (centers xs : List Float) → List Float
+add_weighed_gaps sums weight centers xs =
+  table (λ j. add binary64 (item j sums)
+      (mul binary64 weight (mul binary64 (sub binary64 (item j xs) (item j centers)) (sub binary64 (item j xs) (item j centers)))))
+    (length sums)
+
+-- Goes through the rows, from the one with the number `i` on, and changes the sums of each one's class by it.
+abbrev pub gathered : (change : (i label : ℕ) → (sums row : List Float) → List Float) → (i : ℕ) → (sums : List (List Float)) → List ℕ →
+  (rows : List (List Float)) → List (List Float)
+gathered change i sums [] _ = sums
+gathered change i sums (_ ∷ _) [] = sums
+gathered change i sums (label ∷ labels) (row ∷ rows) = gathered change (i + 1) (set sums label (change i label (line label sums) row)) labels rows
+
+abbrev pub with_row : (weights : List Float) → (i label : ℕ) → (sums row : List Float) → List Float
+with_row weights i label sums row = add_scaled sums (item i weights) row
+
+abbrev pub with_gaps : (means : List (List Float)) → (weights : List Float) → (i label : ℕ) → (sums row : List Float) → List Float
+with_gaps middles weights i label sums row = add_weighed_gaps sums (item i weights) (line label middles) row
+
+abbrev pub blanks : (classes width : ℕ) → List (List Float)
+blanks classes width = table (λ _. zeros width) classes
+
+abbrev pub divisor : Float → Float
+divisor total = cond (eq total zero) one total
+
+abbrev pub all_averaged : (sums : List (List Float)) → (totals : List Float) → (more : Float) → List (List Float)
+all_averaged sums totals more = table (λ class. averaged (line class sums) (divisor (item class totals)) more) (length totals)
+
+abbrev pub weighed_means : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → List (List Float)
+weighed_means rows labels weights width classes =
+  all_averaged (gathered (with_row weights) 0 (blanks classes width) labels rows) (totals labels weights classes) zero
+
+abbrev pub fit_weighted : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → (smoothing : Float) → Gaussian
+fit_weighted rows labels weights width classes smoothing = record {
+  priors = averaged (totals labels weights classes) (sum (totals labels weights classes)) zero;
+  means = weighed_means rows labels weights width classes;
+  variances =
+    all_averaged (gathered (with_gaps (weighed_means rows labels weights width classes) weights) 0 (blanks classes width) labels rows)
+      (totals labels weights classes) (extra smoothing (columns rows width));
+}
+
+-- ---- Predictions
+
+abbrev pub surprise : (means variances point : List Float) → ℕ → Float
+surprise middles variances point j =
+  add binary64 (ln (mul binary64 two_pi (item j variances)))
+    (div binary64
+      (mul binary64 (sub binary64 (item j point) (item j middles)) (sub binary64 (item j point) (item j middles)))
+      (item j variances))
+
+abbrev pub surprises : (means variances point : List Float) → List Float
+surprises middles variances point = table (surprise middles variances point) (length point)
+
+abbrev pub reduced : (log surprise : Float) → Float
+reduced log surprise = cond (eq log (inf true)) log (sub binary64 log (mul binary64 half surprise))
+
+abbrev pub joint_item : List Float → (means variances : List (List Float)) → List Float → ℕ → Float
+joint_item shares middles variances point class =
+  reduced (ln (item class shares)) (sum (surprises (line class middles) (line class variances) point))
+
+abbrev pub joint : List Float → (means variances : List (List Float)) → List Float → List Float
+joint shares middles variances point = table (joint_item shares middles variances point) (length shares)
+
+abbrev pub predicted : List Float → (means variances : List (List Float)) → List Float → ℕ
+predicted shares middles variances point = argmax (joint shares middles variances point)
+
+abbrev pub relative : List Float → List Float
+relative xs = table (λ i. exp (sub binary64 (item i xs) (maximum xs))) (length xs)
+
+abbrev pub normalized : List Float → List Float
+normalized xs = table (λ i. div binary64 (item i xs) (sum xs)) (length xs)
+
+-- ---- Many points at once
+
+abbrev pub logs : List Float → List Float
+logs xs = map ln xs
+
+abbrev pub norms : ℕ → List Float → List Float
+norms width variances = table (λ j. ln (mul binary64 two_pi (item j variances))) width
+
+abbrev pub normed_surprise : (means variances norms point : List Float) → ℕ → Float
+normed_surprise middles variances norms point j =
+  add binary64 (item j norms)
+    (div binary64
+      (mul binary64 (sub binary64 (item j point) (item j middles)) (sub binary64 (item j point) (item j middles)))
+      (item j variances))
+
+abbrev pub total_surprise : (means variances norms point : List Float) → Float
+total_surprise middles variances norms point = sum (table (normed_surprise middles variances norms point) (length point))
+
+abbrev pub joint_item_by : List Float → (means variances norms : List (List Float)) → List Float → ℕ → Float
+joint_item_by logs middles variances norms point class =
+  reduced (item class logs) (total_surprise (line class middles) (line class variances) (line class norms) point)
+
+abbrev pub joint_by : List Float → (means variances norms : List (List Float)) → List Float → List Float
+joint_by logs middles variances norms point = table (joint_item_by logs middles variances norms point) (length logs)
+
+abbrev pub joint_all : List Float → (means variances points : List (List Float)) → List (List Float)
+joint_all shares middles variances points = map (joint shares middles variances) points
+
+abbrev pub predicted_all : List Float → (means variances points : List (List Float)) → List ℕ
+predicted_all shares middles variances points = map (predicted shares middles variances) points
+
+abbrev pub probabilities_all : List Float → (means variances points : List (List Float)) → List (List Float)
+probabilities_all shares middles variances points = map (λ point. normalized (relative (joint shares middles variances point))) points

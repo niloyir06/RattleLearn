@@ -1,0 +1,64 @@
+-- Fits that leave columns out, and when one is taken to be right.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌
+from Rattle.algebra.specs use add_scaled, line
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.linear.specs use constant, first_slopes, ridge_bounds, ridge_matrix, slope_at
+from Rattle.linear.types use Weighed
+from Rattle.math.specs use item, one, zero
+from Rattle.math.specs.Tables use every
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64
+from native.List use length, set
+from std.Bool use Bool, cond
+from std.List use List
+
+abbrev pub shrunk : (x limit : Float) → Float
+shrunk x limit = cond (lt limit x) (sub binary64 x limit) (cond (lt x (sub binary64 zero limit)) (add binary64 x limit) zero)
+
+abbrev pub best_weight : (square : List (List Float)) (limit : Float) (j : ℕ) (weight slope : Float) → Float
+best_weight square limit j weight slope =
+  let bend = item j (line j square) in
+  cond (lt zero bend) (div binary64 (shrunk (add binary64 slope (mul binary64 bend weight)) limit) bend) zero
+
+-- The weights and the slopes there, after one weight is put at its best.
+abbrev pub turned : (square : List (List Float)) (limit : Float) (j : ℕ) → List Float × List Float → List Float × List Float
+turned square limit j at =
+  let old = item j at.0 in
+  let new = best_weight square limit j old (item j at.1) in
+  cond (eq new old) at (set at.0 j new, add_scaled at.1 (sub binary64 old new) (line j square))
+
+-- The same for `left` columns, from the column `j` on.
+abbrev pub swept : (square : List (List Float)) (limit : Float) (left j : ℕ) → List Float × List Float → List Float × List Float
+swept square limit none j at = at
+swept square limit (suc left) j at = swept square limit left (j + 1) (turned square limit j at)
+
+abbrev pub excess : (weight slope limit : Float) → Float
+excess weight slope limit =
+  cond (lt zero weight) (abs (sub binary64 slope limit)) (cond (lt weight zero) (abs (add binary64 slope limit)) (sub binary64 (abs slope) limit))
+
+abbrev pub is_settled : (weights slopes : List Float) (limit : Float) (bounds : List Float) → Bool
+is_settled weights slopes limit bounds = every (λ j. le (excess (item j weights) (item j slopes) limit) (item j bounds)) (length slopes)
+
+-- At most `rounds` rounds, up to the first weights that pass the test.
+abbrev pub settled : (square : List (List Float)) (limit : Float) (bounds : List Float) (rounds : ℕ) → List Float × List Float → List Float
+settled square limit bounds none at = at.0
+settled square limit bounds (suc rounds) at =
+  cond (is_settled at.0 at.1 limit bounds) at.0 (settled square limit bounds rounds (swept square limit (length square) 0 at))
+
+abbrev pub limit_of : (alpha share : Float) → Weighed → Float
+limit_of alpha share by = mul binary64 (mul binary64 alpha share) by.total
+
+abbrev pub ridge_of : (alpha share : Float) → Weighed → Float
+ridge_of alpha share by = mul binary64 (mul binary64 alpha (sub binary64 one share)) by.total
+
+abbrev pub elastic_weights : List (List Float) → List Float → Weighed → (alpha share tolerance : Float) → (rounds : ℕ) → List Float
+elastic_weights rows targets by alpha share tolerance rounds =
+  settled (ridge_matrix rows targets by (ridge_of alpha share by)) (limit_of alpha share by) (ridge_bounds rows targets by tolerance) rounds
+    (constant zero (length by.centers), first_slopes rows targets by (ridge_of alpha share by))
+
+-- Whether some weights are the best ones. This doesn't depend on how they were found.
+abbrev pub is_elastic_optimal : List (List Float) → List Float → Weighed → (alpha share tolerance : Float) → List Float → Bool
+is_elastic_optimal rows targets by alpha share tolerance weights =
+  is_settled weights (slope_at rows targets by (ridge_of alpha share by) weights) (limit_of alpha share by) (ridge_bounds rows targets by tolerance)

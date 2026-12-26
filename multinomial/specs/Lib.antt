@@ -1,0 +1,207 @@
+-- Logistic regression for any number of classes. What there is for each class is in lists with an item for each class.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+pub from Rattle.algebra.specs use add_scaled, line, product, times
+from Rattle.algebra.specs use column_sums, is_flat
+pub from Rattle.linear.specs use scores
+from Rattle.linear.specs use constant, first_inverse, front, grown, indicators, logistic_penalties, minus_one, residuals, slope_of
+from Rattle.linear.types use Linear
+from Rattle.math.specs use column, count, dot, exp, item, maximum, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.multinomial.types use Pair, Place, Problem
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use pos
+from RattleOwnership.References use RefValue
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing_there, some
+
+-- ---- Chances
+
+abbrev pub tops : List (List Float) → ℕ → List Float
+tops points size = table (λ i. maximum (column i points)) size
+
+abbrev pub risen : (tops xs : List Float) → List Float
+risen tops xs = table (λ i. exp (sub binary64 (item i xs) (item i tops))) (length tops)
+
+abbrev pub shared : (totals xs : List Float) → List Float
+shared totals xs = table (λ i. div binary64 (item i xs) (item i totals)) (length totals)
+
+abbrev pub all_risen : List (List Float) → ℕ → List (List Float)
+all_risen points size = table (λ k. risen (tops points size) (line k points)) (length points)
+
+abbrev pub over_totals : List (List Float) → ℕ → ℕ → List (List Float)
+over_totals risen size classes = table (λ k. shared (column_sums risen size) (line k risen)) classes
+
+-- The softmax of the points at each of `size` rows.
+abbrev pub chances : List (List Float) → ℕ → List (List Float)
+chances points size = over_totals (all_risen points size) size (length points)
+
+-- ---- Weights of all classes
+
+abbrev pub all_plus : List (List Float) → Float → List (List Float) → List (List Float)
+all_plus xs factor ys = table (λ k. add_scaled (line k xs) factor (line k ys)) (length xs)
+
+abbrev pub all_dot : (xs ys : List (List Float)) → Float
+all_dot xs ys = sum (table (λ k. dot (line k xs) (line k ys)) (length xs))
+
+abbrev pub heights : List (List Float) → List (List Float) → ℕ → List (List Float)
+heights rows weights width = table (λ k. scores rows (line k weights) width) (length weights)
+
+abbrev pub scaled_line : Float → List Float → List Float
+scaled_line factor xs = add_scaled (constant zero (length xs)) factor xs
+
+abbrev pub all_scaled : Float → List (List Float) → List (List Float)
+all_scaled factor xs = table (λ k. scaled_line factor (line k xs)) (length xs)
+
+abbrev pub turned : List (List Float) → List (List Float) → List (List Float)
+turned inverse slopes = table (λ k. product inverse (line k slopes)) (length slopes)
+
+-- What a pair does to the slope before the other pairs see it, and to the step that they give.
+abbrev pub far_of : Pair → List (List Float) → Float
+far_of pair slopes = div binary64 (all_dot pair.moved slopes) pair.worth
+
+abbrev pub back_from : Pair → Float → List (List Float) → List (List Float)
+back_from pair far step = all_plus step (sub binary64 far (div binary64 (all_dot pair.change step) pair.worth)) pair.moved
+
+abbrev pub through : (List (List Float) → List (List Float)) → Option Pair → List (List Float) → List (List Float)
+through go nothing_there slopes = go slopes
+through go (some pair) slopes =
+  back_from pair (far_of pair slopes) (go (all_plus slopes (sub binary64 zero (far_of pair slopes)) pair.change))
+
+-- BFGS, by the first `known` pairs. The last of them counts first.
+abbrev pub steered : List (List Float) → List Pair → (known : ℕ) → List (List Float) → List (List Float)
+steered inverse pairs none slopes = turned inverse slopes
+steered inverse pairs (suc known) slopes = through (steered inverse pairs known) (get_elem? pairs known) slopes
+
+-- ---- The slope, and how it changes
+
+abbrev pub slope_for : Problem → (chances weights : List (List Float)) → ℕ → List Float
+slope_for problem chances weights k =
+  slope_of problem.rows.now problem.width (residuals (line k problem.marks) (line k chances) problem.scales) problem.penalties (line k weights)
+
+abbrev pub slopes_at : Problem → (chances weights : List (List Float)) → List (List Float)
+slopes_at problem chances weights = table (slope_for problem chances weights) (length weights)
+
+abbrev pub place : Problem → (weights points : List (List Float)) → Place
+place problem weights points = record {
+  weights = weights;
+  points = points;
+  chances = chances points (length problem.rows.now);
+  slopes = slopes_at problem (chances points (length problem.rows.now)) weights;
+}
+
+abbrev pub fresh : Problem → List (List Float) → Place
+fresh problem weights = place problem weights (heights problem.rows.now weights problem.width)
+
+abbrev pub waves : (chances along : List (List Float)) → List (List Float)
+waves chances along = table (λ k. times (line k chances) (line k along)) (length chances)
+
+abbrev pub bends : (chances along means scales : List Float) → List Float
+bends chances along means scales =
+  table (λ i. mul binary64 (item i scales) (mul binary64 (item i chances) (sub binary64 (item i along) (item i means)))) (length means)
+
+abbrev pub pull_of : Problem → (chances step along : List (List Float)) → (means : List Float) → ℕ → Float
+pull_of problem chances step along means k =
+  add binary64 (dot (bends (line k chances) (line k along) means problem.scales) (line k along)) (dot (times problem.penalties (line k step)) (line k step))
+
+abbrev pub pull : Problem → (chances step along : List (List Float)) → Float
+pull problem chances step along =
+  sum (table (pull_of problem chances step along (column_sums (waves chances along) (length problem.rows.now))) (length chances))
+
+abbrev pub still_of : Problem → (chances weights step along : List (List Float)) → ℕ → Float
+still_of problem chances weights step along k =
+  sub binary64 (dot (line k along) (residuals (line k problem.marks) (line k chances) problem.scales)) (dot (times problem.penalties (line k weights)) (line k step))
+
+abbrev pub still : Problem → (chances weights step along : List (List Float)) → Float
+still problem chances weights step along = sum (table (still_of problem chances weights step along) (length weights))
+
+abbrev pub reach_from : Problem → Place → (step along : List (List Float)) → (near : Float) → (some_chances : List (List Float)) → Float
+reach_from problem at step along near some_chances =
+  add binary64 near (div binary64 (still problem some_chances (all_plus at.weights near step) step along) (pull problem some_chances step along))
+
+abbrev pub reach_near : Problem → Place → (step along : List (List Float)) → Float
+reach_near problem at step along = div binary64 (all_dot at.slopes step) (pull problem at.chances step along)
+
+abbrev pub reach : Problem → Place → (step along : List (List Float)) → Float
+reach problem at step along =
+  reach_from problem at step along (reach_near problem at step along)
+    (chances (all_plus at.points (reach_near problem at step along) along) (length problem.rows.now))
+
+-- ---- The fit
+
+abbrev pub pair_of : (moved change : List (List Float)) → Pair
+pair_of moved change = record { moved = moved; change = change; worth = all_dot moved change }
+
+abbrev pub landed : Place → (step : List (List Float)) → (far : Float) → (next : Place) → Place × Pair
+landed at step far next = (next, pair_of (all_scaled far step) (all_plus at.slopes minus_one next.slopes))
+
+abbrev pub gone : Problem → Place → (step along : List (List Float)) → (far : Float) → Place × Pair
+gone problem at step along far = landed at step far (place problem (all_plus at.weights far step) (all_plus at.points far along))
+
+abbrev pub stepped : Problem → Place → (step along : List (List Float)) → Place × Pair
+stepped problem at step along = gone problem at step along (reach problem at step along)
+
+abbrev pub headed : Problem → Place → (step : List (List Float)) → Place × Pair
+headed problem at step = stepped problem at step (heights problem.rows.now step problem.width)
+
+abbrev pub advance : Problem → List (List Float) → List Pair → Place → Place × Pair
+advance problem inverse pairs at = headed problem at (steered inverse pairs (length pairs) at.slopes)
+
+abbrev pub all_flat : (bounds : List Float) → List (List Float) → Bool
+all_flat bounds [] = true
+all_flat bounds (one ∷ slopes) = cond (is_flat one bounds) (all_flat bounds slopes) false
+
+abbrev pub onward : (List Pair → Place → Place) → List Pair → Place × Pair → Place
+onward go pairs there = cond (lt zero there.1.worth) (go (pairs ++ [ there.1 ]) there.0) there.0
+
+abbrev pub climb : Problem → List (List Float) → (rounds : ℕ) → List Pair → Place → Place
+climb problem inverse none pairs at = at
+climb problem inverse (suc rounds) pairs at =
+  cond (all_flat problem.bounds at.slopes) at (onward (climb problem inverse rounds) pairs (advance problem inverse pairs at))
+
+-- Whether the slope at these weights is within the bounds. At such a place a fit is right.
+abbrev pub is_optimal : Problem → List (List Float) → Bool
+is_optimal problem weights = all_flat problem.bounds (fresh problem weights).slopes
+
+abbrev pub tries : Problem → List (List Float) → (rounds goes : ℕ) → List (List Float) → List (List Float)
+tries problem inverse rounds none weights = weights
+tries problem inverse rounds (suc goes) weights =
+  cond (is_optimal problem weights) weights (tries problem inverse rounds goes (climb problem inverse rounds [] (fresh problem weights)).weights)
+
+abbrev pub line_of : ℕ → List Float → Linear
+line_of width weights = record { weights = front weights width; intercept = item width weights }
+
+abbrev pub all_marks : List ℕ → ℕ → List (List Float)
+all_marks labels classes = table (λ k. indicators k labels) classes
+
+abbrev pub nothing : (size classes : ℕ) → List (List Float)
+nothing size classes = table (λ _. constant zero size) classes
+
+abbrev pub if_optimal : Problem → List (List Float) → Option (List Linear)
+if_optimal problem weights = cond (is_optimal problem weights) (some (map (line_of problem.width) weights)) nothing_there
+
+abbrev pub four : Float
+four = fin false 1 (pos 2)
+
+abbrev pub start_inverse : Problem → ℕ → List (List Float)
+start_inverse problem classes =
+  first_inverse problem.rows.now problem.width (grown (div binary64 four (count classes)) problem.scales) problem.penalties
+
+abbrev pub fit : Problem → (classes rounds : ℕ) → Option (List Linear)
+fit problem classes rounds =
+  if_optimal problem (tries problem (start_inverse problem classes) rounds 4 (nothing (length problem.penalties) classes))
+
+abbrev pub problem : RefValue (List (List Float)) → List ℕ → (width classes : ℕ) → (scales : List Float) → (tolerance : Float) → (threads : ℕ) → Problem
+problem rows labels width classes scales tolerance threads = record {
+  rows = rows;
+  width = width;
+  marks = all_marks labels classes;
+  scales = scales;
+  penalties = logistic_penalties width;
+  bounds = constant tolerance (length (logistic_penalties width));
+  threads = threads;
+}

@@ -1,0 +1,112 @@
+-- The quick way to a logistic fit: which rows it starts from, and what one round does.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_scaled, combination, improved, line, product
+from Rattle.math.specs use dot, zero
+from Rattle.math.specs.Tables use length-over
+from Rattle.linear.specs use
+    constant, is_flat, quick_along, quick_far, quick_moved, quick_rounds, quick_step, quick_there, reach, sampled, scores,
+    sigmoids, slope_after, minus_one
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from native.Nat use div-le_self
+from native.List use drop, get_elem?, length
+from std.Option use some
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub drop_past : {A : Type 0} (xs : List A) (n : ℕ) → length xs ≤ n → drop n xs ≡ []
+drop_past [] none past = refl
+drop_past [] (suc n) past = refl
+drop_past (x ∷ xs) none past = absurd omega
+drop_past (x ∷ xs) (suc n) past = drop_past xs n omega
+
+pub sampled_skip : {A : Type 0} (step wait : ℕ) (rows : List A) → sampled step wait rows ≡ sampled step 0 (drop wait rows)
+sampled_skip step none [] = refl
+sampled_skip step (suc wait) [] = refl
+sampled_skip step none (row ∷ rows) = refl
+sampled_skip step (suc wait) (row ∷ rows) = sampled_skip step wait rows
+
+pub sampled_step : {A : Type 0} (s i : ℕ) (rows : List A) (row : A) → get_elem? rows i ≡ some row →
+  sampled (suc s) 0 (drop i rows) ≡ row ∷ sampled (suc s) 0 (drop (suc (i + s)) rows)
+sampled_step s i [] row found = absurd (cc only (found))
+sampled_step s none (first ∷ rows) row found =
+  let same : first ≡ row = cc only (found) in
+  (λ k. same k ∷ (ap (λ n. sampled (suc s) n rows) (let e : suc s - 1 ≡ 0 + s = omega in e) ∙ sampled_skip (suc s) (0 + s) rows) k)
+sampled_step s (suc i) (first ∷ rows) row found =
+  sampled_step s i rows row found
+    ∙ ap (λ n. row ∷ sampled (suc s) 0 (drop n rows)) (let e : suc (i + s) ≡ suc i + s = omega in e)
+
+-- What the loop goes on with is where the next row is, or the end.
+pub sampled_push : {A : Type 0} (step i next : ℕ) (rows : List A) (row : A) (out new : List A) {all : List A} →
+  1 ≤ step → get_elem? rows i ≡ some row → drop next rows ≡ drop (i + step) rows → new ≡ out ++ [ row ] →
+  out ++ sampled step 0 (drop i rows) ≡ all → new ++ sampled step 0 (drop next rows) ≡ all
+sampled_push none i next rows row out new positive found ends new_is so_far = absurd omega
+sampled_push (suc s) i next rows row out new positive found ends new_is so_far =
+  (λ k. new_is k ++ sampled (suc s) 0 (ends k))
+    ∙ append_assoc out [ row ] (sampled (suc s) 0 (drop (i + suc s) rows))
+    ∙ ap (λ n. out ++ (row ∷ sampled (suc s) 0 (drop n rows))) (let e : i + suc s ≡ suc (i + s) = omega in e)
+    ∙ ap (λ l. out ++ l) (sym (sampled_step s i rows row found))
+    ∙ so_far
+
+-- Each row after the next `wait` ones, whether the step is 1 or 0.
+pub sampled_all : {A : Type 0} (wait : ℕ) (rows : List A) → sampled 1 wait rows ≡ sampled 0 wait rows
+sampled_all none [] = refl
+sampled_all (suc wait) [] = refl
+sampled_all none (row ∷ rows) = ap (λ l. row ∷ l) (sampled_all 0 rows)
+sampled_all (suc wait) (row ∷ rows) = sampled_all wait rows
+
+-- What both loops that take a sample do in a round, and at the end.
+pub sampled_next : {A : Type 0} (step i next : ℕ) (rows : List A) (row : A) (out new : List A) {all : List A} →
+  1 ≤ step → get_elem? rows i ≡ some row → i ≤ length rows →
+  (length rows - i ≤ step → next ≡ length rows) → (step < length rows - i → next ≡ i + step) → new ≡ out ++ [ row ] →
+  out ++ sampled step 0 (drop i rows) ≡ all → (next ≤ length rows) × (new ++ sampled step 0 (drop next rows) ≡ all)
+sampled_next step i next rows row out new positive found within last more new_is so_far =
+  let cases : (length rows - i ≤ step) ⊎ (step < length rows - i) = omega in
+  elim cases [
+      inl few ↦ (omega only (last few),
+        sampled_push step i next rows row out new positive found
+          (drop_past rows next (omega only (last few)) ∙ sym (drop_past rows (i + step) (omega only (few, within)))) new_is so_far)
+    | inr many ↦ (omega only (more many, many), sampled_push step i next rows row out new positive found (ap (λ n. drop n rows) (more many)) new_is so_far)
+    ]
+
+pub sampled_done : {A : Type 0} (asked step i : ℕ) (rows out : List A) → (asked ≡ 0 → step ≡ 1) → (asked ≢ 0 → step ≡ asked) → length rows ≤ i →
+  out ++ sampled step 0 (drop i rows) ≡ sampled step 0 rows → out ≡ sampled asked 0 rows
+sampled_done asked step i rows out none_asked some_asked past so_far =
+  let whole : out ≡ sampled step 0 rows =
+    sym (append-nil out) ∙ ap (λ l. out ++ sampled step 0 l) (sym (drop_past rows i past)) ∙ so_far in
+  let cases : (asked ≡ 0) ⊎ (1 ≤ asked) = omega in
+  whole ∙ elim cases [
+      inl zero_asked ↦ ap (λ n. sampled n 0 rows) (none_asked zero_asked) ∙ sampled_all 0 rows ∙ ap (λ n. sampled n 0 rows) (sym zero_asked)
+    | inr positive ↦ ap (λ n. sampled n 0 rows) (some_asked (λ e. absurd (omega only (e, positive)))) ]
+
+-- A thread's share of the lines.
+pub share_fits : (all threads share : ℕ) → share ≡ ((all / 7) * 4) / threads → share ≤ all
+share_fits all threads share is =
+  let some : ((all / 7) * 4) / threads ≤ (all / 7) * 4 = div-le_self ((all / 7) * 4) threads in
+  omega only (is, some)
+
+mod _ (rows : List (List Float)) (targets : List Float) (width : ℕ) (scales : List Float) (penalties bounds : List Float) where
+  pub quick_open : (left next : ℕ) (inverse : List (List Float)) (weights points chances slopes step along : List Float) (far : Float)
+    (weights' points' chances' slopes' moved change : List Float) →
+    left ≡ suc next → is_flat slopes bounds ≡ false → step ≡ product inverse slopes → along ≡ scores rows step width →
+    far ≡ reach targets scales penalties weights points chances slopes step along →
+    weights' ≡ add_scaled weights far step → points' ≡ add_scaled points far along → chances' ≡ sigmoids points' →
+    slopes' ≡ slope_after rows targets width scales penalties chances' weights' →
+    moved ≡ add_scaled (constant zero (length penalties)) far step → change ≡ add_scaled slopes minus_one slopes' →
+    quick_rounds rows targets width scales penalties bounds left inverse weights points chances slopes
+      ≡ quick_there (quick_rounds rows targets width scales penalties bounds next) inverse weights' points' chances' slopes' moved change
+  quick_open left next inverse weights points chances slopes step along far weights' points' chances' slopes' moved change
+    more steep step_is along_is far_is weights_are points_are chances_are slopes_are moved_is change_is =
+    let go = quick_rounds rows targets width scales penalties bounds next in
+    ap (λ n. quick_rounds rows targets width scales penalties bounds n inverse weights points chances slopes) more
+      ∙ ap (λ test. cond test weights (quick_step rows targets width scales penalties bounds go inverse weights points chances slopes (product inverse slopes))) steep
+      ∙ ap (quick_step rows targets width scales penalties bounds go inverse weights points chances slopes) (sym step_is)
+      ∙ ap (quick_along rows targets width scales penalties bounds go inverse weights points chances slopes step) (sym along_is)
+      ∙ ap (quick_far rows targets width scales penalties bounds go inverse weights points slopes step along) (sym far_is)
+      ∙ (λ k. quick_moved rows targets width scales penalties bounds go inverse (sym weights_are k) (sym points_are k) (sigmoids (sym points_are k)) slopes step far)
+      ∙ ap (λ c. quick_moved rows targets width scales penalties bounds go inverse weights' points' c slopes step far) (sym chances_are)
+      ∙ (λ k. quick_there go inverse weights' points' chances' (sym slopes_are k) (sym moved_is k) (add_scaled slopes minus_one (sym slopes_are k)))
+      ∙ ap (quick_there go inverse weights' points' chances' slopes' moved) (sym change_is)

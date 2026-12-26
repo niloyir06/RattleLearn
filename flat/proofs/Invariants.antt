@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.flat.crate.given as given
+use Rattle.flat.specs as specs
+from Rattle.algebra.specs use line
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use over
+from RattleGenerated.Prelude use false, length, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_or, take
+from std.List use List, map
+from Rattle.tree.types use Tree
+
+abbrev pub write_values {𝓁} : given.write_values-given {𝓁, _}
+write_values = record {
+  loop-c = λ now. now.values.old ++ over (λ c. item c now.parts.now) now.c (now.slots - now.c) ≡ now.args.values.old ++ over (λ c. item c now.parts.now) 0 now.slots;
+  loop-c-measure = λ now. now.slots - now.c;
+}
+
+abbrev pub write-size {𝓁} : given.write-size-type {𝓁}
+write-size tree _ _ _ = specs.size tree.now
+
+abbrev pub sink {𝓁} : given.sink-given {𝓁, _}
+sink = record {
+  loop-left = λ now.
+    length now.rows.now ≤ length now.args.places.old →
+      (length now.places.old ≡ length now.args.places.old)
+      × ((i : ℕ) → i < length now.rows.now →
+          specs.walk now.nodes.now (line i now.rows.now) now.left (get_or now.places.old i 0)
+            ≡ specs.walk now.nodes.now (line i now.rows.now) now.depth (get_or now.args.places.old i 0));
+  loop-left-measure = λ now. now.left;
+  loop-i = λ now.
+    (length now.places.old ≡ length now.places-initial.old)
+    × ((j : ℕ) → now.i ≤ j → get_or now.places.old j 0 ≡ get_or now.places-initial.old j 0)
+    × ((j : ℕ) → j < now.i → get_or now.places.old j 0 ≡ specs.step now.nodes.now (line j now.rows.now) (get_or now.places-initial.old j 0))
+    × (now.moved ≡ false → (j : ℕ) → j < now.i → get_or now.places.old j 0 ≡ get_or now.places-initial.old j 0);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub ends {𝓁} : given.ends-given {𝓁, _}
+ends = record {
+  loop-rest = λ now. now.out ++ map (specs.end_of now.flat.now) now.rest.now ≡ map (specs.end_of now.flat.now) now.rows.now;
+  loop-rest-measure = λ now. length now.rest;
+  loop-i = λ now. now.out ++ over (λ i. get_or now.places i 0) now.i (now.size - now.i) ≡ now.out-initial ++ over (λ i. get_or now.places i 0) 0 now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}

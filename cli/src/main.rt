@@ -1,0 +1,1113 @@
+//! Runs one request for each line of standard input, and prints one line for each.
+//!
+//! A line has the function's name and then its arguments. A float is written as its bits, in hexadecimal, so that
+//! nothing is lost. A vector is its length and then its items, and a matrix is its height and then its rows.
+
+#![dialect(Rust)]
+
+mod files;
+
+use flat::Flat;
+use linear::Linear;
+use math::F;
+use preprocessing::{MinMaxScaler, StandardScaler};
+use estimators::{
+    BoostingClassifier, BoostingRegressor, DecisionTree, ElasticNet, GaussianNB, KMeans, KNeighborsClassifier,
+    KNeighborsRegressor, Logistic, Multinomial, OneVsRest, RandomForestClassifier, RandomForestRegressor, Rescale,
+    Ridge, Standardize,
+};
+use model::{Accuracy, Clusterer, Estimator, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted};
+use preparing::{Fill, Filler, MaxAbs, Norm, Normalize, OneHot, Ordinal, Polynomial, Robust, Threshold};
+use random::Random;
+use chances::{AreaUnder, Chances, LogLoss};
+use reduction::Principal;
+use saving::{Saved, pack, unpack};
+use std::io::{self, BufRead};
+use tree::Tree;
+use weighing::{Balanced, ClassWeighted};
+
+struct Words<'a> {
+    words: std::str::SplitWhitespace<'a>,
+}
+
+impl<'a> Words<'a> {
+    fn text(&mut self) -> &'a str {
+        self.words.next().unwrap()
+    }
+
+    fn count(&mut self) -> usize {
+        self.text().parse().unwrap()
+    }
+
+    fn float(&mut self) -> F {
+        F::new(f64::from_bits(u64::from_str_radix(self.text(), 16).unwrap()))
+    }
+
+    fn floats(&mut self) -> Vec<F> {
+        let count = self.count();
+        let mut items = Vec::new();
+        for _ in 0..count {
+            items.push(self.float());
+        }
+        items
+    }
+
+    fn matrix(&mut self) -> Vec<Vec<F>> {
+        let height = self.count();
+        let mut rows = Vec::new();
+        for _ in 0..height {
+            rows.push(self.floats());
+        }
+        rows
+    }
+
+    fn counts(&mut self) -> Vec<usize> {
+        let count = self.count();
+        let mut items = Vec::new();
+        for _ in 0..count {
+            items.push(self.count());
+        }
+        items
+    }
+}
+
+fn show(value: F) -> String {
+    format!("{:x}", value.to_bits())
+}
+
+fn show_all(values: &[F]) -> String {
+    let words: Vec<String> = values.iter().map(|&value| show(value)).collect();
+    words.join(" ")
+}
+
+/// The scaler's two lists, then each row transformed, then each of those transformed back.
+fn scaled(first: &[F], second: &[F], there: &[Vec<F>], back: &[Vec<F>]) -> String {
+    let mut words = vec![show_all(first), show_all(second)];
+    for row in there {
+        words.push(show_all(row));
+    }
+    for row in back {
+        words.push(show_all(row));
+    }
+    words.join(" ")
+}
+
+/// The weights, the intercept, and then what `of_rows` gives for the rows. Or `none`, if the fit was refused.
+fn fitted(model: Option<Linear>, rows: &[Vec<F>], of_rows: impl Fn(&Linear, &[Vec<F>]) -> Vec<F>) -> String {
+    match model {
+        None => "none".to_string(),
+        Some(model) => {
+            let mut out = model.weights.clone();
+            out.push(model.intercept);
+            out.extend(of_rows(&model, rows));
+            show_all(&out)
+        }
+    }
+}
+
+/// A tree, each node before those below it.
+fn show_tree(tree: &Tree) -> String {
+    match tree {
+        Tree::Leaf(shares) => format!("leaf {}", show_all(shares)),
+        Tree::Split(feature, threshold, left, right) => {
+            format!("split {} {} {} {}", feature, show(*threshold), show_tree(left), show_tree(right))
+        }
+    }
+}
+
+/// What a model scores on each fold, and what it answers for some points if it learns from all rows, and is then written as
+/// bytes and read again.
+fn study<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    show_one: fn(E::Target) -> String,
+    data: &Data,
+    targets: &[E::Target],
+) -> String
+where
+    E::Model: Saved,
+{
+    let scores = selection::cross_val_score(estimator, score, &data.rows, targets, data.width, &data.folds, data.count);
+    let mut out: Vec<String> = scores.iter().map(|one| one.map_or("none".to_string(), show)).collect();
+    match estimator.fit(&data.rows, targets, data.width) {
+        None => out.push("none".to_string()),
+        Some(model) => {
+            let kept: E::Model = unpack(&pack(&model)).unwrap();
+            out.extend(kept.predict_all(&data.points).iter().map(|&one| show_one(one)));
+        }
+    }
+    out.join(" ")
+}
+
+/// The area under the curve and the log loss on each fold, and the chances that a model of all rows gives some points.
+fn chance_study<E: Estimator<Target = usize>>(estimator: &E, data: &Data, labels: &[usize]) -> String
+where
+    E::Model: Saved + Chances,
+{
+    let areas = chances::cross_val_score(estimator, &AreaUnder, &data.rows, labels, data.width, &data.folds, data.count);
+    let losses = chances::cross_val_score(estimator, &LogLoss, &data.rows, labels, data.width, &data.folds, data.count);
+    let mut out: Vec<String> = areas.iter().chain(&losses).map(|one| one.map_or("none".to_string(), show)).collect();
+    match estimator.fit(&data.rows, labels, data.width) {
+        None => out.push("none".to_string()),
+        Some(model) => {
+            let kept: E::Model = unpack(&pack(&model)).unwrap();
+            for row in &kept.chances_all(&data.points) {
+                out.push(show_all(row));
+            }
+        }
+    }
+    out.join(" ")
+}
+
+/// `chance_study` for an estimator alone, or behind what fills holes and scales.
+fn chance_piped<E: Estimator<Target = usize> + Copy>(before: &str, estimator: E, data: &Data, labels: &[usize]) -> String
+where
+    E::Model: Saved + Chances,
+{
+    if before == "plain" {
+        return chance_study(&estimator, data, labels);
+    }
+    let rest = Pipeline { transformer: Standardize, estimator };
+    chance_study(&Pipeline { transformer: Fill { filler: Filler::Median }, estimator: rest }, data, labels)
+}
+
+/// How much worse the model gets without each column.
+fn importances<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    width: usize,
+    repeats: usize,
+    seed: u32,
+) -> String {
+    let model = estimator.fit(rows, targets, width).unwrap();
+    let found = inspecting::permutation_importance(&model, score, rows, targets, width, repeats, seed);
+    found.iter().map(|one| show_all(one)).collect::<Vec<_>>().join(" ")
+}
+
+/// Which candidate is the best, the mean score of each, and what the best one answers for some points.
+fn search<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    show_one: fn(E::Target) -> String,
+    data: &Data,
+    targets: &[E::Target],
+) -> String {
+    let found = tuning::grid_search(candidates, score, &data.rows, targets, data.width, &data.folds, data.count);
+    let mut out = vec![found.best.to_string(), show_all(&found.means)];
+    match found.model {
+        None => out.push("none".to_string()),
+        Some(model) => out.extend(model.predict_all(&data.points).iter().map(|&one| show_one(one))),
+    }
+    out.join(" ")
+}
+
+struct Data {
+    width: usize,
+    count: usize,
+    folds: Vec<usize>,
+    rows: Vec<Vec<F>>,
+    points: Vec<Vec<F>>,
+}
+
+/// How many columns come out, and then each point, changed.
+fn prepared<T: Transformer>(transformer: &T, width: usize, rows: &[Vec<F>], points: &[Vec<F>]) -> String
+where
+    T::Fitted: Saved,
+{
+    let fitted: T::Fitted = unpack(&pack(&transformer.fit(rows, width))).unwrap();
+    let mut words = vec![fitted.width_after(width).to_string()];
+    for row in &fitted.transform_all(points) {
+        words.push(show_all(row));
+    }
+    words.join(" ")
+}
+
+/// `study` for an estimator behind the transformer that has this name.
+fn piped<E: Estimator + Drop, S: Score<E::Target>>(
+    before: &str,
+    estimator: E,
+    score: &S,
+    show_one: fn(E::Target) -> String,
+    data: &Data,
+    targets: &[E::Target],
+) -> String
+where
+    E::Model: Saved,
+{
+    match before {
+        "standard" => study(&Pipeline { transformer: Standardize, estimator }, score, show_one, data, targets),
+        "ranged" => {
+            let transformer = Rescale { low: F::new(-1.0), high: F::new(2.0) };
+            study(&Pipeline { transformer, estimator }, score, show_one, data, targets)
+        }
+        "median-standard" => {
+            let rest = Pipeline { transformer: Standardize, estimator };
+            study(&Pipeline { transformer: Fill { filler: Filler::Median }, estimator: rest }, score, show_one, data, targets)
+        }
+        "squares-standard" => {
+            let transformer = Polynomial { degree: 2, crosses_only: false, bias: false };
+            let rest = Pipeline { transformer: Standardize, estimator };
+            study(&Pipeline { transformer, estimator: rest }, score, show_one, data, targets)
+        }
+        "standard-principal" => {
+            let rest = Pipeline { transformer: Principal { count: 3, threads: 2 }, estimator };
+            study(&Pipeline { transformer: Standardize, estimator: rest }, score, show_one, data, targets)
+        }
+        _ => study(&estimator, score, show_one, data, targets),
+    }
+}
+
+/// The nodes stand in the order in which `show_tree` writes them. A leaf leads back to itself.
+fn show_flat(tree: &Flat) -> String {
+    let show_node = |at: usize| {
+        let node = &tree.nodes[at];
+        if node.high == at {
+            format!("leaf {}", show_all(&tree.values[at * tree.slots..(at + 1) * tree.slots]))
+        } else {
+            format!("split {} {}", node.feature, show(node.cut))
+        }
+    };
+    (0..tree.nodes.len()).map(show_node).collect::<Vec<String>>().join(" ")
+}
+
+fn show_trees(trees: &[Flat]) -> String {
+    trees.iter().map(show_flat).collect::<Vec<String>>().join(" ")
+}
+
+fn show_rows(rows: &[Vec<F>]) -> String {
+    rows.iter().map(|row| show_all(row)).collect::<Vec<String>>().join(" ")
+}
+
+fn forest_plan(words: &mut Words) -> forest::Plan {
+    let (trees, depth, least) = (words.count(), words.count(), words.count() as u64);
+    let (tries, bins, seed) = (words.count(), words.count(), words.count() as u32);
+    forest::Plan { trees, depth, least, tries, bins, seed, bootstrap: words.count() == 1 }
+}
+
+fn boosting_plan(words: &mut Words) -> boosting::Plan {
+    let (rounds, depth, tries) = (words.count(), words.count(), words.count());
+    let (bins, seed) = (words.count(), words.count() as u32);
+    let (least, ridge, gain, rate) = (words.float(), words.float(), words.float(), words.float());
+    boosting::Plan { rounds, depth, least, tries, ridge, gain, rate, bins, seed }
+}
+
+fn show_counts(items: &[usize]) -> String {
+    items.iter().map(|item| item.to_string()).collect::<Vec<String>>().join(" ")
+}
+
+/// The weights that come next, or else the same for all rows.
+fn weights_of(words: &mut Words, is_weighted: bool, size: usize) -> Vec<F> {
+    if is_weighted { words.floats() } else { linear::constant(F::new(1.0), size) }
+}
+
+/// Which weights the rows of a fit get.
+struct Weighing {
+    rule: String,
+    classes: usize,
+    by_class: Vec<F>,
+    by_row: Vec<F>,
+}
+
+/// Fits numbers without weights or with one for each row.
+fn taught<E: Weighted>(estimator: &E, rows: &[Vec<F>], targets: &[E::Target], width: usize, by: &Weighing) -> Option<E::Model> {
+    if by.rule == "none" { estimator.fit(rows, targets, width) } else { estimator.fit_weighted(rows, targets, &by.by_row, width) }
+}
+
+/// Fits classes, whose weights may also depend on the class.
+fn taught_classes<E: Weighted<Target = usize>>(
+    estimator: E,
+    rows: &[Vec<F>],
+    labels: &[usize],
+    width: usize,
+    by: &Weighing,
+) -> Option<E::Model> {
+    match by.rule.as_str() {
+        "balanced" => Balanced { estimator, classes: by.classes }.fit(rows, labels, width),
+        "balanced-rows" => Balanced { estimator, classes: by.classes }.fit_weighted(rows, labels, &by.by_row, width),
+        "listed" => ClassWeighted { estimator, weights: by.by_class.clone() }.fit(rows, labels, width),
+        "listed-rows" => ClassWeighted { estimator, weights: by.by_class.clone() }.fit_weighted(rows, labels, &by.by_row, width),
+        _ => taught(&estimator, rows, labels, width, by),
+    }
+}
+
+/// The answers and the chances for some points, or `none`.
+fn likely<M: Chances + Predictor<Answer = usize>>(model: Option<M>, points: &[Vec<F>]) -> String {
+    match model {
+        None => "none".to_string(),
+        Some(model) => format!("{} {}", show_counts(&model.predict_all(points)), show_rows(&model.chances_all(points))),
+    }
+}
+
+fn answer(line: &str) -> String {
+    let mut words = Words { words: line.split_whitespace() };
+    match words.text() {
+        "sum" => show(math::sum(&words.floats())),
+        "dot" => {
+            let xs = words.floats();
+            show(math::dot(&xs, &words.floats()))
+        }
+        "squared_distance" => {
+            let xs = words.floats();
+            show(math::squared_distance(&xs, &words.floats()))
+        }
+        "mean" => show(math::mean(&words.floats())),
+        "variance" => show(math::variance(&words.floats())),
+        "minimum" => show(math::minimum(&words.floats())),
+        "maximum" => show(math::maximum(&words.floats())),
+        "argmin" => math::argmin(&words.floats()).to_string(),
+        "argmax" => math::argmax(&words.floats()).to_string(),
+        "column" => {
+            let j = words.count();
+            show_all(&math::column(&words.matrix(), j))
+        }
+        name @ ("standard_scaler" | "standard_scaler-each") => {
+            let width = words.count();
+            let rows = words.matrix();
+            let scaler = StandardScaler::fit(&rows, width);
+            let there: Vec<Vec<F>> = if name == "standard_scaler" {
+                scaler.transform_all(&rows)
+            } else {
+                rows.iter().map(|row| scaler.transform(row)).collect()
+            };
+            let back: Vec<Vec<F>> = there.iter().map(|row| scaler.inverse_transform(row)).collect();
+            scaled(&scaler.means, &scaler.scales, &there, &back)
+        }
+        "min_max_scaler" => {
+            let width = words.count();
+            let low = words.float();
+            let high = words.float();
+            let rows = words.matrix();
+            let scaler = MinMaxScaler::fit(&rows, width, low, high);
+            let there: Vec<Vec<F>> = rows.iter().map(|row| scaler.transform(row)).collect();
+            let back: Vec<Vec<F>> = there.iter().map(|row| scaler.inverse_transform(row)).collect();
+            scaled(&scaler.scales, &scaler.offsets, &there, &back)
+        }
+        "classification" => {
+            let classes = words.count();
+            let truth = words.counts();
+            let guess = words.counts();
+            let mut out = vec![show(metrics::accuracy_score(&truth, &guess))];
+            for class in 0..classes {
+                out.push(show(metrics::precision(&truth, &guess, class)));
+                out.push(show(metrics::recall(&truth, &guess, class)));
+                out.push(show(metrics::f1_score(&truth, &guess, class)));
+            }
+            for row in metrics::confusion_matrix(&truth, &guess, classes) {
+                for cell in row {
+                    out.push(cell.to_string());
+                }
+            }
+            out.join(" ")
+        }
+        "regression" => {
+            let truth = words.floats();
+            let guess = words.floats();
+            show_all(&[
+                metrics::mean_squared_error(&truth, &guess),
+                metrics::mean_absolute_error(&truth, &guess),
+                metrics::r2_score(&truth, &guess),
+            ])
+        }
+        "exp" => show_all(&words.floats().iter().map(|&x| math::exp(x)).collect::<Vec<F>>()),
+        "ln" => show_all(&words.floats().iter().map(|&x| math::ln(x)).collect::<Vec<F>>()),
+        name @ ("ridge" | "ridge-each") => {
+            let threads = words.count();
+            let width = words.count();
+            let (alpha, tolerance) = (words.float(), words.float());
+            let rows = words.matrix();
+            let targets = words.floats();
+            let model = linear::fit_ridge(&rows, &targets, &linear::evenly(&rows, &targets, width), alpha, tolerance, threads);
+            if name == "ridge" {
+                fitted(model, &rows, |model, rows| model.predict_all(rows))
+            } else {
+                fitted(model, &rows, |model, rows| rows.iter().map(|row| model.predict(row)).collect())
+            }
+        }
+        "logistic" => {
+            let width = words.count();
+            let (scale, rounds, tolerance) = (words.float(), words.count(), words.float());
+            let rows = words.matrix();
+            let targets = linear::indicators(&words.counts(), 1);
+            let model = linear::fit_logistic(&rows, &targets, width, &linear::constant(scale, targets.len()), rounds, tolerance);
+            fitted(model, &rows, |model, rows| rows.iter().map(|row| model.probability(row)).collect())
+        }
+        name @ ("neighbors" | "neighbors-each") => {
+            let threads = words.count();
+            let (classes, k) = (words.count(), words.count());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let targets = words.floats();
+            let points = words.matrix();
+            let mut out = Vec::new();
+            if name == "neighbors" {
+                let guesses = neighbors::classify_all(&rows, &labels, classes, k, &points, threads);
+                let shares = neighbors::class_shares_all(&rows, &labels, classes, k, &points, threads);
+                let means = neighbors::regress_all(&rows, &targets, k, &points, threads);
+                for i in 0..points.len() {
+                    out.push(guesses[i].to_string());
+                    out.push(show_all(&shares[i]));
+                    out.push(show(means[i]));
+                }
+            } else {
+                for point in &points {
+                    out.push(neighbors::classify(&rows, &labels, classes, k, point).to_string());
+                    out.push(show_all(&neighbors::class_shares(&rows, &labels, classes, k, point)));
+                    out.push(show(neighbors::regress(&rows, &targets, k, point)));
+                }
+            }
+            out.join(" ")
+        }
+        "nearest" => {
+            let k = words.count();
+            let places: Vec<String> = neighbors::nearest(&words.floats(), k).iter().map(|at| at.to_string()).collect();
+            places.join(" ")
+        }
+        "kmeans" => {
+            let threads = words.count();
+            let (width, rounds) = (words.count(), words.count());
+            let start = words.matrix();
+            let rows = words.matrix();
+            let centers = cluster::fit(&rows, width, start, rounds, threads);
+            let mut out = vec![show(cluster::inertia(&centers, &rows, threads))];
+            for center in &centers {
+                out.push(show_all(center));
+            }
+            for label in cluster::labels(&centers, &rows, threads) {
+                out.push(label.to_string());
+            }
+            out.join(" ")
+        }
+        name @ ("labels" | "labels-each") => {
+            let threads = words.count();
+            let centers = words.matrix();
+            let rows = words.matrix();
+            let labels: Vec<usize> = if name == "labels" {
+                cluster::labels(&centers, &rows, threads)
+            } else {
+                rows.iter().map(|row| cluster::assigned(&centers, row)).collect()
+            };
+            labels.iter().map(|label| label.to_string()).collect::<Vec<String>>().join(" ")
+        }
+        name @ ("bayes" | "bayes-each") => {
+            let (width, classes, smoothing) = (words.count(), words.count(), words.float());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let model = bayes::fit(&rows, &labels, width, classes, smoothing);
+            let mut out = vec![show_all(&model.priors)];
+            for row in model.means.iter().chain(model.variances.iter()) {
+                out.push(show_all(row));
+            }
+            let points = words.matrix();
+            if name == "bayes" {
+                let joints = model.joint_all(&points);
+                let shares = model.probabilities_all(&points);
+                let guesses = model.predict_all(&points);
+                for i in 0..points.len() {
+                    out.push(show_all(&joints[i]));
+                    out.push(show_all(&shares[i]));
+                    out.push(guesses[i].to_string());
+                }
+            } else {
+                for point in &points {
+                    out.push(show_all(&model.joint(point)));
+                    out.push(show_all(&model.probabilities(point)));
+                    out.push(model.predict(point).to_string());
+                }
+            }
+            out.join(" ")
+        }
+        "tree" => {
+            let (width, classes, depth) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let grown = tree::fit(&rows, &labels, width, classes, depth);
+            let mut out = Vec::new();
+            for point in &words.matrix() {
+                out.push(grown.predict(point).to_string());
+            }
+            out.push(show_tree(&grown));
+            out.join(" ")
+        }
+        "binning" => {
+            let (width, bins, threads) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let columns = binning::bin_all(&rows, width, bins, threads);
+            let mut out = Vec::new();
+            for column in &columns {
+                let codes: Vec<usize> = column.codes.iter().map(|&code| code as usize).collect();
+                out.push(format!("{} {} {}", column.cuts.len(), show_all(&column.cuts), show_counts(&codes)));
+            }
+            out.join(" ")
+        }
+        "fixed" => {
+            let sizes = words.floats();
+            let mut out = Vec::new();
+            for &x in &words.floats() {
+                for &size in &sizes {
+                    let scale = fixed::scale_for(size);
+                    out.push(format!("{} {}", show(scale), fixed::whole(x, scale)));
+                }
+            }
+            out.join(" ")
+        }
+        "sigmoids" => show_all(&linear::sigmoids(&words.floats())),
+        "softmax" => show_all(&softmax::softmax(&words.floats())),
+        name @ ("forest" | "forest-weighted") => {
+            let kind = words.text().to_string();
+            let plan = forest_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            if kind == "classes" {
+                let labels = words.counts();
+                let points = words.matrix();
+                let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                let grown = forest::fit_classes(&rows, &labels, &weights, width, classes, plan, threads);
+                let (answers, shares) = (grown.classes(&points, threads), grown.shares(&points, threads));
+                format!("{} {} {}", show_counts(&answers), show_rows(&shares), show_trees(&grown.trees))
+            } else {
+                let targets = words.floats();
+                let points = words.matrix();
+                let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                let grown = forest::fit_numbers(&rows, &targets, &weights, width, plan, threads);
+                format!("{} {} {}", show_all(&grown.numbers(&points, threads)), show(grown.base), show_trees(&grown.trees))
+            }
+        }
+        name @ ("boosting" | "boosting-weighted") => {
+            let kind = words.text().to_string();
+            let plan = boosting_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            match kind.as_str() {
+                "classes" => {
+                    let labels = words.counts();
+                    let points = words.matrix();
+                    let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                    let grown = boosting::fit_classes(&rows, &labels, &weights, width, classes, &plan, threads);
+                    let trees: Vec<String> = grown.rounds.iter().map(|trees| show_trees(trees)).collect();
+                    let (answers, chances) = (grown.classes(&points, threads), grown.chances(&points, threads));
+                    format!("{} {} {} {}", show_counts(&answers), show_rows(&chances), show_all(&grown.bases), trees.join(" "))
+                }
+                "chances" => {
+                    let targets = words.floats();
+                    let points = words.matrix();
+                    let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                    let grown = boosting::fit_chances(&rows, &targets, &weights, width, &plan, threads);
+                    format!("{} {} {}", show_all(&grown.chances(&points, threads)), show(grown.base), show_trees(&grown.trees))
+                }
+                _ => {
+                    let targets = words.floats();
+                    let points = words.matrix();
+                    let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                    let grown = boosting::fit_numbers(&rows, &targets, &weights, width, &plan, threads);
+                    format!("{} {} {}", show_all(&grown.answers(&points, threads)), show(grown.base), show_trees(&grown.trees))
+                }
+            }
+        }
+        // The answers of a weighted fit, and the chances of the classes. The rule says where the weights come from.
+        "weighted" => {
+            let name = words.text().to_string();
+            let is_scaled = words.count() == 1;
+            let by = Weighing { rule: words.text().to_string(), classes: words.count(), by_class: words.floats(), by_row: words.floats() };
+            let (settings, numbers, width) = (words.counts(), words.floats(), words.count());
+            let (rows, labels, targets, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let classes = by.classes;
+            let threads = 2;
+            let number = |i: usize| numbers[i];
+            let numbered = |answers: Option<Vec<F>>| match answers {
+                None => "none".to_string(),
+                Some(answers) => show_all(&answers),
+            };
+            match name.as_str() {
+                "ridge" => {
+                    let estimator = Ridge { alpha: number(0), tolerance: number(1), threads };
+                    if is_scaled {
+                        let estimator = Pipeline { transformer: Standardize, estimator };
+                        numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                    } else {
+                        numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                    }
+                }
+                "elastic" => {
+                    let estimator = ElasticNet { alpha: number(0), share: number(1), tolerance: number(2), rounds: settings[0], threads };
+                    numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                }
+                "logistic" => {
+                    let estimator = Logistic { c: number(0), rounds: settings[0], tolerance: number(1) };
+                    if is_scaled {
+                        likely(taught_classes(Pipeline { transformer: Standardize, estimator }, &rows, &labels, width, &by), &points)
+                    } else {
+                        likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
+                    }
+                }
+                "one_vs_rest" => {
+                    let line = Logistic { c: number(0), rounds: settings[0], tolerance: number(1) };
+                    likely(taught_classes(OneVsRest { classes, line, threads }, &rows, &labels, width, &by), &points)
+                }
+                "multinomial" => {
+                    let estimator = Multinomial { classes, c: number(0), rounds: settings[0], tolerance: number(1), threads };
+                    likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
+                }
+                "bayes" => likely(taught_classes(GaussianNB { classes, smoothing: number(0) }, &rows, &labels, width, &by), &points),
+                "forest" | "forest-mean" => {
+                    let (trees, depth, tries) = (settings[0], settings[1], settings[2]);
+                    let plan = forest::Plan { trees, depth, least: 1, tries, bins: 255, seed: 3, bootstrap: settings[3] == 1 };
+                    if name == "forest" {
+                        likely(taught_classes(RandomForestClassifier { classes, plan, threads }, &rows, &labels, width, &by), &points)
+                    } else {
+                        let estimator = RandomForestRegressor { plan, threads };
+                        numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                    }
+                }
+                _ => {
+                    let zero = F::new(0.0);
+                    let plan = boosting::Plan {
+                        rounds: settings[0],
+                        depth: settings[1],
+                        least: F::new(1e-3),
+                        tries: settings[2],
+                        ridge: zero,
+                        gain: zero,
+                        rate: F::new(0.1),
+                        bins: 255,
+                        seed: 3,
+                    };
+                    if name == "boosting" {
+                        likely(taught_classes(BoostingClassifier { classes, plan, threads }, &rows, &labels, width, &by), &points)
+                    } else {
+                        let estimator = BoostingRegressor { plan, threads };
+                        numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                    }
+                }
+            }
+        }
+        // The line itself, so that it can be compared with another solver's.
+        "weighted-line" => {
+            let (name, width, threads) = (words.text().to_string(), words.count(), words.count());
+            let numbers = words.floats();
+            let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
+            let by = linear::weighed(&rows, &targets, weights, width);
+            let line = match name.as_str() {
+                "ridge" => linear::fit_ridge(&rows, &targets, &by, numbers[0], numbers[1], threads),
+                "elastic" => sparse::fit_elastic(&rows, &targets, &by, numbers[0], numbers[1], numbers[2], 10000, threads),
+                _ => {
+                    let scales = linear::grown(numbers[0], &by.shares);
+                    linear::fit_logistic(&rows, &targets, width, &scales, 100, numbers[1])
+                }
+            };
+            match line {
+                None => "none".to_string(),
+                Some(line) => format!("{} {}", show_all(&line.weights), show(line.intercept)),
+            }
+        }
+        "class_weights" => {
+            let classes = words.count();
+            show_all(&weighing::balanced(&words.counts(), classes))
+        }
+        "usable" => {
+            let size = words.count();
+            weighing::usable(&words.floats(), size).to_string()
+        }
+        "weighted_classification" => {
+            let classes = words.count();
+            let (truth, guess, weights) = (words.counts(), words.counts(), words.floats());
+            let (scores, chances) = (words.floats(), words.matrix());
+            let cells = weighed_scores::confusion_matrix(&truth, &guess, &weights, classes);
+            let mut out = vec![
+                show(weighed_scores::accuracy_score(&truth, &guess, &weights)),
+                show(weighed_scores::balanced_accuracy_score(&cells)),
+                show(weighed_scores::macro_f1_score(&cells)),
+                show(weighed_scores::roc_auc_score(&truth, &scores, &weights)),
+                show(weighed_scores::log_loss(&truth, &chances, &weights)),
+            ];
+            for class in 0..classes {
+                out.push(show(weighed_scores::precision(&cells, class)));
+                out.push(show(weighed_scores::recall(&cells, class)));
+                out.push(show(weighed_scores::f1_score(&cells, class)));
+            }
+            out.push(show_rows(&cells));
+            out.join(" ")
+        }
+        "weighted_regression" => {
+            let (truth, guess, weights) = (words.floats(), words.floats(), words.floats());
+            show_all(&[
+                weighed_scores::mean_squared_error(&truth, &guess, &weights),
+                weighed_scores::mean_absolute_error(&truth, &guess, &weights),
+                weighed_scores::r2_score(&truth, &guess, &weights),
+            ])
+        }
+        "random" => {
+            let mut random = Random::new(words.count() as u32);
+            let mut out: Vec<String> = (0..700).map(|_| random.next().to_string()).collect();
+            out.extend((0..5).map(|_| show(random.uniform())));
+            for limit in words.counts() {
+                out.push(random.below(limit).to_string());
+            }
+            out.push(show_counts(&random.order(words.count())));
+            let mut floats = words.floats();
+            random.shuffle(&mut floats);
+            out.push(show_all(&floats));
+            out.push(random.next().to_string());
+            out.join(" ")
+        }
+        "folds" => {
+            let (size, count) = (words.count(), words.count());
+            show_counts(&selection::folds(size, count))
+        }
+        name @ ("shuffled_folds" | "held_out") => {
+            let mut random = Random::new(words.count() as u32);
+            let (size, count) = (words.count(), words.count());
+            let first = if name == "held_out" {
+                selection::held_out(size, count, &mut random)
+            } else {
+                selection::shuffled_folds(size, count, &mut random)
+            };
+            format!("{} {}", show_counts(&first), random.next())
+        }
+        "strata" => {
+            let (count, labels) = (words.count(), words.counts());
+            show_counts(&selection::stratified_folds(&labels, count))
+        }
+        "shuffled_strata" => {
+            let mut random = Random::new(words.count() as u32);
+            let (count, labels) = (words.count(), words.counts());
+            let folds = selection::shuffled_stratified_folds(&labels, count, &mut random);
+            format!("{} {}", show_counts(&folds), random.next())
+        }
+        "best_of" => {
+            let is_loss = words.count() == 1;
+            tuning::best_of(&words.floats(), is_loss).to_string()
+        }
+        // A search over the strength of ridge regression, or over the number of neighbors.
+        "search" => {
+            let name = words.text().to_string();
+            let (settings, others) = (words.counts(), words.floats());
+            let (width, count, folds) = (words.count(), words.count(), words.counts());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let data = Data { width, count, folds, rows, points };
+            let labels = words.counts();
+            let targets = words.floats();
+            if name == "balanced" {
+                let line = |&c: &F| Logistic { c, rounds: 100, tolerance: F::new(1e-10) };
+                let all: Vec<Pipeline<Standardize, Balanced<Logistic>>> = others
+                    .iter()
+                    .map(|c| Pipeline { transformer: Standardize, estimator: Balanced { estimator: line(c), classes: 2 } })
+                    .collect();
+                search(&all, &Accuracy, |class| class.to_string(), &data, &labels)
+            } else if name == "neighbors" {
+                let all: Vec<KNeighborsClassifier> =
+                    settings.iter().map(|&k| KNeighborsClassifier { classes: 2, k, threads: 2 }).collect();
+                search(&all, &Accuracy, |class| class.to_string(), &data, &labels)
+            } else {
+                let all: Vec<Ridge> = others.iter().map(|&alpha| Ridge { alpha, tolerance: F::new(1e-9), threads: 1 }).collect();
+                if name == "ridge" { search(&all, &R2, show, &data, &targets) } else { search(&all, &MeanSquaredError, show, &data, &targets) }
+            }
+        }
+        "prepare" => {
+            let name = words.text();
+            let (settings, numbers) = (words.counts(), words.floats());
+            let width = words.count();
+            let (rows, points) = (words.matrix(), words.matrix());
+            match name {
+                "mean" => prepared(&Fill { filler: Filler::Mean }, width, &rows, &points),
+                "median" => prepared(&Fill { filler: Filler::Median }, width, &rows, &points),
+                "most_common" => prepared(&Fill { filler: Filler::MostCommon }, width, &rows, &points),
+                "constant" => prepared(&Fill { filler: Filler::Constant(numbers[0]) }, width, &rows, &points),
+                "robust" => prepared(&Robust, width, &rows, &points),
+                "max_abs" => prepared(&MaxAbs, width, &rows, &points),
+                "l1" => prepared(&Normalize { norm: Norm::Sizes }, width, &rows, &points),
+                "l2" => prepared(&Normalize { norm: Norm::Squares }, width, &rows, &points),
+                "max" => prepared(&Normalize { norm: Norm::Greatest }, width, &rows, &points),
+                "threshold" => prepared(&Threshold { limit: numbers[0] }, width, &rows, &points),
+                "ordinal" => prepared(&Ordinal, width, &rows, &points),
+                "one_hot" => prepared(&OneHot { drops_first: settings[0] == 1 }, width, &rows, &points),
+                "polynomial" => {
+                    let transformer = Polynomial { degree: settings[0], crosses_only: settings[1] == 1, bias: settings[2] == 1 };
+                    prepared(&transformer, width, &rows, &points)
+                }
+                name => format!("unknown {}", name),
+            }
+        }
+        // The variances, their sum, each direction, each point's new coordinates, and what those lead back to.
+        "principal" => {
+            let (threads, count, width) = (words.count(), words.count(), words.count());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let model = Principal { count, threads }.fit(&rows, width);
+            let mut out = vec![model.width_after(width).to_string(), show_all(&model.variances), show(model.total)];
+            out.extend(model.lines.iter().map(|line| show_all(&line.weights)));
+            let there = model.transform_all(&points);
+            out.extend(there.iter().map(|row| show_all(row)));
+            out.extend(there.iter().map(|row| show_all(&model.restored(row))));
+            out.join(" ")
+        }
+        "auc" => {
+            let truth = words.counts();
+            show(scores::roc_auc_score(&truth, &words.floats()))
+        }
+        "log_loss" => {
+            let truth = words.counts();
+            show(scores::log_loss(&truth, &words.matrix()))
+        }
+        "class_means" => {
+            let classes = words.count();
+            let (truth, guess) = (words.counts(), words.counts());
+            show_all(&[scores::balanced_accuracy_score(&truth, &guess, classes), scores::macro_f1_score(&truth, &guess, classes)])
+        }
+        "elastic" => {
+            let (threads, width, rounds) = (words.count(), words.count(), words.count());
+            let (alpha, share, tolerance) = (words.float(), words.float(), words.float());
+            let (rows, targets) = (words.matrix(), words.floats());
+            let model = sparse::fit_elastic(&rows, &targets, &linear::evenly(&rows, &targets, width), alpha, share, tolerance, rounds, threads);
+            fitted(model, &rows, |model, rows| model.predict_all(rows))
+        }
+        "multinomial" => {
+            let (threads, classes, width, rounds) = (words.count(), words.count(), words.count(), words.count());
+            let (c, tolerance) = (words.float(), words.float());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            match (Multinomial { classes, c, rounds, tolerance, threads }).fit(&rows, &labels, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let lines = &model.highest.lines;
+                    let mut out: Vec<String> =
+                        lines.iter().map(|line| format!("{} {}", show_all(&line.weights), show(line.intercept))).collect();
+                    out.push(show_counts(&model.predict_all(&points)));
+                    out.join(" ")
+                }
+            }
+        }
+        // The lines, each with its intercept at the end, and then the class of each point.
+        "one_vs_rest" => {
+            let (threads, classes, width, rounds) = (words.count(), words.count(), words.count(), words.count());
+            let (c, tolerance) = (words.float(), words.float());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            match (OneVsRest { classes, line: Logistic { c, rounds, tolerance }, threads }).fit(&rows, &labels, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let mut out: Vec<String> =
+                        model.lines.iter().map(|line| format!("{} {}", show_all(&line.weights), show(line.intercept))).collect();
+                    out.push(show_counts(&model.predict_all(&points)));
+                    out.join(" ")
+                }
+            }
+        }
+        "placed" => {
+            let order = words.counts();
+            show_counts(&selection::placed(&order, &words.counts()))
+        }
+        "picked" => {
+            let (fold, inside) = (words.count(), words.count() == 1);
+            let folds = words.counts();
+            show_all(&selection::picked(&words.floats(), &folds, fold, inside))
+        }
+        "sheet" => {
+            let (path, comma, has_names) = (words.text(), words.count() as u8, words.count() == 1);
+            files::show_sheet(path, comma, has_names)
+        }
+        "time_sheet" => files::time_sheet(words.text(), words.count()),
+        "learn" => files::table_model(true, words.text(), words.text(), words.text(), words.text()),
+        "predict" => files::table_model(false, words.text(), words.text(), words.text(), words.text()),
+        "study" => {
+            let (before, name) = (words.text().to_string(), words.text().to_string());
+            let settings = words.counts();
+            let numbers = words.floats();
+            let (width, count, folds) = (words.count(), words.count(), words.counts());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let data = Data { width, count, folds, rows, points };
+            let labels = words.counts();
+            let targets = words.floats();
+            let count_at = |i: usize| if i < settings.len() { settings[i] } else { 0 };
+            let forest_settings = forest::Plan {
+                trees: count_at(2),
+                depth: count_at(3),
+                least: count_at(4) as u64,
+                tries: count_at(5),
+                bins: 255,
+                seed: 3,
+                bootstrap: true,
+            };
+            let boosting_settings = boosting::Plan {
+                rounds: count_at(2),
+                depth: count_at(3),
+                least: F::new(1e-3),
+                tries: count_at(5),
+                ridge: F::new(0.0),
+                gain: F::new(0.0),
+                rate: F::new(0.1),
+                bins: 255,
+                seed: 3,
+            };
+            let show_class: fn(usize) -> String = |class| class.to_string();
+            match name.as_str() {
+                "ridge" => {
+                    let estimator = Ridge { alpha: numbers[0], tolerance: numbers[1], threads: settings[0] };
+                    piped(&before, estimator, &R2, show, &data, &targets)
+                }
+                "ridge-mse" => {
+                    let estimator = Ridge { alpha: numbers[0], tolerance: numbers[1], threads: settings[0] };
+                    piped(&before, estimator, &MeanSquaredError, show, &data, &targets)
+                }
+                "elastic" => {
+                    let estimator = ElasticNet {
+                        alpha: numbers[0],
+                        share: numbers[1],
+                        tolerance: numbers[2],
+                        rounds: settings[0],
+                        threads: settings[1],
+                    };
+                    piped(&before, estimator, &R2, show, &data, &targets)
+                }
+                "one_vs_rest" => {
+                    let line = Logistic { c: numbers[0], rounds: settings[0], tolerance: numbers[1] };
+                    piped(&before, OneVsRest { classes: settings[1], line, threads: settings[2] }, &Accuracy, show_class, &data, &labels)
+                }
+                "multinomial" => {
+                    let (rounds, classes, threads) = (settings[0], settings[1], settings[2]);
+                    let estimator = Multinomial { classes, c: numbers[0], rounds, tolerance: numbers[1], threads };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                "neighbors-mean" => {
+                    let estimator = KNeighborsRegressor { k: settings[0], threads: settings[1] };
+                    piped(&before, estimator, &R2, show, &data, &targets)
+                }
+                "balanced-logistic" => {
+                    let estimator = Logistic { c: numbers[0], rounds: settings[0], tolerance: numbers[1] };
+                    piped(&before, Balanced { estimator, classes: 2 }, &Accuracy, show_class, &data, &labels)
+                }
+                "balanced-bayes" => {
+                    let estimator = GaussianNB { classes: settings[0], smoothing: numbers[0] };
+                    piped(&before, Balanced { estimator, classes: settings[0] }, &Accuracy, show_class, &data, &labels)
+                }
+                "listed-multinomial" => {
+                    let (rounds, classes, threads) = (settings[0], settings[1], settings[2]);
+                    let estimator = Multinomial { classes, c: numbers[0], rounds, tolerance: numbers[1], threads };
+                    let estimator = ClassWeighted { estimator, weights: numbers[2..].to_vec() };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                "logistic" => {
+                    let estimator = Logistic { c: numbers[0], rounds: settings[0], tolerance: numbers[1] };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                "neighbors" => {
+                    let estimator = KNeighborsClassifier { classes: settings[0], k: settings[1], threads: settings[2] };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                "forest" => {
+                    let estimator = RandomForestClassifier { classes: settings[0], plan: forest_settings, threads: settings[1] };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                "forest-mean" => {
+                    let estimator = RandomForestRegressor { plan: forest_settings, threads: settings[1] };
+                    piped(&before, estimator, &R2, show, &data, &targets)
+                }
+                "boosting" => {
+                    let estimator = BoostingClassifier { classes: settings[0], plan: boosting_settings, threads: settings[1] };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                "boosting-mean" => {
+                    let estimator = BoostingRegressor { plan: boosting_settings, threads: settings[1] };
+                    piped(&before, estimator, &R2, show, &data, &targets)
+                }
+                "bayes" => {
+                    let estimator = GaussianNB { classes: settings[0], smoothing: numbers[0] };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+                _ => {
+                    let estimator = DecisionTree { classes: settings[0], depth: settings[1] };
+                    piped(&before, estimator, &Accuracy, show_class, &data, &labels)
+                }
+            }
+        }
+        "importances" => {
+            let name = words.text().to_string();
+            let (width, repeats, seed) = (words.count(), words.count(), words.count() as u32);
+            let rows = words.matrix();
+            match name.as_str() {
+                "ridge" => {
+                    let targets = words.floats();
+                    let estimator = Ridge { alpha: F::new(1.0), tolerance: F::new(1e-6), threads: 2 };
+                    importances(&estimator, &R2, &rows, &targets, width, repeats, seed)
+                }
+                "ridge-error" => {
+                    let targets = words.floats();
+                    let estimator = Ridge { alpha: F::new(1.0), tolerance: F::new(1e-6), threads: 2 };
+                    importances(&estimator, &MeanSquaredError, &rows, &targets, width, repeats, seed)
+                }
+                _ => {
+                    let labels = words.counts();
+                    let estimator = KNeighborsClassifier { classes: 3, k: 5, threads: 2 };
+                    importances(&estimator, &Accuracy, &rows, &labels, width, repeats, seed)
+                }
+            }
+        }
+        "dependence" => {
+            let (width, place) = (words.count(), words.count());
+            let (rows, targets, grid) = (words.matrix(), words.floats(), words.floats());
+            let model = Ridge { alpha: F::new(1.0), tolerance: F::new(1e-6), threads: 1 }.fit(&rows, &targets, width).unwrap();
+            show_all(&inspecting::partial_dependence(&model, &rows, place, &grid))
+        }
+        "chances" => {
+            let (before, name) = (words.text().to_string(), words.text().to_string());
+            let settings = words.counts();
+            let numbers = words.floats();
+            let (width, count, folds) = (words.count(), words.count(), words.counts());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let data = Data { width, count, folds, rows, points };
+            let labels = words.counts();
+            let classes = settings[0];
+            match name.as_str() {
+                "logistic" => chance_piped(&before, Logistic { c: numbers[0], rounds: 100, tolerance: numbers[1] }, &data, &labels),
+                "one_vs_rest" => {
+                    let line = Logistic { c: numbers[0], rounds: 100, tolerance: numbers[1] };
+                    chance_piped(&before, OneVsRest { classes, line, threads: 2 }, &data, &labels)
+                }
+                "multinomial" => {
+                    let estimator = Multinomial { classes, c: numbers[0], rounds: 100, tolerance: numbers[1], threads: settings[1] };
+                    chance_piped(&before, estimator, &data, &labels)
+                }
+                "neighbors" => chance_piped(&before, KNeighborsClassifier { classes, k: settings[1], threads: 2 }, &data, &labels),
+                "bayes" => chance_piped(&before, GaussianNB { classes, smoothing: numbers[0] }, &data, &labels),
+                "tree" => chance_piped(&before, DecisionTree { classes, depth: settings[1] }, &data, &labels),
+                "forest" => {
+                    let (trees, depth, tries) = (settings[1], settings[2], settings[3]);
+                    let plan = forest::Plan { trees, depth, least: 1, tries, bins: 255, seed: 3, bootstrap: true };
+                    chance_piped(&before, RandomForestClassifier { classes, plan, threads: 4 }, &data, &labels)
+                }
+                _ => {
+                    let plan = boosting::Plan {
+                        rounds: settings[1],
+                        depth: settings[2],
+                        least: F::new(1e-3),
+                        tries: 1000,
+                        ridge: F::new(0.0),
+                        gain: F::new(0.0),
+                        rate: F::new(0.1),
+                        bins: 255,
+                        seed: 3,
+                    };
+                    chance_piped(&before, BoostingClassifier { classes, plan, threads: 4 }, &data, &labels)
+                }
+            }
+        }
+        "random_kmeans" => {
+            let (clusters, rounds, tries, seed) = (words.count(), words.count(), words.count(), words.count() as u32);
+            let threads = words.count();
+            let width = words.count();
+            let rows = words.matrix();
+            let model = KMeans { clusters, rounds, tries, seed, threads }.fit(&rows, width);
+            let mut out: Vec<String> = model.centers.iter().map(|center| show_all(center)).collect();
+            out.push(show_counts(&model.predict_all(&rows)));
+            out.join(" ")
+        }
+        name => format!("unknown {}", name),
+    }
+}
+
+fn main() {
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap();
+        if !line.is_empty() {
+            println!("{}", answer(&line));
+        }
+    }
+}

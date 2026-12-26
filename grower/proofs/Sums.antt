@@ -1,0 +1,165 @@
+-- Reading and writing the table of sums.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.grower.specs use
+    NONE, cell_at, code_at, gathered, is_empty, is_in, is_none, is_seen, load, nones, plus, squares_from, sums_at, total_from, square
+from Rattle.grower.types use Cell, Sample
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs.Tables use every_from, over, over_same, table
+from RattleGenerated.Prelude use Some
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, length, replicate, set
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub get_or_set : {A : Type 0} (l : List A) (i j : ℕ) (x d : A) → i < length l →
+  get_or (set l i x) j d ≡ cond (eqb i j) x (get_or l j d)
+get_or_set [] i j x d inside = absurd omega
+get_or_set (y ∷ l) zero zero x d inside = refl
+get_or_set (y ∷ l) zero (suc j) x d inside = grind
+get_or_set (y ∷ l) (suc i) zero x d inside = grind
+get_or_set (y ∷ l) (suc i) (suc j) x d inside = get_or_set l i j x d omega ∙ ap (λ t. cond t x (get_or l j d)) (let e : eqb i j ≡ eqb (suc i) (suc j) = grind in e)
+
+-- With the default itself, the place needn't be in the list.
+pub get_or_unset : {A : Type 0} (l : List A) (i j : ℕ) (d : A) → get_or (set l i d) j d ≡ cond (eqb i j) d (get_or l j d)
+get_or_unset [] i j d = go (eqb i j)
+  where
+    go : (t : Bool) → d ≡ cond t d d
+    go true = refl
+    go false = refl
+get_or_unset (y ∷ l) zero zero d = refl
+get_or_unset (y ∷ l) zero (suc j) d = grind
+get_or_unset (y ∷ l) (suc i) zero d = grind
+get_or_unset (y ∷ l) (suc i) (suc j) d =
+  get_or_unset l i j d ∙ ap (λ t. cond t d (get_or l j d)) (let e : eqb i j ≡ eqb (suc i) (suc j) = grind in e)
+
+pub get_or_at : {A : Type 0} (l : List A) (i : ℕ) (x d : A) → get_elem? l i ≡ Some x → get_or l i d ≡ x
+get_or_at [] i x d at = absurd grind
+get_or_at (y ∷ l) zero x d at = grind
+get_or_at (y ∷ l) (suc i) x d at = get_or_at l i x d at
+
+pub get_or_past : {A : Type 0} (l : List A) (i : ℕ) (d : A) → length l ≤ i → get_or l i d ≡ d
+get_or_past [] i d past = refl
+get_or_past (y ∷ l) zero d past = absurd omega
+get_or_past (y ∷ l) (suc i) d past = get_or_past l i d omega
+
+pub get_or_over : {A : Type 0} (f : ℕ → A) (start count i : ℕ) (d : A) → i < count → get_or (over f start count) i d ≡ f (start + i)
+get_or_over f start zero i d inside = absurd omega
+get_or_over f start (suc count) zero d inside = ap f (let e : start ≡ start + 0 = omega in e)
+get_or_over f start (suc count) (suc i) d inside = get_or_over f (start + 1) count i d omega ∙ ap f (let e : start + 1 + i ≡ start + suc i = omega in e)
+
+pub get_or_table : {A : Type 0} (f : ℕ → A) (count i : ℕ) (d : A) → i < count → get_or (table f count) i d ≡ f i
+get_or_table f count i d inside = get_or_over f 0 count i d inside ∙ ap f (let e : 0 + i ≡ i = omega in e)
+
+pub get_or_replicate : {A : Type 0} (count i : ℕ) (d : A) → get_or (replicate count d) i d ≡ d
+unfolding replicate
+get_or_replicate zero i d = refl
+get_or_replicate (suc count) zero d = refl
+get_or_replicate (suc count) (suc i) d = get_or_replicate count i d
+
+-- A list is the table of its items.
+pub list_over : {A : Type 0} (l : List A) (f : ℕ → A) (start : ℕ) → ((i : ℕ) (d : A) → i < length l → get_or l i d ≡ f (start + i)) →
+  l ≡ over f start (length l)
+list_over [] f start is = refl
+list_over (x ∷ l) f start is =
+  λ k. (is 0 x omega ∙ ap f (let e : start + 0 ≡ start = omega in e)) k ∷ list_over l f (start + 1) (λ i d inside. is (suc i) d omega ∙ ap f (let e : start + suc i ≡ start + 1 + i = omega in e)) k
+
+pub list_table : {A : Type 0} (l : List A) (f : ℕ → A) (count : ℕ) → length l ≡ count → ((i : ℕ) (d : A) → i < count → get_or l i d ≡ f i) →
+  l ≡ table f count
+list_table l f count size is =
+  list_over l f 0 (λ i d inside. is i d (omega only (size, inside)) ∙ ap f (let e : i ≡ 0 + i = omega in e)) ∙ ap (over f 0) size
+
+pub inside_of : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ Some x → i < length l
+inside_of [] i x at = absurd grind
+inside_of (y ∷ l) zero x at = omega
+inside_of (y ∷ l) (suc i) x at = let rest : i < length l = inside_of l i x at in omega only rest
+
+pub apart : (a b : ℕ) → a < b → eqb a b ≡ false
+apart a b less = grind
+
+pub alike : (a b : ℕ) → b ≡ a → eqb a b ≡ true
+alike a b same = grind
+
+pub code_is : (codes : List ℕ) (place code : ℕ) → get_elem? codes place ≡ Some code → code_at place codes ≡ code
+code_is codes place code at = get_or_at codes place code 0 at
+
+-- ---- The table of sums
+
+pub sums_set : (cells : List (List Cell)) (at to slot bin : ℕ) (row : List Cell) (new : Cell) → get_elem? cells at ≡ Some row → at < length cells →
+  to < length row → sums_at slot bin (set cells at (set row to new)) ≡ cond (eqb at slot && eqb to bin) new (sums_at slot bin cells)
+sums_set cells at to slot bin row new is inside within =
+  ap (cell_at bin) (get_or_set cells at slot (set row to new) [] inside) ∙ go (eqb at slot) refl
+  where
+    go : (same : Bool) → eqb at slot ≡ same →
+      cell_at bin (cond same (set row to new) (get_or cells slot [])) ≡ cond (same && eqb to bin) new (sums_at slot bin cells)
+    go false _ = refl
+    go true same =
+      get_or_set row to bin new NONE within
+        ∙ ap (λ r. cond (eqb to bin) new (cell_at bin r))
+            (sym (get_or_at cells at row [] is) ∙ ap (λ s. get_or cells s []) (let e : at ≡ slot = grind in e))
+
+pub clear_is : (slots slot bin : ℕ) → slot < slots → sums_at slot bin (table (λ _. replicate 256 NONE) slots) ≡ NONE
+clear_is slots slot bin inside =
+  ap (cell_at bin) (get_or_table (λ _. replicate 256 NONE) slots slot [] inside) ∙ get_or_replicate 256 bin NONE
+
+pub unseen_is : (count bin : ℕ) → bin < count → is_seen bin (replicate count false) ≡ false
+unfolding replicate
+unseen_is zero bin inside = absurd omega
+unseen_is (suc count) zero inside = refl
+unseen_is (suc count) (suc bin) inside = unseen_is count bin omega
+
+none_is : (cell : Cell) → is_none cell ≡ true → cell ≡ NONE
+none_is cell empty = λ i. record {
+  pull = (let e : cell.pull ≡ 0 = grind in e) i;
+  weight = (let e : cell.weight ≡ 0 = grind in e) i;
+}
+
+both : (first rest : Bool) → cond first rest false ≡ true → (first ≡ true) × (rest ≡ true)
+both true rest all = (refl, all)
+both false rest all = absurd grind
+
+-- If all sums of a bin are empty, each is.
+pub all_none : (sums : ℕ → Cell) (start count slot : ℕ) → every_from (λ c. is_none (sums c)) start count ≡ true →
+  start ≤ slot → slot < start + count → sums slot ≡ NONE
+all_none sums start zero slot all from inside = absurd omega
+all_none sums start (suc count) slot all from inside =
+  let split = both (is_none (sums start)) (every_from (λ c. is_none (sums c)) (start + 1) count) all in
+  let cases : (slot ≡ start) ⊎ (start + 1 ≤ slot) = omega in
+  elim cases [
+      inl same ↦ ap sums same ∙ none_is (sums start) split.0
+    | inr later ↦ all_none sums (start + 1) count slot split.1 later omega
+    ]
+
+pub every_same : (f g : ℕ → Bool) (start count : ℕ) → ((i : ℕ) → start ≤ i → i < start + count → f i ≡ g i) →
+  every_from f start count ≡ every_from g start count
+every_same f g start zero same = refl
+every_same f g start (suc count) same =
+  λ k. cond (same start omega omega k) (every_same f g (start + 1) count (λ i from to. same i omega omega) k) false
+
+pub every_true : (start count : ℕ) → every_from (λ _. true) start count ≡ true
+every_true start zero = refl
+every_true start (suc count) = every_true (start + 1) count
+
+-- One sample more.
+pub add_step : (codes : List ℕ) (sample : Sample) (cells new : List (List Cell)) (row : List Cell) (cell sum : Cell) (to slot bin : ℕ) →
+  get_elem? cells sample.slot ≡ Some row → get_elem? row to ≡ Some cell → to ≡ code_at sample.place codes → sum ≡ plus cell (load sample) →
+  sample.slot < length cells → to < length row → new ≡ set cells sample.slot (set row to sum) →
+  sums_at slot bin new ≡ cond (is_in codes slot bin sample) (plus (sums_at slot bin cells) (load sample)) (sums_at slot bin cells)
+add_step codes sample cells new row cell sum to slot bin at_row at_cell to_is sum_is inside within new_is =
+  ap (sums_at slot bin) new_is ∙ sums_set cells sample.slot to slot bin row sum at_row inside within
+    ∙ go (eqb sample.slot slot && eqb to bin) refl
+    ∙ ap (λ c. cond (eqb sample.slot slot && eqb c bin) (plus (sums_at slot bin cells) (load sample)) (sums_at slot bin cells)) to_is
+  where
+    go : (same : Bool) → (eqb sample.slot slot && eqb to bin) ≡ same →
+      cond same sum (sums_at slot bin cells) ≡ cond same (plus (sums_at slot bin cells) (load sample)) (sums_at slot bin cells)
+    go false _ = refl
+    go true same =
+      let here : sums_at sample.slot to cells ≡ cell =
+        ap (cell_at to) (get_or_at cells sample.slot row [] at_row) ∙ get_or_at row to cell NONE at_cell in
+      let one : sample.slot ≡ slot = grind_qf only (same) in
+      let two : to ≡ bin = grind_qf only (same) in
+      sum_is ∙ ap (λ c. plus c (load sample)) (sym here ∙ (λ k. sums_at (one k) (two k) cells))

@@ -1,0 +1,283 @@
+//! Tests a model on rows that it hasn't seen, as in `sklearn.model_selection`.
+//!
+//! A split is a list with a fold for each row, a number from 0. To test on a fold, a model learns from the rows of all
+//! other folds. So no row can be on both sides, whatever the list is.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+
+use algebra::copied;
+use math::F;
+use model::{Estimator, Predictor, Score};
+use random::Random;
+
+/// How many rows a fold gets. The first ones get one more if the rows can't be shared out evenly.
+pub fn share(size: usize, count: usize, fold: usize) -> usize
+    ensures { result ≡ specs.share size count fold }
+{
+    if count == 0 {
+        return 0;
+    }
+    let less = size / count;
+    if fold < size % count { less + 1 } else { less }
+}
+
+/// Adds copies of a number.
+fn repeat(out: &mut Vec<usize>, item: usize, count: usize)
+    ensures { out.new ≡ out.old ++ specs.copies count item }
+{
+    let mut i = 0;
+    while i < count {
+        out.push(item);
+        i += 1;
+    }
+}
+
+/// The folds of `size` rows in `count` runs: first the rows of fold 0, then those of fold 1, and so on. This is `KFold`.
+pub fn folds(size: usize, count: usize) -> Vec<usize>
+    ensures value { result ≡ specs.folds size count }
+    ensures each { 0 < count → length result ≡ size }
+{
+    let mut out = Vec::new();
+    let mut fold = 0;
+    while fold < count {
+        repeat(&mut out, fold, share(size, count, fold));
+        fold += 1;
+    }
+    out
+}
+
+/// Gives the row at `order[p]` the label at `p`, for each `p`. A row that isn't in `order` gets 0.
+pub fn placed(order: &[usize], labels: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.placed order.now labels.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    repeat(&mut out, 0, labels.len());
+    let mut p = 0;
+    while (p < order.len()) && (p < labels.len()) {
+        let (at, label) = (order[p], labels[p]);
+        if at < out.len() {
+            out[at] = label;
+        }
+        p += 1;
+    }
+    out
+}
+
+/// The same with the rows in a random order. This is `KFold` with `shuffle`, and a `Random` of the same seed gives the
+/// same folds.
+pub fn shuffled_folds(size: usize, count: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.shuffled_folds size count random.old).0 }
+    ensures rest { random.new ≡ (specs.shuffled_folds size count random.old).1 }
+{
+    placed(&random.order(size), &folds(size, count))
+}
+
+/// Whether an item is among these.
+fn has(items: &[usize], item: usize) -> bool
+    ensures { result ≡ specs.has item items.now }
+{
+    for &x in items {
+        if x == item {
+            return true;
+        }
+    }
+    false
+}
+
+/// The classes that occur, in the order in which they first do.
+pub fn classes_of(labels: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.firsts [] labels.now }
+{
+    let mut seen = Vec::new();
+    for &label in labels {
+        if !has(&seen, label) {
+            seen.push(label);
+        }
+    }
+    seen
+}
+
+/// Adds the rows of a class, from the first to the last.
+fn add_places(out: &mut Vec<usize>, labels: &[usize], class: usize)
+    ensures { out.new ≡ out.old ++ specs.places class 0 labels.now }
+{
+    let mut i = 0;
+    for &label in labels {
+        if label == class {
+            out.push(i);
+        }
+        i += 1;
+    }
+}
+
+/// The folds of the places from `start` up to `end` if all places are dealt out in turn, like cards. The folds come in
+/// their order, not in the places' order.
+fn dealt(start: usize, end: usize, count: usize) -> Vec<usize>
+    ensures { result ≡ specs.dealt start end count }
+{
+    let mut out = Vec::new();
+    let mut fold = 0;
+    while fold < count {
+        repeat(&mut out, fold, share(end, count, fold).saturating_sub(share(start, count, fold)));
+        fold += 1;
+    }
+    out
+}
+
+/// Folds that each have about the same share of every class. This is `StratifiedKFold`.
+pub fn stratified_folds(labels: &[usize], count: usize) -> Vec<usize>
+    ensures { result ≡ specs.stratified_folds labels.now count }
+{
+    let classes = classes_of(labels);
+    let mut order = Vec::new();
+    let mut folds = Vec::new();
+    for &class in &classes {
+        let start = order.len();
+        add_places(&mut order, labels, class);
+        let mut some = dealt(start, order.len(), count);
+        folds.append(&mut some);
+    }
+    placed(&order, &folds)
+}
+
+/// The same with the rows of each class in a random order. This is `StratifiedKFold` with `shuffle`, and a `Random` of
+/// the same seed gives the same folds.
+pub fn shuffled_stratified_folds(labels: &[usize], count: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.shuffled_stratified_folds labels.now count random.old).0 }
+    ensures rest { random.new ≡ (specs.shuffled_stratified_folds labels.now count random.old).1 }
+{
+    let classes = classes_of(labels);
+    let mut order = Vec::new();
+    let mut folds = Vec::new();
+    for &class in &classes {
+        let start = order.len();
+        add_places(&mut order, labels, class);
+        let mut some = dealt(start, order.len(), count);
+        random.shuffle(&mut some);
+        folds.append(&mut some);
+    }
+    placed(&order, &folds)
+}
+
+/// Puts `held` rows into fold 0, chosen at random, and all others into fold 1. Like `train_test_split`, this holds out
+/// the same rows for the same seed, but it keeps the rows' order.
+pub fn held_out(size: usize, held: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.held_out size held random.old).0 }
+    ensures rest { random.new ≡ (specs.held_out size held random.old).1 }
+{
+    let mut labels = Vec::with_capacity(size);
+    let mut p = 0;
+    while p < size {
+        labels.push(if p < held { 0 } else { 1 });
+        p += 1;
+    }
+    placed(&random.order(size), &labels)
+}
+
+/// Whether a row is one of those that are wanted: the rows of the fold, or else all others.
+fn is_wanted(label: usize, fold: usize, inside: bool) -> bool
+    ensures { result ≡ specs.is_wanted fold inside label }
+{
+    if inside { label == fold } else { label != fold }
+}
+
+/// The items of the rows in the fold, or if `inside` is false, those of all other rows.
+pub fn picked<T: Copy>(items: &[T], folds: &[usize], fold: usize, inside: bool) -> Vec<T>
+    ensures { result ≡ specs.picked fold inside folds.now items.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while (i < folds.len()) && (i < items.len()) {
+        if is_wanted(folds[i], fold, inside) {
+            out.push(items[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The same for the rows themselves.
+pub fn picked_rows(rows: &[Vec<F>], folds: &[usize], fold: usize, inside: bool) -> Vec<Vec<F>>
+    ensures { result ≡ specs.picked fold inside folds.now rows.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while (i < folds.len()) && (i < rows.len()) {
+        if is_wanted(folds[i], fold, inside) {
+            out.push(copied(&rows[i]));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The model that learns from all rows but those of one fold.
+///
+/// What the rows of that fold hold can't change it. `unseen` in `specs/Unseen.antt` proves that from this contract.
+pub fn fit_without<E: Estimator>(
+    estimator: &E,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<E::Model>
+    ensures { result ≡ specs.taught (E-Estimator.learned estimator.now) rows.now targets.now width folds.now fold }
+{
+    estimator.fit(&picked_rows(rows, folds, fold, false), &picked(targets, folds, fold, false), width)
+}
+
+/// The score on one fold of the model that learns from the others, or `None` if that finds no good model.
+pub fn score_fold<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<F>
+    ensures {
+        result
+          ≡ specs.fold_score (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now width folds.now fold
+    }
+{
+    match fit_without(estimator, rows, targets, width, folds, fold) {
+        None => None,
+        Some(model) => {
+            let guess = model.predict_all(&picked_rows(rows, folds, fold, true));
+            Some(score.score(&picked(targets, folds, fold, true), &guess))
+        }
+    }
+}
+
+/// The score on each of the first `count` folds.
+pub fn cross_val_score<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<Option<F>>
+    ensures {
+        result
+          ≡ specs.table
+              (specs.fold_score (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now width folds.now)
+              count
+    }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut fold = 0;
+    while fold < count {
+        out.push(score_fold(estimator, score, rows, targets, width, folds, fold));
+        fold += 1;
+    }
+    out
+}

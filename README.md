@@ -1,0 +1,108 @@
+# RattleLearn
+
+A machine-learning library in the style of [scikit-learn](https://scikit-learn.org), written in
+[Rattle](https://github.com/anthropics/rattle), a Rust-like language with machine-checked proofs.
+
+Every library function has a contract that says exactly what it returns, down to the last bit, and the build fails unless
+every contract is proved. The results are also tested against scikit-learn's.
+
+```rattle
+pub fn fit(rows: &[Vec<F>], width: usize) -> StandardScaler
+    ensures means { result.means ≡ specs.means rows.now width }
+    ensures scales { result.scales ≡ specs.deviations rows.now width }
+```
+
+This is an experiment, not a finished product. It has no Python interface: you use it from Rattle.
+
+## What it has
+
+| | |
+|---|---|
+| **Linear models** | least squares, ridge, lasso, elastic net, logistic regression for two or more classes |
+| **Trees** | decision trees, random forests, histogram gradient boosting |
+| **Other models** | nearest neighbours, Gaussian naive Bayes, k-means with k-means++ |
+| **Preparing data** | scalers, filling gaps, one-hot and ordinal encoding, polynomial features, PCA, transformers for each column |
+| **Choosing a model** | pipelines, cross-validation, grid search, permutation importance, partial dependence |
+| **Scores** | accuracy, precision, recall, F1, ROC AUC, log loss, R², MSE, MAE |
+| **Weights** | for rows and for classes, in most models and scores |
+| **Files** | reading CSV text, saving and loading models |
+
+## Example
+
+```rattle
+let folds = shuffled_folds(rows.len(), 5, &mut Random::new(42));
+let logistic = Logistic { c: F::new(1.0), rounds: 50, tolerance: F::new(1e-8) };
+let estimator = Pipeline { transformer: Standardize, estimator: logistic };
+let scores = cross_val_score(&estimator, &Accuracy, &rows, &labels, width, &folds, 5);
+```
+
+[`example/src/main.rt`](example/src/main.rt) is a short complete program.
+[`example/src/table.rt`](example/src/table.rt) goes from a CSV text with gaps to a tuned model that is saved and loaded again.
+
+## What is proved
+
+- **Results:** each function returns what its definition in `specs/` says, for every input, including NaNs and rows of
+  different lengths.
+- **Safety:** library functions don't panic and always end. Running out of memory or stack can still stop a program. There are
+  two conditions: functions with threads need a lock limit above 2 where they are called, as in `main`, and the start given
+  to `sheets::rows` has to be within the text.
+- **Threads:** the number of threads never changes a result.
+- **No leaks:** in a cross-validation, the rows held out for testing can't influence the model that is tested on them.
+
+That the definitions are the right formulas is tested, not proved. So is how close the results are to exact arithmetic. The
+programs in `cli`, `example` and `bench` have no contracts.
+
+## Tests
+
+- 525 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 272 bugs, one at a time, and checks that the build refuses each of them.
+
+## Speed
+
+With an `o3` build, the library was faster than scikit-learn 1.9.1 in most of the operations timed, on random tables of 100
+to 100,000 rows and 20 to 100 columns. On small tables that is mostly because scikit-learn spends time in Python. It was
+slower at these:
+
+- polynomial features of tables with 50 or 100 columns, from 1,000 rows on: about 1.8 times as long
+- at 100,000 rows of 20 columns, about 1.1 times as long: fitting a one-hot encoder, fitting boosting with 4 threads, and
+  the PCA transform and one-vs-rest predictions with one thread
+
+`bench/speed.py` repeats the comparison.
+
+## Building
+
+You need x86-64 Linux with AVX2, and Rattle built from source, which takes a few hours. Then:
+
+1. Clone this repository next to Rattle's, so that the folders `rattle` and `RattleLearn` are side by side. If Rattle is
+   elsewhere, change its path in `MODULE.bazel`.
+2. Prove and build everything: `bazel build //...`
+3. Run the examples: `bazel run //example` and `bazel run //example:table`
+
+For the tests, install `pytest`, `numpy`, `pandas` and `scikit-learn`, and run this from the project's folder:
+
+```bash
+python3 -m pytest parity
+```
+
+`tools/check.sh` proves everything and then runs the tests. They were run with scikit-learn 1.9.1, and may fail with other
+versions.
+
+## Differences from scikit-learn
+
+- Forests and boosting use at most 256 bins for each feature and draw their own random numbers, so their trees differ.
+  Compare their scores, not their trees.
+- A fit returns `None` if it doesn't get within its tolerance, instead of giving a warning.
+- Models don't accept missing values. Fill them first, with `Fill`.
+- There are no sparse matrices, text features, support vector machines or neural networks, and k-means is the only clustering.
+
+## Layout
+
+Each folder is a crate, with its code in `src/`, its definitions in `specs/` and its proofs in `proofs/`. Start with
+`estimators`, which has all models behind one interface, and `model`, which defines that interface. `parity` has the tests,
+and `bench` the timings.
+
+## License
+
+Copyright 2026 Niloy Irtisam. Licensed under the [Apache License 2.0](LICENSE).
+
+RattleLearn is not affiliated with scikit-learn or Anthropic.

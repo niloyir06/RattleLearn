@@ -1,0 +1,74 @@
+-- The parts of a list: a loop that takes a block of the items at a time gets the same tables, a part at a time.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.math.specs use item, part
+from Rattle.math.specs.Tables use over, over_shift, table
+from RattleIeee.Float use Float
+from native.List use drop, drop_of_length-le, length, length-drop, length-take_of_le, map-drop, map-take, take, take_of_length-le
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Ends that are cut to the list's length give the same part.
+pub part_within : {A : Type 0} (list : List A) (at end from to : ℕ) → ((length list < end) × (to ≡ length list)) ⊎ ((end ≤ length list) × (to ≡ end)) →
+  ((to < at) × (from ≡ to)) ⊎ ((at ≤ to) × (from ≡ at)) → drop from (take to list) ≡ part at end list
+part_within list at end from to upper lower = go lower
+  where
+    same : take to list ≡ take end list
+    same = elim upper [
+        inl way ↦ take_of_length-le list (omega only (way.1)) ∙ sym (take_of_length-le list (omega only (way.0)))
+      | inr way ↦ ap (λ n. take n list) way.1
+      ]
+    short : length (take to list) ≤ to
+    short = elim upper [
+        inl way ↦ omega only (way.1, ap length (take_of_length-le list (let e : length list ≤ to = omega only (way.1) in e)))
+      | inr way ↦ omega only (length-take_of_le to list (omega only (way.0, way.1)))
+      ]
+    go : ((to < at) × (from ≡ to)) ⊎ ((at ≤ to) × (from ≡ at)) → drop from (take to list) ≡ part at end list
+    go (inl way) =
+      drop_of_length-le (take to list) (omega only (way.1, short))
+        ∙ sym (ap (drop at) (sym same) ∙ drop_of_length-le (take to list) (omega only (way.0, short)))
+    go (inr way) = (λ i. drop (way.1 i) (same i))
+
+pub part_length : {A : Type 0} (list : List A) (at end : ℕ) → end ≤ length list → length (part at end list) ≡ end - at
+part_length list at end inside =
+  length-drop at (take end list) ∙ ap (λ n. n - at) (length-take_of_le end list inside)
+
+pub map_part : {A B : Type 0} (f : A → B) (at end : ℕ) (list : List A) → map f (part at end list) ≡ part at end (map f list)
+map_part f at end list = map-drop f at (take end list) ∙ ap (drop at) (map-take f end list)
+
+pub item_part : (at end i : ℕ) (xs : List Float) → at + i < end → item i (part at end xs) ≡ item (at + i) xs
+item_part at none i xs inside = absurd omega
+item_part none (suc end) i [] inside = refl
+item_part none (suc end) none (x ∷ xs) inside = refl
+item_part none (suc end) (suc i) (x ∷ xs) inside = go end i xs omega ∙ ap (λ n. item n (x ∷ xs)) (let e : suc i ≡ none + suc i = omega in e)
+  where
+    go : (end i : ℕ) (xs : List Float) → i < end → item i (take end xs) ≡ item i xs
+    go none i xs inside = absurd omega
+    go (suc end) i [] inside = refl
+    go (suc end) none (x ∷ xs) inside = refl
+    go (suc end) (suc i) (x ∷ xs) inside = go end i xs omega
+item_part (suc at) (suc end) i [] inside = refl
+item_part (suc at) (suc end) i (x ∷ xs) inside =
+  item_part at end i xs omega ∙ ap (λ n. item n (x ∷ xs)) (let e : suc (at + i) ≡ suc at + i = omega in e)
+
+front_table : {A B : Type 0} (f g : ℕ → B) (list : List A) (end : ℕ) → ((i : ℕ) → i < end → f i ≡ g i) →
+  table f (length (take end list)) ≡ take end (table g (length list))
+front_table f g list none same = refl
+front_table f g [] (suc end) same = refl
+front_table f g (x ∷ list) (suc end) same =
+  λ k. same 0 omega k
+    ∷ (over_shift f 0 (length (take end list))
+        ∙ front_table (λ i. f (suc i)) (λ i. g (suc i)) list end (λ i inside. same (suc i) omega)
+        ∙ ap (take end) (sym (over_shift g 0 (length list)))) k
+
+-- A table for the items of a part is the part of a table for all.
+pub part_table : {A B : Type 0} (f g : ℕ → B) (list : List A) (at end : ℕ) → at ≤ end → ((i : ℕ) → at + i < end → f i ≡ g (at + i)) →
+  table f (length (part at end list)) ≡ part at end (table g (length list))
+part_table f g list none end order same =
+  front_table f g list end (λ i inside. same i omega ∙ ap g (let e : none + i ≡ i = omega in e))
+part_table f g list (suc at) none order same = absurd omega
+part_table f g [] (suc at) (suc end) order same = refl
+part_table f g (x ∷ list) (suc at) (suc end) order same =
+  part_table f (λ i. g (suc i)) list at end omega (λ i inside. same i omega ∙ ap g (let e : suc at + i ≡ suc (at + i) = omega in e))
+    ∙ ap (λ l. drop at (take end l)) (sym (over_shift g 0 (length list)))

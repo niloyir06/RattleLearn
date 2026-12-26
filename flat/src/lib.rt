@@ -1,0 +1,169 @@
+//! Trees as one list of nodes, which is several times as fast to follow as nodes that point to each other.
+//!
+//! The lower side of a split comes right after it, and its `high` says where the upper side starts. A leaf leads back to
+//! itself, so a row may take more steps than its leaf is deep. This is why eight rows can go down side by side, and
+//! while one waits for the memory, the others go on.
+//!
+//! `flatten` promises that a row ends in the leaf that it falls into by the tree.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.math.specs use item as item_of };
+ghost { from Rattle.math.specs.Tables use table };
+ghost { from Rattle.tree.specs use probabilities };
+ghost { from std.List use map };
+
+use math::{F, item};
+use tree::Tree;
+
+/// A split, or a leaf, whose cut is a NaN and whose `high` is its own place.
+#[derive(Clone, Copy)]
+pub struct Node {
+    pub cut: F,
+    pub feature: usize,
+    pub high: usize,
+}
+
+/// The nodes of a tree. At each there are `slots` values, which are zeros for a split. No leaf is deeper than `depth`.
+#[derive(Drop)]
+pub struct Flat {
+    pub nodes: Vec<Node>,
+    pub values: Vec<F>,
+    pub slots: usize,
+    pub depth: usize,
+}
+
+/// How many rows go down side by side.
+const LANES: usize = 8;
+
+// ---- From a tree
+
+/// Adds the values of a leaf, or zeros if there are none.
+fn write_values(parts: &[F], slots: usize, values: &mut Vec<F>)
+    ensures { values.new ≡ values.old ++ table (λ c. item_of c parts.now) slots }
+{
+    let mut c = 0;
+    while c < slots {
+        values.push(item(parts, c));
+        c += 1;
+    }
+}
+
+/// Adds the nodes of a tree, and returns how deep it is.
+fn write(tree: &Tree, slots: usize, nodes: &mut Vec<Node>, values: &mut Vec<F>) -> usize
+    ensures nodes { nodes.new ≡ nodes.old ++ specs.nodes_from (length nodes.old) tree.now }
+    ensures values { values.new ≡ values.old ++ specs.values_of slots tree.now }
+    ensures depth { result ≡ specs.height tree.now }
+{
+    let at = nodes.len();
+    match tree {
+        Tree::Leaf(parts) => {
+            nodes.push(Node { cut: F::new(f64::NAN), feature: 0, high: at });
+            write_values(parts, slots, values);
+            0
+        }
+        Tree::Split(feature, cut, left, right) => {
+            nodes.push(Node { cut: *cut, feature: *feature, high: 0 });
+            write_values(&[], slots, values);
+            let low = write(left, slots, nodes, values);
+            let high = nodes.len();
+            nodes[at] = Node { cut: *cut, feature: *feature, high };
+            let up = write(right, slots, nodes, values);
+            let size = nodes.len();
+            let most = if low < up { up } else { low };
+            if most < size { most + 1 } else { 0 }
+        }
+    }
+}
+
+/// The same tree as a list, with the first `slots` values of each leaf.
+pub fn flatten(tree: &Tree, slots: usize) -> Flat
+    ensures value { result ≡ specs.flatten slots tree.now }
+    ensures follows { (row : List Float) → specs.leaf_of result row ≡ table (λ c. item_of c (probabilities tree.now row)) slots }
+{
+    let mut nodes = Vec::new();
+    let mut values = Vec::new();
+    let depth = write(tree, slots, &mut nodes, &mut values);
+    Flat { nodes, values, slots, depth }
+}
+
+// ---- Down the tree
+
+/// Where a row goes from a node.
+pub fn next(nodes: &[Node], row: &[F], at: usize) -> usize
+    ensures { result ≡ specs.step nodes.now row.now at }
+{
+    if nodes.len() <= at {
+        return at;
+    }
+    let node = nodes[at];
+    if item(row, node.feature) <= node.cut { at + 1 } else { node.high }
+}
+
+/// Moves the place of each row down by `depth` steps. This stops when none moves.
+pub fn sink(nodes: &[Node], depth: usize, rows: &[Vec<F>], places: &mut [usize])
+    ensures {
+        length rows.now ≤ length places.old →
+          (length places.new ≡ length places.old) × specs.Sunk nodes.now rows.now depth 0 (length rows.now) places.new places.old
+    }
+{
+    let mut left = depth;
+    while 0 < left {
+        let mut moved = false;
+        let mut i = 0;
+        while (i < places.len()) && (i < rows.len()) {
+            let old = places[i];
+            let to = next(nodes, &rows[i], old);
+            moved = moved | (to != old);
+            places[i] = to;
+            i += 1;
+        }
+        if !moved {
+            return;
+        }
+        left -= 1;
+    }
+}
+
+/// The place of the leaf that each row ends in.
+pub fn ends(flat: &Flat, rows: &[Vec<F>]) -> Vec<usize>
+    ensures { result ≡ map (specs.end_of flat.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut rest = rows;
+    while 0 < rest.len() {
+        let size = if LANES < rest.len() { LANES } else { rest.len() };
+        let (some, later) = rest.split_at(size);
+        let mut places = [0; LANES];
+        sink(&flat.nodes, flat.depth, some, &mut places);
+        let mut i = 0;
+        while (i < size) && (i < LANES) {
+            out.push(places[i]);
+            i += 1;
+        }
+        rest = later;
+    }
+    out
+}
+
+/// The first value at a place.
+pub fn first(flat: &Flat, at: usize) -> F
+    ensures { result ≡ item_of 0 (specs.values_at flat.now at) }
+{
+    if flat.slots == 1 { item(&flat.values, at) } else { item(values_at(flat, at), 0) }
+}
+
+/// All values at a place.
+pub fn values_at(flat: &Flat, at: usize) -> &[F]
+    ensures { result.now ≡ specs.values_at flat.now at }
+{
+    let slots = flat.slots;
+    let values: &[F] = &flat.values;
+    if (slots == 0) || (values.len() / slots < at) {
+        return &[];
+    }
+    let (_, rest) = values.split_at(at * slots);
+    if slots < rest.len() { rest.split_at(slots).0 } else { rest }
+}

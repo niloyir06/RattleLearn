@@ -1,0 +1,67 @@
+-- A ring of words, read and written at a place, and the list from its oldest word to its newest.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, written_next
+from Rattle.random.specs use drawn, fresh, joined, shuffled_from, step, swapped, below, twisted, window
+from RattleGenerated.Prelude use Some, bit_xor, inl, inr, ◌⊎◌
+from native.List use
+    drop, drop-append_of_le, drop-drop, drop-length, drop-set_of_lt, drop_of_length-le, get_elem?, get_elem?-eq-get_or, get_or,
+    get_or-append, get_or-append_right, get_or-drop, get_or-take, length, length-drop, length-set, set, take, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+value_at : (s : List ℕ) (j : ℕ) {x : ℕ} → get_elem? s j ≡ Some x → get_or s j 0 ≡ x
+value_at [] _ found = absurd (grind only found)
+value_at (_ ∷ _) zero found = grind only found
+value_at (_ ∷ s) (suc j) found = value_at s j found
+
+-- Where the word at `i` of the window stands in the ring.
+pub read : (s : List ℕ) (at i j : ℕ) {x : ℕ} → at ≤ length s → get_elem? s j ≡ Some x →
+  (at + i ≡ j) ⊎ ((length s + j ≡ at + i) × (j < at)) → get_or (window s at) i 0 ≡ x
+read s at i j inside found (inl here) =
+  get_or-append (drop at s) (take at s) 0 i (rw (length-drop at s) (omega (at_bound s j found, here)))
+    ∙ get_or-drop at s i 0 ∙ ap (λ k. get_or s k 0) here ∙ value_at s j found
+read s at i j inside found (inr (around, before)) =
+  get_or-append_right (drop at s) (take at s) 0 i (rw (length-drop at s) (omega (around, inside)))
+    ∙ ap (λ k. get_or (take at s) (i - k) 0) (length-drop at s)
+    ∙ ap (λ k. get_or (take at s) k 0) (let e : i - (length s - at) ≡ j = omega (around, inside) in e)
+    ∙ get_or-take at s j 0 before ∙ value_at s j found
+
+pub fresh_is : (words : List ℕ) {x y z : ℕ} → get_or words 0 0 ≡ x → get_or words 1 0 ≡ y → get_or words 397 0 ≡ z →
+  bit_xor z (twisted (x / 2147483648 * 2147483648 + y % 2147483648)) ≡ fresh words
+fresh_is words is_x is_y is_z i = bit_xor (sym is_z i) (twisted (joined (sym is_x i) (sym is_y i)))
+
+-- Writing over the oldest word and going on makes the new word the newest one.
+pub written : (s : List ℕ) (at after w : ℕ) → at < length s →
+  (after ≡ at + 1) ⊎ ((after ≡ 0) × (at + 1 ≡ length s)) → window (set s at w) after ≡ drop 1 (window s at) ++ [ w ]
+written s at after w inside where_to = go where_to ∙ sym rest
+  where
+    shorter : 1 ≤ length (drop at s)
+    shorter = rw (length-drop at s) (omega inside)
+    rest : drop 1 (window s at) ++ [ w ] ≡ drop (at + 1) s ++ (take at s ++ [ w ])
+    rest = ap (λ l. l ++ [ w ]) (drop-append_of_le 1 (drop at s) (take at s) shorter ∙ ap (λ l. l ++ take at s) (drop-drop 1 at s))
+      ∙ append_assoc (drop (at + 1) s) (take at s) [ w ]
+    go : (after ≡ at + 1) ⊎ ((after ≡ 0) × (at + 1 ≡ length s)) →
+      window (set s at w) after ≡ drop (at + 1) s ++ (take at s ++ [ w ])
+    go (inl next) = ap (window (set s at w)) next
+      ∙ ap (λ l. l ++ take (at + 1) (set s at w)) (drop-set_of_lt (at + 1) s at w omega)
+      ∙ ap (λ l. drop (at + 1) s ++ l) (written_next s at w inside)
+    go (inr (start, last)) = ap (window (set s at w)) start ∙ append-nil (set s at w)
+      ∙ sym (take_of_length-le (set s at w) (rw (length-set s at w) (omega last)))
+      ∙ written_next s at w inside
+      ∙ ap (λ l. l ++ (take at s ++ [ w ])) (sym (drop_of_length-le s (omega last)))
+
+-- ---- A shuffle.
+
+pub shuffle_next : {A : Type 0} (left : ℕ) (xs : List A) (words : List ℕ) → 1 < left →
+  shuffled_from left xs words ≡ shuffled_from (left - 1) (swapped xs (left - 1) (below left words).0) (below left words).1
+shuffle_next zero _ _ more = absurd (omega more)
+shuffle_next (suc zero) _ _ more = absurd (omega more)
+shuffle_next (suc (suc n)) xs words _ =
+  ap (λ m. shuffled_from m (swapped xs m (below (suc (suc n)) words).0) (below (suc (suc n)) words).1)
+    (let e : suc n ≡ suc (suc n) - 1 = omega in e)
+
+pub shuffle_done : {A : Type 0} (left : ℕ) (xs : List A) (words : List ℕ) → left ≤ 1 → shuffled_from left xs words ≡ (xs, words)
+shuffle_done zero _ _ _ = refl
+shuffle_done (suc zero) _ _ _ = refl
+shuffle_done (suc (suc _)) _ _ few = absurd (omega few)

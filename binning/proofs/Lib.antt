@@ -1,0 +1,222 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Bins
+pub mod Sorting
+
+from Rattle.binning.crate.invariants use Narrowed
+from Rattle.binning.crate.needs use four_bins-loop-left-init-goal, four_bins-loop-left-preserved-goal, four_bins-returns-goal, codes-fours-preserved-goal, codes-loop-i-preserved-goal,
+    cuts-each-preserved-goal, cuts-shares-preserved-goal, key_at-returns-goal, key_of-returns-goal, of_key-returns-goal,
+    quick_bin-loop-left-init-goal, quick_bin-loop-left-preserved-goal, quick_bin-returns-goal, slow_bin-loop-i-preserved-goal,
+    slow_bin-returns-then-x-cuts-goal, sorted_keys-returns-clause-order-goal, sorted_keys-returns-goal
+from Rattle.binning.crate.proofs.Bins use bin_is, not_yet, passes_on
+from Rattle.binning.crate.proofs.Sorting use rising, sorted_moves, sorted_rising
+use Rattle.binning.specs as specs
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some
+from Rattle.math.specs.Tables use table_push
+from RattleGenerated.Prelude use Some, cond, false, inl, inr, length, true, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleIeee.Compare use le
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use Float, binary64
+from Rattle.core.specs.Traits.Cmp use Greater, by_tests
+from native.Bool use ltb
+from std.Logic use ◌≢◌, ◌⊎◌
+from native.List use drop, get_elem?, get_elem?-eq-none
+from std.List use append-nil, append_assoc, List, Permᴰ, [], ◌∷◌, map
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+key_there : (keys : List ℕ) (i key : ℕ) → get_elem? keys i ≡ Some key → key ≡ specs.key_at i keys
+key_there [] i key at = absurd grind
+key_there (k ∷ keys) zero key at = grind
+key_there (k ∷ keys) (suc i) key at = key_there keys i key at
+
+key_past : (keys : List ℕ) (i : ℕ) → length keys ≤ i → 0 ≡ specs.key_at i keys
+key_past [] i past = refl
+key_past (k ∷ keys) zero past = absurd omega
+key_past (k ∷ keys) (suc i) past = key_past keys i omega
+
+pub key_of-returns {𝓁} : key_of-returns-goal {𝓁}
+key_of-returns known = grind_qf
+
+pub cuts-each-preserved {𝓁} : cuts-each-preserved-goal {𝓁}
+cuts-each-preserved known =
+  (omega only (known.each.invariant.0, known.k.is),
+   table_push (λ k. specs.middle known.levels-values.result (k - 1) k) known.each.out known.borrow-push.new known.each.k known.k.result
+     (length known.levels-values.result) known.middle.result (grind) known.k.is known.push.ensures.value (grind) known.each.invariant.1)
+
+pub cuts-shares-preserved {𝓁} : cuts-shares-preserved-goal {𝓁}
+cuts-shares-preserved known =
+  (omega only (known.shares.invariant.0, known.k.is),
+   table_push (specs.quantile known.sorted_keys-keys.result known.args.bins) known.shares.out known.borrow-push-else-len-bins.new known.shares.k known.k.result
+     known.args.bins known.quantile.result (grind) known.k.is known.push-else-len-bins.ensures.value (grind) known.shares.invariant.1)
+
+past : (cuts : List Float) (j : ℕ) (cut : Float) → length cuts ≤ j → get_elem? cuts j ≡ Some cut → ⊥
+past cuts j cut after at = grind (get_elem?-eq-none)
+
+-- The step of a list that is read by an index.
+bin_step : (x : _) (cuts : List _) (i : ℕ) (cut : _) → get_elem? cuts i ≡ Some cut →
+  specs.bin_of x (drop i cuts) ≡ cond (le x cut) 0 (suc (specs.bin_of x (drop (i + 1) cuts)))
+bin_step x cuts i cut at = ap (specs.bin_of x) (drop_next cuts i at)
+
+pub slow_bin-returns-then-x-cuts {𝓁} : slow_bin-returns-then-x-cuts-goal {𝓁}
+slow_bin-returns-then-x-cuts known =
+  grind only (known.loop-i.invariant.1, bin_step known.args.x known.args.cuts.now known.loop-i.i known.element-cuts.value known.element-cuts.is, known.if-x-cuts.is)
+
+pub slow_bin-loop-i-preserved {𝓁} : slow_bin-loop-i-preserved-goal {𝓁}
+slow_bin-loop-i-preserved known =
+  (grind, grind only (known.i.is, known.loop-i.invariant.1, bin_step known.args.x known.args.cuts.now known.loop-i.i known.element-cuts.value known.element-cuts.is, known.if-x-cuts.is))
+
+pub quick_bin-loop-left-init {𝓁} : quick_bin-loop-left-init-goal {𝓁}
+quick_bin-loop-left-init known =
+  (grind, λ _. (λ j cut less at. absurd omega, λ j cut same at. absurd (past known.args.cuts.now j cut (grind only (same, known.len-left.ensures.value)) at)))
+
+pub quick_bin-loop-left-preserved {𝓁} : quick_bin-loop-left-preserved-goal {𝓁}
+quick_bin-loop-left-preserved known =
+  let x : Float = known.args.x in
+  let cuts : List Float = known.args.cuts.now in
+  let low : ℕ = known.loop-left.low in
+  let cut : Float = known.element-cuts.value in
+  let sizes : (known.half.result + known.rest.result ≡ known.loop-left.left) × (known.rest.result ≤ known.half.result) × (known.half.result ≤ known.rest.result + 1) × (1 ≤ known.half.result) =
+    omega only (known.rest.is, known.half.is, known.loop-left-test.is) in
+  let Claim : ℕ → Type 0 = λ new.
+    (new + known.rest.result ≤ length cuts)
+    × (specs.is_rising cuts ≡ true →
+        ((j : ℕ) (cut : Float) → j < new → get_elem? cuts j ≡ Some cut → le x cut ≡ false)
+        × ((j : ℕ) (cut : Float) → j ≡ new + known.rest.result → get_elem? cuts j ≡ Some cut → le x cut ≡ true)) in
+  let cases : (le x cut ≡ true) ⊎ (le x cut ≡ false) = grind_qf in
+  elim cases [
+      inl passes ↦
+        let new : low ≡ known.low.result = grind only (known.low.is, known.is_above.is, passes) in
+        subst Claim new
+          (omega only (known.loop-left.invariant.0, sizes),
+           λ rises.
+             (λ j c less at. (known.loop-left.invariant.1 rises).0 j c less at,
+              λ j c same at. passes_on x cuts (low + known.half.result - 1) j cut c rises (omega only (same, sizes)) known.element-cuts.is at passes))
+    | inr fails ↦
+        let new : low + known.half.result ≡ known.low.result = grind only (known.low.is, known.is_above.is, fails) in
+        subst Claim new
+          (omega only (known.loop-left.invariant.0, sizes),
+           λ rises.
+             (λ j c less at. not_yet x cuts j (low + known.half.result - 1) c cut rises (omega only (less, sizes)) at known.element-cuts.is fails,
+              λ j c same at. (known.loop-left.invariant.1 rises).1 j c (omega only (same, sizes)) at))
+    ]
+
+pub quick_bin-returns {𝓁} : quick_bin-returns-goal {𝓁}
+quick_bin-returns known rises =
+  let ends : known.loop-left.low ≡ known.loop-left.low + known.loop-left.left = omega only (known.loop-left-test.is) in
+  bin_is known.args.x known.args.cuts.now known.loop-left.low (omega only (known.loop-left.invariant.0))
+    (known.loop-left.invariant.1 rises).0 (λ j cut same at. (known.loop-left.invariant.1 rises).1 j cut (same ∙ ends) at)
+
+-- The half that the bin isn't in is left out.
+halved : (cuts : List Float) (x : Float) (low left half rest new : ℕ) (cut : Float) → 0 < left → rest ≡ left / 2 → half ≡ left - rest →
+  get_elem? cuts ((low + half) - 1) ≡ Some cut → (le x cut ≡ true → low ≡ new) → (le x cut ≡ false → low + half ≡ new) →
+  Narrowed cuts x low left → Narrowed cuts x new rest
+halved cuts x low left half rest new cut some rest_is half_is at stays moves so_far =
+  let sizes : (half + rest ≡ left) × (rest ≤ half) × (half ≤ rest + 1) × (1 ≤ half) = omega only (rest_is, half_is, some) in
+  let cases : (le x cut ≡ true) ⊎ (le x cut ≡ false) = grind_qf in
+  elim cases [
+      inl passes ↦ subst (λ n. Narrowed cuts x n rest) (stays passes)
+          (omega only (so_far.0, sizes),
+           λ rises.
+             (λ j c less at_j. (so_far.1 rises).0 j c less at_j,
+              λ j c same at_j. passes_on x cuts (low + half - 1) j cut c rises (omega only (same, sizes)) at at_j passes))
+    | inr fails ↦ subst (λ n. Narrowed cuts x n rest) (moves fails)
+          (omega only (so_far.0, sizes),
+           λ rises.
+             (λ j c less at_j. not_yet x cuts j (low + half - 1) c cut rises (omega only (less, sizes)) at_j at fails,
+              λ j c same at_j. (so_far.1 rises).1 j c (omega only (same, sizes)) at_j))
+    ]
+
+whole_list : (cuts : List Float) (x : Float) (left : ℕ) → left ≡ length cuts → Narrowed cuts x 0 left
+whole_list cuts x left size = (omega only (size), λ _. (λ j cut less at. absurd omega, λ j cut same at. absurd (past cuts j cut (omega only (same, size)) at)))
+
+nothing_left : (cuts : List Float) (x : Float) (low left : ℕ) → left ≤ 0 → Narrowed cuts x low left → specs.is_rising cuts ≡ true → low ≡ specs.bin_of x cuts
+nothing_left cuts x low left empty so_far rises =
+  let ends : low ≡ low + left = omega only (empty) in
+  bin_is x cuts low (omega only (so_far.0)) (so_far.1 rises).0 (λ j cut same at. (so_far.1 rises).1 j cut (same ∙ ends) at)
+
+pub four_bins-loop-left-init {𝓁} : four_bins-loop-left-init-goal {𝓁}
+four_bins-loop-left-init known =
+  let start : (x : Float) → Narrowed known.args.cuts.now x 0 known.len-left.result = λ x. whole_list known.args.cuts.now x known.len-left.result known.len-left.ensures.value in
+  (start known.args.a, start known.args.b, start known.args.c, start known.args.d)
+
+pub four_bins-loop-left-preserved {𝓁} : four_bins-loop-left-preserved-goal {𝓁}
+four_bins-loop-left-preserved known =
+  let cuts = known.args.cuts.now in
+  let now = known.loop-left in
+  let half = known.half.result in
+  let step : (x : Float) (low new : ℕ) (cut : Float) → get_elem? cuts ((low + half) - 1) ≡ Some cut → (le x cut ≡ true → low ≡ new) → (le x cut ≡ false → low + half ≡ new) →
+      Narrowed cuts x low now.left → Narrowed cuts x new known.rest.result =
+    λ x low new cut. halved cuts x low now.left half known.rest.result new cut known.loop-left-test.is known.rest.is known.half.is in
+  (step known.args.a now.p known.p.result known.element-cuts.value known.element-cuts.is
+     (λ is. grind only (known.p.is, known.above_a.is, is)) (λ is. grind only (known.p.is, known.above_a.is, is)) now.invariant.0,
+   step known.args.b now.q known.q.result known.element-cuts-2.value known.element-cuts-2.is
+     (λ is. grind only (known.q.is, known.above_b.is, is)) (λ is. grind only (known.q.is, known.above_b.is, is)) now.invariant.1,
+   step known.args.c now.r known.r.result known.element-cuts-3.value known.element-cuts-3.is
+     (λ is. grind only (known.r.is, known.above_c.is, is)) (λ is. grind only (known.r.is, known.above_c.is, is)) now.invariant.2,
+   step known.args.d now.s known.s.result known.element-cuts-4.value known.element-cuts-4.is
+     (λ is. grind only (known.s.is, known.above_d.is, is)) (λ is. grind only (known.s.is, known.above_d.is, is)) now.invariant.3)
+
+pub four_bins-returns {𝓁} : four_bins-returns-goal {𝓁}
+four_bins-returns known rises =
+  let cuts = known.args.cuts.now in
+  let now = known.loop-left in
+  let end : (x : Float) (low : ℕ) → Narrowed cuts x low now.left → low ≡ specs.bin_of x cuts = λ x low so_far. nothing_left cuts x low now.left known.loop-left-test.is so_far rises in
+  (end known.args.a now.p now.invariant.0, end known.args.b now.q now.invariant.1, end known.args.c now.r now.invariant.2, end known.args.d now.s now.invariant.3)
+
+-- One more value has its code.
+coded : (cuts col : List Float) (i next : ℕ) (x : Float) (bin : ℕ) (out new : List ℕ) {all : List ℕ} → get_elem? col i ≡ Some x → next ≡ i + 1 →
+  new ≡ out ++ [ bin % 256 ] → bin ≡ specs.bin_of x cuts →
+  out ++ map (specs.code_of cuts) (drop i col) ≡ all → new ++ map (specs.code_of cuts) (drop next col) ≡ all
+coded cuts col i next x bin out new at step pushed is so_far =
+  (λ k. (pushed ∙ ap (λ b. out ++ [ b % 256 ]) is) k ++ map (specs.code_of cuts) (drop (step k) col))
+    ∙ append_assoc out [ specs.code_of cuts x ] (map (specs.code_of cuts) (drop (i + 1) col))
+    ∙ ap (λ l. out ++ map (specs.code_of cuts) l) (sym (drop_next col i at)) ∙ so_far
+
+pub codes-fours-preserved {𝓁} : codes-fours-preserved-goal {𝓁}
+codes-fours-preserved known =
+  let cuts = known.args.cuts.now in
+  let col = known.args.col.now in
+  let i = known.fours.i in
+  let four = known.four_bins-a.ensures.value (sym known.is_rising-quick.ensures.value ∙ known.if-quick.is) in
+  (omega only (known.i.is, known.if-len.is, known.len-then-quick.ensures.value, known.fours.invariant.0),
+   coded cuts col (i + 3) known.i.result known.element-col-4.value _ _ _ known.element-col-4.is (omega only (known.i.is)) known.push-then-len-3.ensures.value four.3
+     (coded cuts col (i + 2) (i + 3) known.element-col-3.value _ _ _ known.element-col-3.is omega known.push-then-len-2.ensures.value four.2
+       (coded cuts col (i + 1) (i + 2) known.element-col-2.value _ _ _ known.element-col-2.is omega known.push-then-len.ensures.value four.1
+         (coded cuts col i (i + 1) known.element-col.value _ _ _ known.element-col.is refl known.push.ensures.value four.0 known.fours.invariant.1))))
+
+pub codes-loop-i-preserved {𝓁} : codes-loop-i-preserved-goal {𝓁}
+codes-loop-i-preserved known =
+  let cuts = known.args.cuts.now in
+  elim known.if-quick-2.branch [
+      inl way ↦ coded cuts known.args.col.now known.loop-i.i known.i.result way.element-col.value known.if-quick-2.bin _ _ way.element-col.is known.i.is known.push-2.ensures.value
+          (way.bin-is ∙ way.quick_bin-bin.ensures.value (sym known.is_rising-quick.ensures.value ∙ way.if-quick-2.is)) known.loop-i.invariant
+    | inr way ↦ coded cuts known.args.col.now known.loop-i.i known.i.result way.element-col.value known.if-quick-2.bin _ _ way.element-col.is known.i.is known.push-2.ensures.value
+          (way.bin-is ∙ way.slow_bin-bin.ensures.value) known.loop-i.invariant
+    ]
+
+at_most : (x y : ℕ) → by_tests (ltb x y) (ltb y x) ≢ Greater → x ≤ y
+at_most x y fits = let cases : (x ≤ y) ⊎ (y < x) = omega in elim cases [ inl order ↦ order | inr over ↦ absurd (fits grind) ]
+
+pub sorted_keys-returns-clause-order {𝓁} : sorted_keys-returns-clause-order-goal {𝓁}
+sorted_keys-returns-clause-order known =
+  let same : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind_qf only (known.deref_mut.ensures) in
+  subst specs.InOrder same (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j))
+
+pub sorted_keys-returns {𝓁} : sorted_keys-returns-goal {𝓁}
+sorted_keys-returns known =
+  let made : known.loop-x.keys ≡ map specs.key_of known.args.col.now = grind (auto, append-nil, append_assoc) in
+  let same : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind_qf only (known.deref_mut.ensures) in
+  let moved : Permᴰ known.loop-x.keys known.borrow-deref_mut.new = grind_qf only (known.sort_unstable.ensures.moves, known.deref_mut.ensures) in
+  let ordered : specs.InOrder known.borrow-deref_mut.new = subst specs.InOrder same
+    (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j)) in
+  sym (ap specs.sorted (sym made) ∙ sorted_moves moved ∙ sorted_rising known.borrow-deref_mut.new (rising known.borrow-deref_mut.new ordered))
+
+pub key_at-returns {𝓁} : key_at-returns-goal {𝓁}
+key_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ key_there known.args.keys.now known.args.i way.element-keys.value way.element-keys.is
+  | inr way ↦ way.value-is ∙ key_past known.args.keys.now known.args.i (grind only (way.if-i-len.is, known.len.ensures.value))
+  ]

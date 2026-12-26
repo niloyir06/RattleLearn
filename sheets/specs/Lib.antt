@@ -1,0 +1,223 @@
+-- What a text says as a table.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.FloatText use binary64, float_of
+from Rattle.core.specs.Text.Char use is_ascii
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.math.specs use count
+from Rattle.sheets.types use
+    Adds, Closed, EndsCell, EndsRow, Fresh, Goes, Number, Place, Plain, Quote, Quoted, Raw, Sheet, Text, Trouble, Turn, Value, Width
+from RattleGenerated.Prelude use Err, Ok, Result
+from RattleIeee.Float use Float, canonical_nan
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Cells
+
+abbrev pub without_spaces : List ℕ → List ℕ
+without_spaces [] = []
+without_spaces (byte ∷ rest) = cond (eqb byte 32) (without_spaces rest) (byte ∷ rest)
+
+abbrev pub backwards : List ℕ → List ℕ
+backwards [] = []
+backwards (byte ∷ rest) = backwards rest ++ [ byte ]
+
+abbrev pub trimmed : List ℕ → List ℕ
+trimmed text = backwards (without_spaces (backwards (without_spaces text)))
+
+abbrev pub all_ascii : List ℕ → Bool
+all_ascii [] = true
+all_ascii (byte ∷ rest) = is_ascii byte && all_ascii rest
+
+-- The nearest float to the number that a text writes.
+abbrev pub number : List ℕ → Option Float
+number text = cond (all_ascii (trimmed text)) (elim (float_of binary64 (trimmed text)) [ some x ↦ some (forget_nan_bits x) | none ↦ none ]) none
+
+abbrev pub is_missing : List ℕ → Bool
+is_missing text =
+  list_eq eqb text [] || list_eq eqb text [ 78, 65 ] || list_eq eqb text [ 78, 47, 65 ] || list_eq eqb text [ 110, 47, 97 ]
+    || list_eq eqb text [ 35, 78, 47, 65 ] || list_eq eqb text [ 60, 78, 65, 62 ] || list_eq eqb text [ 110, 117, 108, 108 ]
+    || list_eq eqb text [ 78, 85, 76, 76 ] || list_eq eqb text [ 78, 111, 110, 101 ]
+
+abbrev pub value_of : List ℕ → Value
+value_of text = elim (number text) [ some x ↦ Number x | none ↦ cond (is_missing text) (Number (forget_nan_bits canonical_nan)) (Text text) ]
+
+-- ---- Rows
+
+-- What a byte does that isn't in quotes.
+abbrev pub outside : Place → (comma byte : ℕ) → (line_next : Bool) → Turn
+outside place comma byte line_next =
+  cond (eqb byte comma) EndsCell
+    (cond (eqb byte 10) EndsRow
+      (cond (eqb byte 13 && line_next) (Goes place)
+        (cond (eqb byte 34) (elim place [ Fresh ↦ Goes Quoted | Closed ↦ Adds Quoted | Plain ↦ Adds Plain | Quoted ↦ Adds Plain ]) (Adds Plain))))
+
+abbrev pub turn : Place → (comma byte : ℕ) → (line_next : Bool) → Turn
+turn Quoted comma byte line_next = cond (eqb byte 34) (Goes Closed) (Adds Quoted)
+turn Fresh comma byte line_next = outside Fresh comma byte line_next
+turn Plain comma byte line_next = outside Plain comma byte line_next
+turn Closed comma byte line_next = outside Closed comma byte line_next
+
+abbrev pub is_empty : Place → (cells : ℕ) → Bool
+is_empty Fresh cells = eqb cells 0
+is_empty Plain cells = false
+is_empty Quoted cells = false
+is_empty Closed cells = false
+
+abbrev pub starts_line : List ℕ → Bool
+starts_line [] = false
+starts_line (byte ∷ _) = eqb byte 10
+
+-- Rows in front of others, and what is left of the text.
+abbrev pub before : {C : Type 0} → List (List C) → Option (List (List C) × List ℕ) → Option (List (List C) × List ℕ)
+before first none = none
+before first (some found) = some (first ++ found.0, found.1)
+
+-- At the end of the text.
+abbrev pub last_row : {C : Type 0} (made : List ℕ → C) (place : Place) (cell : List ℕ) (row : List C) → Option (List (List C) × List ℕ)
+last_row made Quoted cell row = none
+last_row made Fresh cell row = some (cond (eqb (length row) 0) [] [ row ++ [ made cell ] ], [])
+last_row made Plain cell row = some ([ row ++ [ made cell ] ], [])
+last_row made Closed cell row = some ([ row ++ [ made cell ] ], [])
+
+-- The rows of a text, when the text before it left the reading at a place, with a part of a cell and of a row. It stops
+-- at the first end of a row that has at least `left` bytes up to it.
+abbrev pub rows : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left : ℕ) → List ℕ →
+  Option (List (List C) × List ℕ)
+rows made comma place cell row left [] = last_row made place cell row
+rows made comma place cell row left (byte ∷ rest) = elim (turn place comma byte (starts_line rest)) [
+  | Goes to ↦ rows made comma to cell row (left - 1) rest
+  | Adds to ↦ rows made comma to (cell ++ [ byte ]) row (left - 1) rest
+  | EndsCell ↦ rows made comma Fresh [] (row ++ [ made cell ]) (left - 1) rest
+  | EndsRow ↦
+      cond (is_empty place (length row)) (rows made comma place cell row (left - 1) rest)
+        (before [ row ++ [ made cell ] ] (cond (leb left 1) (some ([], rest)) (rows made comma Fresh [] [] (left - 1) rest)))
+]
+
+-- The rows, and the place in a text of this length that is still to be read from.
+abbrev pub placed : {C : Type 0} (size : ℕ) → Option (List (List C) × List ℕ) → Option (List (List C) × ℕ)
+placed size none = none
+placed size (some found) = some (found.0, size - length found.1)
+
+-- A piece of a text that begins at one of some places, and ends where the next one begins.
+abbrev pub piece : (text : List ℕ) (comma : ℕ) (starts : List ℕ) (i : ℕ) → Option (List (List Value) × ℕ)
+piece text comma starts i = elim (get_elem? starts i) [
+  | none ↦ none
+  | some from ↦
+      cond (leb from (length text))
+        (placed (length text) (rows value_of comma Fresh [] [] (elim (get_elem? starts (i + 1)) [ some stop ↦ stop | none ↦ length text ] - from) (drop from text))) none
+]
+
+-- Rows and the place after them, with a piece behind them.
+abbrev pub further : {C : Type 0} (out : List (List C)) (at : ℕ) → Option (List (List C) × ℕ) → List (List C) × ℕ
+further out at none = (out, at)
+further out at (some found) = (out ++ found.0, found.1)
+
+abbrev pub is_plain : (comma byte : ℕ) → Bool
+is_plain comma byte = not (eqb byte comma) && (ltb 34 byte || (not (eqb byte 10) && (not (eqb byte 13) && not (eqb byte 34))))
+
+-- How many plain bytes a text begins with.
+abbrev pub run_length : (comma : ℕ) → List ℕ → ℕ
+run_length comma [] = 0
+run_length comma (byte ∷ rest) = cond (is_plain comma byte) (suc (run_length comma rest)) 0
+
+abbrev pub is_fresh : Place → Bool
+is_fresh Fresh = true
+is_fresh Plain = false
+is_fresh Quoted = false
+is_fresh Closed = false
+
+-- ---- Sheets
+
+abbrev pub raw : List ℕ → Raw
+raw text = record { text = text }
+
+abbrev pub first_other : (i width : ℕ) → List (List Value) → Option ℕ
+first_other i width [] = none
+first_other i width (row ∷ rows) = cond (eqb (length row) width) (first_other (i + 1) width rows) (some i)
+
+-- Three bytes that some programs put in front of a text.
+abbrev pub after_mark : List ℕ → ℕ
+after_mark (a ∷ (b ∷ (c ∷ _))) = cond (eqb a 239 && (eqb b 187 && eqb c 191)) 3 0
+after_mark (a ∷ (b ∷ [])) = 0
+after_mark (a ∷ []) = 0
+after_mark [] = 0
+
+abbrev pub first_row : {A : Type 0} → List (List A) → List A
+first_row [] = []
+first_row (row ∷ _) = row
+
+-- The row of at most one.
+abbrev pub only_row : {A : Type 0} → List (List A) → List A
+only_row found = elim (get_elem? found (length found - 1)) [ some row ↦ row | none ↦ [] ]
+
+abbrev pub sheet_of : (names : List Raw) (width : ℕ) → List (List Value) → Result Sheet Trouble
+sheet_of names width rows = elim (first_other 0 width rows) [
+  | some i ↦ Err (Width i)
+  | none ↦ Ok (record { names = names; rows = rows; width = width })
+]
+
+abbrev pub named : (comma : ℕ) → List ℕ → Result Sheet Trouble
+named comma text = elim (rows raw comma Fresh [] [] 0 text) [
+  | none ↦ Err Quote
+  | some first ↦ elim (rows value_of comma Fresh [] [] (length first.1) first.1) [
+      | none ↦ Err Quote
+      | some found ↦ sheet_of (only_row first.0) (length (only_row first.0)) found.0
+    ]
+]
+
+abbrev pub unnamed : (comma : ℕ) → List ℕ → Result Sheet Trouble
+unnamed comma text = elim (rows value_of comma Fresh [] [] (length text) text) [
+  | none ↦ Err Quote
+  | some found ↦ sheet_of [] (length (first_row found.0)) found.0
+]
+
+abbrev pub read : List ℕ → (comma : ℕ) → (has_names : Bool) → Result Sheet Trouble
+read text comma has_names = cond has_names (named comma (drop (after_mark text) text)) (unnamed comma (drop (after_mark text) text))
+
+abbrev pub find : (i : ℕ) (name : List ℕ) → List Raw → Option ℕ
+find i name [] = none
+find i name (one ∷ rest) = cond (list_eq eqb one.text name) (some i) (find (i + 1) name rest)
+
+-- ---- Texts as numbers
+
+abbrev pub is_before : (a b : List ℕ) → Bool
+is_before [] [] = false
+is_before [] (_ ∷ _) = true
+is_before (_ ∷ _) [] = false
+is_before (x ∷ xs) (y ∷ ys) = cond (eqb x y) (is_before xs ys) (ltb x y)
+
+-- Puts a text at its place among others that are in order, unless it is there.
+abbrev pub put : (text : List ℕ) → List Raw → List Raw
+put text [] = [ raw text ]
+put text (one ∷ rest) = cond (is_before one.text text) (one ∷ put text rest) (cond (list_eq eqb one.text text) (one ∷ rest) (raw text ∷ (one ∷ rest)))
+
+abbrev pub add_level : (value : Option Value) → List Raw → List Raw
+add_level none found = found
+add_level (some (Number _)) found = found
+add_level (some (Text text)) found = put text found
+
+abbrev pub levels : (j : ℕ) → List (List Value) → (found : List Raw) → List Raw
+levels j [] found = found
+levels j (row ∷ rows) found = levels j rows (add_level (get_elem? row j) found)
+
+abbrev pub code : List Raw → Value → Float
+code found (Number x) = x
+code found (Text text) = elim (find 0 text found) [ none ↦ forget_nan_bits canonical_nan | some i ↦ count i ]
+
+abbrev pub codes : (levels : List (List Raw)) → List Value → List Float
+codes levels [] = []
+codes [] (value ∷ row) = code [] value ∷ codes [] row
+codes (one ∷ levels) (value ∷ row) = code one value ∷ codes levels row
+
+-- The items whose places aren't `j`, when the first has the place `k`.
+abbrev pub left_without : (k j : ℕ) → List Float → List Float
+left_without k j [] = []
+left_without k j (x ∷ xs) = cond (eqb k j) (left_without (k + 1) j xs) (x ∷ left_without (k + 1) j xs)
+
+abbrev pub without : (j : ℕ) → List Float → List Float
+without j row = left_without 0 j row

@@ -1,0 +1,41 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.random.crate.given use
+    impl-Random-below-given, impl-Random-new-given, impl-Random-order-given, impl-Random-shuffle-given, mask-given
+use Rattle.random.specs as specs
+from RattleGenerated.Prelude use length, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+use std.List.Perm
+from std.List use Perm
+
+abbrev pub mask {𝓁} : mask-given {𝓁, _}
+mask = record {
+  loop-bits = λ now. (specs.mask_from (32 - now.bits) now.mask now.top ≡ specs.mask now.top) × (now.mask < 8589934592);
+  loop-bits-measure = λ now. 32 - now.bits;
+}
+
+abbrev pub impl-Random-new {𝓁} : impl-Random-new-given {𝓁, _}
+impl-Random-new = record {
+  loop-i = λ now. (now.state ++ specs.seeds (624 - now.i) now.i now.word ≡ specs.seeded now.seed) × (length now.state ≡ now.i) × (now.i ≤ 624);
+  loop-i-measure = λ now. 624 - now.i;
+}
+
+abbrev pub impl-Random-below {𝓁} : impl-Random-below-given {𝓁, _}
+impl-Random-below = record {
+  loop-tries = λ now. specs.drawn (100 - now.tries) now.mask now.top now.self.old ≡ specs.drawn 100 now.mask now.top now.args.self.old;
+  loop-tries-measure = λ now. 100 - now.tries;
+}
+
+abbrev pub impl-Random-shuffle {𝓁} : (T : _) → impl-Random-shuffle-given {𝓁, _} T
+impl-Random-shuffle T = record {
+  loop-left = λ now.
+    (specs.shuffled_from now.left now.items.old now.self.old ≡ specs.shuffled now.args.items.old now.args.self.old)
+    × (now.left ≤ length now.items.old) × (Perm now.items.old now.args.items.old);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub impl-Random-order {𝓁} : impl-Random-order-given {𝓁, _}
+impl-Random-order = record {
+  loop-i = λ now. now.out ++ specs.over (λ i. i) now.i (now.size - now.i) ≡ specs.table (λ i. i) now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}

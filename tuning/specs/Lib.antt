@@ -1,0 +1,38 @@
+-- What a search over settings finds.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.math.specs use mean
+from Rattle.selection.specs use fold_score, table
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, canonical_nan, is_nan
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- The mean of all scores if there are no gaps. `done` holds those that were read.
+abbrev pub mean_after : List Float → List (Option Float) → Float
+mean_after done [] = mean done
+mean_after done (none ∷ rest) = canonical_nan
+mean_after done (some score ∷ rest) = mean_after (done ++ [ score ]) rest
+
+abbrev pub mean_score : List (Option Float) → Float
+mean_score scores = mean_after [] scores
+
+abbrev pub is_better : Bool → (one other : Float) → Bool
+is_better is_loss one other = cond (is_nan one) false (cond (is_nan other) true (cond is_loss (lt one other) (lt other one)))
+
+-- The best of a list and where it is, if the list starts at place `i`, and `best` was found at `at`.
+abbrev pub best_from : Bool → (best : Float) → (at i : ℕ) → List Float → ℕ
+best_from is_loss best at i [] = at
+best_from is_loss best at i (x ∷ xs) =
+  cond (is_better is_loss x best) (best_from is_loss x i (i + 1) xs) (best_from is_loss best at (i + 1) xs)
+
+abbrev pub best_of : Bool → List Float → ℕ
+best_of is_loss [] = 0
+best_of is_loss (x ∷ xs) = best_from is_loss x 0 1 xs
+
+abbrev pub mean_of : {E Target M : Type 0} → (learned : E → List (List Float) → List Target → ℕ → Option M) →
+  (answer : M → List Float → Target) → (worth : List Target → List Target → Float) →
+  List (List Float) → List Target → ℕ → List ℕ → (count : ℕ) → E → Float
+mean_of learned answer worth rows targets width folds count candidate =
+  mean_score (table (fold_score (learned candidate) answer worth rows targets width folds) count)

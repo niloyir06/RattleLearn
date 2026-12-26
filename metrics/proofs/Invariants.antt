@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- What is counted so far, and what the rest still adds.
+
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.math.specs.Tables use over
+from Rattle.metrics.crate.given use constant-given,
+    absolute_distance-given, confused-given, confusion_matrix-given, confusion_row-given, matches-given, tally-given
+use Rattle.metrics.specs as specs
+from RattleGenerated.Prelude use drop, length, ◌++◌, ◌≡◌, ◌≤◌
+
+abbrev pub matches {𝓁} : matches-given {𝓁, _}
+matches = record {
+  loop-i = λ now.
+    (now.total + specs.matches (drop now.i now.truth.now) (drop now.i now.guess.now)
+      ≡ specs.matches now.truth.now now.guess.now)
+    × (now.total ≤ now.i) × (now.i ≤ length now.truth.now);
+  loop-i-measure = λ now. length now.truth - now.i;
+}
+
+abbrev pub confused {𝓁} : confused-given {𝓁, _}
+confused = record {
+  loop-i = λ now.
+    (now.total + specs.confused now.actual now.guessed (drop now.i now.truth.now) (drop now.i now.guess.now)
+      ≡ specs.confused now.actual now.guessed now.truth.now now.guess.now)
+    × (now.total ≤ now.i) × (now.i ≤ length now.truth.now);
+  loop-i-measure = λ now. length now.truth - now.i;
+}
+
+abbrev pub tally {𝓁} : tally-given {𝓁, _}
+tally = record {
+  loop-i = λ now.
+    (now.total + specs.tally now.class (drop now.i now.labels.now) ≡ specs.tally now.class now.labels.now)
+    × (now.total ≤ now.i) × (now.i ≤ length now.labels.now);
+  loop-i-measure = λ now. length now.labels - now.i;
+}
+
+abbrev pub confusion_matrix {𝓁} : confusion_matrix-given {𝓁, _}
+confusion_matrix = record {
+  loop-a = λ now.
+    now.rows ++ over (specs.confusion_row now.truth.now now.guess.now now.classes) now.a (now.classes - now.a)
+      ≡ specs.confusion now.truth.now now.guess.now now.classes;
+  loop-a-measure = λ now. now.classes - now.a;
+}
+
+abbrev pub confusion_row {𝓁} : confusion_row-given {𝓁, _}
+confusion_row = record {
+  loop-b = λ now.
+    now.row ++ over (λ b. specs.confused now.actual b now.truth.now now.guess.now) now.b (now.classes - now.b)
+      ≡ specs.confusion_row now.truth.now now.guess.now now.classes now.actual;
+  loop-b-measure = λ now. now.classes - now.b;
+}
+
+abbrev pub absolute_distance {𝓁} : absolute_distance-given {𝓁, _}
+absolute_distance = record {
+  loop-i = λ now.
+    specs.absolute_from now.total (drop now.i now.xs.now) (drop now.i now.ys.now)
+      ≡ specs.absolute_distance now.xs.now now.ys.now;
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub constant {𝓁} : constant-given {𝓁, _}
+constant = record { loop-x = λ now. specs.all_same now.first now.x-iterator ≡ specs.all_same now.first now.xs.now }

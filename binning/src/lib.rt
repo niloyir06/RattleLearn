@@ -1,0 +1,267 @@
+//! Sorts the values of each column into at most 256 bins, as `HistGradientBoostingClassifier` does.
+//!
+//! A tree then looks for cuts between the bins, and not between all values. This makes growing much faster, and hardly
+//! changes how good the tree is. If a column has few enough different values, each gets its own bin.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use algebra::columns;
+use math::{F, plain};
+use parallel::Job;
+use tree::{between, tidied};
+
+/// 2⁶³, the bit of a float that says that it is negative.
+const TOP: u64 = 9223372036854775808;
+
+/// A number that is less for a lesser value. That of a NaN is the greatest.
+pub fn key_of(x: F) -> u64
+    ensures { result ≡ specs.key_of x }
+{
+    if x.is_nan() {
+        return u64::MAX;
+    }
+    let bits = plain(x).to_bits();
+    if bits < TOP { bits + TOP } else { u64::MAX - bits }
+}
+
+/// The value that has this key.
+pub fn of_key(key: u64) -> F
+    ensures { result ≡ specs.of_key key }
+{
+    F::new(f64::from_bits(if key < TOP { u64::MAX - key } else { key - TOP }))
+}
+
+/// The keys of a column, from the least to the greatest.
+pub fn sorted_keys(col: &[F]) -> Vec<u64>
+    ensures value { result ≡ specs.sorted (map specs.key_of col.now) }
+    ensures order { specs.InOrder result }
+{
+    let mut keys = Vec::with_capacity(col.len());
+    for &x in col {
+        keys.push(key_of(x));
+    }
+    keys.sort_unstable();
+    keys
+}
+
+/// Each number that isn't the same as the one before it.
+pub fn levels(keys: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.levels keys.now }
+{
+    let mut out = Vec::new();
+    let mut last = 0;
+    let mut first = true;
+    for &key in keys {
+        if first | (key != last) {
+            out.push(key);
+        }
+        last = key;
+        first = false;
+    }
+    out
+}
+
+/// A key, or 0 past the end.
+pub fn key_at(keys: &[u64], i: usize) -> u64
+    ensures { result ≡ specs.key_at i keys.now }
+{
+    if i < keys.len() { keys[i] } else { 0 }
+}
+
+/// The value halfway between two keys' values.
+pub fn middle(keys: &[u64], i: usize, j: usize) -> F
+    ensures { result ≡ specs.middle keys.now i j }
+{
+    between(of_key(key_at(keys, i)), of_key(key_at(keys, j)))
+}
+
+/// The value that `k` of `bins` equal shares of the sorted values are below.
+pub fn quantile(keys: &[u64], bins: usize, k: usize) -> F
+    ensures { result ≡ specs.quantile keys.now bins k }
+{
+    if (bins == 0) | (bins > 256) | (k > bins) | (keys.len() == 0) {
+        return F::new(0.0);
+    }
+    let last = keys.len() - 1;
+    let (whole, left) = (last / bins, last % bins);
+    let at = whole * k + left * k / bins;
+    let next = if left * k % bins == 0 { at } else { at + 1 };
+    middle(keys, at, next)
+}
+
+/// The cuts between the bins of a column, from the least to the greatest.
+///
+/// There is one between any two neighbouring values if that makes no more than `bins` bins. Otherwise the cuts are such
+/// that each bin gets about the same number of samples.
+pub fn cuts(col: &[F], bins: usize) -> Vec<F>
+    ensures { result ≡ specs.cuts col.now bins }
+{
+    let keys = sorted_keys(col);
+    let values = levels(&keys);
+    let mut out = Vec::new();
+    let mut k = 1;
+    if values.len() <= bins {
+        'each: while k < values.len() {
+            out.push(middle(&values, k - 1, k));
+            k += 1;
+        }
+    } else {
+        'shares: while k < bins {
+            out.push(quantile(&keys, bins, k));
+            k += 1;
+        }
+    }
+    out
+}
+
+/// Whether each cut is at most the next one.
+pub fn is_rising(cuts: &[F]) -> bool
+    ensures { result ≡ specs.is_rising cuts.now }
+{
+    let mut last = F::new(0.0);
+    let mut first = true;
+    for &cut in cuts {
+        if !(first | (last <= cut)) {
+            return false;
+        }
+        last = cut;
+        first = false;
+    }
+    true
+}
+
+/// The number of cuts before the first one that isn't below a value. This tries them one by one.
+pub fn slow_bin(cuts: &[F], x: F) -> usize
+    ensures { result ≡ specs.bin_of x cuts.now }
+{
+    let mut i = 0;
+    while i < cuts.len() {
+        if x <= cuts[i] {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// The same for cuts that rise. This halves what is left of them each time.
+///
+/// Whether a value is above a cut is as good as random, so a jump on it would be guessed wrong half of the time. This
+/// multiplies by the answer instead.
+pub fn quick_bin(cuts: &[F], x: F) -> usize
+    ensures { specs.is_rising cuts.now ≡ true → result ≡ specs.bin_of x cuts.now }
+{
+    let mut low = 0;
+    let mut left = cuts.len();
+    while 0 < left {
+        let rest = left / 2;
+        let half = left - rest;
+        let is_above = !(x <= cuts[low + half - 1]);
+        low += half * is_above as usize;
+        left = rest;
+    }
+    low
+}
+
+/// The same for four values at once, which is faster than one after the other.
+pub fn four_bins(cuts: &[F], a: F, b: F, c: F, d: F) -> (usize, usize, usize, usize)
+    ensures {
+        specs.is_rising cuts.now ≡ true →
+          (result.0 ≡ specs.bin_of a cuts.now) × (result.1 ≡ specs.bin_of b cuts.now)
+          × (result.2 ≡ specs.bin_of c cuts.now) × (result.3 ≡ specs.bin_of d cuts.now)
+    }
+{
+    let (mut p, mut q, mut r, mut s) = (0, 0, 0, 0);
+    let mut left = cuts.len();
+    while 0 < left {
+        let rest = left / 2;
+        let half = left - rest;
+        let above_a = !(a <= cuts[p + half - 1]);
+        let above_b = !(b <= cuts[q + half - 1]);
+        let above_c = !(c <= cuts[r + half - 1]);
+        let above_d = !(d <= cuts[s + half - 1]);
+        p += half * above_a as usize;
+        q += half * above_b as usize;
+        r += half * above_c as usize;
+        s += half * above_d as usize;
+        left = rest;
+    }
+    (p, q, r, s)
+}
+
+/// The bin of each value.
+pub fn codes(cuts: &[F], col: &[F]) -> Vec<u8>
+    ensures { result ≡ map (specs.code_of cuts.now) col.now }
+{
+    let mut out = Vec::with_capacity(col.len());
+    let quick = is_rising(cuts);
+    let mut i = 0;
+    'fours: while quick && 4 <= col.len() - i {
+        let (a, b, c, d) = four_bins(cuts, col[i], col[i + 1], col[i + 2], col[i + 3]);
+        out.push((a % 256) as u8);
+        out.push((b % 256) as u8);
+        out.push((c % 256) as u8);
+        out.push((d % 256) as u8);
+        i += 4;
+    }
+    while i < col.len() {
+        let bin = if quick { quick_bin(cuts, col[i]) } else { slow_bin(cuts, col[i]) };
+        out.push((bin % 256) as u8);
+        i += 1;
+    }
+    out
+}
+
+/// The cuts of a column, and the bin of each of its values.
+#[derive(Drop)]
+pub struct Binned {
+    pub cuts: Vec<F>,
+    pub codes: Vec<u8>,
+}
+
+/// The work of binning a table, a column at a time.
+#[derive(Drop)]
+struct Columns<'a> {
+    cols: &'a [Vec<F>],
+    bins: usize,
+}
+
+impl Job for Columns<'_> {
+    type Out = Binned;
+
+    ghost made = { λ it j. specs.binned (specs.col_at j it.cols.now) it.bins };
+
+    #[partial]
+    fn make(&self, j: usize) -> Binned {
+        let col = tidied(algebra::line(self.cols, j));
+        let cuts = cuts(&col, self.bins);
+        let codes = codes(&cuts, &col);
+        Binned { cuts, codes }
+    }
+}
+
+/// Bins each column of a table.
+pub fn bin_all(rows: &[Vec<F>], width: usize, bins: usize, threads: usize) -> Vec<Binned>
+    ensures { result ≡ specs.bin_all rows.now width bins }
+    total_if { 2 < this-call.lock_limit }
+{
+    let cols = columns(rows, width);
+    parallel::run(&Columns { cols: &cols, bins }, width, threads)
+}
+
+/// The cuts of all columns, and the bins of all.
+pub fn parted(columns: Vec<Binned>) -> (Vec<Vec<F>>, Vec<Vec<u8>>)
+    ensures cuts { result.0 ≡ map (λ column. column.cuts) columns }
+    ensures codes { result.1 ≡ map (λ column. column.codes) columns }
+{
+    let mut cuts = Vec::with_capacity(columns.len());
+    let mut codes = Vec::with_capacity(columns.len());
+    for column in columns {
+        cuts.push(column.cuts);
+        codes.push(column.codes);
+    }
+    (cuts, codes)
+}

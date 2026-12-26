@@ -1,0 +1,53 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs use line
+from Rattle.inspecting.crate.given use
+    column_importance-given, partial_dependence-given, permutation_importance-given, taken-given, with_column-given
+use Rattle.inspecting.specs as specs
+from Rattle.inspecting.specs use over, table
+from Rattle.math.specs use item, mean
+from RattleIeee.Float use Float
+from RattleGenerated.Prelude use ℕ, length, ◌++◌, ◌-◌, ◌≡◌
+from std.List use List, map
+
+abbrev pub with_column {𝓁} : with_column-given {𝓁, _}
+with_column = record {
+  loop-i = λ now. let one = λ (i : ℕ). specs.altered now.place (item i now.items.now) (line i now.rows.now) in
+    now.out ++ over one now.i (length now.rows.now - now.i) ≡ table one (length now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub taken {𝓁} : taken-given {𝓁, _}
+taken = record {
+  loop-place = λ now. now.out ++ specs.taken now.items.now now.place-iterator ≡ specs.taken now.items.now now.places.now;
+}
+
+abbrev pub column_importance {𝓁} : (generics : _) → column_importance-given {𝓁, _} generics
+column_importance generics = record {
+  numbers = λ now. now.order ++ over (λ i. i) now.i (length now.rows.now - now.i) ≡ table (λ i. i) (length now.rows.now);
+  numbers-measure = λ now. length now.rows - now.i;
+  rounds = λ now.
+    let judge = specs.judge_with (generics.M-Predictor.answer now.model.now) (generics.S-Score.worth now.score.now now.targets.now)
+      (generics.S-Score.is_less_better now.score.now) now.rows.now now.place in
+    now.out ++ specs.rounds judge (now.repeats - now.round) now.order now.random now.items
+      ≡ specs.column_importance (generics.M-Predictor.answer now.model.now) (generics.S-Score.worth now.score.now now.targets.now)
+          (generics.S-Score.is_less_better now.score.now) now.rows.now now.place now.repeats now.seed;
+  rounds-measure = λ now. now.repeats - now.round;
+}
+
+abbrev pub permutation_importance {𝓁} : (generics : _) → permutation_importance-given {𝓁, _} generics
+permutation_importance generics = record {
+  loop-place = λ now.
+    let one = λ (place : ℕ). specs.column_importance (generics.M-Predictor.answer now.model.now) (generics.S-Score.worth now.score.now now.targets.now)
+      (generics.S-Score.is_less_better now.score.now) now.rows.now place now.repeats now.seed in
+    now.out ++ over one now.place (now.width - now.place) ≡ table one now.width;
+  loop-place-measure = λ now. now.width - now.place;
+}
+
+abbrev pub partial_dependence {𝓁} : (generics : _) → partial_dependence-given {𝓁, _} generics
+partial_dependence generics = record {
+  loop-x = λ now. let answer = generics.M-Predictor.answer now.model.now in
+    now.out ++ specs.partial_dependence answer now.rows.now now.place now.x-iterator ≡ specs.partial_dependence answer now.rows.now now.place now.grid.now;
+  loop-row = λ now. let change = specs.altered now.place now.x in now.some ++ map change now.row-iterator ≡ map change now.rows.now;
+}

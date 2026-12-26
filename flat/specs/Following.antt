@@ -1,0 +1,143 @@
+-- A row goes down the list of nodes to the same leaf as down the tree.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.flat.specs as specs
+from Rattle.flat.types use Node
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use length-over
+from Rattle.tree.specs use probabilities
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, canonical_nan, fin, inf, nan
+from native.Bool use ltb
+from native.List use drop, drop-append, drop_of_length-le, get_elem?, length, length-append, take, take-append_of_le, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+le_nan : (x : Float) → le x canonical_nan ≡ false
+le_nan (nan _ _ _) = refl
+le_nan (inf _) = refl
+le_nan (fin _ _ _) = refl
+
+-- Where a row ends in the nodes of a tree that starts at `at`.
+abbrev place_of : (at : ℕ) → Tree → List Float → ℕ
+place_of at (Leaf _) row = at
+place_of at (Split feature cut left right) row = cond (le (item feature row) cut) (place_of (at + 1) left row) (place_of (at + 1 + specs.size left) right row)
+
+pub length-nodes : (at : ℕ) (tree : Tree) → length (specs.nodes_from at tree) ≡ specs.size tree
+length-nodes at (Leaf _) = refl
+length-nodes at (Split feature cut left right) =
+  ap suc (length-append (specs.nodes_from (at + 1) left) (specs.nodes_from (at + 1 + specs.size left) right)
+    ∙ (λ k. length-nodes (at + 1) left k + length-nodes (at + 1 + specs.size left) right k))
+
+pub height_below : (tree : Tree) → specs.height tree < specs.size tree
+height_below (Leaf _) = omega
+height_below (Split feature cut left right) =
+  let a = height_below left in
+  let b = height_below right in
+  grind (a, b)
+
+pub stays : (nodes : List Node) (row : List Float) (steps at : ℕ) → specs.step nodes row at ≡ at → specs.walk nodes row steps at ≡ at
+stays nodes row none at still = refl
+stays nodes row (suc steps) at still = ap (specs.walk nodes row steps) still ∙ stays nodes row steps at still
+
+reads : {A : Type 0} (before : List A) (x : A) (after : List A) (at : ℕ) → length before ≡ at → get_elem? (before ++ (x ∷ after)) at ≡ some x
+reads [] x after none _ = refl
+reads [] x after (suc at) size = absurd omega
+reads (y ∷ before) x after none size = absurd omega
+reads (y ∷ before) x after (suc at) size = reads before x after at omega
+
+higher_left : (a b : ℕ) → a ≤ specs.higher a b
+higher_left a b = grind
+
+higher_right : (a b : ℕ) → b ≤ specs.higher a b
+higher_right a b = grind
+
+walks : (tree : Tree) (row : List Float) (before after : List Node) (at more : ℕ) → length before ≡ at →
+  specs.walk (before ++ (specs.nodes_from at tree ++ after)) row (specs.height tree + more) at ≡ place_of at tree row
+walks (Leaf parts) row before after at more size =
+  stays (before ++ (specs.nodes_from at (Leaf parts) ++ after)) row (0 + more) at
+    (ap (λ node. specs.from_node at node row) (reads before (record { cut = canonical_nan; feature = 0; high = at }) after at size)
+      ∙ ap (λ t. cond t (at + 1) at) (le_nan (item 0 row)))
+walks (Split feature cut left right) row before after at more size =
+  let node : Node = record { cut = cut; feature = feature; high = at + 1 + specs.size left } in
+  let low : List Node = specs.nodes_from (at + 1) left in
+  let up : List Node = specs.nodes_from (at + 1 + specs.size left) right in
+  let nodes : List Node = before ++ ((node ∷ (low ++ up)) ++ after) in
+  let tall : ℕ = specs.higher (specs.height left) (specs.height right) in
+  let to_low : nodes ≡ (before ++ [ node ]) ++ (low ++ (up ++ after)) =
+    ap (λ l. before ++ (node ∷ l)) (append_assoc low up after) ∙ sym (append_assoc before [ node ] (low ++ (up ++ after))) in
+  let to_up : nodes ≡ (before ++ (node ∷ low)) ++ (up ++ after) =
+    ap (λ l. before ++ (node ∷ l)) (append_assoc low up after) ∙ sym (append_assoc before (node ∷ low) (up ++ after)) in
+  let steps : suc tall + more ≡ suc (tall + more) = omega in
+  let moves : specs.step nodes row at ≡ cond (le (item feature row) cut) (at + 1) (at + 1 + specs.size left) =
+    ap (λ n. specs.from_node at n row) (reads before node ((low ++ up) ++ after) at size) in
+  let go_low : specs.walk nodes row (tall + more) (at + 1) ≡ place_of (at + 1) left row =
+    (λ k. specs.walk (to_low k) row ((let e : tall + more ≡ specs.height left + (tall - specs.height left + more) = omega only (higher_left (specs.height left) (specs.height right)) in e) k) (at + 1))
+      ∙ walks left row (before ++ [ node ]) (up ++ after) (at + 1) (tall - specs.height left + more) (length-append before [ node ] ∙ ap (λ n. n + 1) size) in
+  let go_up : specs.walk nodes row (tall + more) (at + 1 + specs.size left) ≡ place_of (at + 1 + specs.size left) right row =
+    (λ k. specs.walk (to_up k) row ((let e : tall + more ≡ specs.height right + (tall - specs.height right + more) = omega only (higher_right (specs.height left) (specs.height right)) in e) k) (at + 1 + specs.size left))
+      ∙ walks right row (before ++ (node ∷ low)) after (at + 1 + specs.size left) (tall - specs.height right + more)
+          (length-append before (node ∷ low) ∙ omega only (size, length-nodes (at + 1) left)) in
+  ap (λ n. specs.walk nodes row n at) steps ∙ ap (specs.walk nodes row (tall + more)) moves
+    ∙ either (specs.walk nodes row (tall + more)) (at + 1) (at + 1 + specs.size left) _ _ (le (item feature row) cut) go_low go_up
+  where
+    either : (w : ℕ → ℕ) (a b x y : ℕ) (t : Bool) → w a ≡ x → w b ≡ y → w (cond t a b) ≡ cond t x y
+    either w a b x y true p q = p
+    either w a b x y false p q = q
+
+length-values : (slots : ℕ) (tree : Tree) → length (specs.values_of slots tree) ≡ specs.size tree * slots
+length-values slots (Leaf parts) = length-over (λ c. item c parts) 0 slots ∙ omega
+length-values slots (Split feature cut left right) =
+  length-append (specs.leaf_values slots []) (specs.values_of slots left ++ specs.values_of slots right)
+    ∙ (λ k. length-over (λ c. item c []) 0 slots k + length-append (specs.values_of slots left) (specs.values_of slots right) k)
+    ∙ (λ k. slots + (length-values slots left k + length-values slots right k))
+    ∙ omega
+
+skips : {A : Type 0} (before rest : List A) (n : ℕ) → length before ≡ n → drop n (before ++ rest) ≡ rest
+skips [] rest none _ = refl
+skips [] rest (suc n) size = absurd omega
+skips (x ∷ before) rest none size = absurd omega
+skips (x ∷ before) rest (suc n) size = skips before rest n omega
+
+valued : (slots : ℕ) (tree : Tree) (row : List Float) (before after : List Float) (at : ℕ) → length before ≡ at * slots →
+  take slots (drop (place_of at tree row * slots) (before ++ (specs.values_of slots tree ++ after))) ≡ specs.leaf_values slots (probabilities tree row)
+valued slots (Leaf parts) row before after at size =
+  let own : List Float = specs.leaf_values slots parts in
+  let wide : length own ≡ slots = length-over (λ c. item c parts) 0 slots in
+  ap (take slots) (skips before (own ++ after) (at * slots) size)
+    ∙ take-append_of_le slots own after omega ∙ take_of_length-le own omega
+valued slots (Split feature cut left right) row before after at size =
+  let own : List Float = specs.leaf_values slots [] in
+  let low : List Float = specs.values_of slots left in
+  let up : List Float = specs.values_of slots right in
+  let all : List Float = before ++ ((own ++ (low ++ up)) ++ after) in
+  let wide : length own ≡ slots = length-over (λ c. item c []) 0 slots in
+  let to_low : all ≡ (before ++ own) ++ (low ++ (up ++ after)) =
+    ap (λ l. before ++ l) (append_assoc own (low ++ up) after ∙ ap (λ l. own ++ l) (append_assoc low up after)) ∙ sym (append_assoc before own (low ++ (up ++ after))) in
+  let to_up : all ≡ ((before ++ own) ++ low) ++ (up ++ after) = to_low ∙ sym (append_assoc (before ++ own) low (up ++ after)) in
+  let first : length (before ++ own) ≡ (at + 1) * slots = length-append before own ∙ omega only (size, wide) in
+  either (λ place. take slots (drop (place * slots) all)) (specs.leaf_values slots) (place_of (at + 1) left row) (place_of (at + 1 + specs.size left) right row)
+    (probabilities left row) (probabilities right row) (le (item feature row) cut)
+    (ap (λ l. take slots (drop (place_of (at + 1) left row * slots) l)) to_low
+      ∙ valued slots left row (before ++ own) (up ++ after) (at + 1) first)
+    (ap (λ l. take slots (drop (place_of (at + 1 + specs.size left) right row * slots) l)) to_up
+      ∙ valued slots right row ((before ++ own) ++ low) after (at + 1 + specs.size left)
+          (length-append (before ++ own) low ∙ omega only (first, length-values slots left)))
+  where
+    either : (f : ℕ → List Float) (g : List Float → List Float) (a b : ℕ) (x y : List Float) (t : Bool) → f a ≡ g x → f b ≡ g y → f (cond t a b) ≡ g (cond t x y)
+    either f g a b x y true p q = p
+    either f g a b x y false p q = q
+
+pub follows : (slots : ℕ) (tree : Tree) (row : List Float) → specs.leaf_of (specs.flatten slots tree) row ≡ specs.leaf_values slots (probabilities tree row)
+follows slots tree row =
+  let ends : specs.end_of (specs.flatten slots tree) row ≡ place_of 0 tree row =
+    ap (λ n. specs.walk (specs.nodes_from 0 tree) row n 0) (let e : specs.height tree ≡ specs.height tree + 0 = omega in e)
+      ∙ (λ k. specs.walk (sym (append-nil (specs.nodes_from 0 tree)) k) row (specs.height tree + 0) 0)
+      ∙ walks tree row [] [] 0 0 refl in
+  ap (specs.values_at (specs.flatten slots tree)) ends
+    ∙ ap (λ l. take slots (drop (place_of 0 tree row * slots) l)) (sym (append-nil (specs.values_of slots tree)))
+    ∙ valued slots tree row [] [] 0 omega

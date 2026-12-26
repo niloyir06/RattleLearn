@@ -1,0 +1,121 @@
+//! Shares out work among threads, such that nobody can tell from the results.
+//!
+//! A `Job` has a number of parts that don't depend on each other: the trees of a forest, or the folds of a
+//! cross-validation. The contract of `run` says that the results are those of the parts, in their order. It doesn't
+//! mention the threads.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use math::F;
+
+/// Some work in parts. Each part is a function of its number. It has to end without a panic, on any thread.
+pub trait Job {
+    type Out: Drop + Send;
+
+    ghost made: { Self → ℕ → Self-Out };
+
+    /// Does part `i`.
+    fn make(&self, i: usize) -> Self::Out
+        spec { λ run. total (λ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _. ⊤) run (λ _ self i result. result ≡ made self.now i) };
+}
+
+/// Parts `start` to `end` on one thread.
+fn run_here<J: Job>(job: &J, start: usize, end: usize) -> Vec<J::Out>
+    ensures { result ≡ specs.over (J-Job.made job.now) start (end - start) }
+    total_if { ⊤ }
+    panics_only_if { ⊥ }
+{
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end {
+        out.push(job.make(i));
+        i += 1;
+    }
+    out
+}
+
+/// Parts `start` to `end`.
+fn run_split<J: Job + Sync>(job: &J, start: usize, end: usize, threads: usize) -> Vec<J::Out>
+    ensures { result ≡ specs.over (J-Job.made job.now) start (end - start) }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    if threads < 2 {
+        return run_here(job, start, end);
+    }
+    if end <= start {
+        return Vec::new();
+    }
+    let middle = end - (end - start) / threads;
+    let others = threads - 1;
+    let (mut last, mut all) = std::thread::join(
+        move || total_if { ⊤ } panics_only_if { ⊥ } { run_here(job, middle, end) },
+        move || total_if { 2 < this-call.lock_limit } panics_only_if { ⊥ } { run_split(job, start, middle, others) },
+    );
+    all.append(&mut last);
+    all
+}
+
+/// Does all parts of a job, on at most this many threads.
+pub fn run<J: Job + Sync>(job: &J, count: usize, threads: usize) -> Vec<J::Out>
+    ensures { result ≡ specs.table (J-Job.made job.now) count }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    run_split(job, 0, count, if threads < count { threads } else { count })
+}
+
+/// How many rows are answered at a time. That much stays in a processor's cache.
+const BLOCK: usize = 1024;
+
+/// Something that has an answer for each row, which depends on nothing but that row.
+pub trait Rowwise {
+    type Out: Drop + Send;
+
+    ghost answered: { Self → List Float → Self-Out };
+
+    /// The answers for some rows.
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Self::Out>
+        spec { λ run. total (λ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _. ⊤) run (λ _ self rows result. result ≡ map (answered self.now) rows.now) };
+}
+
+/// The answers for all rows on one thread, a block at a time.
+fn each_here<J: Rowwise>(job: &J, rows: &[Vec<F>]) -> Vec<J::Out>
+    ensures { result ≡ map (J-Rowwise.answered job.now) rows.now }
+    total_if { ⊤ }
+    panics_only_if { ⊥ }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut rest = rows;
+    while 0 < rest.len() {
+        let size = if BLOCK < rest.len() { BLOCK } else { rest.len() };
+        let (block, later) = rest.split_at(size);
+        let mut answers = job.answer_all(block);
+        out.append(&mut answers);
+        rest = later;
+    }
+    out
+}
+
+/// The answers for all rows, on at most this many threads. Few rows aren't worth a thread.
+pub fn each<J: Rowwise + Sync>(job: &J, rows: &[Vec<F>], threads: usize) -> Vec<J::Out>
+    ensures { result ≡ map (J-Rowwise.answered job.now) rows.now }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    if threads < 2 || rows.len() <= 4 * BLOCK {
+        return each_here(job, rows);
+    }
+    let (front, back) = rows.split_at(rows.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || total_if { ⊤ } panics_only_if { ⊥ } { each_here(job, front) },
+        move || total_if { 1 < others → 2 < this-call.lock_limit } panics_only_if { ⊥ } { each(job, back, others) },
+    );
+    first.append(&mut last);
+    first
+}

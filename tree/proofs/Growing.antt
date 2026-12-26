@@ -1,0 +1,135 @@
+-- What the sorted places are good for: scores in the first order, and the orders of the two halves.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs use argmax, argmax_from, item, maximum
+from Rattle.math.specs.Tables use length-over, over, table
+from Rattle.neighbors.specs use items_at, label_at, labels_at, shares
+from Rattle.tree.crate.proofs.Cuts use All-moves, at_most-moves, beyond-moves
+from Rattle.tree.specs use
+    All, Moved, Orders, Rated, at_most, best_feature, best_threshold, beyond, cut_score, cut_scores, feature_scores,
+    grow, is_settled, order_at, place_of, split_threshold, threshold_after, threshold_at
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleIeee.Float use Float
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], map, ◌++◌, ◌∷◌
+use std.List.Permᴰ as Permᴰ
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Scores in the first order
+
+over_shift : {A : Type 0} (h : ℕ → A) (start n : ℕ) → over h (start + 1) n ≡ over (λ i. h (suc i)) start n
+over_shift h start none = refl
+over_shift h start (suc n) = λ i. h ((let e : start + 1 ≡ suc start = omega in e) i) ∷ over_shift h (start + 1) n i
+
+table_map : {A : Type 0} (f : ℕ → A) (xs : List ℕ) → table (λ i. f (label_at i xs)) (length xs) ≡ map f xs
+table_map f [] = refl
+table_map f (x ∷ xs) = ap (λ rest. f x ∷ rest) (over_shift (λ i. f (label_at i (x ∷ xs))) 0 (length xs) ∙ table_map f xs)
+
+map_all : (f g : ℕ → Float) (xs : List ℕ) → All (λ x. f x ≡ g x) xs → map f xs ≡ map g xs
+map_all f g [] _ = refl
+map_all f g (x ∷ xs) (same, all) = λ i. same i ∷ map_all f g xs all i
+
+pub gathered : (col : List Float) (labels : List ℕ) (classes : ℕ) (order places : List ℕ) (scores : List Float) →
+  Rated col labels classes order scores order → Moved order places →
+  items_at scores places ≡ cut_scores col labels places classes
+gathered col labels classes order places scores rated moves =
+  sym (table_map (λ p. cut_score col labels places classes (threshold_after col places (item p col))) places
+    ∙ map_all _ (λ p. item p scores) places
+        (All-moves (λ p. cut_score col labels places classes (threshold_after col places (item p col)) ≡ item p scores) moves
+          (each order rated)))
+  where
+    each : (seen : List ℕ) → Rated col labels classes order scores seen →
+      All (λ p. cut_score col labels places classes (threshold_after col places (item p col)) ≡ item p scores) seen
+    each [] _ = tt
+    each (p ∷ seen) (rates, all) = (rates places moves, each seen all)
+
+-- ---- Orders
+
+pub moved_map : (f : ℕ × ℕ → ℕ) {xs ys : List (ℕ × ℕ)} → Permᴰ xs ys → Permᴰ (map f xs) (map f ys)
+moved_map f Permᴰ.nil = Permᴰ.nil
+moved_map f (Permᴰ.cons same rest) = Permᴰ.cons (ap f same) (moved_map f rest)
+moved_map f (Permᴰ.swap one other) = Permᴰ.swap (ap f one) (ap f other)
+moved_map f (Permᴰ.trans first second) = Permᴰ.trans (moved_map f first) (moved_map f second)
+
+pub sorted_places : {pairs sorted : List (ℕ × ℕ)} (places out : List ℕ) → map place_of pairs ≡ places → Permᴰ pairs sorted →
+  out ≡ map place_of sorted → Moved out places
+sorted_places places out before moves after =
+  subst (λ o. Moved o places) (sym after) (subst (Moved _) before (Permᴰ.symm (moved_map place_of moves)))
+
+pub order_found : (orders : List (List ℕ)) (j : ℕ) {order : List ℕ} → get_elem? orders j ≡ some order → order_at j orders ≡ order
+order_found [] j found = absurd grind_qf
+order_found (order ∷ orders) none found = grind_qf only (found)
+order_found (_ ∷ orders) (suc j) found = order_found orders j found
+
+pub order_missing : (orders : List (List ℕ)) (j : ℕ) → length orders ≤ j → order_at j orders ≡ []
+order_missing [] j _ = refl
+order_missing (_ ∷ orders) none past = absurd omega
+order_missing (_ ∷ orders) (suc j) past = order_missing orders j omega
+
+pub order_moved : (orders : List (List ℕ)) (places : List ℕ) (j : ℕ) → Orders orders places → j < length orders →
+  Moved (order_at j orders) places
+order_moved [] places j _ inside = absurd omega
+order_moved (order ∷ orders) places none all _ = all.0
+order_moved (order ∷ orders) places (suc j) all inside = order_moved orders places j all.1 omega
+
+pub orders_lower : (col : List Float) (t : Float) (orders : List (List ℕ)) (places : List ℕ) → Orders orders places →
+  Orders (map (at_most col t) orders) (at_most col t places)
+orders_lower col t [] places _ = tt
+orders_lower col t (order ∷ orders) places (moves, all) = (at_most-moves col t moves, orders_lower col t orders places all)
+
+pub orders_upper : (col : List Float) (t : Float) (orders : List (List ℕ)) (places : List ℕ) → Orders orders places →
+  Orders (map (beyond col t) orders) (beyond col t places)
+orders_upper col t [] places _ = tt
+orders_upper col t (order ∷ orders) places (moves, all) = (beyond-moves col t moves, orders_upper col t orders places all)
+
+pub length_mapped : (f : List ℕ → List ℕ) (orders : List (List ℕ)) → length (map f orders) ≡ length orders
+length_mapped f [] = refl
+length_mapped f (_ ∷ orders) = ap suc (length_mapped f orders)
+
+pub orders-snoc : (orders : List (List ℕ)) (order places : List ℕ) → Orders orders places → Moved order places →
+  Orders (orders ++ [ order ]) places
+orders-snoc [] order places _ moves = (moves, tt)
+orders-snoc (_ ∷ orders) order places (first, all) moves = (first, orders-snoc orders order places all moves)
+
+pub length-snoc : (orders : List (List ℕ)) (order : List ℕ) → length (orders ++ [ order ]) ≡ length orders + 1
+length-snoc [] order = refl
+length-snoc (_ ∷ orders) order = ap suc (length-snoc orders order) ∙ omega
+
+-- ---- The best feature is one of the columns
+
+argmax_inside : (best : Float) (at i : ℕ) (xs : List Float) → at < i → argmax_from best at i xs < i + length xs
+argmax_inside best at i [] before = omega
+argmax_inside best at i (x ∷ xs) before = go (RattleIeee.Compare.lt best x)
+    (argmax_inside x i (i + 1) xs omega) (argmax_inside best at (i + 1) xs omega)
+  where
+    go : (test : Bool) → argmax_from x i (i + 1) xs < i + 1 + length xs → argmax_from best at (i + 1) xs < i + 1 + length xs →
+      cond test (argmax_from x i (i + 1) xs) (argmax_from best at (i + 1) xs) < i + suc (length xs)
+    go true one other = omega only (one)
+    go false one other = omega only (other)
+
+unsettled : (parts scores : List Float) → is_settled parts scores ≡ false → argmax scores < length scores
+unsettled parts [] never = absurd grind_qf
+unsettled parts (x ∷ xs) _ = omega only (argmax_inside x 0 1 xs omega)
+
+pub best_inside : (cols : List (List Float)) (labels places : List ℕ) (classes : ℕ) (parts : List Float) →
+  is_settled parts (feature_scores cols labels places classes) ≡ false → best_feature cols labels places classes < length cols
+best_inside cols labels places classes parts open_node =
+  subst (λ n. best_feature cols labels places classes < n) (length-over _ 0 (length cols)) (unsettled parts _ open_node)
+
+pub grown : (cols : List (List Float)) (labels places : List ℕ) (classes depth less : ℕ) (left right : Tree) →
+  depth ≡ suc less →
+  is_settled (shares (labels_at labels places) classes) (feature_scores cols labels places classes) ≡ false →
+  left ≡ grow cols labels classes less
+    (at_most (line (best_feature cols labels places classes) cols) (split_threshold cols labels places classes) places) →
+  right ≡ grow cols labels classes less
+    (beyond (line (best_feature cols labels places classes) cols) (split_threshold cols labels places classes) places) →
+  Split (best_feature cols labels places classes) (split_threshold cols labels places classes) left right
+    ≡ grow cols labels classes depth places
+grown cols labels places classes depth less left right deeper open_node is_left is_right =
+  (λ i. Split (best_feature cols labels places classes) (split_threshold cols labels places classes) (is_left i) (is_right i))
+  ∙ sym (ap (λ d. grow cols labels classes d places) deeper ∙ rw open_node refl)

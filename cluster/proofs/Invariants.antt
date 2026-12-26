@@ -1,0 +1,125 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come.
+
+from Prim.Native.Nat use ◌*◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs use count, item, squared_distance, zero
+from Rattle.neighbors.specs use label_at
+from Rattle.cluster.crate.given use
+    fit-given, four_least-given, gaps-given, gather-given,
+    labels_by-given, moved-given, piece-given, pieces-given, moved_center-given, reaches-given
+use Rattle.cluster.specs as specs
+from Rattle.cluster.crate.closures use labels_split-closure-2-Value, pieces_split-closure-2-Value
+from RattleOwnership.References use RefValue
+from Rattle.math.specs.Tables use over, table
+from Rattle.cluster.specs.Reaches use Leasts
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from std.List use map
+from RattleGenerated.Prelude use Bool, List, cond, drop, eqb, length, take, true, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌^◌, ◌≡◌, ◌≤◌
+
+abbrev pub reaches {𝓁} : reaches-given {𝓁, _}
+reaches = record {
+  loop-center = λ now. now.out ++ specs.reaches now.center-iterator now.point.now ≡ specs.reaches now.centers.now now.point.now;
+}
+
+abbrev pub moved_center {𝓁} : moved_center-given {𝓁, _}
+moved_center = record {
+  loop-j = λ now.
+    now.out ++ over (λ j. cond (eqb now.size 0) (item j now.old.now) (div binary64 (item j now.sums.now) (count now.size))) now.j (length now.sums.now - now.j)
+      ≡ specs.divided now.sums.now now.size now.old.now;
+  loop-j-measure = λ now. length now.sums - now.j;
+}
+
+abbrev pub gaps {𝓁} : gaps-given {𝓁, _}
+gaps = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. squared_distance (line i now.rows.now) (line (label_at i now.owners.now) now.centers.now)) now.i (length now.rows.now - now.i)
+      ≡ table (λ i. squared_distance (line i now.rows.now) (line (label_at i now.owners.now) now.centers.now)) (length now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub fit {𝓁} : fit-given {𝓁, _}
+fit = record {
+  loop-round = λ now.
+    specs.rounds_from now.width now.rows.now (now.rounds - now.round) now.centers
+      ≡ specs.rounds_from now.width now.rows.now now.rounds now.args.start;
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+abbrev pub four_least {𝓁} : four_least-given {𝓁, _}
+four_least = record {
+  loop-c = λ now. Leasts now.near.now now.best now.at now.c;
+  loop-c-measure = λ now. length now.near - now.c;
+}
+
+abbrev pub labels_by {𝓁} : labels_by-given {𝓁, _}
+labels_by = record {
+  fours = λ now. (now.i ≤ length now.rows.now) × ((specs.is_full now.rows.now now.width ≡ true) →
+    now.out ++ specs.labels now.centers.now (drop now.i now.rows.now) ≡ specs.labels now.centers.now now.rows.now);
+  fours-measure = λ now. length now.rows - now.i;
+  ones = λ now. (now.full ≡ true → specs.is_full now.rows.now now.args.width ≡ true) →
+    now.out ++ specs.labels now.centers.now (drop now.i now.rows.now) ≡ specs.labels now.centers.now now.rows.now;
+  ones-measure = λ now. length now.rows - now.i;
+}
+
+-- The rows from `i` on are still to be added and counted.
+abbrev pub gather {𝓁} : gather-given {𝓁, _}
+gather = record {
+  loop-i = λ now. (now.i ≤ length now.rows.now) × (length now.args.sums.old ≡ length now.args.sizes.old →
+    (specs.gather now.sums.old (drop now.i now.owners.now) (drop now.i now.rows.now) ≡ specs.gather now.args.sums.old now.owners.now now.rows.now)
+    × ((most : ℕ) → specs.AtMost most now.args.sizes.old → most + length now.rows.now < 2 ^ 64 →
+        (specs.tallied now.sizes.old (drop now.i now.owners.now) (drop now.i now.rows.now) ≡ specs.tallied now.args.sizes.old now.owners.now now.rows.now)
+        × specs.AtMost (most + now.i) now.sizes.old));
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+-- `blocks` has the sums and the size of each cluster in the first `at` rows.
+abbrev pub piece {𝓁} : piece-given {𝓁, _}
+piece = record {
+  start = λ now.
+    (now.sums ++ over (λ _. specs.zeros now.width) now.c (length now.centers.now - now.c) ≡ table (λ _. specs.zeros now.width) (length now.centers.now))
+    × (now.sizes ++ over (λ _. 0) now.c (length now.centers.now - now.c) ≡ table (λ _. 0) (length now.centers.now));
+  start-measure = λ now. length now.centers - now.c;
+  blocks = λ now. (now.at ≤ length now.rows.now) × ((now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) →
+    (length now.sums ≡ length now.sizes)
+    × (now.sums ≡ specs.gather (table (λ _. specs.zeros now.width) (length now.centers.now)) (take now.at (specs.labels now.centers.now now.rows.now)) (take now.at now.rows.now))
+    × (now.sizes ≡ specs.tallied (table (λ _. 0) (length now.centers.now)) (take now.at (specs.labels now.centers.now now.rows.now)) (take now.at now.rows.now))
+    × specs.AtMost now.at now.sizes);
+  blocks-measure = λ now. length now.rows - now.at;
+}
+
+-- The pieces of the rows from `at` on are still to come.
+abbrev pub pieces {𝓁} : pieces-given {𝓁, _}
+pieces = record {
+  loop-at = λ now. (now.at ≤ length now.rows.now) × ((now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) →
+    now.out ++ specs.pieces now.width now.centers.now (drop now.at now.rows.now) ≡ specs.pieces now.width now.centers.now now.rows.now);
+  loop-at-measure = λ now. length now.rows - now.at;
+}
+
+abbrev pub moved {𝓁} : moved-given {𝓁, _}
+moved = record {
+  finish = λ now. (now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) →
+    now.out ++ over (λ c. table (specs.moved_item now.centers.now now.rows.now c) now.width) now.c (length now.centers.now - now.c)
+      ≡ table (λ c. table (specs.moved_item now.centers.now now.rows.now c) now.width) (length now.centers.now);
+  finish-measure = λ now. length now.centers - now.c;
+  loop-some = λ now.
+    (specs.add_sums now.c now.sums now.some-iterator ≡ specs.add_sums now.c (specs.zeros now.width) now.all)
+    × (specs.add_sizes now.c 0 now.all < 2 ^ 64 → specs.add_sizes now.c now.size now.some-iterator ≡ specs.add_sizes now.c 0 now.all);
+}
+
+-- A function that starts a thread calls itself with a thread fewer, from its second closure.
+abbrev pub labels_split-size : RefValue (List (List Float)) → RefValue (List (List Float)) → ℕ → Bool → ℕ → ℕ
+labels_split-size _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub labels_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} → labels_split-closure-2-Value (RefValue (List (List Float))) (RefValue (List (List Float))) ℕ Bool ℕ → Unit {0} → ℕ
+labels_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2
+
+abbrev pub pieces_split-size : RefValue (List (List Float)) → ℕ → Bool → RefValue (List (List Float)) → ℕ → ℕ
+pieces_split-size _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub pieces_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} → pieces_split-closure-2-Value (RefValue (List (List Float))) ℕ Bool (RefValue (List (List Float))) ℕ → Unit {0} → ℕ
+pieces_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2

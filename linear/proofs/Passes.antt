@@ -1,0 +1,214 @@
+-- The passes through the rows. A block of them is copied, changed on the way, into rows that are used again.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs.Upper use row_all_same, upper_same, upper_then
+from Rattle.algebra.specs use SameUpper, combination, equations, gradient, is_flat, line, moment_lines, moments, penalized, plus, product, row_all, scale_all, solution, times, zeros
+from Rattle.algebra.specs.Blocks use penalized_is, product_part, row_block, row_empty, row_whole, scale_block, scale_whole, table_map
+from Rattle.algebra.specs.Sums use combination_is, item_table, moments_is, table_items
+from Rattle.linear.specs use
+    Wide, chances, constant, curvatures, front, lines, logistic_penalties, logistic_round, logistic_rounds, logistic_slope,
+    lowered, one_after, residuals, ridge_moments, shifted_rows, sigmoid, sigmoids, slope_at, square_step, grains, slope_bounds, square_rounds, with_one, with_ones
+from Rattle.linear.types use Weighed
+from Rattle.math.specs use dot, item, one, part, zero
+from Rattle.math.specs.Parts use item_part, part_table
+from Rattle.math.specs.Tables use Filled, fill_length, length-over, over, over_last, over_same, table
+from RattleIeee.Arithmetic use mul, sqrt, sub
+from RattleIeee.Float use Float, binary64
+from native.Bool use ltb
+from native.List use drop, length, length-append, take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rows of one width
+
+wide_over : (f : ℕ → List Float) (width : ℕ) → ((i : ℕ) → length (f i) ≡ width) → (start count : ℕ) → Wide width (over f start count)
+wide_over f width wide start none = tt
+wide_over f width wide start (suc count) = (wide start, wide_over f width wide (start + 1) count)
+
+pub lines_wide : (count width : ℕ) → Wide width (lines count width)
+lines_wide count width = wide_over (λ _. zeros width) width (λ _. length-over _ 0 width) 0 count
+
+pub wide_line : (width : ℕ) (rows : List (List Float)) (i : ℕ) → Wide width rows → i < length rows → length (line i rows) ≡ width
+wide_line width [] i wide inside = absurd omega
+wide_line width (row ∷ rows) none wide inside = wide.0
+wide_line width (row ∷ rows) (suc i) wide inside = wide_line width rows i wide.1 omega
+
+wide_append : (width : ℕ) (xs ys : List (List Float)) → Wide width xs → Wide width ys → Wide width (xs ++ ys)
+wide_append width [] ys _ wide = wide
+wide_append width (x ∷ xs) ys wide rest = (wide.0, wide_append width xs ys wide.1 rest)
+
+wide_drop : (width : ℕ) (rows : List (List Float)) (i : ℕ) → Wide width rows → Wide width (drop i rows)
+wide_drop width rows none wide = wide
+wide_drop width [] (suc i) wide = tt
+wide_drop width (row ∷ rows) (suc i) wide = wide_drop width rows i wide.1
+
+take_front : {A : Type 0} (xs ys : List A) (n : ℕ) → length xs ≡ n → take n (xs ++ ys) ≡ xs
+take_front [] ys none size = refl
+take_front [] ys (suc n) size = absurd omega
+take_front (x ∷ xs) ys none size = absurd omega
+take_front (x ∷ xs) ys (suc n) size = ap (λ l. x ∷ l) (take_front xs ys n omega)
+
+-- What a copied block holds in the end.
+pub block_after : (g : List Float → List Float) (width : ℕ) → ((row : List Float) → length (g row) ≡ width) → (rows near old : List (List Float)) (i : ℕ) →
+  Filled (λ i. g (line i rows)) near old i → i ≡ length rows → Wide width old → (take (length rows) near ≡ map g rows) × Wide width near
+block_after g width size rows near old i filled past wide =
+  let f : ℕ → List Float = λ i. g (line i rows) in
+  (ap (take (length rows)) filled.0 ∙ take_front (over f 0 i) (drop i old) (length rows) (length-over f 0 i ∙ past)
+     ∙ ap (over f 0) past ∙ table_map g rows,
+   subst (Wide width) (sym filled.0) (wide_append width (over f 0 i) (drop i old) (wide_over f width (λ i. size (line i rows)) 0 i) (wide_drop width old i wide)))
+
+-- ---- Rows with a 1
+
+pub one_after_is : (width : ℕ) (row : List Float) → one_after (width + 1) row ≡ with_one width row
+one_after_is width row =
+  let f : ℕ → Float = λ j. cond (ltb j (width + 1 - 1)) (item j row) one in
+  ap (over f 0) (let e : width + 1 ≡ suc width = omega in e)
+    ∙ sym (over_last f 0 width)
+    ∙ (λ i. over_same f (λ j. item j row) 0 width (λ j _ inside. grind) i ++ [ (let e : f (0 + width) ≡ one = grind in e) i ])
+
+pub with_one_size : (width : ℕ) (row : List Float) → length (with_one width row) ≡ width + 1
+with_one_size width row = length-append (front row width) [ one ] ∙ ap (λ n. n + 1) (length-over _ 0 width)
+
+-- ---- The parts of what a pass computes from a block
+
+pub residuals_part : (targets guesses scales : List Float) (at end : ℕ) → at ≤ end →
+  residuals (part at end targets) (part at end guesses) (part at end scales) ≡ part at end (residuals targets guesses scales)
+residuals_part targets guesses scales at end order =
+  part_table (λ i. mul binary64 (item i (part at end scales)) (sub binary64 (item i (part at end targets)) (item i (part at end guesses))))
+    (λ i. mul binary64 (item i scales) (sub binary64 (item i targets) (item i guesses))) targets at end order
+    (λ i inside k. mul binary64 (item_part at end i scales inside k) (sub binary64 (item_part at end i targets inside k) (item_part at end i guesses inside k)))
+
+pub curvatures_part : (xs scales : List Float) (at end : ℕ) → at ≤ end → curvatures (part at end xs) (part at end scales) ≡ part at end (curvatures xs scales)
+curvatures_part xs scales at end order =
+  part_table (λ i. mul binary64 (item i (part at end scales)) (mul binary64 (item i (part at end xs)) (sub binary64 one (item i (part at end xs)))))
+    (λ i. mul binary64 (item i scales) (mul binary64 (item i xs) (sub binary64 one (item i xs)))) xs at end order
+    (λ i inside k. mul binary64 (item_part at end i scales inside k) (mul binary64 (item_part at end i xs inside k) (sub binary64 one (item_part at end i xs inside k))))
+
+pub chances_part : (rows : List (List Float)) (weights : List Float) (at end : ℕ) → at ≤ end → chances (part at end rows) weights ≡ part at end (chances rows weights)
+chances_part rows weights at end order =
+  ap sigmoids (product_part rows weights at end order)
+    ∙ part_table (λ i. sigmoid (item i (part at end (product rows weights)))) (λ i. sigmoid (item i (product rows weights))) (product rows weights) at end order
+        (λ i inside. ap sigmoid (item_part at end i (product rows weights) inside))
+
+-- The sums and the moments after one more block.
+pub sums_next : (start sums sums' left factors : List Float) (rows some : List (List Float)) (at end : ℕ) → at ≤ end →
+  sums ≡ scale_all start (take at factors) (take at rows) → some ≡ part at end rows → left ≡ part at end factors →
+  sums' ≡ scale_all sums left some → sums' ≡ scale_all start (take end factors) (take end rows)
+sums_next start sums sums' left factors rows some at end order so_far rows_are factors_are new =
+  new ∙ (λ i. scale_all (so_far i) (factors_are i) (rows_are i)) ∙ scale_block start factors rows at end order
+
+pub bends_next : (first : ℕ) (start bends bends' : List (List Float)) (left factors : List Float) (rows some : List (List Float)) (at end : ℕ) → at ≤ end →
+  SameUpper first bends (row_all first start (take at factors) (take at rows)) → some ≡ part at end rows → left ≡ part at end factors →
+  SameUpper first bends' (row_all first bends left some) → SameUpper first bends' (row_all first start (take end factors) (take end rows))
+bends_next first start bends bends' left factors rows some at end order so_far rows_are factors_are new =
+  let before = row_all first start (take at factors) (take at rows) in
+  subst (SameUpper first bends') ((λ i. row_all first before (factors_are i) (rows_are i)) ∙ row_block first start factors rows at end order)
+    (upper_then first bends' (row_all first bends left some) (row_all first before left some) new (row_all_same first bends before left some so_far))
+
+pub bends_none : (first : ℕ) (start bends bends' : List (List Float)) (factors : List Float) (rows : List (List Float)) (end : ℕ) →
+  length bends ≡ 0 → length bends ≡ length start → bends' ≡ bends → SameUpper first bends' (row_all first start (take end factors) (take end rows))
+bends_none first [] [] bends' factors rows end empty same is = upper_same first (is ∙ sym (row_empty first (take end factors) (take end rows)))
+bends_none first (_ ∷ _) [] bends' factors rows end empty same is = absurd omega
+bends_none first [] (_ ∷ _) bends' factors rows end empty same is = absurd omega
+bends_none first (_ ∷ _) (_ ∷ _) bends' factors rows end empty same is = absurd omega
+
+-- Where there are no lines at all, a block adds none.
+pub bends_empty : (first : ℕ) (start bends bends' : List (List Float)) (factors factors' : List Float) (rows rows' : List (List Float)) →
+  start ≡ [] → bends' ≡ bends → SameUpper first bends (row_all first start factors rows) → SameUpper first bends' (row_all first start factors' rows')
+bends_empty first start bends bends' factors factors' rows rows' none_are is so_far =
+  subst (λ l. SameUpper first l (row_all first start factors' rows')) (sym is)
+    (subst (SameUpper first bends)
+      (ap (λ l. row_all first l factors rows) none_are ∙ row_empty first factors rows ∙ sym (row_empty first factors' rows') ∙ ap (λ l. row_all first l factors' rows') (sym none_are))
+      so_far)
+
+pub sums_done : (sums factors : List Float) (rows : List (List Float)) (width at : ℕ) → length rows ≤ at →
+  sums ≡ scale_all (zeros width) (take at factors) (take at rows) → sums ≡ combination factors rows width
+sums_done sums factors rows width at past so_far = so_far ∙ scale_whole (zeros width) factors rows at past ∙ combination_is factors rows width
+
+pub bends_done : (first : ℕ) (start now bends : List (List Float)) (factors : List Float) (rows : List (List Float)) (at : ℕ) → length rows ≤ at → now ≡ bends →
+  SameUpper first bends (row_all first start (take at factors) (take at rows)) → SameUpper first now (row_all first start factors rows)
+bends_done first start now bends factors rows at past now_is so_far =
+  subst (λ l. SameUpper first l (row_all first start factors rows)) (sym now_is) (subst (SameUpper first bends) (row_whole first start factors rows at past) so_far)
+
+-- The fits read the upper half alone.
+pub bounds_same : (xs ys : List (List Float)) (targets shares : List Float) (tolerance : Float) → SameUpper 0 xs ys →
+  slope_bounds xs targets shares tolerance ≡ slope_bounds ys targets shares tolerance
+bounds_same xs ys targets shares tolerance same =
+  (λ k. table (λ j. mul binary64 tolerance (mul binary64 (sqrt binary64 ((same.1 j).1 j omega k)) (sqrt binary64 (dot (times shares targets) targets)))) (same.0 k))
+
+-- ---- The rounds
+
+pub rounds_next : (rows : List (List Float)) (targets shares penalties : List Float) (width left next : ℕ) (weights step weights' : List Float) {all : List Float} →
+  left ≡ suc next → step ≡ square_step rows targets shares penalties weights width → is_flat step (grains weights) ≡ false →
+  weights' ≡ plus weights step →
+  square_rounds rows targets shares penalties width left weights ≡ all → square_rounds rows targets shares penalties width next weights' ≡ all
+rounds_next rows targets shares penalties width left next weights step weights' more step_is steep new so_far =
+  ap (square_rounds rows targets shares penalties width next) (new ∙ ap (plus weights) step_is)
+    ∙ sym (ap (λ n. square_rounds rows targets shares penalties width n weights) more
+        ∙ ap (λ test. cond test weights (square_rounds rows targets shares penalties width next (plus weights (square_step rows targets shares penalties weights width))))
+            (ap (λ s. is_flat s (grains weights)) (sym step_is) ∙ steep))
+    ∙ so_far
+
+pub rounds_flat : (rows : List (List Float)) (targets shares penalties : List Float) (width left : ℕ) (weights step : List Float) →
+  step ≡ square_step rows targets shares penalties weights width → is_flat step (grains weights) ≡ true →
+  square_rounds rows targets shares penalties width left weights ≡ weights
+rounds_flat rows targets shares penalties width none weights step step_is flat = refl
+rounds_flat rows targets shares penalties width (suc left) weights step step_is flat =
+  ap (λ test. cond test weights (square_rounds rows targets shares penalties width left (plus weights (square_step rows targets shares penalties weights width))))
+    (ap (λ s. is_flat s (grains weights)) (sym step_is) ∙ flat)
+
+-- What a fit by least squares computes from a pass, whose lists are given up to equality.
+pub ridge_slopes : (rows : List (List Float)) (targets : List Float) (by : Weighed) (alpha : Float) (weights : List Float) (centers aims shares penalties seen seen' sums slopes : List Float) →
+  centers ≡ by.centers → aims ≡ lowered targets by.height → shares ≡ by.shares → penalties ≡ constant alpha (length by.centers) → seen ≡ weights → seen' ≡ weights →
+  sums ≡ combination (residuals aims (product (shifted_rows centers rows) seen) shares) (shifted_rows centers rows) (length centers) →
+  slopes ≡ penalized sums penalties seen' → slopes ≡ slope_at rows targets by alpha weights
+ridge_slopes rows targets by alpha weights centers aims shares penalties seen seen' sums slopes centers_are aims_are shares_are penalties_are seen_is seen_is' sums_are slopes_are =
+  slopes_are
+    ∙ (λ k. penalized
+        ((sums_are ∙ (λ k. combination (residuals (aims_are k) (product (shifted_rows (centers_are k) rows) (seen_is k)) (shares_are k)) (shifted_rows (centers_are k) rows) (length (centers_are k)))) k)
+        (penalties_are k) (seen_is' k))
+    ∙ penalized_is (shifted_rows by.centers rows) (residuals (lowered targets by.height) (product (shifted_rows by.centers rows) weights) by.shares) (constant alpha (length by.centers)) weights (length by.centers)
+
+pub ridge_bends : (rows : List (List Float)) (by : Weighed) (centers shares : List Float) (width : ℕ) (bends : List (List Float)) →
+  centers ≡ by.centers → shares ≡ by.shares → width ≡ length by.centers →
+  SameUpper 0 bends (moment_lines shares (shifted_rows centers rows) (length centers) 0 (width - 0)) →
+  SameUpper 0 bends (ridge_moments rows by)
+ridge_bends rows by centers shares width bends centers_are shares_are width_is =
+  let all : width - 0 ≡ length by.centers = omega only (width_is) in
+  subst (SameUpper 0 bends) (λ k. moment_lines (shares_are k) (shifted_rows (centers_are k) rows) (length (centers_are k)) 0 (all k))
+
+-- ---- The same for a logistic fit
+
+pub logistic_size : (width : ℕ) → length (logistic_penalties width) ≡ width + 1
+logistic_size width = length-append (constant one width) [ zero ] ∙ ap (λ n. n + 1) (length-over _ 0 width)
+
+pub logistic_slopes : (rows : List (List Float)) (targets : List Float) (width : ℕ) (scales : List Float) (weights seen seen' penalties sums slopes : List Float) →
+  seen ≡ weights → seen' ≡ weights → penalties ≡ logistic_penalties width →
+  sums ≡ combination (residuals targets (chances (with_ones rows width) seen) scales) (with_ones rows width) (width + 1) →
+  slopes ≡ penalized sums penalties seen' →
+  slopes ≡ logistic_slope (with_ones rows width) targets (logistic_penalties width) scales weights (length (logistic_penalties width))
+logistic_slopes rows targets width scales weights seen seen' penalties sums slopes seen_is seen_is' penalties_are sums_are slopes_are =
+  let size : width + 1 ≡ length (logistic_penalties width) = sym (logistic_size width) in
+  slopes_are
+    ∙ (λ k. penalized ((sums_are ∙ (λ k. combination (residuals targets (chances (with_ones rows width) (seen_is k)) scales) (with_ones rows width) (size k))) k) (penalties_are k) (seen_is' k))
+    ∙ penalized_is (with_ones rows width) (residuals targets (chances (with_ones rows width) weights) scales) (logistic_penalties width) weights (length (logistic_penalties width))
+
+pub logistic_bends : (rows : List (List Float)) (width : ℕ) (scales : List Float) (size : ℕ) (weights seen : List Float) (start bends out : List (List Float)) →
+  seen ≡ weights → start ≡ lines size size →
+  bends ≡ out → SameUpper 0 out (row_all 0 start (curvatures (chances (with_ones rows width) seen) scales) (with_ones rows width)) →
+  SameUpper 0 bends (moments (curvatures (chances (with_ones rows width) weights) scales) (with_ones rows width) size)
+logistic_bends rows width scales size weights seen start bends out seen_is start_is bends_is bends_are =
+  subst (λ l. SameUpper 0 l (moments (curvatures (chances (with_ones rows width) weights) scales) (with_ones rows width) size)) (sym bends_is) (subst (SameUpper 0 out) ((λ k. row_all 0 (start_is k) (curvatures (chances (with_ones rows width) (seen_is k)) scales) (with_ones rows width))
+    ∙ moments_is (curvatures (chances (with_ones rows width) weights) scales) (with_ones rows width) size 0 size) bends_are)
+
+pub logistic_next : (rows : List (List Float)) (targets penalties : List Float) (scales : List Float) (width left next : ℕ) (weights weights' : List Float) {all : List Float} →
+  left ≡ suc next → weights' ≡ logistic_round rows targets penalties scales weights width →
+  logistic_rounds rows targets penalties scales width left weights ≡ all → logistic_rounds rows targets penalties scales width next weights' ≡ all
+logistic_next rows targets penalties scales width left next weights weights' more new so_far =
+  ap (logistic_rounds rows targets penalties scales width next) new
+    ∙ sym (ap (λ n. logistic_rounds rows targets penalties scales width n weights) more) ∙ so_far
+
+pub front_and_last : (xs : List Float) (width : ℕ) → length xs ≡ width + 1 → front xs width ++ [ item width xs ] ≡ xs
+front_and_last xs width size =
+  ap (λ j. front xs width ++ [ item j xs ]) (let e : width ≡ 0 + width = omega in e) ∙ over_last (λ i. item i xs) 0 width ∙ ap (over (λ i. item i xs) 0) (let e : suc width ≡ length xs = omega only (size) in e) ∙ table_items xs

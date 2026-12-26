@@ -1,0 +1,61 @@
+-- The steps of dealing out the rows of each class.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.random.specs use shuffled
+use Rattle.selection.specs as specs
+from RattleGenerated.Prelude use Bool, cond, eqb, false, true
+from native.List use length, length-append
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub dealt_next : (start end count fold next : ℕ) (out new all : List ℕ) → fold < count → next ≡ fold + 1 →
+  new ≡ out ++ specs.copies (specs.share end count fold - specs.share start count fold) fold →
+  out ++ specs.dealt_from start end count (count - fold) fold ≡ all → new ++ specs.dealt_from start end count (count - next) next ≡ all
+dealt_next start end count fold next out new all inside step added so_far =
+  (λ i. added i ++ specs.dealt_from start end count (count - step i) (step i))
+    ∙ append_assoc out (specs.copies (specs.share end count fold - specs.share start count fold) fold) (specs.dealt_from start end count (count - (fold + 1)) (fold + 1))
+    ∙ ap (λ left. out ++ specs.dealt_from start end count left fold) (let e : suc (count - (fold + 1)) ≡ count - fold = omega in e)
+    ∙ so_far
+
+pub dealt_done : (start end count fold : ℕ) (out all : List ℕ) → count ≤ fold →
+  out ++ specs.dealt_from start end count (count - fold) fold ≡ all → out ≡ all
+dealt_done start end count fold out all past so_far =
+  sym (append-nil out) ∙ ap (λ left. out ++ specs.dealt_from start end count left fold) (let e : 0 ≡ count - fold = omega in e) ∙ so_far
+
+pub places_next : (class i next label : ℕ) (rest out new : List ℕ) → next ≡ i + 1 →
+  new ≡ out ++ cond (eqb label class) [ i ] [] →
+  new ++ specs.places class next rest ≡ out ++ specs.places class i (label ∷ rest)
+places_next class i next label rest out new step added =
+  (λ k. added k ++ specs.places class (step k) rest) ∙ append_assoc out (cond (eqb label class) [ i ] []) (specs.places class (i + 1) rest)
+
+-- Both lists after one more class.
+pub order_next : (labels : List ℕ) (class : ℕ) (rest order new : List ℕ) → new ≡ order ++ specs.places class 0 labels →
+  new ++ specs.by_class labels rest ≡ order ++ specs.by_class labels (class ∷ rest)
+order_next labels class rest order new added =
+  ap (λ xs. xs ++ specs.by_class labels rest) added ∙ append_assoc order (specs.places class 0 labels) (specs.by_class labels rest)
+
+pub next_start : (labels : List ℕ) (class : ℕ) (order new : List ℕ) → new ≡ order ++ specs.places class 0 labels →
+  length new ≡ length order + length (specs.places class 0 labels)
+next_start labels class order new added = ap length added ∙ length-append order (specs.places class 0 labels)
+
+pub strata_next : (labels : List ℕ) (count class start end : ℕ) (rest folds some new : List ℕ) →
+  end ≡ start + length (specs.places class 0 labels) → some ≡ specs.dealt start end count → new ≡ folds ++ some →
+  new ++ specs.strata labels count end rest ≡ folds ++ specs.strata labels count start (class ∷ rest)
+strata_next labels count class start end rest folds some new end_is some_is added =
+  ap (λ xs. xs ++ specs.strata labels count end rest) added ∙ append_assoc folds some (specs.strata labels count end rest)
+    ∙ (λ k. folds ++ ((some_is ∙ ap (λ e. specs.dealt start e count) end_is) k ++ specs.strata labels count (end_is k) rest))
+
+pub shuffled_next : (labels : List ℕ) (count class start end : ℕ) (rest folds some new words left : List ℕ) →
+  end ≡ start + length (specs.places class 0 labels) → some ≡ (shuffled (specs.dealt start end count) words).0 →
+  left ≡ (shuffled (specs.dealt start end count) words).1 → new ≡ folds ++ some →
+  (new ++ (specs.shuffled_strata labels count end rest left).0 ≡ folds ++ (specs.shuffled_strata labels count start (class ∷ rest) words).0)
+    × ((specs.shuffled_strata labels count end rest left).1 ≡ (specs.shuffled_strata labels count start (class ∷ rest) words).1)
+shuffled_next labels count class start end rest folds some new words left end_is some_is left_is added =
+  let one : some ≡ (shuffled (specs.dealt start (start + length (specs.places class 0 labels)) count) words).0 =
+    some_is ∙ ap (λ e. (shuffled (specs.dealt start e count) words).0) end_is in
+  let two : left ≡ (shuffled (specs.dealt start (start + length (specs.places class 0 labels)) count) words).1 =
+    left_is ∙ ap (λ e. (shuffled (specs.dealt start e count) words).1) end_is in
+  (ap (λ xs. xs ++ (specs.shuffled_strata labels count end rest left).0) added
+     ∙ append_assoc folds some (specs.shuffled_strata labels count end rest left).0
+     ∙ (λ k. folds ++ (one k ++ (specs.shuffled_strata labels count (end_is k) rest (two k)).0)),
+   (λ k. (specs.shuffled_strata labels count (end_is k) rest (two k)).1))

@@ -1,0 +1,314 @@
+//! Times one request from standard input, and prints the times and then the results.
+//!
+//! Requests are written as for `cli`. Reading them isn't timed. A time is the median of several runs, in nanoseconds.
+
+#![dialect(Rust)]
+
+use estimators::{ElasticNet, Logistic, Multinomial, OneVsRest};
+use math::F;
+use model::{Estimator, Predictor, Transform, Transformer};
+use preparing::{Fill, Filler, OneHot, Polynomial, Robust};
+use preprocessing::StandardScaler;
+use reduction::Principal;
+use std::hint::black_box;
+use std::io::{self, BufRead};
+use std::time::Instant;
+
+struct Words<'a> {
+    words: std::str::SplitWhitespace<'a>,
+}
+
+impl<'a> Words<'a> {
+    fn text(&mut self) -> &'a str {
+        self.words.next().unwrap()
+    }
+
+    fn count(&mut self) -> usize {
+        self.text().parse().unwrap()
+    }
+
+    fn float(&mut self) -> F {
+        F::new(f64::from_bits(u64::from_str_radix(self.text(), 16).unwrap()))
+    }
+
+    fn floats(&mut self) -> Vec<F> {
+        let count = self.count();
+        let mut items = Vec::new();
+        for _ in 0..count {
+            items.push(self.float());
+        }
+        items
+    }
+
+    fn matrix(&mut self) -> Vec<Vec<F>> {
+        let height = self.count();
+        let mut rows = Vec::new();
+        for _ in 0..height {
+            rows.push(self.floats());
+        }
+        rows
+    }
+
+    fn counts(&mut self) -> Vec<usize> {
+        let count = self.count();
+        let mut items = Vec::new();
+        for _ in 0..count {
+            items.push(self.count());
+        }
+        items
+    }
+}
+
+/// Runs the work until there are 5 runs and 0.2 seconds, or until 3 seconds are spent. Freeing a result isn't timed.
+fn timed<T>(times: &mut Vec<u128>, work: impl Fn() -> T) -> T {
+    let mut spent: Vec<u128> = Vec::new();
+    let mut total = 0;
+    loop {
+        let start = Instant::now();
+        let result = black_box(work());
+        let time = start.elapsed().as_nanos();
+        spent.push(time);
+        total += time;
+        if (spent.len() >= 5 && total >= 200_000_000) || total >= 3_000_000_000 {
+            spent.sort();
+            times.push(spent[spent.len() / 2]);
+            return result;
+        }
+    }
+}
+
+fn show(out: &mut Vec<String>, values: &[F]) {
+    for value in values {
+        out.push(format!("{:x}", value.to_bits()));
+    }
+}
+
+fn show_counts(out: &mut Vec<String>, values: &[usize]) {
+    for value in values {
+        out.push(value.to_string());
+    }
+}
+
+fn main() {
+    let line = io::stdin().lock().lines().next().unwrap().unwrap();
+    let mut words = Words { words: line.split_whitespace() };
+    let mut times = Vec::new();
+    let mut out = Vec::new();
+    match words.text() {
+        "scaler" => {
+            let width = words.count();
+            let rows = words.matrix();
+            let scaler = timed(&mut times, || StandardScaler::fit(&rows, width));
+            let there = timed(&mut times, || scaler.transform_all(&rows));
+            show(&mut out, &scaler.means);
+            show(&mut out, &there[there.len() - 1]);
+        }
+        "classification" => {
+            let classes = words.count();
+            let truth = words.counts();
+            let guess = words.counts();
+            let accuracy = timed(&mut times, || metrics::accuracy_score(&truth, &guess));
+            let table = timed(&mut times, || metrics::confusion_matrix(&truth, &guess, classes));
+            show(&mut out, &[accuracy]);
+            for row in &table {
+                show_counts(&mut out, row);
+            }
+        }
+        "regression" => {
+            let truth = words.floats();
+            let guess = words.floats();
+            let error = timed(&mut times, || metrics::mean_squared_error(&truth, &guess));
+            let r2 = timed(&mut times, || metrics::r2_score(&truth, &guess));
+            show(&mut out, &[error, r2]);
+        }
+        "ridge" => {
+            let threads = words.count();
+            let width = words.count();
+            let (alpha, tolerance) = (words.float(), words.float());
+            let rows = words.matrix();
+            let targets = words.floats();
+            let model = timed(&mut times, || linear::fit_ridge(&rows, &targets, &linear::evenly(&rows, &targets, width), alpha, tolerance, threads)).unwrap();
+            let guess = timed(&mut times, || model.predict_all(&rows));
+            show(&mut out, &model.weights);
+            show(&mut out, &[model.intercept, guess[guess.len() - 1]]);
+        }
+        "prepare" => {
+            let width = words.count();
+            let rows = words.matrix();
+            let holes = words.matrix();
+            let codes = words.matrix();
+            let fill = Fill { filler: Filler::Median };
+            let filled = timed(&mut times, || fill.fit(&holes, width));
+            let there = timed(&mut times, || filled.transform_all(&holes));
+            show(&mut out, &there[there.len() - 1]);
+            let robust = timed(&mut times, || Robust.fit(&rows, width));
+            show(&mut out, &robust.transform_all(&rows[rows.len() - 1..]).concat());
+            let one_hot = OneHot { drops_first: false };
+            let marked = timed(&mut times, || one_hot.fit(&codes, 4));
+            let there = timed(&mut times, || marked.transform_all(&codes));
+            show(&mut out, &there[there.len() - 1]);
+            let squares = Polynomial { degree: 2, crosses_only: false, bias: false };
+            let there = timed(&mut times, || squares.fit(&rows, width).transform_all(&rows));
+            show(&mut out, &there[there.len() - 1]);
+        }
+        "principal" => {
+            let (threads, width, count) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let model = timed(&mut times, || Principal { count, threads }.fit(&rows, width));
+            let there = timed(&mut times, || model.transform_all(&rows));
+            show(&mut out, &there[there.len() - 1]);
+        }
+        "lasso" => {
+            let (threads, width, alpha) = (words.count(), words.count(), words.float());
+            let rows = words.matrix();
+            let targets = words.floats();
+            let estimator = ElasticNet { alpha, share: F::new(1.0), tolerance: F::new(1e-8), rounds: 100000, threads };
+            let model = timed(&mut times, || estimator.fit(&rows, &targets, width)).unwrap();
+            show(&mut out, &model.line.weights);
+        }
+        "one_vs_rest" => {
+            let (threads, width, classes, tolerance) = (words.count(), words.count(), words.count(), words.float());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let line = Logistic { c: F::new(1.0), rounds: 100, tolerance };
+            let estimator = OneVsRest { classes, line, threads };
+            let model = timed(&mut times, || estimator.fit(&rows, &labels, width)).unwrap();
+            let guess = timed(&mut times, || model.predict_all(&rows));
+            show_counts(&mut out, &guess);
+        }
+        "multinomial" => {
+            let (threads, width, classes, tolerance) = (words.count(), words.count(), words.count(), words.float());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let estimator = Multinomial { classes, c: F::new(1.0), rounds: 100, tolerance, threads };
+            let model = timed(&mut times, || estimator.fit(&rows, &labels, width)).unwrap();
+            let guess = timed(&mut times, || model.predict_all(&rows));
+            show_counts(&mut out, &guess);
+        }
+        "scores" => {
+            let truth = words.counts();
+            let heights = words.floats();
+            let area = timed(&mut times, || scores::roc_auc_score(&truth, &heights));
+            show(&mut out, &[area]);
+        }
+        "spread" => {
+            let (threads, clusters) = (words.count(), words.count());
+            let rows = words.matrix();
+            let starts = timed(&mut times, || seeding::spread_starts(&rows, clusters, 4, 0, threads));
+            show_counts(&mut out, &[starts.len()]);
+        }
+        "logistic" => {
+            let width = words.count();
+            let (scale, tolerance) = (words.float(), words.float());
+            let rows = words.matrix();
+            let targets = linear::indicators(&words.counts(), 1);
+            let rounds = 100;
+            let fit = || linear::fit_logistic(&rows, &targets, width, &linear::constant(scale, targets.len()), rounds, tolerance);
+            let model = timed(&mut times, fit).unwrap();
+            let zero = F::new(0.0);
+            let guess = timed(&mut times, || {
+                model.predict_all(&rows).iter().map(|&score| if zero < score { 1 } else { 0 }).collect::<Vec<usize>>()
+            });
+            show(&mut out, &model.weights);
+            show(&mut out, &[model.intercept]);
+            show_counts(&mut out, &guess);
+        }
+        "neighbors" => {
+            let threads = words.count();
+            let (classes, k) = (words.count(), words.count());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let points = words.matrix();
+            let guess = timed(&mut times, || neighbors::classify_all(&rows, &labels, classes, k, &points, threads));
+            show_counts(&mut out, &guess);
+        }
+        "kmeans" => {
+            let threads = words.count();
+            let (width, rounds) = (words.count(), words.count());
+            let start = words.matrix();
+            let rows = words.matrix();
+            let (centers, owners, inertia) = timed(&mut times, || {
+                let centers = cluster::fit(&rows, width, start.clone(), rounds, threads);
+                let owners = cluster::labels(&centers, &rows, threads);
+                let inertia = math::sum(&cluster::gaps(&centers, &rows, &owners));
+                (centers, owners, inertia)
+            });
+            show(&mut out, &[inertia]);
+            for center in &centers {
+                show(&mut out, center);
+            }
+            show_counts(&mut out, &owners);
+        }
+        "bayes" => {
+            let (width, classes, smoothing) = (words.count(), words.count(), words.float());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let model = timed(&mut times, || bayes::fit(&rows, &labels, width, classes, smoothing));
+            let guess = timed(&mut times, || model.predict_all(&rows));
+            show_counts(&mut out, &guess);
+        }
+        "tree" => {
+            let (width, classes, depth) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let labels = words.counts();
+            let grown = timed(&mut times, || tree::fit(&rows, &labels, width, classes, depth));
+            let guess = timed(&mut times, || rows.iter().map(|row| grown.predict(row)).collect::<Vec<usize>>());
+            show_counts(&mut out, &guess);
+        }
+        "forest-classes" => {
+            let (threads, trees, tries) = (words.count(), words.count(), words.count());
+            let (width, classes) = (words.count(), words.count());
+            let rows = words.matrix();
+            let ones = linear::constant(F::new(1.0), rows.len());
+            let labels = words.counts();
+            let plan = forest::Plan { trees, depth: 1000, least: 1, tries, bins: 255, seed: 0, bootstrap: true };
+            let grown = timed(&mut times, || forest::fit_classes(&rows, &labels, &ones, width, classes, plan, threads));
+            let guess = timed(&mut times, || grown.classes(&rows, threads));
+            show_counts(&mut out, &guess);
+        }
+        "forest-numbers" => {
+            let (threads, trees, width) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let ones = linear::constant(F::new(1.0), rows.len());
+            let targets = words.floats();
+            let plan = forest::Plan { trees, depth: 1000, least: 1, tries: width, bins: 255, seed: 0, bootstrap: true };
+            let grown = timed(&mut times, || forest::fit_numbers(&rows, &targets, &ones, width, plan, threads));
+            let guess = timed(&mut times, || grown.numbers(&rows, threads));
+            show(&mut out, &guess);
+        }
+        "boosting" => {
+            let kind = words.text().to_string();
+            let (threads, rounds, depth, width, classes) = (words.count(), words.count(), words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let ones = linear::constant(F::new(1.0), rows.len());
+            let least = if kind == "numbers" { F::new(20.0) } else { F::new(1e-3) };
+            let zero = F::new(0.0);
+            let plan =
+                boosting::Plan { rounds, depth, least, tries: width, ridge: zero, gain: zero, rate: F::new(0.1), bins: 255, seed: 0 };
+            match kind.as_str() {
+                "numbers" => {
+                    let targets = words.floats();
+                    let grown = timed(&mut times, || boosting::fit_numbers(&rows, &targets, &ones, width, &plan, threads));
+                    let guess = timed(&mut times, || grown.answers(&rows, threads));
+                    show(&mut out, &guess);
+                }
+                "chances" => {
+                    let targets = linear::indicators(&words.counts(), 1);
+                    let grown = timed(&mut times, || boosting::fit_chances(&rows, &targets, &ones, width, &plan, threads));
+                    let guess = timed(&mut times, || grown.chances(&rows, threads));
+                    show(&mut out, &guess);
+                }
+                _ => {
+                    let labels = words.counts();
+                    let grown = timed(&mut times, || boosting::fit_classes(&rows, &labels, &ones, width, classes, &plan, threads));
+                    let guess = timed(&mut times, || grown.classes(&rows, threads));
+                    show_counts(&mut out, &guess);
+                }
+            }
+        }
+        name => panic!("unknown {}", name),
+    }
+    let times: Vec<String> = times.iter().map(|time| time.to_string()).collect();
+    println!("{} {}", times.len(), times.join(" "));
+    println!("{}", out.join(" "));
+}

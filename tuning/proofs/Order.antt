@@ -1,0 +1,36 @@
+-- That what is no better than something is no better than what beats that either.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌
+from Rattle.math.specs.Order use lt_irrefl, lt_trans
+from Rattle.tuning.specs use best_from, is_better
+from RattleGenerated.Prelude use Bool, cond, false, true
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, is_nan
+from native.List use drop, get_elem?
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from std.List use List, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub never : (is_loss : Bool) (x : Float) → is_better is_loss x x ≡ false
+never true x = grind_qf only (lt_irrefl x)
+never false x = grind_qf only (lt_irrefl x)
+
+pub stays : (is_loss : Bool) (mean old new : Float) → is_better is_loss new old ≡ true → is_better is_loss mean old ≡ false →
+  is_better is_loss mean new ≡ false
+stays true mean old new beats lost = go (lt mean new) refl
+  where
+    go : (test : Bool) → lt mean new ≡ test → is_better true mean new ≡ false
+    go false fails = grind_qf
+    go true less = let both : lt new old ≡ true → lt mean old ≡ true = lt_trans mean new old less in grind_qf
+stays false mean old new beats lost = go (lt new mean) refl
+  where
+    go : (test : Bool) → lt new mean ≡ test → is_better false mean new ≡ false
+    go false fails = grind_qf
+    go true less = let both : lt old new ≡ true → lt old mean ≡ true = λ first. lt_trans old new mean first less in grind_qf
+
+-- A step of the search.
+pub best_step : (is_loss : Bool) (means : List Float) (best x : Float) (at i : ℕ) → get_elem? means i ≡ some x →
+  best_from is_loss best at i (drop i means)
+    ≡ cond (is_better is_loss x best) (best_from is_loss x i (i + 1) (drop (i + 1) means)) (best_from is_loss best at (i + 1) (drop (i + 1) means))
+best_step is_loss means best x at i at_i = ap (best_from is_loss best at i) (drop_next means i at_i)

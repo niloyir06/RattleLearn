@@ -1,0 +1,156 @@
+-- Why the sums that are gathered row by row give each class's means and variances.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_square_gaps, columns, line, quotients, zeros
+from Rattle.algebra.specs.Sums use item_table, line_table, map_over, table_items
+from Rattle.bayes.specs use all_means, class_means, class_variances, gather_gaps, gathered as gathered_by, raised
+from Rattle.cluster.specs use gather, tallied
+from Rattle.cluster.specs.Gather use counted, gathered, label_table, line_set_other, line_set_same, pick, skip
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use chosen, column, count, gaps_from, item, mean, squared_gaps, sum_from
+use Rattle.math.specs as math
+from Rattle.math.specs.Tables use length-over, over, table, table_same
+from Rattle.neighbors.specs use label_at
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+from native.Decide use ℕ_discrete
+from native.List use drop, drop_of_length-le, get_elem?, length, length-set, set
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The loop over the rows
+
+pub gaps_next : (middles sums : List (List Float)) (owners : List ℕ) (rows : List (List Float)) (i next : ℕ) {owner : ℕ} {row : List Float} →
+  get_elem? owners i ≡ some owner → get_elem? rows i ≡ some row → next ≡ i + 1 →
+  gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) (drop next owners) (drop next rows)
+    ≡ gather_gaps middles sums (drop i owners) (drop i rows)
+gaps_next middles sums owners rows i next {owner} {row} one other step =
+  (λ k. gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) (drop (step k) owners) (drop (step k) rows))
+    ∙ (λ k. gather_gaps middles sums (sym (drop_next owners i one) k) (sym (drop_next rows i other) k))
+
+pub gaps_end : (middles sums : List (List Float)) (owners : List ℕ) (rows : List (List Float)) (i : ℕ) →
+  (length rows ≤ i) ⊎ (length owners ≤ i) → gather_gaps middles sums (drop i owners) (drop i rows) ≡ sums
+gaps_end middles sums owners rows i (inr past) = ap (λ l. gather_gaps middles sums l (drop i rows)) (drop_of_length-le owners past)
+gaps_end middles sums owners rows i (inl past) = ap (gather_gaps middles sums (drop i owners)) (drop_of_length-le rows past) ∙ none (drop i owners)
+  where
+    none : (owners : List ℕ) → gather_gaps middles sums owners [] ≡ sums
+    none [] = refl
+    none (_ ∷ _) = refl
+
+-- The same for any change of the sums.
+pub gathered_next : (change : (i label : ℕ) → (sums row : List Float) → List Float) (sums : List (List Float)) (labels : List ℕ) (rows : List (List Float)) (i next : ℕ)
+  {label : ℕ} {row : List Float} → get_elem? labels i ≡ some label → get_elem? rows i ≡ some row → next ≡ i + 1 →
+  gathered_by change next (set sums label (change i label (line label sums) row)) (drop next labels) (drop next rows)
+    ≡ gathered_by change i sums (drop i labels) (drop i rows)
+gathered_next change sums labels rows i next {label} {row} one other step =
+  (λ k. gathered_by change (step k) (set sums label (change i label (line label sums) row)) (drop (step k) labels) (drop (step k) rows))
+    ∙ (λ k. gathered_by change i sums (sym (drop_next labels i one) k) (sym (drop_next rows i other) k))
+
+pub gathered_end : (change : (i label : ℕ) → (sums row : List Float) → List Float) (sums : List (List Float)) (labels : List ℕ) (rows : List (List Float)) (i : ℕ) →
+  (length rows ≤ i) ⊎ (length labels ≤ i) → gathered_by change i sums (drop i labels) (drop i rows) ≡ sums
+gathered_end change sums labels rows i (inr past) = ap (λ l. gathered_by change i sums l (drop i rows)) (drop_of_length-le labels past)
+gathered_end change sums labels rows i (inl past) = ap (gathered_by change i sums (drop i labels)) (drop_of_length-le rows past) ∙ none (drop i labels)
+  where
+    none : (labels : List ℕ) → gathered_by change i sums labels [] ≡ sums
+    none [] = refl
+    none (_ ∷ _) = refl
+
+-- ---- What a class's sums come to
+
+gathered_gaps : (middles sums rows : List (List Float)) (owners : List ℕ) (c width : ℕ) → c < length sums → length (line c sums) ≡ width →
+  (length (line c (gather_gaps middles sums owners rows)) ≡ width)
+  × ((j : ℕ) → j < width → item j (line c (gather_gaps middles sums owners rows))
+      ≡ gaps_from (item j (line c middles)) (item j (line c sums)) (chosen c owners (column j rows)))
+gathered_gaps middles sums rows [] c width _ size = (size, λ j _. refl)
+gathered_gaps middles sums [] (owner ∷ owners) c width _ size = (size, λ j _. refl)
+gathered_gaps middles sums (row ∷ rows) (owner ∷ owners) c width inside size =
+  go (ℕ_discrete c owner) (gathered_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) rows owners c width)
+  where
+    go : Dec (c ≡ owner) →
+      (c < length (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) → length (line c (set sums owner (add_square_gaps (line owner sums) (line owner middles) row))) ≡ width →
+        (length (line c (gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) owners rows)) ≡ width)
+        × ((j : ℕ) → j < width → item j (line c (gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) owners rows))
+            ≡ gaps_from (item j (line c middles)) (item j (line c (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)))) (chosen c owners (column j rows)))) →
+      (length (line c (gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) owners rows)) ≡ width)
+      × ((j : ℕ) → j < width → item j (line c (gather_gaps middles (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) owners rows))
+          ≡ gaps_from (item j (line c middles)) (item j (line c sums)) (chosen c (owner ∷ owners) (column j (row ∷ rows))))
+    go (yes same) rest =
+      let here : line c (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) ≡ add_square_gaps (line c sums) (line c middles) row =
+        ap (λ o. line c (set sums o (add_square_gaps (line o sums) (line o middles) row))) (sym same)
+          ∙ line_set_same sums c (add_square_gaps (line c sums) (line c middles) row) inside in
+      let is = rest (omega only (inside, length-set sums owner (add_square_gaps (line owner sums) (line owner middles) row)))
+        (ap length here ∙ length-over _ 0 (length (line c sums)) ∙ size) in
+      (is.0, λ j below.
+        is.1 j below
+          ∙ ap (λ x. gaps_from (item j (line c middles)) x (chosen c owners (column j rows)))
+              (ap (item j) here
+                ∙ item_table (λ j. add binary64 (item j (line c sums)) (mul binary64 (sub binary64 (item j row) (item j (line c middles))) (sub binary64 (item j row) (item j (line c middles)))))
+                    (length (line c sums)) j (omega only (below, size)))
+          ∙ ap (gaps_from (item j (line c middles)) (item j (line c sums)))
+              (sym (pick owner c (sym same) (item j row) (chosen c owners (column j rows)) (chosen c owners (column j rows)))))
+    go (no differ) rest =
+      let here : line c (set sums owner (add_square_gaps (line owner sums) (line owner middles) row)) ≡ line c sums =
+        line_set_other sums owner c (add_square_gaps (line owner sums) (line owner middles) row) differ in
+      let is = rest (omega only (inside, length-set sums owner (add_square_gaps (line owner sums) (line owner middles) row))) (ap length here ∙ size) in
+      (is.0, λ j below.
+        is.1 j below ∙ ap (λ l. gaps_from (item j (line c middles)) (item j l) (chosen c owners (column j rows))) here
+          ∙ ap (gaps_from (item j (line c middles)) (item j (line c sums)))
+              (sym (skip owner c differ (item j row ∷ chosen c owners (column j rows)) (chosen c owners (column j rows)))))
+
+-- A row of which each item is known.
+known_row : (xs : List Float) (f : ℕ → Float) (width : ℕ) → length xs ≡ width → ((j : ℕ) → j < width → item j xs ≡ f j) → xs ≡ table f width
+known_row xs f width size is = sym (table_items xs) ∙ ap (table (λ j. item j xs)) size ∙ table_same _ _ width is
+
+class_size : (rows : List (List Float)) (owners : List ℕ) (classes c j : ℕ) → c < classes →
+  label_at c (tallied (table (λ _. 0) classes) owners rows) ≡ length (chosen c owners (column j rows))
+class_size rows owners classes c j inside =
+  omega only (counted (table (λ _. 0) classes) rows owners c j (omega only (inside, length-over {A = ℕ} (λ _. 0) 0 classes)),
+    label_table (λ _. 0) classes c inside)
+
+pub class_means_are : (rows : List (List Float)) (width : ℕ) (owners : List ℕ) (classes c : ℕ) → c < classes →
+  quotients (line c (gather (table (λ _. zeros width) classes) owners rows)) (label_at c (tallied (table (λ _. 0) classes) owners rows))
+    ≡ class_means (columns rows width) owners c
+class_means_are rows width owners classes c inside =
+  let first : line c (table (λ _. zeros width) classes) ≡ zeros width = line_table (λ _. zeros width) classes c inside in
+  let sums = gathered (table (λ _. zeros width) classes) rows owners c width (omega only (inside, length-over (λ _. zeros width) 0 classes)) (ap length first ∙ length-over _ 0 width) in
+  let total : line c (gather (table (λ _. zeros width) classes) owners rows) ≡ table (λ j. sum_from math.zero (chosen c owners (column j rows))) width =
+    known_row _ _ width sums.0 (λ j below. sums.1 j below
+      ∙ ap (λ x. sum_from x (chosen c owners (column j rows))) (ap (item j) first ∙ item_table (λ _. math.zero) width j below)) in
+  ap (λ l. quotients l (label_at c (tallied (table (λ _. 0) classes) owners rows))) total
+    ∙ map_over (λ x. div binary64 x (count (label_at c (tallied (table (λ _. 0) classes) owners rows)))) _ 0 width
+    ∙ table_same _ _ width (λ j below.
+        ap (λ n. div binary64 (sum_from math.zero (chosen c owners (column j rows))) (count n)) (class_size rows owners classes c j inside)
+          ∙ ap (λ col. mean (chosen c owners col)) (sym (line_table (λ j. column j rows) width j below)))
+    ∙ ap (table (λ j. mean (chosen c owners (line j (columns rows width))))) (sym (length-over (λ j. column j rows) 0 width))
+
+pub class_variances_are : (rows : List (List Float)) (width : ℕ) (owners : List ℕ) (more : Float) (classes c : ℕ) → c < classes →
+  raised (line c (gather_gaps (all_means (columns rows width) owners classes) (table (λ _. zeros width) classes) owners rows))
+      (label_at c (tallied (table (λ _. 0) classes) owners rows)) more
+    ≡ class_variances (columns rows width) owners more c
+class_variances_are rows width owners more classes c inside =
+  let middles = all_means (columns rows width) owners classes in
+  let first : line c (table (λ _. zeros width) classes) ≡ zeros width = line_table (λ _. zeros width) classes c inside in
+  let sums = gathered_gaps middles (table (λ _. zeros width) classes) rows owners c width (omega only (inside, length-over (λ _. zeros width) 0 classes)) (ap length first ∙ length-over _ 0 width) in
+  let middle : (j : ℕ) → j < width → item j (line c middles) ≡ mean (chosen c owners (column j rows)) =
+    λ j below. ap (item j) (line_table (class_means (columns rows width) owners) classes c inside)
+      ∙ item_table (λ j. mean (chosen c owners (line j (columns rows width)))) (length (columns rows width)) j (omega only (below, length-over (λ j. column j rows) 0 width))
+      ∙ ap (λ col. mean (chosen c owners col)) (line_table (λ j. column j rows) width j below) in
+  let total : line c (gather_gaps middles (table (λ _. zeros width) classes) owners rows)
+      ≡ table (λ j. squared_gaps (mean (chosen c owners (column j rows))) (chosen c owners (column j rows))) width =
+    known_row _ _ width sums.0 (λ j below. sums.1 j below
+      ∙ (λ k. gaps_from (middle j below k) ((ap (item j) first ∙ item_table (λ _. math.zero) width j below) k) (chosen c owners (column j rows)))) in
+  ap (λ l. raised l (label_at c (tallied (table (λ _. 0) classes) owners rows)) more) total
+    ∙ map_over (λ x. add binary64 (div binary64 x (count (label_at c (tallied (table (λ _. 0) classes) owners rows)))) more) _ 0 width
+    ∙ table_same _ _ width (λ j below.
+        ap (λ n. add binary64 (div binary64 (squared_gaps (mean (chosen c owners (column j rows))) (chosen c owners (column j rows))) (count n)) more) (class_size rows owners classes c j inside)
+          ∙ ap (λ col. add binary64 (math.variance (chosen c owners col)) more) (sym (line_table (λ j. column j rows) width j below)))
+    ∙ ap (table (λ j. add binary64 (math.variance (chosen c owners (line j (columns rows width)))) more)) (sym (length-over (λ j. column j rows) 0 width))
+
+-- The variances over all samples.
+pub spreads_are : (rows : List (List Float)) (width : ℕ) →
+  table (λ j. math.variance (column j rows)) width ≡ table (λ j. math.variance (line j (columns rows width))) (length (columns rows width))
+spreads_are rows width =
+  table_same _ _ width (λ j below. ap math.variance (sym (line_table (λ j. column j rows) width j below)))
+    ∙ ap (table (λ j. math.variance (line j (columns rows width)))) (sym (length-over (λ j. column j rows) 0 width))

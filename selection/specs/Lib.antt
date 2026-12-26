@@ -1,0 +1,123 @@
+-- How rows are shared out into folds, and what is learned and scored on them.
+
+pub mod Shares
+pub mod Unseen
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+pub from Rattle.math.specs.Tables use over, table
+from Rattle.random.specs use shuffled
+from RattleIeee.Float use Float
+from native.Bool use eqb, ltb
+from native.List use length, set
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub copies : (count item : ℕ) → List ℕ
+copies count item = table (λ _. item) count
+
+-- The rows of a fold. The first `size % count` folds get one more than the others.
+abbrev pub share : (size count fold : ℕ) → ℕ
+share size count fold = cond (eqb count 0) 0 (size / count + cond (ltb fold (size % count)) 1 0)
+
+-- The rows of `left` folds, from `fold` on.
+abbrev pub folds_from : (size count left fold : ℕ) → List ℕ
+folds_from size count zero fold = []
+folds_from size count (suc left) fold = copies (share size count fold) fold ++ folds_from size count left (fold + 1)
+
+abbrev pub folds : (size count : ℕ) → List ℕ
+folds size count = folds_from size count count 0
+
+abbrev pub placed_in : List ℕ → (order labels : List ℕ) → List ℕ
+placed_in out [] _ = out
+placed_in out (_ ∷ _) [] = out
+placed_in out (at ∷ order) (label ∷ labels) = placed_in (set out at label) order labels
+
+abbrev pub placed : (order labels : List ℕ) → List ℕ
+placed order labels = placed_in (copies (length labels) 0) order labels
+
+-- A random order of `size` rows, and what is left of the random words.
+abbrev pub order : ℕ → List ℕ → List ℕ × List ℕ
+order size words = shuffled (table (λ i. i) size) words
+
+abbrev pub shuffled_folds : (size count : ℕ) → List ℕ → List ℕ × List ℕ
+shuffled_folds size count words = (placed (order size words).0 (folds size count), (order size words).1)
+
+abbrev pub has : ℕ → List ℕ → Bool
+has item [] = false
+has item (x ∷ xs) = cond (eqb x item) true (has item xs)
+
+-- The labels that occur, after those that are known already.
+abbrev pub firsts : (seen labels : List ℕ) → List ℕ
+firsts seen [] = seen
+firsts seen (label ∷ labels) = firsts (cond (has label seen) seen (seen ++ [ label ])) labels
+
+-- The places of a label in a list that starts at place `i`.
+abbrev pub places : (class i : ℕ) → List ℕ → List ℕ
+places class i [] = []
+places class i (label ∷ labels) = cond (eqb label class) [ i ] [] ++ places class (i + 1) labels
+
+-- Place p goes to fold p % count. Fold `fold` gets `share m count fold` of the first m places.
+abbrev pub dealt_from : (start end count left fold : ℕ) → List ℕ
+dealt_from start end count zero fold = []
+dealt_from start end count (suc left) fold =
+  copies (share end count fold - share start count fold) fold ++ dealt_from start end count left (fold + 1)
+
+abbrev pub dealt : (start end count : ℕ) → List ℕ
+dealt start end count = dealt_from start end count count 0
+
+-- The rows, one class after the other.
+abbrev pub by_class : (labels classes : List ℕ) → List ℕ
+by_class labels [] = []
+by_class labels (class ∷ classes) = places class 0 labels ++ by_class labels classes
+
+-- Their folds. The next class starts where the one before it has ended.
+abbrev pub strata : (labels : List ℕ) (count start : ℕ) (classes : List ℕ) → List ℕ
+strata labels count start [] = []
+strata labels count start (class ∷ classes) =
+  dealt start (start + length (places class 0 labels)) count ++ strata labels count (start + length (places class 0 labels)) classes
+
+abbrev pub stratified_folds : (labels : List ℕ) (count : ℕ) → List ℕ
+stratified_folds labels count = placed (by_class labels (firsts [] labels)) (strata labels count 0 (firsts [] labels))
+
+-- The same with the folds of each class shuffled, and what is left of the random words.
+abbrev pub shuffled_strata : (labels : List ℕ) (count start : ℕ) (classes : List ℕ) → List ℕ → List ℕ × List ℕ
+shuffled_strata labels count start [] words = ([], words)
+shuffled_strata labels count start (class ∷ classes) words =
+  let some = shuffled (dealt start (start + length (places class 0 labels)) count) words in
+  let rest = shuffled_strata labels count (start + length (places class 0 labels)) classes some.1 in
+  (some.0 ++ rest.0, rest.1)
+
+abbrev pub shuffled_stratified_folds : (labels : List ℕ) (count : ℕ) → List ℕ → List ℕ × List ℕ
+shuffled_stratified_folds labels count words =
+  let strata = shuffled_strata labels count 0 (firsts [] labels) words in
+  (placed (by_class labels (firsts [] labels)) strata.0, strata.1)
+
+abbrev pub held_out : (size held : ℕ) → List ℕ → List ℕ × List ℕ
+held_out size held words = (placed (order size words).0 (table (λ p. cond (ltb p held) 0 1) size), (order size words).1)
+
+abbrev pub is_wanted : ℕ → Bool → ℕ → Bool
+is_wanted fold inside label = cond inside (eqb label fold) (not (eqb label fold))
+
+abbrev pub picked : {A : Type 0} → ℕ → Bool → List ℕ → List A → List A
+picked fold inside [] _ = []
+picked fold inside (_ ∷ _) [] = []
+picked fold inside (label ∷ labels) (x ∷ xs) =
+  cond (is_wanted fold inside label) (x ∷ picked fold inside labels xs) (picked fold inside labels xs)
+
+-- What is learned without a fold.
+abbrev pub taught : {Target M : Type 0} → (learned : List (List Float) → List Target → ℕ → Option M) →
+  List (List Float) → List Target → ℕ → List ℕ → (fold : ℕ) → Option M
+taught learned rows targets width folds fold = learned (picked fold false folds rows) (picked fold false folds targets) width
+
+abbrev pub scored : {Target M : Type 0} → (answer : M → List Float → Target) → (worth : List Target → List Target → Float) →
+  List (List Float) → List Target → Option M → Option Float
+scored answer worth rows targets none = none
+scored answer worth rows targets (some model) = some (worth targets (map (answer model) rows))
+
+abbrev pub fold_score : {Target M : Type 0} → (learned : List (List Float) → List Target → ℕ → Option M) →
+  (answer : M → List Float → Target) → (worth : List Target → List Target → Float) →
+  List (List Float) → List Target → ℕ → List ℕ → (fold : ℕ) → Option Float
+fold_score learned answer worth rows targets width folds fold =
+  scored answer worth (picked fold true folds rows) (picked fold true folds targets)
+    (taught learned rows targets width folds fold)

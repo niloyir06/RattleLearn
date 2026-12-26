@@ -1,0 +1,54 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.binning.specs use InOrder
+from Rattle.math.specs use sum_from, zero
+from Rattle.math.specs.Tables use over
+from Rattle.metrics.specs use f1
+from Rattle.scores.crate.given use balanced_accuracy_score-given, below-given, chosen-given, log_loss-given, macro_f1_score-given, roc_auc_score-given
+use Rattle.scores.specs as specs
+from RattleGenerated.Prelude use Some, drop, false, length, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.List use map
+
+abbrev pub chosen {𝓁} : chosen-given {𝓁, _}
+chosen = record {
+  loop-label = λ now.
+    (now.i + length now.label-iterator ≡ length now.truth.now)
+    × (now.out ++ specs.chosen now.class now.wanted now.label-iterator (drop now.i now.scores.now) ≡ specs.chosen now.class now.wanted now.truth.now now.scores.now);
+}
+
+abbrev pub below {𝓁} : below-given {𝓁, _}
+below = record {
+  loop-low = λ now.
+    (now.low ≤ now.high) × (now.high ≤ length now.keys.now)
+    × (InOrder now.keys.now → (i k : ℕ) → i < now.low → get_elem? now.keys.now i ≡ Some k → specs.passes now.closed now.key k ≡ true)
+    × (InOrder now.keys.now → (i k : ℕ) → now.high ≤ i → get_elem? now.keys.now i ≡ Some k → specs.passes now.closed now.key k ≡ false);
+  loop-low-measure = λ now. now.high - now.low;
+}
+
+abbrev pub roc_auc_score {𝓁} : roc_auc_score-given {𝓁, _}
+roc_auc_score = record {
+  loop-x = λ now. sum_from now.total (map (specs.beaten now.downs) now.x-iterator) ≡ sum_from zero (map (specs.beaten now.downs) now.ups);
+}
+
+abbrev pub log_loss {𝓁} : log_loss-given {𝓁, _}
+log_loss = record {
+  loop-label = λ now.
+    (now.i + length now.label-iterator ≡ length now.truth.now)
+    × (specs.losses_from now.total now.i now.label-iterator now.chances.now ≡ specs.losses_from zero 0 now.truth.now now.chances.now);
+}
+
+abbrev pub balanced_accuracy_score {𝓁} : balanced_accuracy_score-given {𝓁, _}
+balanced_accuracy_score = record {
+  loop-class = λ now.
+    now.all ++ specs.recalls now.truth.now now.guess.now now.class (now.classes - now.class) ≡ specs.recalls now.truth.now now.guess.now 0 now.classes;
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub macro_f1_score {𝓁} : macro_f1_score-given {𝓁, _}
+macro_f1_score = record {
+  loop-class = λ now. now.all ++ over (f1 now.truth.now now.guess.now) now.class (now.classes - now.class) ≡ over (f1 now.truth.now now.guess.now) 0 now.classes;
+  loop-class-measure = λ now. now.classes - now.class;
+}

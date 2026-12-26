@@ -1,0 +1,43 @@
+-- What a model goes by, told from its answers.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use line
+from Rattle.math.specs use column, item, mean
+pub from Rattle.math.specs.Tables use over, table
+from Rattle.random.specs use seeded, shuffled
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
+from native.List use length, set
+from std.Bool use Bool, cond
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub altered : (place : ℕ) (x : Float) → List Float → List Float
+altered place x row = set row place x
+
+abbrev pub with_column : (place : ℕ) (items : List Float) → List (List Float) → List (List Float)
+with_column place items rows = table (λ i. altered place (item i items) (line i rows)) (length rows)
+
+abbrev pub taken : List Float → List ℕ → List Float
+taken items places = map (λ i. item i items) places
+
+abbrev pub loss : (is_loss : Bool) → (before after : Float) → Float
+loss is_loss before after = cond is_loss (sub binary64 after before) (sub binary64 before after)
+
+abbrev pub after_order : (List Float → Float) → (List ℕ → List ℕ → List Float → List Float) → (items : List Float) → List ℕ × List ℕ → List Float
+after_order judge go items drawn = judge (taken items drawn.0) ∷ go drawn.0 drawn.1 (taken items drawn.0)
+
+-- Shuffles the order again and again, and with it the items.
+abbrev pub rounds : (judge : List Float → Float) → (repeats : ℕ) → (order state : List ℕ) → (items : List Float) → List Float
+rounds judge none order state items = []
+rounds judge (suc repeats) order state items = after_order judge (rounds judge repeats) items (shuffled order state)
+
+abbrev pub judge_with : {T : Type 0} → (answer : List Float → T) → (worth : List T → Float) → (is_loss : Bool) → List (List Float) → (place : ℕ) → List Float → Float
+judge_with answer worth is_loss rows place items = loss is_loss (worth (map answer rows)) (worth (map answer (with_column place items rows)))
+
+abbrev pub column_importance :
+  {T : Type 0} → (answer : List Float → T) → (worth : List T → Float) → (is_loss : Bool) → List (List Float) → (place repeats seed : ℕ) → List Float
+column_importance answer worth is_loss rows place repeats seed =
+  rounds (judge_with answer worth is_loss rows place) repeats (table (λ i. i) (length rows)) (seeded seed) (column place rows)
+
+abbrev pub partial_dependence : (answer : List Float → Float) → List (List Float) → (place : ℕ) → List Float → List Float
+partial_dependence answer rows place grid = map (λ x. mean (map answer (map (altered place x) rows))) grid

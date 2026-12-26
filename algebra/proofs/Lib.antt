@@ -1,0 +1,764 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Steps
+
+from Rattle.algebra.crate.needs use
+    clear_row-pivot-preserved-goal, clear_row-short-preserved-goal, clear_row-long-preserved-goal,
+    clear_row-returns-then-is_pivot-goal, clear_row-returns-then-len-size-goal, clear_row-returns-goal,
+    copied-loop-x-preserved-goal, copied-returns-goal, clear-loop-i-preserved-goal, clear-returns-goal,
+    columns-start-preserved-goal, columns-blocks-init-goal, columns-blocks-preserved-goal, append_block-loop-j-preserved-goal, append_block-returns-goal, append_column-loop-row-preserved-goal, append_column-returns-goal, columns-returns-goal,
+    line-returns-goal,
+    plus-loop-i-preserved-goal, plus-returns-goal
+from Rattle.algebra.crate.needs use
+    add_to-short-preserved-goal,
+    add_to-returns-then-len-size-goal,
+    add_to-long-preserved-goal,
+    add_to-returns-goal,
+    add_scaled-short-preserved-goal,
+    add_scaled-returns-then-len-size-goal,
+    add_scaled-long-preserved-goal,
+    add_scaled-returns-goal,
+    add_both-loop-i-preserved-goal,
+    add_both-returns-goal,
+    zeros-loop-i-preserved-goal,
+    zeros-returns-goal,
+    quotients-loop-sum-preserved-goal,
+    quotients-returns-goal,
+    spreads-returns-clause-means-goal,
+    spreads-returns-clause-variances-goal,
+    column_sums-loop-row-init-goal,
+    equation-loop-j-preserved-goal,
+    equation-returns-goal,
+    equations-loop-i-preserved-goal,
+    equations-returns-goal
+from Rattle.algebra.crate.needs use
+    add_square_gaps-short-preserved-goal,
+    add_square_gaps-long-preserved-goal,
+    add_square_gaps-returns-then-len-len-goal,
+    add_square_gaps-returns-goal,
+    column_gaps-loop-row-init-goal,
+    add_combination-pairs-preserved-goal,
+    add_combination-returns-goal,
+    put_lanes-loop-i-preserved-goal,
+    put_few-loop-i-preserved-goal,
+    put_lanes-returns-goal,
+    put_lanes-returns-then-room-goal,
+    put_few-returns-goal,
+    add_tile-loop-k-preserved-goal,
+    add_tile-returns-clause-first-goal,
+    add_tile-returns-clause-second-goal,
+    add_tile-returns-clause-third-goal,
+    add_tile-returns-clause-fourth-goal,
+    scaled-loop-k-preserved-goal,
+    scaled-returns-goal,
+    scales-loop-k-preserved-goal,
+    scales-returns-goal,
+
+    factors_of-loop-four-preserved-goal,
+    factors_of-returns-goal,
+    add_lines-eights-init-goal,
+    add_lines-eights-preserved-goal,
+    add_lines-fours-preserved-goal,
+    add_lines-ones-preserved-goal,
+    add_lines-returns-clause-first-goal,
+    add_lines-returns-clause-second-goal,
+    add_lines-returns-clause-third-goal,
+    add_lines-returns-clause-fourth-goal,
+    add_moments-fours-preserved-goal,
+    add_moments-ones-preserved-goal,
+    add_moments-returns-goal,
+    product-overflow_sub-len-goal,
+    product-fours-preserved-goal,
+    product-ones-preserved-goal,
+    product-returns-goal,
+    clear_row-pivot-init-goal, clear_row-short-init-goal, clear_row-long-init-goal, widened-unit-preserved-goal, widened-loop-i-preserved-goal, widened-returns-goal, inverse-out-preserved-goal, inverse-returns-goal, times-loop-i-preserved-goal, times-returns-goal, improved-loop-i-preserved-goal, improved-returns-goal
+use Rattle.algebra.specs as specs
+from Rattle.algebra.specs.Sums use
+    column_gaps_is, column_sums_is, columns_more, item_found, means_are, variances_are, item_table, row_all_is, scale_all, scale_all_end, scale_all_next, scaled_twice
+from Rattle.algebra.specs.Tiles use
+    kept_start, line_of, part_of, parts_push, push_times, tile_next, tiles_done, tiling_done, tiling_next,
+    times_end, written_next, written_past
+from Rattle.math.specs.Reading use map_at
+from Rattle.algebra.specs.Upper use four_old, from_same, half_done, half_four, half_next, half_start, line_right
+from Rattle.math.specs use column, dot, forget_nan_bits, fused, item, one, zero
+from Rattle.math.specs.Tables use fill_done, fill_length, fill_next, fill_reads, over, table, table_done, table_push, table_push_four, table_step
+from Rattle.algebra.crate.proofs.Steps use cleared_after, cleared_other, cleared_start, past_k, past_next, item_missing, line_found, line_missing, other_shorter, shorter, from_move, take_all_but, times_past
+from Rattle.math.specs.Tables use block_parts
+from native.List use drop_of_length-le, length-map, length-set, set, take, take_of_length-le
+from std.List use map, [], append-nil, append_assoc, ◌++◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from RattleGenerated.Prelude use cond, drop, eqb, false, true, inl, inr, length, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from std.Path use refl, ap, subst, sym, ◌∙◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+pub columns-start-preserved {𝓁} : columns-start-preserved-goal {𝓁}
+columns-start-preserved known = grind (
+  table_step (λ _. []) known.start.out known.start.j known.args.width (known.start-test.is))
+
+pub columns-blocks-init {𝓁} : columns-blocks-init-goal {𝓁}
+columns-blocks-init known = (grind_qf,
+  sym (table_done (λ _. []) known.start.out known.start.j known.args.width (grind_qf)) ∙ known.start.invariant)
+
+pub columns-blocks-preserved {𝓁} : columns-blocks-preserved-goal {𝓁}
+columns-blocks-preserved known =
+  let rows = known.args.rows.now in
+  let at = known.blocks.at in
+  let end = known.if-len-lt64.end in
+  let order : at ≤ end = elim known.if-len-lt64.branch [
+      inl way ↦ grind_qf only (way.end-is, way.len-end.ensures.value, known.blocks.invariant.0)
+    | inr way ↦ grind_qf only (way.end-is, way.end.is) ] in
+  let inside : end ≤ length rows = elim known.if-len-lt64.branch [
+      inl way ↦ grind_qf only (way.end-is, way.len-end.ensures.value)
+    | inr way ↦ grind_qf only (way.end-is, way.end.is, way.if-len-lt64.is, known.len-3.ensures.value, known.blocks-test.is, known.len-2.ensures.value) ] in
+  (inside,
+    sym known.deref_mut.ensures.after ∙ known.append_block.ensures.value
+      ∙ (λ i. specs.append_block ((known.deref_mut.ensures.before ∙ known.blocks.invariant.1) i) (known.index.ensures.value i))
+      ∙ columns_more (take at rows) (drop at (take end rows)) known.args.width
+      ∙ ap (λ l. specs.columns l known.args.width) (sym (block_parts rows at end order)))
+
+pub columns-returns {𝓁} : columns-returns-goal {𝓁}
+columns-returns known =
+  let past : length known.args.rows.now ≤ known.blocks.at = grind_qf only (known.blocks-test.is, known.len-2.ensures.value) in
+  known.blocks.invariant.1 ∙ ap (λ l. specs.columns l known.args.width) (take_of_length-le known.args.rows.now past)
+
+pub append_block-loop-j-preserved {𝓁} : append_block-loop-j-preserved-goal {𝓁}
+append_block-loop-j-preserved known =
+  let inside : known.loop-j.j < length known.args.cols.old = grind_qf only (known.loop-j-test.is, known.len.ensures.value, fill_length (λ j. specs.line j known.args.cols.old ++ column j known.args.rows.now) known.loop-j.cols known.args.cols.old known.loop-j.j known.loop-j.invariant) in
+  fill_next (λ j. specs.line j known.args.cols.old ++ column j known.args.rows.now) known.loop-j.cols known.args.cols.old known.loop-j.j known.j.result _ known.loop-j.invariant inside
+    (let old = line_found known.args.cols.old known.loop-j.j (sym (fill_reads (λ j. specs.line j known.args.cols.old ++ column j known.args.rows.now) known.loop-j.cols known.args.cols.old known.loop-j.j known.loop-j.invariant inside) ∙ known.element-cols.is) in
+     known.append_column.ensures.value ∙ ap (λ l. l ++ column known.loop-j.j known.args.rows.now) (sym old)) known.j.is
+
+pub append_block-returns {𝓁} : append_block-returns-goal {𝓁}
+append_block-returns known =
+  known.end-cols ∙ fill_done (λ j. specs.line j known.args.cols.old ++ column j known.args.rows.now) known.loop-j.cols known.args.cols.old known.loop-j.j known.loop-j.invariant (grind_qf only (known.loop-j-test.is, known.len.ensures.value, fill_length (λ j. specs.line j known.args.cols.old ++ column j known.args.rows.now) known.loop-j.cols known.args.cols.old known.loop-j.j known.loop-j.invariant))
+
+pub append_column-loop-row-preserved {𝓁} : append_column-loop-row-preserved-goal {𝓁}
+append_column-loop-row-preserved known = grind (append_assoc)
+
+pub append_column-returns {𝓁} : append_column-returns-goal {𝓁}
+append_column-returns known = grind (append-nil)
+
+pub plus-loop-i-preserved {𝓁} : plus-loop-i-preserved-goal {𝓁}
+plus-loop-i-preserved known = grind (
+  table_step (λ i. add binary64 (item i known.args.xs.now) (item i known.args.ys.now)) known.loop-i.out known.loop-i.i
+    (length known.args.xs.now) (grind_qf))
+
+pub plus-returns {𝓁} : plus-returns-goal {𝓁}
+plus-returns known = grind (
+  table_done (λ i. add binary64 (item i known.args.xs.now) (item i known.args.ys.now)) known.loop-i.out known.loop-i.i
+    (length known.args.xs.now) (grind))
+
+pub clear_row-pivot-preserved {𝓁} : clear_row-pivot-preserved-goal {𝓁}
+clear_row-pivot-preserved known =
+  let inside : known.pivot.i < length known.args.row.old = grind_qf in
+  let old = item_found known.args.row.old known.pivot.i (sym (fill_reads (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.pivot.row known.args.row.old known.pivot.i known.pivot.invariant.0 inside) ∙ known.element-row.is) in
+  (fill_next (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.pivot.row known.args.row.old known.pivot.i known.i.result _ known.pivot.invariant.0 inside
+    ((λ m. div binary64 (old m) (known.item-top.ensures.value m))
+      ∙ sym (cleared_after known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k known.pivot.i (past_k known.pivot.invariant.2 (omega only (inside, known.pivot.invariant.1))) ∙ ap (λ b. cond b (div binary64 (item known.pivot.i known.args.row.old) (item known.args.k known.args.pivot.now)) (cleared_other known.args.pivot.now known.args.row.old known.args.k known.pivot.i)) known.if-is_pivot.is)) known.i.is, known.pivot.invariant.1, inl (past_next known.pivot.invariant.2 (omega only (inside, known.pivot.invariant.1)) known.i.is))
+
+pub clear_row-short-preserved {𝓁} : clear_row-short-preserved-goal {𝓁}
+clear_row-short-preserved known =
+  let inside : known.short.i < length known.args.row.old = grind_qf in
+  let old = item_found known.args.row.old known.short.i (sym (fill_reads (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.short.row known.args.row.old known.short.i known.short.invariant.0 inside) ∙ known.element-row.is) in
+  (fill_next (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.short.row known.args.row.old known.short.i known.i.result _ known.short.invariant.0 inside
+    (known.fused-row.ensures.value ∙ (λ m. fused ((known.factor.is ∙ (λ n. sub binary64 zero (div binary64 (known.item.ensures.value n) (known.item-top.ensures.value n)))) m) (known.item-then-len-size.ensures.value m) (old m))
+      ∙ sym (cleared_after known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k known.short.i (past_k known.short.invariant.2 (omega only (inside, known.short.invariant.1))) ∙ ap (λ b. cond b (div binary64 (item known.short.i known.args.row.old) (item known.args.k known.args.pivot.now)) (cleared_other known.args.pivot.now known.args.row.old known.args.k known.short.i)) known.if-is_pivot.is)) known.i.is, known.short.invariant.1, inl (past_next known.short.invariant.2 (omega only (inside, known.short.invariant.1)) known.i.is))
+
+pub clear_row-long-preserved {𝓁} : clear_row-long-preserved-goal {𝓁}
+clear_row-long-preserved known =
+  let inside : known.long.i < length known.args.row.old = grind_qf in
+  let old = item_found known.args.row.old known.long.i (sym (fill_reads (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.long.row known.args.row.old known.long.i known.long.invariant.0 inside) ∙ known.element-row.is) in
+  (fill_next (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.long.row known.args.row.old known.long.i known.i.result _ known.long.invariant.0 inside
+    (known.fused-row-2.ensures.value ∙ (λ m. fused ((known.factor.is ∙ (λ n. sub binary64 zero (div binary64 (known.item.ensures.value n) (known.item-top.ensures.value n)))) m) (item_found known.args.pivot.now known.long.i known.element-pivot.is m) (old m))
+      ∙ sym (cleared_after known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k known.long.i (past_k known.long.invariant.2 (omega only (inside, known.long.invariant.1))) ∙ ap (λ b. cond b (div binary64 (item known.long.i known.args.row.old) (item known.args.k known.args.pivot.now)) (cleared_other known.args.pivot.now known.args.row.old known.args.k known.long.i)) known.if-is_pivot.is)) known.i.is, known.long.invariant.1, inl (past_next known.long.invariant.2 (omega only (inside, known.long.invariant.1)) known.i.is))
+
+pub clear_row-returns-then-is_pivot {𝓁} : clear_row-returns-then-is_pivot-goal {𝓁}
+clear_row-returns-then-is_pivot known =
+  known.end-row ∙ fill_done (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.pivot.row known.args.row.old known.pivot.i known.pivot.invariant.0 (grind_qf)
+
+pub clear_row-returns-then-len-size {𝓁} : clear_row-returns-then-len-size-goal {𝓁}
+clear_row-returns-then-len-size known =
+  known.end-row ∙ fill_done (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.short.row known.args.row.old known.short.i known.short.invariant.0 (grind_qf)
+
+pub clear_row-returns {𝓁} : clear_row-returns-goal {𝓁}
+clear_row-returns known =
+  known.end-row ∙ fill_done (specs.cleared_item known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k) known.long.row known.args.row.old known.long.i known.long.invariant.0 (grind_qf)
+
+pub copied-loop-x-preserved {𝓁} : copied-loop-x-preserved-goal {𝓁}
+copied-loop-x-preserved known = grind (append_assoc)
+
+pub copied-returns {𝓁} : copied-returns-goal {𝓁}
+copied-returns known = grind (append-nil)
+
+pub clear-loop-i-preserved {𝓁} : clear-loop-i-preserved-goal {𝓁}
+clear-loop-i-preserved known =
+  let inside : known.loop-i.i < length known.args.rows.old = grind_qf in
+  let old = line_found known.args.rows.old known.loop-i.i (sym (fill_reads (λ i. specs.cleared_row (specs.line known.args.k known.args.rows.old) (specs.line i known.args.rows.old) (eqb i known.args.k) known.args.k) known.loop-i.rows known.args.rows.old known.loop-i.i known.loop-i.invariant inside) ∙ known.element-rows.is) in
+  fill_next (λ i. specs.cleared_row (specs.line known.args.k known.args.rows.old) (specs.line i known.args.rows.old) (eqb i known.args.k) known.args.k) known.loop-i.rows known.args.rows.old known.loop-i.i known.i.result _ known.loop-i.invariant inside
+    (sym known.deref_mut.ensures.after ∙ known.clear_row.ensures.value
+      ∙ (λ m. specs.cleared_row ((known.deref.ensures.value ∙ known.copied-pivot.ensures.value ∙ known.line.ensures.value) m) ((known.deref_mut.ensures.before ∙ sym old) m) (eqb known.loop-i.i known.args.k) known.args.k))
+    known.i.is
+
+pub clear-returns {𝓁} : clear-returns-goal {𝓁}
+clear-returns known =
+  known.end-rows ∙ fill_done (λ i. specs.cleared_row (specs.line known.args.k known.args.rows.old) (specs.line i known.args.rows.old) (eqb i known.args.k) known.args.k) known.loop-i.rows known.args.rows.old known.loop-i.i known.loop-i.invariant (grind_qf)
+
+pub line-returns {𝓁} : line-returns-goal {𝓁}
+line-returns known = elim known.if-i-len.branch [
+    inl way ↦ grind (way.value-is, way.deref.ensures.value, line_found known.args.rows.now known.args.i way.element-rows.is)
+  | inr way ↦ grind (way.value-is, line_missing known.args.rows.now known.args.i (grind (way.if-i-len.is, known.len.ensures.value)))
+  ]
+
+pub add_to-short-preserved {𝓁} : add_to-short-preserved-goal {𝓁}
+add_to-short-preserved known =
+  let inside : known.short.i < length known.args.sums.old = grind_qf in
+  (fill_next (λ j. add binary64 (item j known.args.sums.old) (item j known.args.xs.now)) known.short.sums known.args.sums.old known.short.i known.i.result _ known.short.invariant.0 inside
+    (let sum = item_found known.args.sums.old known.short.i (sym (fill_reads (λ j. add binary64 (item j known.args.sums.old) (item j known.args.xs.now)) known.short.sums known.args.sums.old known.short.i known.short.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. add binary64 (sum k) (known.item.ensures.value k)) known.i.is, known.short.invariant.1)
+
+pub add_to-returns-then-len-size {𝓁} : add_to-returns-then-len-size-goal {𝓁}
+add_to-returns-then-len-size known =
+  known.end-sums ∙ fill_done (λ j. add binary64 (item j known.args.sums.old) (item j known.args.xs.now)) known.short.sums known.args.sums.old known.short.i known.short.invariant.0 (grind_qf)
+
+pub add_to-long-preserved {𝓁} : add_to-long-preserved-goal {𝓁}
+add_to-long-preserved known =
+  let inside : known.long.i < length known.args.sums.old = grind_qf in
+  (fill_next (λ j. add binary64 (item j known.args.sums.old) (item j known.args.xs.now)) known.long.sums known.args.sums.old known.long.i known.i.result _ known.long.invariant.0 inside
+    (let sum = item_found known.args.sums.old known.long.i (sym (fill_reads (λ j. add binary64 (item j known.args.sums.old) (item j known.args.xs.now)) known.long.sums known.args.sums.old known.long.i known.long.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. add binary64 (sum k) (item_found known.args.xs.now known.long.i known.element-xs.is k)) known.i.is, known.long.invariant.1)
+
+pub add_to-returns {𝓁} : add_to-returns-goal {𝓁}
+add_to-returns known =
+  known.end-sums ∙ fill_done (λ j. add binary64 (item j known.args.sums.old) (item j known.args.xs.now)) known.long.sums known.args.sums.old known.long.i known.long.invariant.0 (grind_qf)
+
+pub add_scaled-short-preserved {𝓁} : add_scaled-short-preserved-goal {𝓁}
+add_scaled-short-preserved known =
+  let inside : known.short.i < length known.args.sums.old = grind_qf in
+  (fill_next (λ j. fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old)) known.short.sums known.args.sums.old known.short.i known.i.result _ known.short.invariant.0 inside
+    (known.fused-sums.ensures.value ∙ let sum = item_found known.args.sums.old known.short.i (sym (fill_reads (λ j. fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old)) known.short.sums known.args.sums.old known.short.i known.short.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. fused known.args.factor (known.item.ensures.value k) (sum k)) known.i.is, known.short.invariant.1)
+
+pub add_scaled-returns-then-len-size {𝓁} : add_scaled-returns-then-len-size-goal {𝓁}
+add_scaled-returns-then-len-size known =
+  known.end-sums ∙ fill_done (λ j. fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old)) known.short.sums known.args.sums.old known.short.i known.short.invariant.0 (grind_qf)
+
+pub add_scaled-long-preserved {𝓁} : add_scaled-long-preserved-goal {𝓁}
+add_scaled-long-preserved known =
+  let inside : known.long.i < length known.args.sums.old = grind_qf in
+  (fill_next (λ j. fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old)) known.long.sums known.args.sums.old known.long.i known.i.result _ known.long.invariant.0 inside
+    (known.fused-sums-2.ensures.value ∙ let sum = item_found known.args.sums.old known.long.i (sym (fill_reads (λ j. fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old)) known.long.sums known.args.sums.old known.long.i known.long.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. fused known.args.factor (item_found known.args.xs.now known.long.i known.element-xs.is k) (sum k)) known.i.is, known.long.invariant.1)
+
+pub add_scaled-returns {𝓁} : add_scaled-returns-goal {𝓁}
+add_scaled-returns known =
+  known.end-sums ∙ fill_done (λ j. fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old)) known.long.sums known.args.sums.old known.long.i known.long.invariant.0 (grind_qf)
+
+pub add_both-loop-i-preserved {𝓁} : add_both-loop-i-preserved-goal {𝓁}
+add_both-loop-i-preserved known =
+  let inside : known.loop-i.i < length known.args.sums.old = grind_qf in
+  (fill_next (λ j. fused known.args.other (item j known.args.ys.now) (fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old))) known.loop-i.sums known.args.sums.old known.loop-i.i known.i.result _ known.loop-i.invariant.0 inside
+    (known.fused-sums.ensures.value ∙ ap (fused known.args.other known.element-ys.value) known.fused.ensures.value ∙ let sum = item_found known.args.sums.old known.loop-i.i (sym (fill_reads (λ j. fused known.args.other (item j known.args.ys.now) (fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old))) known.loop-i.sums known.args.sums.old known.loop-i.i known.loop-i.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. fused known.args.other (item_found known.args.ys.now known.loop-i.i known.element-ys.is k) (fused known.args.factor (item_found known.args.xs.now known.loop-i.i known.element-xs.is k) (sum k))) known.i.is, known.loop-i.invariant.1)
+
+pub add_both-returns {𝓁} : add_both-returns-goal {𝓁}
+add_both-returns known =
+  known.end-sums ∙ (fill_done (λ j. fused known.args.other (item j known.args.ys.now) (fused known.args.factor (item j known.args.xs.now) (item j known.args.sums.old))) known.loop-i.sums known.args.sums.old known.loop-i.i known.loop-i.invariant.0 (grind_qf)) ∙ scaled_twice known.args.sums.old known.args.factor known.args.xs.now known.args.other known.args.ys.now
+
+pub zeros-loop-i-preserved {𝓁} : zeros-loop-i-preserved-goal {𝓁}
+zeros-loop-i-preserved known = grind (
+  table_step (λ _. zero) known.loop-i.out known.loop-i.i known.args.count (grind_qf))
+
+pub zeros-returns {𝓁} : zeros-returns-goal {𝓁}
+zeros-returns known = grind (
+  table_done (λ _. zero) known.loop-i.out known.loop-i.i known.args.count (grind))
+
+pub column_sums-loop-row-init {𝓁} : column_sums-loop-row-init-goal {𝓁}
+column_sums-loop-row-init known = grind (column_sums_is known.args.rows.now known.args.width)
+
+pub equation-loop-j-preserved {𝓁} : equation-loop-j-preserved-goal {𝓁}
+equation-loop-j-preserved known = grind (
+  table_step (specs.coefficient known.args.moments.now known.args.penalties.now known.args.i) known.loop-j.out known.loop-j.j (length known.args.moments.now) (grind_qf))
+
+pub equation-returns {𝓁} : equation-returns-goal {𝓁}
+equation-returns known = grind (
+  table_done (specs.coefficient known.args.moments.now known.args.penalties.now known.args.i) known.loop-j.out known.loop-j.j (length known.args.moments.now) (grind))
+
+pub equations-loop-i-preserved {𝓁} : equations-loop-i-preserved-goal {𝓁}
+equations-loop-i-preserved known = grind (
+  table_step (specs.equation known.args.moments.now known.args.penalties.now known.args.slopes.now) known.loop-i.out known.loop-i.i (length known.args.moments.now) (grind_qf))
+
+pub equations-returns {𝓁} : equations-returns-goal {𝓁}
+equations-returns known = grind (
+  table_done (specs.equation known.args.moments.now known.args.penalties.now known.args.slopes.now) known.loop-i.out known.loop-i.i (length known.args.moments.now) (grind))
+
+pub add_square_gaps-short-preserved {𝓁} : add_square_gaps-short-preserved-goal {𝓁}
+add_square_gaps-short-preserved known =
+  let f : (ℕ → Float) = (λ j. add binary64 (item j known.args.sums.old) (mul binary64 (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)) (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)))) in
+  let inside : known.short.i < length known.args.sums.old = grind_qf in
+  let gap : known.gap.result ≡ sub binary64 (item known.short.i known.args.xs.now) (item known.short.i known.args.centers.now) = known.gap.is ∙ (λ i. sub binary64 (known.item.ensures.value i) (known.item-then-len-len.ensures.value i)) in
+  (fill_next f known.short.sums known.args.sums.old known.short.i known.i.result _ known.short.invariant.0 inside
+    (let sum = item_found known.args.sums.old known.short.i (sym (fill_reads f known.short.sums known.args.sums.old known.short.i known.short.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. add binary64 (sum k) (mul binary64 (gap k) (gap k))) known.i.is, known.short.invariant.1)
+
+pub add_square_gaps-long-preserved {𝓁} : add_square_gaps-long-preserved-goal {𝓁}
+add_square_gaps-long-preserved known =
+  let f : (ℕ → Float) = (λ j. add binary64 (item j known.args.sums.old) (mul binary64 (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)) (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)))) in
+  let inside : known.long.i < length known.args.sums.old = grind_qf in
+  let gap : known.gap.result ≡ sub binary64 (item known.long.i known.args.xs.now) (item known.long.i known.args.centers.now) = known.gap.is ∙ (λ i. sub binary64 (item_found known.args.xs.now known.long.i known.element-xs.is i) (item_found known.args.centers.now known.long.i known.element-centers.is i)) in
+  (fill_next f known.long.sums known.args.sums.old known.long.i known.i.result _ known.long.invariant.0 inside
+    (let sum = item_found known.args.sums.old known.long.i (sym (fill_reads f known.long.sums known.args.sums.old known.long.i known.long.invariant.0 inside) ∙ known.element-sums.is) in
+     λ k. add binary64 (sum k) (mul binary64 (gap k) (gap k))) known.i.is, known.long.invariant.1)
+
+pub add_square_gaps-returns-then-len-len {𝓁} : add_square_gaps-returns-then-len-len-goal {𝓁}
+add_square_gaps-returns-then-len-len known =
+  known.end-sums ∙ fill_done (λ j. add binary64 (item j known.args.sums.old) (mul binary64 (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)) (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)))) known.short.sums known.args.sums.old known.short.i known.short.invariant.0 (grind_qf)
+
+pub add_square_gaps-returns {𝓁} : add_square_gaps-returns-goal {𝓁}
+add_square_gaps-returns known =
+  known.end-sums ∙ fill_done (λ j. add binary64 (item j known.args.sums.old) (mul binary64 (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)) (sub binary64 (item j known.args.xs.now) (item j known.args.centers.now)))) known.long.sums known.args.sums.old known.long.i known.long.invariant.0 (grind_qf)
+
+pub column_gaps-loop-row-init {𝓁} : column_gaps-loop-row-init-goal {𝓁}
+column_gaps-loop-row-init known = grind (column_gaps_is known.args.rows.now known.args.centers.now known.args.width)
+
+pub add_combination-pairs-preserved {𝓁} : add_combination-pairs-preserved-goal {𝓁}
+add_combination-pairs-preserved known =
+  let factors = known.args.factors.now in
+  let rows = known.args.rows.now in
+  let one = scale_all_next known.pairs.sums factors rows known.pairs.k known.element-factors.is known.element-rows.is in
+  let two = scale_all_next (specs.add_scaled known.pairs.sums known.element-factors.value known.element-rows.value) factors rows (known.pairs.k + 1)
+    known.element-factors-2.is known.element-rows-2.is in
+  let sums : known.borrow-add_both.new
+      ≡ specs.add_scaled (specs.add_scaled known.pairs.sums known.element-factors.value known.element-rows.value) known.element-factors-2.value known.element-rows-2.value
+    = grind_qf only (known.add_both.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value) in
+  let next : known.k.result ≡ known.pairs.k + 1 + 1 = omega only (known.k.is) in
+  (omega only (known.k.is, known.pairs-test.is, known.pairs.invariant.0),
+    (λ i. scale_all (sums i) (drop (next i) factors) (drop (next i) rows)) ∙ sym two ∙ sym one ∙ known.pairs.invariant.1)
+
+pub add_combination-returns {𝓁} : add_combination-returns-goal {𝓁}
+add_combination-returns known =
+  let factors = known.args.factors.now in
+  let rows = known.args.rows.now in
+  let least : (n : ℕ) → known.if-len-len.count ≤ n → (length factors ≤ n) ⊎ (length rows ≤ n)
+    = λ n past. elim known.if-len-len.branch [
+        inl way ↦ inl (grind_qf only (way.count-is, way.len-count.ensures.value, past))
+      | inr way ↦ inr (grind_qf only (way.count-is, way.len-count-else-len-len.ensures.value, past))
+      ] in
+  elim known.if-k-count.branch [
+    inl way ↦
+      (let sums : known.if-k-count.sums ≡ specs.add_scaled known.pairs.sums way.element-factors.value way.element-rows.value
+        = grind_qf only (way.sums-is, way.add_scaled.ensures.value, way.deref-then-k-count.ensures.value) in
+      known.end-sums ∙ sums ∙ sym (scale_all_end _ factors rows (known.pairs.k + 1) (least (known.pairs.k + 1) (omega only (known.pairs-test.is))))
+        ∙ sym (scale_all_next known.pairs.sums factors rows known.pairs.k way.element-factors.is way.element-rows.is) ∙ known.pairs.invariant.1)
+  | inr way ↦ known.end-sums ∙ way.sums-is ∙ sym (scale_all_end known.pairs.sums factors rows known.pairs.k (least known.pairs.k way.if-k-count.is)) ∙ known.pairs.invariant.1
+  ]
+
+pub put_lanes-loop-i-preserved {𝓁} : put_lanes-loop-i-preserved-goal {𝓁}
+put_lanes-loop-i-preserved generics known =
+  ((λ k. specs.written (set known.loop-i.xs (known.args.at + known.loop-i.i) (known.new-xs.ensures.value k)) (known.args.at + known.i.is k) (drop (known.i.is k) (specs.plain_items known.to_array-from.result)))
+     ∙ written_next known.loop-i.xs known.args.at known.loop-i.i (specs.plain_items known.to_array-from.result) (map_at forget_nan_bits known.to_array-from.result known.loop-i.i known.element-from.is)
+     ∙ known.loop-i.invariant.0,
+   length-set known.loop-i.xs (known.args.at + known.loop-i.i) known.new-xs.result ∙ known.loop-i.invariant.1)
+
+pub put_lanes-returns-then-room {𝓁} : put_lanes-returns-then-room-goal {𝓁}
+put_lanes-returns-then-room generics known = known.end-xs ∙ known.put_few.ensures.value
+
+pub put_lanes-returns {𝓁} : put_lanes-returns-goal {𝓁}
+put_lanes-returns generics known =
+  known.end-xs
+    ∙ sym (ap (specs.written known.loop-i.xs (known.args.at + known.loop-i.i))
+        (drop_of_length-le (specs.plain_items known.to_array-from.result) (omega only (known.loop-i-test.is, known.to_array-from.range-length, length-map known.to_array-from.result forget_nan_bits))))
+    ∙ known.loop-i.invariant.0
+
+pub put_few-loop-i-preserved {𝓁} : put_few-loop-i-preserved-goal {𝓁}
+put_few-loop-i-preserved generics known =
+  ((λ k. specs.written (set known.loop-i.xs (known.args.at + known.loop-i.i) (known.new-xs.ensures.value k)) (known.args.at + known.i.is k) (drop (known.i.is k) (specs.plain_items known.to_array-from.result)))
+     ∙ written_next known.loop-i.xs known.args.at known.loop-i.i (specs.plain_items known.to_array-from.result) (map_at forget_nan_bits known.to_array-from.result known.loop-i.i known.element-from.is)
+     ∙ known.loop-i.invariant.0,
+   length-set known.loop-i.xs (known.args.at + known.loop-i.i) known.new-xs.result ∙ known.loop-i.invariant.1)
+
+pub put_few-returns {𝓁} : put_few-returns-goal {𝓁}
+put_few-returns generics known =
+  let from = specs.plain_items known.to_array-from.result in
+  let size : length from ≡ generics.N = length-map known.to_array-from.result forget_nan_bits ∙ known.to_array-from.range-length in
+  let ends : (generics.N ≤ known.loop-i.i) ⊎ (length known.loop-i.xs ≤ known.args.at + known.loop-i.i)
+    = elim known.if-at-len.branch [
+        inl room ↦ grind_qf only (known.loop-i-test.is, known.loop-i.invariant.1, room.room-is, room.room.is, room.if-at-len.is, known.len.ensures.value, room.len-then-at-len.ensures.value)
+      | inr room ↦ inr (grind_qf only (known.loop-i.invariant.1, room.if-at-len.is, known.len.ensures.value)) ] in
+  known.end-xs
+    ∙ elim ends [
+        inl past ↦ sym (ap (specs.written known.loop-i.xs (known.args.at + known.loop-i.i)) (drop_of_length-le from (omega only (past, size))))
+      | inr past ↦ sym (written_past known.loop-i.xs (known.args.at + known.loop-i.i) (drop known.loop-i.i from) past) ]
+    ∙ known.loop-i.invariant.0
+
+pub add_tile-loop-k-preserved {𝓁} : add_tile-loop-k-preserved-goal {𝓁}
+add_tile-loop-k-preserved generics known =
+  let rows = known.args.rows.now in
+  let some : specs.plain_items known.lanes-some.result ≡ over (λ c. item c known.element-rows.value) known.args.j generics.N
+    = known.lanes-some.ensures.value ∙ ap (λ l. over (λ c. item c l) known.args.j generics.N) known.deref.ensures.value in
+  (tiling_next known.args.a.old known.loop-k.p 0 known.args.by.now rows known.args.j generics.N known.loop-k.k known.k.result
+     known.element-by.value known.element-four.value known.element-rows.value known.lanes-some.result known.splat.result known.mul_add-p.result
+     known.loop-k.invariant.0 known.k.is known.element-by.is known.element-four.is known.element-rows.is some known.splat.ensures.value known.mul_add-p.ensures.value,
+   tiling_next known.args.b.old known.loop-k.q 1 known.args.by.now rows known.args.j generics.N known.loop-k.k known.k.result
+     known.element-by.value known.element-four-2.value known.element-rows.value known.lanes-some.result known.splat-2.result known.mul_add-q.result
+     known.loop-k.invariant.1 known.k.is known.element-by.is known.element-four-2.is known.element-rows.is some known.splat-2.ensures.value known.mul_add-q.ensures.value,
+   tiling_next known.args.c.old known.loop-k.r 2 known.args.by.now rows known.args.j generics.N known.loop-k.k known.k.result
+     known.element-by.value known.element-four-3.value known.element-rows.value known.lanes-some.result known.splat-3.result known.mul_add-r.result
+     known.loop-k.invariant.2 known.k.is known.element-by.is known.element-four-3.is known.element-rows.is some known.splat-3.ensures.value known.mul_add-r.ensures.value,
+   tiling_next known.args.d.old known.loop-k.s 3 known.args.by.now rows known.args.j generics.N known.loop-k.k known.k.result
+     known.element-by.value known.element-four-4.value known.element-rows.value known.lanes-some.result known.splat-4.result known.mul_add-s.result
+     known.loop-k.invariant.3 known.k.is known.element-by.is known.element-four-4.is known.element-rows.is some known.splat-4.ensures.value known.mul_add-s.ensures.value)
+
+pub add_tile-returns-clause-first {𝓁} : add_tile-returns-clause-first-goal {𝓁}
+add_tile-returns-clause-first generics known =
+  known.end-a ∙ known.put_lanes.ensures.value
+    ∙ tiling_done known.args.a.old known.loop-k.p (specs.parts 0 known.args.by.now) known.args.rows.now known.args.j generics.N known.loop-k.k known.loop-k.invariant.0
+        (elim known.if-len-len.branch [
+           inl way ↦ inl (grind_qf only (length-map known.args.by.now (λ x. forget_nan_bits (item 0 x)), known.len.ensures.value, way.count-is, way.len-count.ensures.value, known.loop-k-test.is))
+         | inr way ↦ inr (grind_qf only (way.count-is, way.len-count-else-len-len.ensures.value, known.loop-k-test.is)) ])
+
+pub add_tile-returns-clause-second {𝓁} : add_tile-returns-clause-second-goal {𝓁}
+add_tile-returns-clause-second generics known =
+  known.end-b ∙ known.put_lanes-2.ensures.value
+    ∙ tiling_done known.args.b.old known.loop-k.q (specs.parts 1 known.args.by.now) known.args.rows.now known.args.j generics.N known.loop-k.k known.loop-k.invariant.1
+        (elim known.if-len-len.branch [
+           inl way ↦ inl (grind_qf only (length-map known.args.by.now (λ x. forget_nan_bits (item 1 x)), known.len.ensures.value, way.count-is, way.len-count.ensures.value, known.loop-k-test.is))
+         | inr way ↦ inr (grind_qf only (way.count-is, way.len-count-else-len-len.ensures.value, known.loop-k-test.is)) ])
+
+pub add_tile-returns-clause-third {𝓁} : add_tile-returns-clause-third-goal {𝓁}
+add_tile-returns-clause-third generics known =
+  known.end-c ∙ known.put_lanes-3.ensures.value
+    ∙ tiling_done known.args.c.old known.loop-k.r (specs.parts 2 known.args.by.now) known.args.rows.now known.args.j generics.N known.loop-k.k known.loop-k.invariant.2
+        (elim known.if-len-len.branch [
+           inl way ↦ inl (grind_qf only (length-map known.args.by.now (λ x. forget_nan_bits (item 2 x)), known.len.ensures.value, way.count-is, way.len-count.ensures.value, known.loop-k-test.is))
+         | inr way ↦ inr (grind_qf only (way.count-is, way.len-count-else-len-len.ensures.value, known.loop-k-test.is)) ])
+
+pub add_tile-returns-clause-fourth {𝓁} : add_tile-returns-clause-fourth-goal {𝓁}
+add_tile-returns-clause-fourth generics known =
+  known.end-d ∙ known.put_lanes-4.ensures.value
+    ∙ tiling_done known.args.d.old known.loop-k.s (specs.parts 3 known.args.by.now) known.args.rows.now known.args.j generics.N known.loop-k.k known.loop-k.invariant.3
+        (elim known.if-len-len.branch [
+           inl way ↦ inl (grind_qf only (length-map known.args.by.now (λ x. forget_nan_bits (item 3 x)), known.len.ensures.value, way.count-is, way.len-count.ensures.value, known.loop-k-test.is))
+         | inr way ↦ inr (grind_qf only (way.count-is, way.len-count-else-len-len.ensures.value, known.loop-k-test.is)) ])
+
+pub scaled-loop-k-preserved {𝓁} : scaled-loop-k-preserved-goal {𝓁}
+scaled-loop-k-preserved known =
+  push_times known.loop-k.out known.borrow-push.new _ known.element-factors.value known.element-rows.value known.args.factors.now known.args.rows.now known.args.i known.loop-k.k known.k.result
+    known.element-factors.is known.element-rows.is known.k.is known.push.ensures.value
+    (ap (mul binary64 known.element-factors.value) (known.item.ensures.value ∙ ap (item known.args.i) known.deref.ensures.value))
+    known.loop-k.invariant
+
+pub scaled-returns {𝓁} : scaled-returns-goal {𝓁}
+scaled-returns known =
+  sym (append-nil known.loop-k.out)
+    ∙ ap (λ l. known.loop-k.out ++ l) (sym (times_end known.args.factors.now known.args.rows.now known.args.i known.loop-k.k (other_shorter known.loop-k.k known.len-2.ensures.value known.len-3.ensures.value known.loop-k-test.is)))
+    ∙ known.loop-k.invariant
+
+pub scales-loop-k-preserved {𝓁} : scales-loop-k-preserved-goal {𝓁}
+scales-loop-k-preserved known = λ t inside.
+  push_times (specs.parts t known.loop-k.out) (specs.parts t known.borrow-push.new) _ known.element-factors.value known.element-rows.value known.args.factors.now known.args.rows.now
+    (known.args.i + t) known.loop-k.k known.k.result
+    known.element-factors.is known.element-rows.is known.k.is (ap (specs.parts t) known.push.ensures.value ∙ parts_push t known.loop-k.out known.to_array.result)
+    (part_of known.to_array.result known.splat.result known.lanes-some.result known.plain.result known.element-rows.value known.args.i t inside known.splat.ensures.value
+       (known.lanes-some.ensures.value ∙ ap (λ l. over (λ c. item c l) known.args.i 4) known.deref.ensures.value)
+       (ap specs.plain_items known.to_array.ensures.value ∙ known.mul.ensures.value)
+      ∙ ap (λ x. mul binary64 x (item (known.args.i + t) known.element-rows.value)) known.plain.ensures.value)
+    (known.loop-k.invariant t inside)
+
+pub scales-returns {𝓁} : scales-returns-goal {𝓁}
+scales-returns known = λ t inside.
+  sym (append-nil (specs.parts t known.loop-k.out))
+    ∙ ap (λ l. specs.parts t known.loop-k.out ++ l) (sym (times_end known.args.factors.now known.args.rows.now (known.args.i + t) known.loop-k.k (other_shorter known.loop-k.k known.len-2.ensures.value known.len-3.ensures.value known.loop-k-test.is)))
+    ∙ known.loop-k.invariant t inside
+
+
+
+
+pub factors_of-loop-four-preserved {𝓁} : factors_of-loop-four-preserved-goal {𝓁}
+factors_of-loop-four-preserved known =
+  let four = known.in-Some.field-0.now in
+  let factor : known.if-t-len.factor ≡ forget_nan_bits (item known.args.t four) = elim known.if-t-len.branch [
+      inl way ↦ way.factor-is ∙ way.new-factor.ensures.value ∙ ap forget_nan_bits (item_found four known.args.t way.element-four.is)
+    | inr way ↦ way.factor-is ∙ ap forget_nan_bits (sym (item_missing four known.args.t (grind_qf only (way.if-t-len.is, known.len-2.ensures.value)))) ] in
+  grind (append_assoc, factor)
+
+pub factors_of-returns {𝓁} : factors_of-returns-goal {𝓁}
+factors_of-returns known = grind (append-nil)
+
+pub add_lines-eights-init {𝓁} : add_lines-eights-init-goal {𝓁}
+add_lines-eights-init known =
+  let low = known.first_column-start.ensures.value.0 in
+  (omega, low,
+   kept_start known.first_column-start.result known.args.a.old (specs.parts 0 known.args.by.now) known.args.rows.now (grind_qf only (low, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)),
+   kept_start known.first_column-start.result known.args.b.old (specs.parts 1 known.args.by.now) known.args.rows.now (grind_qf only (low, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)),
+   kept_start known.first_column-start.result known.args.c.old (specs.parts 2 known.args.by.now) known.args.rows.now (grind_qf only (low, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)),
+   kept_start known.first_column-start.result known.args.d.old (specs.parts 3 known.args.by.now) known.args.rows.now (grind_qf only (low, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)))
+
+pub add_lines-eights-preserved {𝓁} : add_lines-eights-preserved-goal {𝓁}
+add_lines-eights-preserved known =
+  let inside : 8 ≤ known.len-width.result - known.eights.j = known.eights-test.is in
+  (omega only (known.j.is, known.eights.invariant.0), omega only (known.j.is, inside, known.eights.invariant.1),
+   tile_next known.first_column-start.result known.eights.a known.borrow-add_tile.new known.args.a.old (specs.parts 0 known.args.by.now) known.args.rows.now known.eights.j known.j.result 8 known.len-width.result
+     known.eights.invariant.0 known.eights.invariant.2 known.eights.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile.ensures.first,
+   tile_next known.first_column-start.result known.eights.b known.borrow-add_tile-2.new known.args.b.old (specs.parts 1 known.args.by.now) known.args.rows.now known.eights.j known.j.result 8 known.len-width.result
+     known.eights.invariant.0 known.eights.invariant.3 known.eights.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile.ensures.second,
+   tile_next known.first_column-start.result known.eights.c known.borrow-add_tile-3.new known.args.c.old (specs.parts 2 known.args.by.now) known.args.rows.now known.eights.j known.j.result 8 known.len-width.result
+     known.eights.invariant.0 known.eights.invariant.4 known.eights.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile.ensures.third,
+   tile_next known.first_column-start.result known.eights.d known.borrow-add_tile-4.new known.args.d.old (specs.parts 3 known.args.by.now) known.args.rows.now known.eights.j known.j.result 8 known.len-width.result
+     known.eights.invariant.0 known.eights.invariant.5 known.eights.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile.ensures.fourth)
+
+pub add_lines-fours-preserved {𝓁} : add_lines-fours-preserved-goal {𝓁}
+add_lines-fours-preserved known =
+  let inside : 4 ≤ known.len-width.result - known.fours.j = known.fours-test.is in
+  (omega only (known.j.is, known.fours.invariant.0), omega only (known.j.is, inside, known.fours.invariant.1),
+   tile_next known.first_column-start.result known.fours.a known.borrow-add_tile-5.new known.args.a.old (specs.parts 0 known.args.by.now) known.args.rows.now known.fours.j known.j.result 4 known.len-width.result
+     known.fours.invariant.0 known.fours.invariant.2 known.fours.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-2.ensures.first,
+   tile_next known.first_column-start.result known.fours.b known.borrow-add_tile-6.new known.args.b.old (specs.parts 1 known.args.by.now) known.args.rows.now known.fours.j known.j.result 4 known.len-width.result
+     known.fours.invariant.0 known.fours.invariant.3 known.fours.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-2.ensures.second,
+   tile_next known.first_column-start.result known.fours.c known.borrow-add_tile-7.new known.args.c.old (specs.parts 2 known.args.by.now) known.args.rows.now known.fours.j known.j.result 4 known.len-width.result
+     known.fours.invariant.0 known.fours.invariant.4 known.fours.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-2.ensures.third,
+   tile_next known.first_column-start.result known.fours.d known.borrow-add_tile-8.new known.args.d.old (specs.parts 3 known.args.by.now) known.args.rows.now known.fours.j known.j.result 4 known.len-width.result
+     known.fours.invariant.0 known.fours.invariant.5 known.fours.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-2.ensures.fourth)
+
+pub add_lines-ones-preserved {𝓁} : add_lines-ones-preserved-goal {𝓁}
+add_lines-ones-preserved known =
+  let inside : 1 ≤ known.len-width.result - known.ones.j = omega only (known.ones-test.is) in
+  (omega only (known.j.is, known.ones.invariant.0), omega only (known.j.is, inside, known.ones.invariant.1),
+   tile_next known.first_column-start.result known.ones.a known.borrow-add_tile-9.new known.args.a.old (specs.parts 0 known.args.by.now) known.args.rows.now known.ones.j known.j.result 1 known.len-width.result
+     known.ones.invariant.0 known.ones.invariant.2 known.ones.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-3.ensures.first,
+   tile_next known.first_column-start.result known.ones.b known.borrow-add_tile-10.new known.args.b.old (specs.parts 1 known.args.by.now) known.args.rows.now known.ones.j known.j.result 1 known.len-width.result
+     known.ones.invariant.0 known.ones.invariant.3 known.ones.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-3.ensures.second,
+   tile_next known.first_column-start.result known.ones.c known.borrow-add_tile-11.new known.args.c.old (specs.parts 2 known.args.by.now) known.args.rows.now known.ones.j known.j.result 1 known.len-width.result
+     known.ones.invariant.0 known.ones.invariant.4 known.ones.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-3.ensures.third,
+   tile_next known.first_column-start.result known.ones.d known.borrow-add_tile-12.new known.args.d.old (specs.parts 3 known.args.by.now) known.args.rows.now known.ones.j known.j.result 1 known.len-width.result
+     known.ones.invariant.0 known.ones.invariant.5 known.ones.invariant.1 inside known.j.is (grind_qf only (known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)) known.add_tile-3.ensures.fourth)
+
+pub add_lines-returns-clause-first {𝓁} : add_lines-returns-clause-first-goal {𝓁}
+add_lines-returns-clause-first known =
+  subst (λ l. specs.SameFrom known.args.from l (scale_all known.args.a.old (specs.parts 0 known.args.by.now) known.args.rows.now)) (sym known.end-a)
+   (tiles_done known.ones.a known.args.a.old (specs.parts 0 known.args.by.now) known.args.rows.now known.first_column-start.result known.args.from known.ones.j known.first_column-start.ensures.value.1 known.ones.invariant.2
+    (grind_qf only (known.ones-test.is, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)))
+
+pub add_lines-returns-clause-second {𝓁} : add_lines-returns-clause-second-goal {𝓁}
+add_lines-returns-clause-second known =
+  subst (λ l. specs.SameFrom known.args.from l (scale_all known.args.b.old (specs.parts 1 known.args.by.now) known.args.rows.now)) (sym known.end-b)
+   (tiles_done known.ones.b known.args.b.old (specs.parts 1 known.args.by.now) known.args.rows.now known.first_column-start.result known.args.from known.ones.j known.first_column-start.ensures.value.1 known.ones.invariant.3
+    (grind_qf only (known.ones-test.is, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)))
+
+pub add_lines-returns-clause-third {𝓁} : add_lines-returns-clause-third-goal {𝓁}
+add_lines-returns-clause-third known =
+  subst (λ l. specs.SameFrom known.args.from l (scale_all known.args.c.old (specs.parts 2 known.args.by.now) known.args.rows.now)) (sym known.end-c)
+   (tiles_done known.ones.c known.args.c.old (specs.parts 2 known.args.by.now) known.args.rows.now known.first_column-start.result known.args.from known.ones.j known.first_column-start.ensures.value.1 known.ones.invariant.4
+    (grind_qf only (known.ones-test.is, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)))
+
+pub add_lines-returns-clause-fourth {𝓁} : add_lines-returns-clause-fourth-goal {𝓁}
+add_lines-returns-clause-fourth known =
+  subst (λ l. specs.SameFrom known.args.from l (scale_all known.args.d.old (specs.parts 3 known.args.by.now) known.args.rows.now)) (sym known.end-d)
+   (tiles_done known.ones.d known.args.d.old (specs.parts 3 known.args.by.now) known.args.rows.now known.first_column-start.result known.args.from known.ones.j known.first_column-start.ensures.value.1 known.ones.invariant.5
+    (grind_qf only (known.ones-test.is, known.if-len-len.is, known.len-width.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value)))
+
+pub add_moments-fours-preserved {𝓁} : add_moments-fours-preserved-goal {𝓁}
+add_moments-fours-preserved known =
+  let start : known.saturating_sub-first.result ≡ known.args.end - length known.args.sums.old = known.saturating_sub-first.ensures.value ∙ ap (λ n. known.args.end - n) known.len-width.ensures.value in
+  let old = four_old (known.args.end - length known.args.sums.old) known.fours.sums known.args.sums.old known.args.factors.now known.args.rows.now known.fours.i _ _ _ _ _ _ _ known.fours.invariant.1 known.element-sums.is known.element-sums-2.is known.element-sums-3.is known.element-sums-4.is in
+  (omega only (known.i.is, known.fours-test.is, known.fours.invariant.0),
+   half_four (known.args.end - length known.args.sums.old) known.fours.sums known.args.sums.old known.args.factors.now known.args.rows.now known.fours.i known.i.result _ _ _ _ _ _ _ _ known.fours.invariant.1
+     (omega only (known.fours-test.is, known.len-width.ensures.value, known.fours.invariant.0)) known.i.is
+     (line_right (known.args.end - length known.args.sums.old) known.args.sums.old known.args.factors.now known.args.rows.now known.fours.i known.fours.i 0 known.scales.result known.deref.result.now known.element-sums.value known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+       old.0 omega (known.scales.ensures.value 0 omega ∙ ap (λ f. specs.times known.args.factors.now (column (f + known.fours.i + 0) known.args.rows.now)) start)
+       known.deref.ensures.value (known.deref_mut.ensures.before ∙ known.take-a.ensures.taken) (sym known.deref_mut.ensures.after) (from_move known.fours.i start known.add_lines.ensures.first))
+     (line_right (known.args.end - length known.args.sums.old) known.args.sums.old known.args.factors.now known.args.rows.now known.fours.i (known.fours.i + 1) 1 known.scales.result known.deref.result.now known.element-sums-2.value known.deref_mut-2.result.old known.deref_mut-2.result.new known.borrow-deref_mut-2.new
+       old.1 omega (known.scales.ensures.value 1 omega ∙ ap (λ f. specs.times known.args.factors.now (column (f + known.fours.i + 1) known.args.rows.now)) start)
+       known.deref.ensures.value (known.deref_mut-2.ensures.before ∙ known.take-b.ensures.taken) (sym known.deref_mut-2.ensures.after) (from_move known.fours.i start known.add_lines.ensures.second))
+     (line_right (known.args.end - length known.args.sums.old) known.args.sums.old known.args.factors.now known.args.rows.now known.fours.i (known.fours.i + 2) 2 known.scales.result known.deref.result.now known.element-sums-3.value known.deref_mut-3.result.old known.deref_mut-3.result.new known.borrow-deref_mut-3.new
+       old.2 omega (known.scales.ensures.value 2 omega ∙ ap (λ f. specs.times known.args.factors.now (column (f + known.fours.i + 2) known.args.rows.now)) start)
+       known.deref.ensures.value (known.deref_mut-3.ensures.before ∙ known.take-c.ensures.taken) (sym known.deref_mut-3.ensures.after) (from_move known.fours.i start known.add_lines.ensures.third))
+     (line_right (known.args.end - length known.args.sums.old) known.args.sums.old known.args.factors.now known.args.rows.now known.fours.i (known.fours.i + 3) 3 known.scales.result known.deref.result.now known.element-sums-4.value known.deref_mut-4.result.old known.deref_mut-4.result.new known.borrow-deref_mut-4.new
+       old.3 omega (known.scales.ensures.value 3 omega ∙ ap (λ f. specs.times known.args.factors.now (column (f + known.fours.i + 3) known.args.rows.now)) start)
+       known.deref.ensures.value (known.deref_mut-4.ensures.before ∙ known.take-d.ensures.taken) (sym known.deref_mut-4.ensures.after) (from_move known.fours.i start known.add_lines.ensures.fourth)))
+
+pub add_moments-ones-preserved {𝓁} : add_moments-ones-preserved-goal {𝓁}
+add_moments-ones-preserved known =
+  let start : known.saturating_sub-first.result ≡ known.args.end - length known.args.sums.old = known.saturating_sub-first.ensures.value ∙ ap (λ n. known.args.end - n) known.len-width.ensures.value in
+  let inside : known.ones.i < length known.args.sums.old = omega only (known.ones-test.is, known.len-width.ensures.value) in
+  let old = line_found known.args.sums.old known.ones.i (sym (known.ones.invariant.1.2 known.ones.i omega) ∙ known.element-sums.is) in
+  (omega only (known.i.is, known.ones-test.is),
+   half_next (known.args.end - length known.args.sums.old) known.ones.sums known.args.sums.old known.args.factors.now known.args.rows.now known.ones.i known.i.result _ known.ones.invariant.1 inside known.i.is
+     (from_same ((known.args.end - length known.args.sums.old) + known.ones.i)
+       (grind_qf only (known.deref_mut-5.ensures.before, known.deref_mut-5.ensures.after, known.add_combination.ensures.value, known.deref-2.ensures.value, known.scaled.ensures.value, old, start))))
+
+pub add_moments-returns {𝓁} : add_moments-returns-goal {𝓁}
+add_moments-returns known =
+  subst (λ l. specs.SameUpper (known.args.end - length known.args.sums.old) l (specs.row_all (known.args.end - length known.args.sums.old) known.args.sums.old known.args.factors.now known.args.rows.now)) (sym known.end-sums)
+    (half_done (known.args.end - length known.args.sums.old) known.ones.sums known.args.sums.old known.args.factors.now known.args.rows.now known.ones.i known.ones.invariant.1 (omega only (known.ones-test.is, known.len-width.ensures.value)))
+
+pub product-overflow_sub-len {𝓁} : product-overflow_sub-len-goal {𝓁}
+product-overflow_sub-len known = grind_qf only (known.fours.invariant.0, known.len-2.ensures.value)
+
+pub product-fours-preserved {𝓁} : product-fours-preserved-goal {𝓁}
+product-fours-preserved known =
+  (omega only (known.i.is, known.fours-test.is, known.len-2.ensures.value, known.fours.invariant.0),
+   table_push_four (λ i. dot (specs.line i known.args.rows.now) known.args.vector.now) known.fours.out known.borrow-push.new known.borrow-push-2.new known.borrow-push-3.new known.borrow-push-4.new
+     known.fours.i known.i.result (length known.args.rows.now) _ _ _ _ (omega only (known.fours-test.is, known.len-2.ensures.value)) known.i.is
+     known.push.ensures.value known.push-2.ensures.value known.push-3.ensures.value known.push-4.ensures.value
+     (known.four_dots-a.ensures.first ∙ ap (λ l. dot l known.args.vector.now) (known.deref.ensures.value ∙ sym (line_found known.args.rows.now known.fours.i known.element-rows.is)))
+     (known.four_dots-a.ensures.second ∙ ap (λ l. dot l known.args.vector.now) (known.deref-2.ensures.value ∙ sym (line_found known.args.rows.now (known.fours.i + 1) known.element-rows-2.is)))
+     (known.four_dots-a.ensures.third ∙ ap (λ l. dot l known.args.vector.now) (known.deref-3.ensures.value ∙ sym (line_found known.args.rows.now (known.fours.i + 2) known.element-rows-3.is)))
+     (known.four_dots-a.ensures.fourth ∙ ap (λ l. dot l known.args.vector.now) (known.deref-4.ensures.value ∙ sym (line_found known.args.rows.now (known.fours.i + 3) known.element-rows-4.is)))
+     known.fours.invariant.1)
+
+pub product-ones-preserved {𝓁} : product-ones-preserved-goal {𝓁}
+product-ones-preserved known =
+  (omega only (known.i.is, known.ones-test.is, known.len-3.ensures.value),
+   table_push (λ i. dot (specs.line i known.args.rows.now) known.args.vector.now) known.ones.out known.borrow-push-5.new known.ones.i known.i.result (length known.args.rows.now) _
+     (omega only (known.ones-test.is, known.len-3.ensures.value)) known.i.is known.push-5.ensures.value
+     (known.dot.ensures.value ∙ ap (λ l. dot l known.args.vector.now) known.line.ensures.value) known.ones.invariant.1)
+
+pub product-returns {𝓁} : product-returns-goal {𝓁}
+product-returns known =
+  sym (table_done (λ i. dot (specs.line i known.args.rows.now) known.args.vector.now) known.ones.out known.ones.i (length known.args.rows.now) (omega only (known.ones-test.is, known.len-3.ensures.value))) ∙ known.ones.invariant.1
+
+pub spreads-returns-clause-means {𝓁} : spreads-returns-clause-means-goal {𝓁}
+spreads-returns-clause-means known =
+  known.quotients-means.ensures.value
+    ∙ (λ k. specs.quotients ((known.deref.ensures.value ∙ known.column_sums.ensures.value) k) (known.len.ensures.value k))
+    ∙ means_are known.args.rows.now known.args.width
+
+pub spreads-returns-clause-variances {𝓁} : spreads-returns-clause-variances-goal {𝓁}
+spreads-returns-clause-variances known =
+  let means = known.deref-2.ensures.value ∙ spreads-returns-clause-means known in
+  known.quotients-variances.ensures.value
+    ∙ (λ k. specs.quotients ((known.deref-3.ensures.value ∙ known.column_gaps.ensures.value) k) (known.len-2.ensures.value k))
+    ∙ ap (λ l. specs.quotients (specs.column_gaps known.args.rows.now l known.args.width) (length known.args.rows.now)) means
+    ∙ variances_are known.args.rows.now known.args.width
+
+pub quotients-loop-sum-preserved {𝓁} : quotients-loop-sum-preserved-goal {𝓁}
+quotients-loop-sum-preserved known = grind (append_assoc)
+
+pub quotients-returns {𝓁} : quotients-returns-goal {𝓁}
+quotients-returns known = grind (append-nil)
+
+pub clear_row-pivot-init {𝓁} : clear_row-pivot-init-goal {𝓁}
+clear_row-pivot-init known =
+  let size = known.len-size.ensures.value in
+  let bounds : (known.if-k-size.i ≤ known.args.k) × (known.if-k-size.i ≤ length known.args.row.old) × ((known.args.k ≤ known.if-k-size.i) ⊎ (known.len-size.result ≤ known.if-k-size.i))
+    = elim known.if-k-size.branch [
+        inl way ↦ (omega only (way.i-is), omega only (way.i-is, way.if-k-size.is, size), inl (omega only (way.i-is)))
+      | inr way ↦ (omega only (way.i-is, way.if-k-size.is), omega only (way.i-is, size), inr (omega only (way.i-is))) ] in
+  (cleared_start known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k known.if-k-size.i bounds.0 bounds.1, size, bounds.2)
+
+pub clear_row-short-init {𝓁} : clear_row-short-init-goal {𝓁}
+clear_row-short-init known =
+  let size = known.len-size.ensures.value in
+  let bounds : (known.if-k-size.i ≤ known.args.k) × (known.if-k-size.i ≤ length known.args.row.old) × ((known.args.k ≤ known.if-k-size.i) ⊎ (known.len-size.result ≤ known.if-k-size.i))
+    = elim known.if-k-size.branch [
+        inl way ↦ (omega only (way.i-is), omega only (way.i-is, way.if-k-size.is, size), inl (omega only (way.i-is)))
+      | inr way ↦ (omega only (way.i-is, way.if-k-size.is), omega only (way.i-is, size), inr (omega only (way.i-is))) ] in
+  (cleared_start known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k known.if-k-size.i bounds.0 bounds.1, size, bounds.2)
+
+pub clear_row-long-init {𝓁} : clear_row-long-init-goal {𝓁}
+clear_row-long-init known =
+  let size = known.len-size.ensures.value in
+  let bounds : (known.if-k-size.i ≤ known.args.k) × (known.if-k-size.i ≤ length known.args.row.old) × ((known.args.k ≤ known.if-k-size.i) ⊎ (known.len-size.result ≤ known.if-k-size.i))
+    = elim known.if-k-size.branch [
+        inl way ↦ (omega only (way.i-is), omega only (way.i-is, way.if-k-size.is, size), inl (omega only (way.i-is)))
+      | inr way ↦ (omega only (way.i-is, way.if-k-size.is), omega only (way.i-is, size), inr (omega only (way.i-is))) ] in
+  (cleared_start known.args.pivot.now known.args.row.old known.args.is_pivot known.args.k known.if-k-size.i bounds.0 bounds.1, size, bounds.2)
+
+pub widened-unit-preserved {𝓁} : widened-unit-preserved-goal {𝓁}
+widened-unit-preserved known =
+  table_push (λ j. cond (eqb known.loop-i.i j) one zero) known.unit.row known.borrow-push.new known.unit.j known.j.result known.len-size.result known.if-i-j.value
+    known.unit-test.is known.j.is known.push.ensures.value
+    (elim known.if-i-j.branch [
+        inl way ↦ way.value-is ∙ sym (ap (λ t. cond t one zero) (let e : eqb known.loop-i.i known.unit.j ≡ true = grind only (way.if-i-j.is) in e))
+      | inr way ↦ way.value-is ∙ sym (ap (λ t. cond t one zero) (let e : eqb known.loop-i.i known.unit.j ≡ false = grind only (way.if-i-j.is) in e)) ])
+    known.unit.invariant
+
+pub widened-loop-i-preserved {𝓁} : widened-loop-i-preserved-goal {𝓁}
+widened-loop-i-preserved known =
+  let moments = known.args.moments.now in
+  let i = known.loop-i.i in
+  let size : known.len-size.result ≡ length moments = known.len-size.ensures.value in
+  let front = table (specs.coefficient moments known.args.penalties.now i) (length moments) in
+  let popped : known.borrow-pop.new ≡ front =
+    known.pop.ensures.rest ∙ ap (λ l. take (length l - 1) l) known.equation-row.ensures.value ∙ take_all_but front _ in
+  let row : known.unit.row ≡ front ++ specs.unit i (length moments) =
+    sym (table_done (λ j. cond (eqb i j) one zero) known.unit.row known.unit.j known.len-size.result (omega only (known.unit-test.is)))
+      ∙ known.unit.invariant ∙ (λ k. popped k ++ specs.unit i (size k)) in
+  (size, table_push (λ i. table (specs.coefficient moments known.args.penalties.now i) (length moments) ++ specs.unit i (length moments))
+    known.loop-i.out known.borrow-push-2.new i known.i.result (length moments) known.unit.row (omega only (known.loop-i-test.is, size)) known.i.is
+    known.push-2.ensures.value row known.loop-i.invariant.1)
+
+pub widened-returns {𝓁} : widened-returns-goal {𝓁}
+widened-returns known =
+  let moments = known.args.moments.now in
+  sym (table_done (λ i. table (specs.coefficient moments known.args.penalties.now i) (length moments) ++ specs.unit i (length moments))
+      known.loop-i.out known.loop-i.i (length moments) (omega only (known.loop-i-test.is, known.len-size.ensures.value)))
+    ∙ known.loop-i.invariant.1
+
+pub inverse-out-preserved {𝓁} : inverse-out-preserved-goal {𝓁}
+inverse-out-preserved known =
+  let row = known.in-Some.field-0.now in
+  let size = known.len-size.result in
+  let dropped : known.copied.result ≡ drop size row = known.copied.ensures.value ∙ elim known.if-size-len.branch [
+        inl way ↦ ap (λ l. l.now) way.value-is ∙ way.index.ensures.value ∙ ap (drop size) way.deref.ensures.value
+      | inr way ↦ ap (λ l. l.now) way.value-is ∙ sym (drop_of_length-le row (omega only (way.if-size-len.is, known.len.ensures.value))) ] in
+  grind (dropped, append_assoc)
+
+pub inverse-returns {𝓁} : inverse-returns-goal {𝓁}
+inverse-returns known =
+  let size : known.len-size.result ≡ length known.args.moments.now = known.len-size.ensures.value in
+  let whole : known.loop-k.rows ≡ specs.cleared_from 0 known.len-size.result (specs.widened known.args.moments.now known.args.penalties.now)
+    = ap (λ n. specs.cleared_from known.loop-k.k n known.loop-k.rows) (let e : 0 ≡ known.len-size.result - known.loop-k.k = omega only (known.loop-k-test.is) in e) ∙ known.loop-k.invariant in
+  let all : known.out.out ≡ map (drop known.len-size.result) known.loop-k.rows = grind (append-nil) in
+  all ∙ (λ k. map (drop known.len-size.result) (whole k)) ∙ (λ k. map (drop (size k)) (specs.cleared_from 0 (size k) (specs.widened known.args.moments.now known.args.penalties.now)))
+
+pub times-loop-i-preserved {𝓁} : times-loop-i-preserved-goal {𝓁}
+times-loop-i-preserved known =
+  let xs = known.args.xs.now in
+  let ys = known.args.ys.now in
+  let i = known.loop-i.i in
+  (λ k. known.push.ensures.value k ++ specs.times (drop (known.i.is k) xs) (drop (known.i.is k) ys))
+    ∙ append_assoc known.loop-i.out _ _
+    ∙ ap (λ l. known.loop-i.out ++ l) (sym (λ k. specs.times (drop_next xs i known.element-xs.is k) (drop_next ys i known.element-ys.is k)))
+    ∙ known.loop-i.invariant
+
+pub times-returns {𝓁} : times-returns-goal {𝓁}
+times-returns known =
+  sym (ap (λ l. known.loop-i.out ++ l)
+      (times_past known.args.xs.now known.args.ys.now known.loop-i.i
+        (shorter known.loop-i.i refl known.len-2.ensures.value known.len-3.ensures.value known.loop-i-test.is))
+    ∙ append-nil known.loop-i.out)
+    ∙ known.loop-i.invariant
+
+pub improved-loop-i-preserved {𝓁} : improved-loop-i-preserved-goal {𝓁}
+improved-loop-i-preserved known =
+  let f = specs.changed_line known.args.inverse.old known.args.step.now known.product-turned.result known.part.result known.grow.result in
+  let i = known.loop-i.i in
+  let inside : i < length known.args.inverse.old = omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.inverse-keeps_length) in
+  let old = line_found known.args.inverse.old i (sym (fill_reads f known.loop-i.inverse known.args.inverse.old i known.loop-i.invariant inside) ∙ known.element-inverse.is) in
+  fill_next f known.loop-i.inverse known.args.inverse.old i known.i.result _ known.loop-i.invariant inside
+    (sym known.deref_mut.ensures.after ∙ known.add_both.ensures.value
+      ∙ (λ k. specs.add_scaled
+          (specs.add_scaled ((known.deref_mut.ensures.before ∙ sym old) k)
+            (sub binary64 (mul binary64 known.grow.result (known.item.ensures.value k))
+              (mul binary64 known.part.result ((known.item-2.ensures.value ∙ ap (item i) known.deref-2.ensures.value) k)))
+            known.args.step.now)
+          (sub binary64 zero (mul binary64 known.part.result (known.item.ensures.value k))) (known.deref-3.ensures.value k)))
+    known.i.is
+
+pub improved-returns {𝓁} : improved-returns-goal {𝓁}
+improved-returns known =
+  let old = known.args.inverse.old in
+  let step = known.args.step.now in
+  let change = known.args.change.now in
+  let turned : known.product-turned.result ≡ specs.product old change = known.product-turned.ensures.value in
+  let part : known.part.result ≡ div binary64 one (dot step change) = known.part.is ∙ ap (div binary64 one) known.dot.ensures.value in
+  let f = specs.changed_line old step known.product-turned.result known.part.result known.grow.result in
+  known.end-inverse
+    ∙ fill_done f known.loop-i.inverse old known.loop-i.i known.loop-i.invariant (omega only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.inverse-keeps_length))
+    ∙ (λ k. specs.changed old step (turned k) (part k)
+        ((known.grow.is
+          ∙ (λ m. mul binary64 (add binary64 one (mul binary64 ((known.dot-2.ensures.value ∙ ap (dot change) (known.deref.ensures.value ∙ turned)) m) (part m))) (part m))) k))

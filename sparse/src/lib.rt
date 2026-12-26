@@ -1,0 +1,133 @@
+//! Linear fits that leave columns out: `Lasso` and `ElasticNet`.
+//!
+//! A penalty on the sizes of the weights, not on their squares, makes many of them exactly 0. The fit goes from weight
+//! to weight and puts each at its best while the others stay. After one pass through the rows it works only on the
+//! products of the columns with each other, so a round takes no longer for more rows.
+//!
+//! A fit is given out only if it passes a test that says when weights are the best, worked out anew from the rows.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.linear.specs as linear_specs };
+
+use algebra::{add_scaled, line};
+use linear::{Linear, Weighed, constant, intercept_for, slope_at, square_system};
+use math::{F, item};
+
+/// What is left of a number that gets nearer to 0 by `limit`, and stops there.
+pub fn shrunk(x: F, limit: F) -> F
+    ensures { result ≡ specs.shrunk x limit }
+{
+    if limit < x {
+        x - limit
+    } else if x < F::new(0.0) - limit {
+        x + limit
+    } else {
+        0.0
+    }
+}
+
+/// The best weight for a column if the others stay.
+fn best_weight(square: &[Vec<F>], limit: F, j: usize, weight: F, slope: F) -> F
+    ensures { result ≡ specs.best_weight square.now limit j weight slope }
+{
+    let bend = item(line(square, j), j);
+    if F::new(0.0) < bend { shrunk(slope + bend * weight, limit) / bend } else { 0.0 }
+}
+
+/// Puts each weight at its best, one after the other, and keeps the slopes up to date.
+fn sweep(square: &[Vec<F>], limit: F, weights: &mut [F], slopes: &mut [F])
+    ensures weights { weights.new ≡ (specs.swept square.now limit (length square.now) 0 (weights.old, slopes.old)).0 }
+    ensures slopes { slopes.new ≡ (specs.swept square.now limit (length square.now) 0 (weights.old, slopes.old)).1 }
+{
+    let mut j = 0;
+    while j < square.len() {
+        let old = item(weights, j);
+        let new = best_weight(square, limit, j, old, item(slopes, j));
+        if !(new == old) {
+            if j < weights.len() {
+                weights[j] = new;
+            }
+            add_scaled(slopes, old - new, line(square, j));
+        }
+        j += 1;
+    }
+}
+
+/// How far a weight is from the best one, by the slope there. Where the weight is 0, a slope up to the limit is fine.
+pub fn excess(weight: F, slope: F, limit: F) -> F
+    ensures { result ≡ specs.excess weight slope limit }
+{
+    if F::new(0.0) < weight {
+        (slope - limit).abs()
+    } else if weight < F::new(0.0) {
+        (slope + limit).abs()
+    } else {
+        slope.abs() - limit
+    }
+}
+
+/// Whether all weights are the best ones, up to these bounds.
+pub fn is_settled(weights: &[F], slopes: &[F], limit: F, bounds: &[F]) -> bool
+    ensures { result ≡ specs.is_settled weights.now slopes.now limit bounds.now }
+{
+    let mut j = 0;
+    while j < slopes.len() {
+        if !(excess(item(weights, j), item(slopes, j), limit) <= item(bounds, j)) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Fits a line to the targets by least squares, with a penalty for the weights.
+///
+/// As for scikit-learn's `ElasticNet`, `share` is its `l1_ratio`: the penalty is `alpha` times this share of the sum of
+/// the weights' sizes, plus `alpha` times half of the rest of the sum of their squares. The squared distances count half
+/// and are taken over the number of rows. With a `share` of 1 this is `Lasso`.
+///
+/// `by` says how much each row counts. It is what `linear`'s `evenly` or `weighed` makes of the same rows and targets.
+///
+/// It goes through the weights at most `rounds` times. If that isn't enough to get each slope within `tolerance`, which
+/// is relative to the lengths of the column and of the targets, there is no model.
+pub fn fit_elastic(
+    rows: &[Vec<F>],
+    targets: &[F],
+    by: &Weighed,
+    alpha: F,
+    share: F,
+    tolerance: F,
+    rounds: usize,
+    threads: usize,
+) -> Option<Linear>
+    ensures fitted {
+        (model : _) → result ≡ Some model →
+          (model.weights ≡ specs.elastic_weights rows.now targets.now by.now alpha share tolerance rounds)
+          × (model.intercept ≡ linear_specs.ridge_intercept by.now model.weights)
+          × (specs.is_elastic_optimal rows.now targets.now by.now alpha share tolerance model.weights ≡ true)
+    }
+    ensures refused {
+        result ≡ None →
+          specs.is_elastic_optimal rows.now targets.now by.now alpha share tolerance
+            (specs.elastic_weights rows.now targets.now by.now alpha share tolerance rounds) ≡ false
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limit = alpha * share * by.total;
+    let ridge = alpha * (F::new(1.0) - share) * by.total;
+    let (mut slopes, square, bounds) = square_system(rows, targets, by, ridge, tolerance, threads);
+    let mut weights = constant(0.0, by.centers.len());
+    let mut round = 0;
+    while (round < rounds) && !is_settled(&weights, &slopes, limit, &bounds) {
+        sweep(&square, limit, &mut weights, &mut slopes);
+        round += 1;
+    }
+    if !is_settled(&weights, &slope_at(rows, targets, by, ridge, &weights), limit, &bounds) {
+        return None;
+    }
+    let intercept = intercept_for(by, &weights);
+    Some(Linear { weights, intercept })
+}

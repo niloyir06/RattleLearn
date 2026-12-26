@@ -1,0 +1,973 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.FloatText use binary64, float_of
+from Rattle.core.specs.Text.Str use IsAscii
+from Rattle.core.specs.Sequences.Slice use between
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from RattleIeee.Float use Float
+from Rattle.sheets.crate.needs use
+    is_before-loop-i-preserved-goal, is_before-returns-goal, is_before-returns-then-a-b-goal, levels-loop-row-preserved-goal,
+    numbers-loop-value-preserved-goal, put-loop-i-preserved-goal, put-returns-goal, put-returns-then-eq-goal,
+    number-loop-end-init-goal, number-loop-end-preserved-goal, number-loop-from-preserved-goal, number-returns-goal, number-returns-then-not-is_ascii-goal,
+    rows-loop-i-preserved-goal, rows-loop-i-preserved-2-goal, rows-loop-i-preserved-3-goal, rows-loop-i-preserved-4-goal, rows-returns-goal,
+    named-returns-goal, all_rows-loop-piece-preserved-goal, impl-Job-for-Pieces-make-returns-goal, impl-Job-for-Pieces-make-returns-then-from-len-goal, rows-returns-then-stop-i-goal, rows-returns-then-stop-i-2-goal, run_end-loop-j-preserved-goal, run_end-returns-goal
+from Rattle.math.specs.Tables use over, over_next
+use Rattle.sheets.specs as specs
+from Rattle.sheets.types use Adds, Closed, EndsCell, EndsRow, Fresh, Goes, Place, Plain, Quoted, Raw, Turn, Value
+from RattleGenerated.Prelude use ⊤, leb, ltb, Bool, Err, None, Ok, Option, Some, [], cond, drop, eqb, false, inl, inr, length, refl, true, ◌++◌, ◌⊎◌, ◌∷◌, ◌≡◌
+from native.Nat use sub-zero
+from native.List use drop-drop, drop-take, length-drop, get_elem?, get_elem?-eq-none, take, take_of_length-le
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Numbers
+
+ended : {A : Type 0} (xs : List A) (i : ℕ) → length xs ≤ i → drop i xs ≡ []
+ended [] zero past = refl
+ended [] (suc i) past = refl
+ended (x ∷ xs) zero past = absurd omega
+ended (x ∷ xs) (suc i) past = ended xs i (omega only (past))
+
+backwards_push : (xs : List ℕ) (x : ℕ) → specs.backwards (xs ++ [ x ]) ≡ x ∷ specs.backwards xs
+backwards_push [] x = refl
+backwards_push (y ∷ xs) x = ap (λ l. l ++ [ y ]) (backwards_push xs x)
+
+backwards_twice : (xs : List ℕ) → specs.backwards (specs.backwards xs) ≡ xs
+backwards_twice [] = refl
+backwards_twice (x ∷ xs) = backwards_push (specs.backwards xs) x ∙ ap (λ l. x ∷ l) (backwards_twice xs)
+
+is_all_ascii : (xs : List ℕ) → IsAscii xs → specs.all_ascii xs ≡ true
+is_all_ascii [] each = refl
+is_all_ascii (x ∷ xs) each =
+  let first : x < 128 = each 0 x omega refl in
+  let later = is_all_ascii xs (λ i byte less at_i. each (suc i) byte (omega only (less)) at_i) in
+  grind only (first, later)
+
+all_ascii_is : (xs : List ℕ) → specs.all_ascii xs ≡ true → IsAscii xs
+all_ascii_is [] all i byte less at_i = absurd (omega only (less))
+all_ascii_is (x ∷ xs) all zero byte less at_i = grind only (all, at_i)
+all_ascii_is (x ∷ xs) all (suc i) byte less at_i = all_ascii_is xs (grind only (all)) i byte (omega only (less)) at_i
+
+one_more : (xs : List ℕ) (i : ℕ) → get_elem? xs i ≡ Some 32 → specs.without_spaces (drop (i + 1) xs) ≡ specs.without_spaces (drop i xs)
+one_more xs i at_i = sym (ap specs.without_spaces (drop_next xs i at_i))
+
+none_left : (xs : List ℕ) (i : ℕ) → (length xs ≤ i) ⊎ ((byte : ℕ) × (get_elem? xs i ≡ Some byte) × ¬ (byte ≡ 32)) → specs.without_spaces (drop i xs) ≡ drop i xs
+none_left xs i (inl past) = ap specs.without_spaces (ended xs i past) ∙ sym (ended xs i past)
+none_left xs i (inr other) =
+  let next = drop_next xs i other.1 in
+  let kept : specs.without_spaces (other.0 ∷ drop (i + 1) xs) ≡ other.0 ∷ drop (i + 1) xs = grind only (other.2) in
+  ap specs.without_spaces next ∙ kept ∙ sym next
+
+shorter : (n : ℕ) → 0 < n → n ≡ (n - 1) + 1
+shorter n more = omega
+
+last_taken : (xs : List ℕ) (n byte : ℕ) → 0 < n → get_elem? xs (n - 1) ≡ Some byte → specs.backwards (take n xs) ≡ byte ∷ specs.backwards (take (n - 1) xs)
+last_taken xs n byte more at_n =
+  ap (λ k. specs.backwards (take k xs)) (shorter n more) ∙ ap specs.backwards (take_next xs (n - 1) at_n) ∙ backwards_push (take (n - 1) xs) byte
+
+pub number-loop-from-preserved {𝓁} : number-loop-from-preserved-goal {𝓁}
+number-loop-from-preserved known =
+  let space : get_elem? known.args.text.now known.loop-from.from ≡ Some 32 = grind only (known.element-text.is, known.if-text-eq32.is) in
+  (grind only (known.from.is, known.if-from-len.is, known.len.ensures.value),
+   ap (λ n. specs.without_spaces (drop n known.args.text.now)) known.from.is ∙ one_more known.args.text.now known.loop-from.from space ∙ known.loop-from.invariant.1)
+
+pub number-loop-end-init {𝓁} : number-loop-end-init-goal {𝓁}
+number-loop-end-init known =
+  (grind only (known.len-end.ensures.value),
+   ap (λ l. specs.without_spaces (specs.backwards l)) (take_of_length-le known.index-rest.result.now (grind only (known.len-end.ensures.value))))
+
+pub number-loop-end-preserved {𝓁} : number-loop-end-preserved-goal {𝓁}
+number-loop-end-preserved known =
+  let space : get_elem? known.index-rest.result.now (known.loop-end.end - 1) ≡ Some 32 = grind only (known.element-rest.is, known.if-rest-eq32.is) in
+  (grind only (known.end.is, known.loop-end.invariant.0),
+   ap (λ n. specs.without_spaces (specs.backwards (take n known.index-rest.result.now))) known.end.is
+     ∙ sym (ap specs.without_spaces (last_taken known.index-rest.result.now known.loop-end.end 32 known.if-end.is space)) ∙ known.loop-end.invariant.1)
+
+-- What is left between the spaces.
+inner_is : (text rest inner : List ℕ) (from end : ℕ) → rest ≡ drop from text → inner ≡ take end rest →
+  specs.without_spaces (drop from text) ≡ specs.without_spaces text →
+  (length text ≤ from) ⊎ ((byte : ℕ) × (get_elem? text from ≡ Some byte) × ¬ (byte ≡ 32)) →
+  specs.without_spaces (specs.backwards (take end rest)) ≡ specs.without_spaces (specs.backwards rest) →
+  (end ≤ 0) ⊎ ((0 < end) × ((byte : ℕ) × (get_elem? rest (end - 1) ≡ Some byte) × ¬ (byte ≡ 32))) →
+  specs.trimmed text ≡ inner
+inner_is text rest inner from end rest_is made_so front stop back stop_back =
+  let start : specs.without_spaces text ≡ rest = sym front ∙ none_left text from stop ∙ sym rest_is in
+  let same : specs.without_spaces (specs.backwards (take end rest)) ≡ specs.backwards (take end rest) = at_back stop_back in
+  ap (λ l. specs.backwards (specs.without_spaces (specs.backwards l))) start ∙ ap specs.backwards (sym back ∙ same) ∙ backwards_twice (take end rest) ∙ sym made_so
+  where
+    at_back : (end ≤ 0) ⊎ ((0 < end) × ((byte : ℕ) × (get_elem? rest (end - 1) ≡ Some byte) × ¬ (byte ≡ 32))) →
+      specs.without_spaces (specs.backwards (take end rest)) ≡ specs.backwards (take end rest)
+    at_back (inl none) = grind only (none)
+    at_back (inr (more, (byte, at_end, other))) =
+      let last = last_taken rest end byte more at_end in
+      let kept : specs.without_spaces (byte ∷ specs.backwards (take (end - 1) rest)) ≡ byte ∷ specs.backwards (take (end - 1) rest) = grind only (other) in
+      ap specs.without_spaces last ∙ kept ∙ sym last
+
+pub number-returns-then-not-is_ascii {𝓁} : number-returns-then-not-is_ascii-goal {𝓁}
+number-returns-then-not-is_ascii known =
+  let trimmed = inner_is known.args.text.now known.index-rest.result.now known.index-inner.result.now known.loop-from.from known.loop-end.end
+    known.index-rest.ensures.value known.index-inner.ensures.value known.loop-from.invariant.1
+    (elim known.not-then-from-len.branch [
+      inl way ↦ inl (grind only (way.if-from-len.is, known.len.ensures.value))
+    | inr way ↦ inr (way.element-text.value, way.element-text.is, way.if-text-eq32.is)
+    ]) known.loop-end.invariant.1
+    (elim known.not-then-end.branch [ inl way ↦ inl way.if-end.is | inr way ↦ inr (way.if-end.is, (way.element-rest.value, way.element-rest.is, way.if-rest-eq32.is)) ]) in
+  let other : specs.all_ascii known.index-inner.result.now ≡ false = go (specs.all_ascii known.index-inner.result.now) refl in
+  let same : specs.all_ascii (specs.trimmed known.args.text.now) ≡ false = ap specs.all_ascii trimmed ∙ other in
+  grind_qf only (same)
+  where
+    go : (all : Bool) → specs.all_ascii known.index-inner.result.now ≡ all → specs.all_ascii known.index-inner.result.now ≡ false
+    go false is = is
+    go true is = absurd (cc (known.is_ascii.ensures.value.1 (all_ascii_is known.index-inner.result.now is), known.if-not-is_ascii.is))
+
+not_one : (read : Option Float) → ((x : Float) → read ≡ Some x → ⊥) → elim read [ Some x ↦ Some (forget_nan_bits x) | None ↦ None ] ≡ None
+not_one None bad = refl
+not_one (Some x) bad = absurd (bad x refl)
+
+pub number-returns {𝓁} : number-returns-goal {𝓁}
+number-returns known =
+  let trimmed = inner_is known.args.text.now known.index-rest.result.now known.index-inner.result.now known.loop-from.from known.loop-end.end
+    known.index-rest.ensures.value known.index-inner.ensures.value known.loop-from.invariant.1
+    (elim known.not-then-from-len.branch [
+      inl way ↦ inl (grind only (way.if-from-len.is, known.len.ensures.value))
+    | inr way ↦ inr (way.element-text.value, way.element-text.is, way.if-text-eq32.is)
+    ]) known.loop-end.invariant.1
+    (elim known.not-then-end.branch [ inl way ↦ inl way.if-end.is | inr way ↦ inr (way.if-end.is, (way.element-rest.value, way.element-rest.is, way.if-rest-eq32.is)) ]) in
+  let ascii = known.is_ascii.ensures.value.0 known.if-not-is_ascii.is in
+  let same : specs.all_ascii (specs.trimmed known.args.text.now) ≡ true = ap specs.all_ascii trimmed ∙ is_all_ascii known.index-inner.result.now ascii in
+  let shown : specs.number known.args.text.now ≡ elim (float_of binary64 known.index-inner.result.now) [ Some x ↦ Some (forget_nan_bits x) | None ↦ None ] =
+    grind_qf only (same, trimmed) in
+  elim known.match-from_utf8.branch [
+    inl way ↦ absurd (subst (λ r. elim r [ Ok text ↦ IsUtf8 known.index-inner.result.now × (text.now ≡ known.index-inner.result.now) | Err _ ↦ ¬ (IsUtf8 known.index-inner.result.now) ])
+      way.in-Err.is known.from_utf8.ensures.value (utf8_of_ascii known.index-inner.result.now ascii))
+  | inr way ↦
+      let text = subst (λ r. elim r [ Ok text ↦ IsUtf8 known.index-inner.result.now × (text.now ≡ known.index-inner.result.now) | Err _ ↦ ¬ (IsUtf8 known.index-inner.result.now) ])
+        way.in-Ok.is known.from_utf8.ensures.value in
+      way.value-is ∙ elim way.match-parse.branch [
+        inl bad ↦ bad.value-is ∙ sym (shown ∙ not_one (float_of binary64 known.index-inner.result.now) (λ x is.
+          absurd (cc (bad.in-Err-parse.is, (way.parse.ensures.value x).1 (ap (float_of binary64) text.1 ∙ is)))))
+      | inr good ↦
+          let read : float_of binary64 known.index-inner.result.now ≡ Some good.in-Ok-parse.field-0 =
+            ap (float_of binary64) (sym text.1) ∙ (way.parse.ensures.value good.in-Ok-parse.field-0).0 good.in-Ok-parse.is in
+          good.value-is ∙ sym (shown ∙ ap (λ o. elim o [ Some x ↦ Some (forget_nan_bits x) | None ↦ None ]) read ∙ ap Some (sym good.new.ensures.value))
+      ]
+  ]
+
+-- ---- Rows
+
+next_line : (xs : List ℕ) (i : ℕ) → specs.starts_line (drop i xs) ≡ elim (get_elem? xs i) [ Some byte ↦ eqb byte 10 | None ↦ false ]
+next_line [] zero = refl
+next_line [] (suc i) = refl
+next_line (x ∷ xs) zero = refl
+next_line (x ∷ xs) (suc i) = next_line xs i
+
+-- What is still to read once a byte was seen.
+abbrev after : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left byte : ℕ) (rest : List ℕ) → Turn →
+  Option (List (List C) × List ℕ)
+after made comma place cell row left byte rest (Goes to) = specs.rows made comma to cell row (left - 1) rest
+after made comma place cell row left byte rest EndsCell = specs.rows made comma Fresh [] (row ++ [ made cell ]) (left - 1) rest
+after made comma place cell row left byte rest EndsRow =
+  cond (specs.is_empty place (length row)) (specs.rows made comma place cell row (left - 1) rest)
+    (specs.before [ row ++ [ made cell ] ] (cond (leb left 1) (Some ([], rest)) (specs.rows made comma Fresh [] [] (left - 1) rest)))
+after made comma place cell row left byte rest (Adds to) = specs.rows made comma to (cell ++ [ byte ]) row (left - 1) rest
+
+seen : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left byte : ℕ) (rest : List ℕ) (what : Turn) →
+  specs.turn place comma byte (specs.starts_line rest) ≡ what →
+  specs.rows made comma place cell row left (byte ∷ rest) ≡ after made comma place cell row left byte rest what
+seen made comma place cell row left byte rest what is = by_case (specs.turn place comma byte (specs.starts_line rest)) refl ∙ ap (after made comma place cell row left byte rest) is
+  where
+    by_case : (one : Turn) → specs.turn place comma byte (specs.starts_line rest) ≡ one →
+      specs.rows made comma place cell row left (byte ∷ rest) ≡ after made comma place cell row left byte rest (specs.turn place comma byte (specs.starts_line rest))
+    by_case (Goes to) same = grind_qf only (same)
+    by_case (Adds to) same = grind_qf only (same)
+    by_case EndsCell same = grind_qf only (same)
+    by_case EndsRow same = grind_qf only (same)
+
+step : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left : ℕ) (xs : List ℕ) (i byte : ℕ) (line : _) (what : Turn) →
+  get_elem? xs i ≡ Some byte → line ≡ specs.starts_line (drop (i + 1) xs) → what ≡ specs.turn place comma byte line →
+  specs.rows made comma place cell row left (drop i xs) ≡ after made comma place cell row left byte (drop (i + 1) xs) what
+step made comma place cell row left xs i byte line what at_i same turned =
+  ap (specs.rows made comma place cell row left) next ∙ seen made comma place cell row left byte (drop (i + 1) xs) what (sym (turned ∙ ap (specs.turn place comma byte) same))
+  where
+    next : drop i xs ≡ byte ∷ drop (i + 1) xs
+    next = grind (drop_next)
+
+before_twice : {C : Type 0} (a b : List (List C)) (x : Option (List (List C) × List ℕ)) → specs.before a (specs.before b x) ≡ specs.before (a ++ b) x
+before_twice a b None = refl
+before_twice a b (Some found) = ap (λ l. Some (l, found.1)) (sym (append_assoc a b found.0))
+
+line_is : (xs : List ℕ) (i : ℕ) {line : Bool} (length_is : ℕ) → length_is ≡ length xs →
+  ((byte : ℕ) × (get_elem? xs i ≡ Some byte) × (byte ≡ 10) × (line ≡ true)) ⊎ (((length_is ≤ i) ⊎ ((byte : ℕ) × (get_elem? xs i ≡ Some byte) × ¬ (byte ≡ 10))) × (line ≡ false)) →
+  line ≡ specs.starts_line (drop i xs)
+line_is xs i length_is size (inl way) = grind only (next_line xs i, way.1, way.2, way.3)
+line_is xs i length_is size (inr (inl past, is)) = grind only (next_line xs i, get_elem?-eq-none, past, size, is)
+line_is xs i length_is size (inr (inr other, is)) = grind only (next_line xs i, other.1, other.2, is)
+
+sliced : (xs : List ℕ) (i j : ℕ) → between xs i j ≡ take (j - i) (drop i xs)
+sliced xs i j = drop-take i j xs
+
+-- Where the reading stands after some plain bytes of a new cell.
+abbrev landed : ℕ → Place
+landed zero = Fresh
+landed (suc _) = Plain
+
+plain_on : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (cell : List ℕ) (row : List C) (left : ℕ) (text : List ℕ) →
+  specs.rows made comma Plain cell row left text
+    ≡ specs.rows made comma Plain (cell ++ take (specs.run_length comma text) text) row (left - specs.run_length comma text) (drop (specs.run_length comma text) text)
+plain_on made comma cell row left [] = ap (λ c. specs.rows made comma Plain c row left []) (sym (append-nil cell))
+plain_on {C} made comma cell row left (byte ∷ rest) = by_case (specs.is_plain comma byte) refl (plain_on made comma (cell ++ [ byte ]) row (left - 1) rest)
+  where
+    goal : ℕ → Type 0
+    goal n = specs.rows made comma Plain cell row left (byte ∷ rest) ≡ specs.rows made comma Plain (cell ++ take n (byte ∷ rest)) row (left - n) (drop n (byte ∷ rest))
+    by_case : (one : Bool) → specs.is_plain comma byte ≡ one →
+      (specs.rows made comma Plain (cell ++ [ byte ]) row (left - 1) rest
+        ≡ specs.rows made comma Plain ((cell ++ [ byte ]) ++ take (specs.run_length comma rest) rest) row ((left - 1) - specs.run_length comma rest) (drop (specs.run_length comma rest) rest)) →
+      goal (specs.run_length comma (byte ∷ rest))
+    by_case true is later =
+      let more : specs.run_length comma (byte ∷ rest) ≡ suc (specs.run_length comma rest) = grind_qf only (is) in
+      let adds : specs.turn Plain comma byte (specs.starts_line rest) ≡ Adds Plain = grind only (is) in
+      let less : (left - 1) - specs.run_length comma rest ≡ left - suc (specs.run_length comma rest) = omega in
+      subst goal (sym more)
+        (seen made comma Plain cell row left byte rest (Adds Plain) adds ∙ later
+          ∙ ap (λ c. specs.rows made comma Plain c row ((left - 1) - specs.run_length comma rest) (drop (specs.run_length comma rest) rest)) (append_assoc cell [ byte ] (take (specs.run_length comma rest) rest))
+          ∙ ap (λ n. specs.rows made comma Plain (cell ++ (byte ∷ take (specs.run_length comma rest) rest)) row n (drop (specs.run_length comma rest) rest)) less)
+    by_case false is later =
+      let none : specs.run_length comma (byte ∷ rest) ≡ 0 = grind_qf only (is) in
+      subst goal (sym none) (ap (λ c. specs.rows made comma Plain c row left (byte ∷ rest)) (sym (append-nil cell))
+        ∙ ap (λ n. specs.rows made comma Plain (cell ++ []) row n (byte ∷ rest)) (sym (sub-zero left)))
+
+-- A new cell begins with plain bytes, which are all of it so far.
+fresh_on : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (row : List C) (left : ℕ) (text : List ℕ) →
+  specs.rows made comma Fresh [] row left text
+    ≡ specs.rows made comma (landed (specs.run_length comma text)) (take (specs.run_length comma text) text) row (left - specs.run_length comma text)
+        (drop (specs.run_length comma text) text)
+fresh_on made comma row left [] = refl
+fresh_on made comma row left (byte ∷ rest) = by_case (specs.is_plain comma byte) refl
+  where
+    goal : ℕ → Type 0
+    goal n = specs.rows made comma Fresh [] row left (byte ∷ rest) ≡ specs.rows made comma (landed n) (take n (byte ∷ rest)) row (left - n) (drop n (byte ∷ rest))
+    by_case : (one : Bool) → specs.is_plain comma byte ≡ one → goal (specs.run_length comma (byte ∷ rest))
+    by_case true is =
+      let more : specs.run_length comma (byte ∷ rest) ≡ suc (specs.run_length comma rest) = grind_qf only (is) in
+      let adds : specs.turn Fresh comma byte (specs.starts_line rest) ≡ Adds Plain = grind only (is) in
+      let less : (left - 1) - specs.run_length comma rest ≡ left - suc (specs.run_length comma rest) = omega in
+      subst goal (sym more)
+        (seen made comma Fresh [] row left byte rest (Adds Plain) adds ∙ plain_on made comma [ byte ] row (left - 1) rest
+          ∙ ap (λ n. specs.rows made comma Plain (byte ∷ take (specs.run_length comma rest) rest) row n (drop (specs.run_length comma rest) rest)) less)
+    by_case false is =
+      let none : specs.run_length comma (byte ∷ rest) ≡ 0 = grind_qf only (is) in
+      subst goal (sym none) (ap (λ n. specs.rows made comma Fresh [] row n (byte ∷ rest)) (sym (sub-zero left)))
+
+-- From the start of a cell to the byte after its plain ones, all at once.
+leap : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (row : List C) (left : ℕ) (xs : List ℕ) (i j byte : ℕ) (what : Turn) →
+  j ≡ i + specs.run_length comma (drop i xs) → get_elem? xs j ≡ Some byte →
+  what ≡ specs.turn (landed (j - i)) comma byte (specs.starts_line (drop (j + 1) xs)) →
+  specs.rows made comma Fresh [] row left (drop i xs) ≡ after made comma (landed (j - i)) (take (j - i) (drop i xs)) row (left - (j - i)) byte (drop (j + 1) xs) what
+leap made comma row left xs i j byte what far at_j turned =
+  let size : specs.run_length comma (drop i xs) ≡ j - i = omega only (far) in
+  let there : drop (j - i) (drop i xs) ≡ drop j xs = drop-drop (j - i) i xs ∙ ap (λ n. drop n xs) (omega only (far)) in
+  fresh_on made comma row left (drop i xs)
+    ∙ ap (λ n. specs.rows made comma (landed n) (take n (drop i xs)) row (left - n) (drop n (drop i xs))) size
+    ∙ ap (specs.rows made comma (landed (j - i)) (take (j - i) (drop i xs)) row (left - (j - i))) there
+    ∙ step made comma (landed (j - i)) (take (j - i) (drop i xs)) row (left - (j - i)) xs j byte (specs.starts_line (drop (j + 1) xs)) what at_j refl turned
+
+at_comma : (n comma byte : ℕ) (line : Bool) → byte ≡ comma → EndsCell ≡ specs.turn (landed n) comma byte line
+at_comma zero comma byte line is = grind only (is)
+at_comma (suc n) comma byte line is = grind only (is)
+
+at_line : (n comma byte : ℕ) (line : Bool) → ¬ (byte ≡ comma) → byte ≡ 10 → EndsRow ≡ specs.turn (landed n) comma byte line
+at_line zero comma byte line other is = grind only (other, is)
+at_line (suc n) comma byte line other is = grind only (other, is)
+
+not_empty : (n cells : ℕ) → (0 < n) ⊎ (0 < cells) → specs.is_empty (landed n) cells ≡ false
+not_empty zero cells (inl more) = absurd (omega only (more))
+not_empty zero cells (inr more) = grind only (more)
+not_empty (suc n) cells some = refl
+
+fresh_is : (place : Place) → specs.is_fresh place ≡ true → place ≡ Fresh
+fresh_is Fresh is = refl
+fresh_is Plain is = absurd (cc (is))
+fresh_is Quoted is = absurd (cc (is))
+fresh_is Closed is = absurd (cc (is))
+
+goes_fresh : (place : Place) (comma byte : ℕ) (line : Bool) (to : Place) → Goes to ≡ specs.turn place comma byte line → specs.is_fresh to ≡ true → specs.is_fresh place ≡ true
+goes_fresh Fresh comma byte line to is fresh = refl
+goes_fresh Plain comma byte line to is fresh = grind only (is, fresh)
+goes_fresh Quoted comma byte line to is fresh = grind only (is, fresh)
+goes_fresh Closed comma byte line to is fresh = grind only (is, fresh)
+
+adds_fresh : (place : Place) (comma byte : ℕ) (line : Bool) (to : Place) → Adds to ≡ specs.turn place comma byte line → specs.is_fresh to ≡ true → ⊥
+adds_fresh Fresh comma byte line to is fresh = absurd (grind only (is, fresh))
+adds_fresh Plain comma byte line to is fresh = absurd (grind only (is, fresh))
+adds_fresh Quoted comma byte line to is fresh = absurd (grind only (is, fresh))
+adds_fresh Closed comma byte line to is fresh = absurd (grind only (is, fresh))
+
+-- The state at the start of a cell.
+at_start : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left : ℕ) (text : List ℕ) →
+  specs.is_fresh place ≡ true → (specs.is_fresh place ≡ true → cell ≡ []) → specs.rows made comma place cell row left text ≡ specs.rows made comma Fresh [] row left text
+at_start made comma place cell row left text fresh none =
+  ap (λ p. specs.rows made comma p cell row left text) (fresh_is place fresh) ∙ ap (λ c. specs.rows made comma Fresh c row left text) (none fresh)
+
+pub run_end-loop-j-preserved {𝓁} : run_end-loop-j-preserved-goal {𝓁}
+run_end-loop-j-preserved known =
+  let next = drop_next known.args.text.now known.loop-j.j known.element-text.is in
+  let after_j : drop known.j.result known.args.text.now ≡ drop (known.loop-j.j + 1) known.args.text.now = ap (λ n. drop n known.args.text.now) known.j.is in
+  let more : specs.run_length known.args.comma (known.element-text.value ∷ drop (known.loop-j.j + 1) known.args.text.now) ≡ suc (specs.run_length known.args.comma (drop (known.loop-j.j + 1) known.args.text.now)) =
+    grind_qf only (known.is_plain.ensures.value, known.if-is_plain.is) in
+  let whole = ap (specs.run_length known.args.comma) next ∙ more in
+  let same = ap (specs.run_length known.args.comma) after_j in
+  (grind only (known.j.is, known.if-j-len.is, known.len.ensures.value), omega only (known.j.is, whole, same, known.loop-j.invariant.1))
+
+pub run_end-returns {𝓁} : run_end-returns-goal {𝓁}
+run_end-returns known =
+  let none : specs.run_length known.args.comma (drop known.loop-j.j known.args.text.now) ≡ 0 = elim known.not-then-j-len.branch [
+      inl way ↦ ap (specs.run_length known.args.comma) (ended known.args.text.now known.loop-j.j (grind only (way.if-j-len.is, known.len.ensures.value)))
+    | inr way ↦ ap (specs.run_length known.args.comma) (drop_next known.args.text.now known.loop-j.j way.element-text.is) ∙ grind_qf only (way.is_plain.ensures.value, way.if-is_plain.is)
+    ] in
+  omega only (none, known.loop-j.invariant.1)
+
+pub rows-loop-i-preserved {𝓁} : rows-loop-i-preserved-goal {𝓁}
+rows-loop-i-preserved generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let j = known.run_end-j.result in
+  let fresh : specs.is_fresh known.loop-i.place ≡ true = grind_qf only (known.is_fresh.ensures.value, known.if-is_fresh.is) in
+  let leapt = leap made known.args.comma known.loop-i.row (known.args.stop - i) text i j known.element-text.value EndsCell known.run_end-j.ensures.value known.element-text.is
+    (at_comma (j - i) known.args.comma known.element-text.value (specs.starts_line (drop (j + 1) text)) known.if-text-comma.is) in
+  let less : (known.args.stop - i) - (j - i) - 1 ≡ known.args.stop - known.i.result = omega only (known.i.is, known.run_end-j.ensures.value) in
+  let row : known.loop-i.row ++ [ made (take (j - i) (drop i text)) ] ≡ known.borrow-push.new =
+    sym (known.push.ensures.value ∙ ap (λ c. known.loop-i.row ++ [ c ]) (known.read.ensures.value ∙ ap made (known.index.ensures.value ∙ sliced text i j))) in
+  (grind only (known.i.is, known.if-j-len.is, known.len-then-is_fresh.ensures.value),
+   kept.1,
+   kept.2 ∙ ap (specs.before known.loop-i.out) (at_start made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) (drop i text) fresh kept.1 ∙ leapt
+     ∙ ap (λ n. specs.rows made known.args.comma Fresh [] (known.loop-i.row ++ [ made (take (j - i) (drop i text)) ]) n (drop (j + 1) text)) less
+     ∙ ap (λ r. specs.rows made known.args.comma Fresh [] r (known.args.stop - known.i.result) (drop (j + 1) text)) row
+     ∙ ap (λ n. specs.rows made known.args.comma Fresh [] known.borrow-push.new (known.args.stop - known.i.result) (drop n text)) (sym known.i.is)
+     ∙ sym (at_start made known.args.comma known.loop-i.place known.loop-i.cell known.borrow-push.new (known.args.stop - known.i.result) (drop known.i.result text) fresh kept.1)))
+
+-- A row that ended, with more to read after it, or not.
+goes_on : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left later byte : ℕ) (rest : List ℕ) (out : List (List C)) →
+  specs.is_empty place (length row) ≡ false → left - 1 ≡ later → 0 < later →
+  specs.before out (after made comma place cell row left byte rest EndsRow) ≡ specs.before (out ++ [ row ++ [ made cell ] ]) (specs.rows made comma Fresh [] [] later rest)
+goes_on made comma place cell row left later byte rest out full less more =
+  let some : leb left 1 ≡ false = grind only (less, more) in
+  let shown : after made comma place cell row left byte rest EndsRow ≡ specs.before [ row ++ [ made cell ] ] (specs.rows made comma Fresh [] [] (left - 1) rest) = grind_qf only (full, some) in
+  ap (specs.before out) shown ∙ before_twice out [ row ++ [ made cell ] ] (specs.rows made comma Fresh [] [] (left - 1) rest)
+    ∙ ap (λ n. specs.before (out ++ [ row ++ [ made cell ] ]) (specs.rows made comma Fresh [] [] n rest)) less
+
+stops : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left byte : ℕ) (rest : List ℕ) (out : List (List C)) →
+  specs.is_empty place (length row) ≡ false → left ≤ 1 →
+  specs.before out (after made comma place cell row left byte rest EndsRow) ≡ Some (out ++ [ row ++ [ made cell ] ], rest)
+stops made comma place cell row left byte rest out full less =
+  let none : leb left 1 ≡ true = grind only (less) in
+  grind_qf only (full, none)
+
+finish : {C : Type 0} (xs : List ℕ) (i : ℕ) (out made : List (List C)) (all : Option (List (List C) × List ℕ)) →
+  all ≡ Some (out, drop i xs) → made ≡ out → i ≤ length xs → Some (made, i) ≡ specs.placed (length xs) all
+finish xs i out made all is same fits =
+  let place : i ≡ length xs - length (drop i xs) = omega only (length-drop i xs, fits) in
+  ap (λ o. Some (o, i)) same ∙ ap (λ n. Some (out, n)) place ∙ ap (specs.placed (length xs)) (sym is)
+
+pub rows-loop-i-preserved-2 {𝓁} : rows-loop-i-preserved-2-goal {𝓁}
+rows-loop-i-preserved-2 generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let j = known.run_end-j.result in
+  let fresh : specs.is_fresh known.loop-i.place ≡ true = grind_qf only (known.is_fresh.ensures.value, known.if-is_fresh.is) in
+  let cell = take (j - i) (drop i text) in
+  let leapt = leap made known.args.comma known.loop-i.row (known.args.stop - i) text i j known.element-text.value EndsRow known.run_end-j.ensures.value known.element-text.is
+    (at_line (j - i) known.args.comma known.element-text.value (specs.starts_line (drop (j + 1) text)) known.if-text-comma.is known.if-text-eq10.is) in
+  let full : specs.is_empty (landed (j - i)) (length known.loop-i.row) ≡ false =
+    not_empty (j - i) (length known.loop-i.row) (elim known.after-if-i-j.branch [
+      inl way ↦ inl (omega only (way.if-i-j.is))
+    | inr way ↦ inr (grind only (way.if-len.is, way.len-else-i-j.ensures.value))
+    ]) in
+  let less : (known.args.stop - i) - (j - i) - 1 ≡ known.args.stop - known.i.result = omega only (known.i.is, known.run_end-j.ensures.value) in
+  let row = known.loop-i.row ++ [ made cell ] in
+  let out : known.borrow-push-then-len-2.new ≡ known.loop-i.out ++ [ row ] =
+    known.push-then-len-2.ensures.value ∙ ap (λ r. known.loop-i.out ++ [ r ]) (known.push-then-len.ensures.value
+      ∙ ap (λ c. known.loop-i.row ++ [ c ]) (known.read-then-len.ensures.value ∙ ap made (known.index-then-len.ensures.value ∙ sliced text i j))) in
+  let before_it = kept.2 ∙ ap (specs.before known.loop-i.out)
+    (at_start made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) (drop i text) fresh kept.1 ∙ leapt) in
+  let cleared = at_start made known.args.comma known.loop-i.place known.loop-i.cell known.with_capacity-row.result (known.args.stop - known.i.result) (drop known.i.result text) fresh kept.1 in
+  (grind only (known.i.is, known.if-j-len.is, known.len-then-is_fresh.ensures.value),
+   kept.1,
+   before_it ∙ goes_on made known.args.comma (landed (j - i)) cell known.loop-i.row ((known.args.stop - i) - (j - i)) (known.args.stop - known.i.result) known.element-text.value
+       (drop (j + 1) text) known.loop-i.out full less (omega only (known.if-stop-i.is))
+     ∙ ap (λ n. specs.before (known.loop-i.out ++ [ row ]) (specs.rows made known.args.comma Fresh [] [] (known.args.stop - known.i.result) (drop n text))) (sym known.i.is)
+     ∙ ap (λ o. specs.before o (specs.rows made known.args.comma Fresh [] [] (known.args.stop - known.i.result) (drop known.i.result text))) (sym out)
+     ∙ ap (λ r. specs.before known.borrow-push-then-len-2.new (specs.rows made known.args.comma Fresh [] r (known.args.stop - known.i.result) (drop known.i.result text)))
+         (sym known.with_capacity-row.ensures.value)
+     ∙ ap (specs.before known.borrow-push-then-len-2.new) (sym cleared))
+
+pub rows-returns-then-stop-i {𝓁} : rows-returns-then-stop-i-goal {𝓁}
+rows-returns-then-stop-i generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let j = known.run_end-j.result in
+  let fresh : specs.is_fresh known.loop-i.place ≡ true = grind_qf only (known.is_fresh.ensures.value, known.if-is_fresh.is) in
+  let cell = take (j - i) (drop i text) in
+  let leapt = leap made known.args.comma known.loop-i.row (known.args.stop - i) text i j known.element-text.value EndsRow known.run_end-j.ensures.value known.element-text.is
+    (at_line (j - i) known.args.comma known.element-text.value (specs.starts_line (drop (j + 1) text)) known.if-text-comma.is known.if-text-eq10.is) in
+  let full : specs.is_empty (landed (j - i)) (length known.loop-i.row) ≡ false =
+    not_empty (j - i) (length known.loop-i.row) (elim known.after-if-i-j.branch [
+      inl way ↦ inl (omega only (way.if-i-j.is))
+    | inr way ↦ inr (grind only (way.if-len.is, way.len-else-i-j.ensures.value))
+    ]) in
+  let less : (known.args.stop - i) - (j - i) - 1 ≡ known.args.stop - known.i.result = omega only (known.i.is, known.run_end-j.ensures.value) in
+  let row = known.loop-i.row ++ [ made cell ] in
+  let out : known.borrow-push-then-len-2.new ≡ known.loop-i.out ++ [ row ] =
+    known.push-then-len-2.ensures.value ∙ ap (λ r. known.loop-i.out ++ [ r ]) (known.push-then-len.ensures.value
+      ∙ ap (λ c. known.loop-i.row ++ [ c ]) (known.read-then-len.ensures.value ∙ ap made (known.index-then-len.ensures.value ∙ sliced text i j))) in
+  let before_it = kept.2 ∙ ap (specs.before known.loop-i.out)
+    (at_start made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) (drop i text) fresh kept.1 ∙ leapt) in
+  finish text known.i.result (known.loop-i.out ++ [ row ]) known.borrow-push-then-len-2.new _
+    (before_it ∙ stops made known.args.comma (landed (j - i)) cell known.loop-i.row ((known.args.stop - i) - (j - i)) known.element-text.value (drop (j + 1) text) known.loop-i.out full
+        (omega only (less, known.if-stop-i.is))
+      ∙ ap (λ n. Some (known.loop-i.out ++ [ row ], drop n text)) (sym known.i.is))
+    out (grind only (known.i.is, known.if-j-len.is, known.len-then-is_fresh.ensures.value))
+
+pub rows-loop-i-preserved-3 {𝓁} : rows-loop-i-preserved-3-goal {𝓁}
+rows-loop-i-preserved-3 generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let line : known.after-if-i-len.line_next ≡ specs.starts_line (drop (known.loop-i.i + 1) known.args.text.now) =
+    line_is known.args.text.now (known.loop-i.i + 1) known.len-2.result known.len-2.ensures.value (elim known.after-if-i-len.branch [
+      inl way ↦ inl (way.element-text-2.value, way.element-text-2.is, way.if-text-eq10-then-i-len.is, way.line_next-is)
+    | inr way ↦ inr (elim way.not-then-i-len.branch [ inl out ↦ inl out.if-i-len.is | inr in_ ↦ inr (in_.element-text-2.value, in_.element-text-2.is, in_.if-text-eq10-then-i-len.is) ], way.line_next-is)
+    ]) in
+  let stepped = step made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) text i
+    known.element-text.value known.after-if-i-len.line_next EndsRow known.element-text.is line (sym known.in-EndsRow.is ∙ known.turn.ensures.value) in
+  let less : (known.args.stop - i) - 1 ≡ known.args.stop - known.i.result = omega only (known.i.is) in
+  let after_i : drop (i + 1) text ≡ drop known.i.result text = ap (λ n. drop n text) (sym known.i.is) in
+  let blank : specs.is_empty known.loop-i.place (length known.loop-i.row) ≡ true =
+    grind only (known.is_empty.ensures.value, known.if-is_empty.is, known.len-in-EndsRow.ensures.value) in
+  (grind only (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   kept.1,
+   kept.2 ∙ ap (specs.before known.loop-i.out) (stepped ∙ grind_qf only (blank, less, after_i)))
+
+pub rows-returns-then-stop-i-2 {𝓁} : rows-returns-then-stop-i-2-goal {𝓁}
+rows-returns-then-stop-i-2 generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let line : known.after-if-i-len.line_next ≡ specs.starts_line (drop (known.loop-i.i + 1) known.args.text.now) =
+    line_is known.args.text.now (known.loop-i.i + 1) known.len-2.result known.len-2.ensures.value (elim known.after-if-i-len.branch [
+      inl way ↦ inl (way.element-text-2.value, way.element-text-2.is, way.if-text-eq10-then-i-len.is, way.line_next-is)
+    | inr way ↦ inr (elim way.not-then-i-len.branch [ inl out ↦ inl out.if-i-len.is | inr in_ ↦ inr (in_.element-text-2.value, in_.element-text-2.is, in_.if-text-eq10-then-i-len.is) ], way.line_next-is)
+    ]) in
+  let stepped = step made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) text i
+    known.element-text.value known.after-if-i-len.line_next EndsRow known.element-text.is line (sym known.in-EndsRow.is ∙ known.turn.ensures.value) in
+  let less : (known.args.stop - i) - 1 ≡ known.args.stop - known.i.result = omega only (known.i.is) in
+  let after_i : drop (i + 1) text ≡ drop known.i.result text = ap (λ n. drop n text) (sym known.i.is) in
+  let full : specs.is_empty known.loop-i.place (length known.loop-i.row) ≡ false =
+    grind only (known.is_empty.ensures.value, known.if-is_empty.is, known.len-in-EndsRow.ensures.value) in
+  let row = known.loop-i.row ++ [ made known.loop-i.cell ] in
+  let out : known.borrow-push-in-EndsRow-2.new ≡ known.loop-i.out ++ [ row ] =
+    grind_qf only (known.push-in-EndsRow-2.ensures.value, known.push-in-EndsRow.ensures.value, known.read-in-EndsRow.ensures.value, known.deref-in-EndsRow.ensures.value) in
+  finish text known.i.result (known.loop-i.out ++ [ row ]) known.borrow-push-in-EndsRow-2.new _
+    (kept.2 ∙ ap (specs.before known.loop-i.out) stepped
+      ∙ stops made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) known.element-text.value (drop (i + 1) text) known.loop-i.out full
+          (omega only (less, known.if-stop-i-in-EndsRow.is))
+      ∙ ap (λ l. Some (known.loop-i.out ++ [ row ], l)) after_i)
+    out (grind only (known.i.is, known.loop-i-test.is, known.len.ensures.value))
+
+pub rows-loop-i-preserved-4 {𝓁} : rows-loop-i-preserved-4-goal {𝓁}
+rows-loop-i-preserved-4 generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let line : known.after-if-i-len.line_next ≡ specs.starts_line (drop (known.loop-i.i + 1) known.args.text.now) =
+    line_is known.args.text.now (known.loop-i.i + 1) known.len-2.result known.len-2.ensures.value (elim known.after-if-i-len.branch [
+      inl way ↦ inl (way.element-text-2.value, way.element-text-2.is, way.if-text-eq10-then-i-len.is, way.line_next-is)
+    | inr way ↦ inr (elim way.not-then-i-len.branch [ inl out ↦ inl out.if-i-len.is | inr in_ ↦ inr (in_.element-text-2.value, in_.element-text-2.is, in_.if-text-eq10-then-i-len.is) ], way.line_next-is)
+    ]) in
+  let stepped = step made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) text i
+    known.element-text.value known.after-if-i-len.line_next known.turn.result known.element-text.is line known.turn.ensures.value in
+  let less : (known.args.stop - i) - 1 ≡ known.args.stop - known.i.result = omega only (known.i.is) in
+  let after_i : drop (i + 1) text ≡ drop known.i.result text = ap (λ n. drop n text) (sym known.i.is) in
+  let further = kept.2 ∙ ap (specs.before known.loop-i.out) stepped in
+  let rest = drop known.i.result text in
+  let later = known.args.stop - known.i.result in
+  (grind only (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+   (λ fresh. elim known.match-turn.branch [
+       inl way ↦
+         let was : specs.is_fresh known.loop-i.place ≡ true =
+           goes_fresh known.loop-i.place known.args.comma known.element-text.value known.after-if-i-len.line_next way.in-Goes.field-0
+             (sym way.in-Goes.is ∙ known.turn.ensures.value) (ap specs.is_fresh (sym way.place-is) ∙ fresh) in
+         way.cell-is ∙ kept.1 was
+     | inr (inl way) ↦
+         absurd (adds_fresh known.loop-i.place known.args.comma known.element-text.value known.after-if-i-len.line_next way.in-Adds.field-0
+             (sym way.in-Adds.is ∙ known.turn.ensures.value) (ap specs.is_fresh (sym way.place-is) ∙ fresh))
+     | inr (inr (inl way)) ↦ way.cell-is ∙ way.clear.ensures.empties
+     | inr (inr (inr way)) ↦ way.cell-is ∙ way.clear-in-EndsRow.ensures.empties
+     ]),
+   further ∙ elim known.match-turn.branch [
+     inl way ↦ cc only (way.in-Goes.is, way.out-is, way.row-is, way.cell-is, way.place-is, less, after_i)
+   | inr (inl way) ↦ cc only (way.in-Adds.is, way.push-in-Adds.ensures.value, way.out-is, way.row-is, way.cell-is, way.place-is, less, after_i)
+   | inr (inr (inl way)) ↦
+       cc only (way.in-EndsCell.is, way.deref.ensures.value, way.read-in-EndsCell.ensures.value, way.push-in-EndsCell.ensures.value, way.clear.ensures.empties, way.out-is, way.row-is, way.cell-is,
+         way.place-is, less, after_i)
+   | inr (inr (inr way)) ↦
+       let full : specs.is_empty known.loop-i.place (length known.loop-i.row) ≡ false =
+         grind only (way.is_empty.ensures.value, way.if-is_empty.is, way.len-in-EndsRow.ensures.value) in
+       let row = known.loop-i.row ++ [ made known.loop-i.cell ] in
+       let out : known.match-turn.out ≡ known.loop-i.out ++ [ row ] =
+         grind_qf only (way.out-is, way.push-in-EndsRow-2.ensures.value, way.push-in-EndsRow.ensures.value, way.read-in-EndsRow.ensures.value, way.deref-in-EndsRow.ensures.value) in
+       ap (λ w. specs.before known.loop-i.out (after made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) known.element-text.value (drop (i + 1) text) w))
+           way.in-EndsRow.is
+         ∙ goes_on made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) later known.element-text.value (drop (i + 1) text) known.loop-i.out full
+             less (omega only (way.if-stop-i-in-EndsRow.is))
+         ∙ cc only (out, after_i, way.row-is, way.with_capacity-row-in-EndsRow.ensures.value, way.cell-is, way.clear-in-EndsRow.ensures.empties, way.place-is)
+   ])
+
+pub rows-returns {𝓁} : rows-returns-goal {𝓁}
+rows-returns generics known =
+  let kept = known.loop-i.invariant in
+  let made = generics.C-Cell.made in
+  let text = known.args.text.now in
+  let i = known.loop-i.i in
+  let at_end : drop i text ≡ [] = ended text i (grind only (known.loop-i-test.is, known.len.ensures.value)) in
+  let all = kept.2 ∙ ap (λ l. specs.before known.loop-i.out (specs.rows made known.args.comma known.loop-i.place known.loop-i.cell known.loop-i.row (known.args.stop - i) l)) at_end in
+  let last : specs.before known.loop-i.out (specs.last_row made known.loop-i.place known.loop-i.cell known.loop-i.row) ≡ Some (known.if-not-is_empty.out, []) =
+    elim known.if-not-is_empty.branch [
+      inl way ↦
+        grind_qf only (known.in_default.is, way.if-not-is_empty.is, known.is_empty-2.ensures.value, known.len-3.ensures.value, way.out-is, way.push-then-not-is_empty-2.ensures.value,
+          way.push-then-not-is_empty.ensures.value, way.read-then-not-is_empty.ensures.value, way.deref-then-not-is_empty.ensures.value)
+    | inr way ↦ grind_qf only (known.in_default.is, way.if-not-is_empty.is, known.is_empty-2.ensures.value, known.len-3.ensures.value, way.out-is, append-nil known.loop-i.out)
+    ] in
+  finish text i known.if-not-is_empty.out known.if-not-is_empty.out _ (all ∙ last ∙ ap (λ l. Some (known.if-not-is_empty.out, l)) (sym at_end)) refl kept.0
+
+-- ---- What is left is the end of the text
+
+abbrev Tail : {C : Type 0} (text : List ℕ) → Option (List (List C) × List ℕ) → Type 0
+Tail text None = ⊤
+Tail text (Some found) = (n : ℕ) × (n ≤ length text) × (drop n text ≡ found.1)
+
+tail_further : {C : Type 0} (byte : ℕ) (rest : List ℕ) (all : Option (List (List C) × List ℕ)) → Tail rest all → Tail (byte ∷ rest) all
+tail_further byte rest None is = tt
+tail_further byte rest (Some found) is = (suc is.0, omega only (is.1), is.2)
+
+tail_before : {C : Type 0} (text : List ℕ) (first : List (List C)) (all : Option (List (List C) × List ℕ)) → Tail text all → Tail text (specs.before first all)
+tail_before text first None is = tt
+tail_before text first (Some found) is = is
+
+tail_of : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (left : ℕ) (text : List ℕ) →
+  Tail text (specs.rows made comma place cell row left text)
+tail_of made comma Fresh cell row left [] = (0, omega, refl)
+tail_of made comma Plain cell row left [] = (0, omega, refl)
+tail_of made comma Closed cell row left [] = (0, omega, refl)
+tail_of made comma Quoted cell row left [] = tt
+tail_of {C} made comma place cell row left (byte ∷ rest) =
+  by_case (specs.turn place comma byte (specs.starts_line rest)) refl (λ p c r. tail_of made comma p c r (left - 1) rest)
+  where
+    by_case : (one : Turn) → specs.turn place comma byte (specs.starts_line rest) ≡ one →
+      ((p : Place) (c : List ℕ) (r : List C) → Tail rest (specs.rows made comma p c r (left - 1) rest)) →
+      Tail (byte ∷ rest) (specs.rows made comma place cell row left (byte ∷ rest))
+    by_case (Goes to) same later =
+      subst (Tail (byte ∷ rest)) (sym (seen made comma place cell row left byte rest (Goes to) same)) (tail_further byte rest _ (later to cell row))
+    by_case (Adds to) same later =
+      subst (Tail (byte ∷ rest)) (sym (seen made comma place cell row left byte rest (Adds to) same)) (tail_further byte rest _ (later to (cell ++ [ byte ]) row))
+    by_case EndsCell same later =
+      subst (Tail (byte ∷ rest)) (sym (seen made comma place cell row left byte rest EndsCell same)) (tail_further byte rest _ (later Fresh [] (row ++ [ made cell ])))
+    by_case EndsRow same later =
+      subst (Tail (byte ∷ rest)) (sym (seen made comma place cell row left byte rest EndsRow same))
+        (blank_or (specs.is_empty place (length row)))
+      where
+        full_or : (one : Bool) → Tail rest (cond one (Some ([], rest)) (specs.rows made comma Fresh [] [] (left - 1) rest))
+        full_or true = (0, omega, refl)
+        full_or false = later Fresh [] []
+        blank_or : (one : Bool) → Tail (byte ∷ rest) (cond one (specs.rows made comma place cell row (left - 1) rest)
+          (specs.before [ row ++ [ made cell ] ] (cond (leb left 1) (Some ([], rest)) (specs.rows made comma Fresh [] [] (left - 1) rest))))
+        blank_or true = tail_further byte rest _ (later place cell row)
+        blank_or false = tail_further byte rest _ (tail_before rest [ row ++ [ made cell ] ] (cond (leb left 1) (Some ([], rest)) (specs.rows made comma Fresh [] [] (left - 1) rest)) (full_or (leb left 1)))
+
+-- The place that `placed` gives is where the rest begins.
+rest_is : {C : Type 0} (xs : List ℕ) (start : ℕ) (found : List (List C) × List ℕ) → start ≤ length xs → Tail (drop start xs) (Some found) →
+  (drop (length xs - length found.1) xs ≡ found.1) × (length xs - (length xs - length found.1) ≡ length found.1) × (length xs - length found.1 ≤ length xs)
+rest_is xs start found fits tail =
+  let there : drop (start + tail.0) xs ≡ found.1 = sym (drop-drop tail.0 start xs) ∙ tail.2 in
+  let size : length found.1 ≡ length xs - (start + tail.0) = ap length (sym there) ∙ length-drop (start + tail.0) xs in
+  let within : start + tail.0 ≤ length xs = omega only (tail.1, length-drop start xs, fits) in
+  (ap (λ n. drop n xs) (omega only (size, within)) ∙ there, omega only (size, within), omega)
+
+placed_none : {C : Type 0} (size : ℕ) (all : Option (List (List C) × List ℕ)) → specs.placed size all ≡ None → all ≡ None
+placed_none size None is = refl
+placed_none size (Some found) is = absurd (cc (is))
+
+placed_some : {C : Type 0} (size : ℕ) (all : Option (List (List C) × List ℕ)) (out : List (List C)) (end : ℕ) → specs.placed size all ≡ Some (out, end) →
+  (rest : List ℕ) × (all ≡ Some (out, rest)) × (end ≡ size - length rest)
+placed_some size None out end is = absurd (cc (is))
+placed_some size (Some found) out end is = (found.1, ap (λ o. Some (o, found.1)) (cc (is)), cc (is))
+
+pub named-returns {𝓁} : named-returns-goal {𝓁}
+named-returns known =
+  let text = known.args.text.now in
+  let comma = known.args.comma in
+  let from_at = drop known.args.at text in
+  let none_left : known.args.at - known.args.at ≡ 0 = omega in
+  let first_is = known.rows.ensures.value ∙ ap (λ n. specs.placed (length text) (specs.rows specs.raw comma Fresh [] [] n from_at)) none_left in
+  elim known.match-rows.branch [
+    inl way ↦
+      let all = placed_none (length text) (specs.rows specs.raw comma Fresh [] [] 0 from_at) (sym first_is ∙ way.in-None.is) in
+      way.value-2-is ∙ grind_qf only (all)
+  | inr way ↦
+      let found = placed_some (length text) (specs.rows specs.raw comma Fresh [] [] 0 from_at) way.in-Some.field-0.0 way.in-Some.field-0.1 (sym first_is ∙ way.in-Some.is) in
+      let where_ = rest_is text known.args.at (way.in-Some.field-0.0, found.0) known.requires
+        (subst (Tail from_at) found.1 (tail_of specs.raw comma Fresh [] [] 0 from_at)) in
+      let second : way.all_rows.result ≡ specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] (length found.0) found.0) =
+        way.all_rows.ensures.value
+          ∙ ap (λ n. specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] (length text - n) (drop n text))) found.2
+          ∙ ap (λ n. specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] n (drop (length text - length found.0) text))) where_.1
+          ∙ ap (λ l. specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] (length found.0) l)) where_.0 in
+      let names : way.match-pop.names ≡ specs.only_row way.in-Some.field-0.0 = elim way.match-pop.branch [
+          inl none ↦ none.names-is ∙ grind_qf only (none.in-None-pop.is, way.pop.ensures.last, none.new-names.ensures.value)
+        | inr some ↦ some.names-is ∙ grind_qf only (some.in-Some-pop.is, way.pop.ensures.last)
+        ] in
+      way.value-2-is ∙ elim way.match-all_rows.branch [
+        inl none ↦
+          let later = placed_none (length text) (specs.rows specs.value_of comma Fresh [] [] (length found.0) found.0) (sym second ∙ none.in-None-all_rows.is) in
+          none.value-2-is ∙ grind_qf only (found.1, later)
+      | inr some ↦
+          let later = placed_some (length text) (specs.rows specs.value_of comma Fresh [] [] (length found.0) found.0) some.in-Some-all_rows.field-0.0 some.in-Some-all_rows.field-0.1
+            (sym second ∙ some.in-Some-all_rows.is) in
+          some.value-2-is ∙ grind_qf only (found.1, later.1, names, some.sheet_of.ensures.value, some.len-width.ensures.value)
+      ]
+  ]
+
+-- ---- Pieces
+
+piece_is : (text : List ℕ) (comma : ℕ) (starts : List ℕ) (i from stop : ℕ) → get_elem? starts i ≡ Some from → from ≤ length text →
+  ((i + 1 < length starts) × (get_elem? starts (i + 1) ≡ Some stop)) ⊎ ((length starts ≤ i + 1) × (stop ≡ length text)) →
+  specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] (stop - from) (drop from text)) ≡ specs.piece text comma starts i
+piece_is text comma starts i from stop at_i fits (inl later) =
+  let inside : leb from (length text) ≡ true = grind only (fits) in
+  grind_qf only (at_i, later.1, inside)
+piece_is text comma starts i from stop at_i fits (inr last) =
+  let inside : leb from (length text) ≡ true = grind only (fits) in
+  let past : get_elem? starts (i + 1) ≡ None = get_elem?-eq-none starts last.0 in
+  grind_qf only (at_i, last.1, past, inside)
+
+pub impl-Job-for-Pieces-make-returns-then-from-len {𝓁} : impl-Job-for-Pieces-make-returns-then-from-len-goal {𝓁}
+impl-Job-for-Pieces-make-returns-then-from-len known =
+  let it = known.args.self.now in
+  known.rows.ensures.value ∙ piece_is it.text.now it.comma it.starts.now known.args.i known.element-starts.value known.if-i-len-then-from-len.stop known.element-starts.is
+    (grind only (known.if-from-len.is, known.len-then-i-len.ensures.value))
+    (elim known.if-i-len-then-from-len.branch [
+      inl way ↦ inl (grind only (way.if-i-len-then-from-len.is, known.len-then-from-len.ensures.value), way.element-starts-2.is ∙ ap Some (sym way.stop-is))
+    | inr way ↦ inr (grind only (way.if-i-len-then-from-len.is, known.len-then-from-len.ensures.value), way.stop-is ∙ way.len-stop.ensures.value)
+    ])
+
+pub impl-Job-for-Pieces-make-returns {𝓁} : impl-Job-for-Pieces-make-returns-goal {𝓁}
+impl-Job-for-Pieces-make-returns known =
+  let it = known.args.self.now in
+  elim known.if-i-len.branch [
+    inl way ↦
+      let outside : leb way.element-starts.value (length it.text.now) ≡ false = grind only (way.if-from-len.is, way.len-then-i-len.ensures.value) in
+      grind_qf only (way.element-starts.is, outside)
+  | inr way ↦
+      let past : get_elem? it.starts.now known.args.i ≡ None = get_elem?-eq-none it.starts.now (grind only (way.if-i-len.is, known.len.ensures.value)) in
+      grind_qf only (past)
+  ]
+
+-- With one byte left, it doesn't matter whether the reading stops.
+at_last : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (later : List ℕ) →
+  cond (leb (suc (length later)) 1) (Some ([], later)) (specs.rows made comma Fresh [] [] (suc (length later) - 1) later) ≡ specs.rows made comma Fresh [] [] (length later) later
+at_last made comma [] = grind_qf
+at_last made comma (x ∷ later) =
+  let more : leb (suc (length (x ∷ later))) 1 ≡ false = grind in
+  let less : suc (length (x ∷ later)) - 1 ≡ length (x ∷ later) = omega in
+  ap (λ b. cond b (Some ([], x ∷ later)) (specs.rows made comma Fresh [] [] (suc (length (x ∷ later)) - 1) (x ∷ later))) more
+    ∙ ap (λ n. specs.rows made comma Fresh [] [] n (x ∷ later)) less
+
+before_some : {C : Type 0} (first : List (List C)) (all : Option (List (List C) × List ℕ)) (out : List (List C)) (rest : List ℕ) →
+  specs.before first all ≡ Some (out, rest) → (o : List (List C)) × (all ≡ Some (o, rest)) × (out ≡ first ++ o)
+before_some first None out rest is = absurd (cc (is))
+before_some first (Some found) out rest is = (found.0, ap (λ r. Some (found.0, r)) (cc (is)), sym (cc (is)))
+
+-- Rows up to any stop, and then the others from there, are all rows.
+join : {C : Type 0} (made : List ℕ → C) (comma : ℕ) (place : Place) (cell : List ℕ) (row : List C) (most : ℕ) (text : List ℕ) (out : List (List C)) (rest : List ℕ) →
+  specs.rows made comma place cell row most text ≡ Some (out, rest) →
+  specs.before out (specs.rows made comma Fresh [] [] (length rest) rest) ≡ specs.rows made comma place cell row (length text) text
+join made comma Fresh cell row most [] out rest is =
+  let left : rest ≡ [] = grind only (is) in grind_qf only (is, left, append-nil out)
+join made comma Plain cell row most [] out rest is =
+  let left : rest ≡ [] = grind only (is) in grind_qf only (is, left, append-nil out)
+join made comma Closed cell row most [] out rest is =
+  let left : rest ≡ [] = grind only (is) in grind_qf only (is, left, append-nil out)
+join made comma Quoted cell row most [] out rest is = absurd (cc (is))
+join {C} made comma place cell row most (byte ∷ later) out rest is =
+  by_case (specs.turn place comma byte (specs.starts_line later)) refl (λ p c r o. join made comma p c r (most - 1) later o rest)
+  where
+    less : suc (length later) - 1 ≡ length later
+    less = omega
+    by_case : (one : Turn) → specs.turn place comma byte (specs.starts_line later) ≡ one →
+      ((p : Place) (c : List ℕ) (r : List C) (o : List (List C)) → specs.rows made comma p c r (most - 1) later ≡ Some (o, rest) →
+        specs.before o (specs.rows made comma Fresh [] [] (length rest) rest) ≡ specs.rows made comma p c r (length later) later) →
+      specs.before out (specs.rows made comma Fresh [] [] (length rest) rest) ≡ specs.rows made comma place cell row (suc (length later)) (byte ∷ later)
+    by_case (Goes to) same next =
+      next to cell row out (sym (seen made comma place cell row most byte later (Goes to) same) ∙ is)
+        ∙ ap (λ n. specs.rows made comma to cell row n later) (sym less) ∙ sym (seen made comma place cell row (suc (length later)) byte later (Goes to) same)
+    by_case (Adds to) same next =
+      next to (cell ++ [ byte ]) row out (sym (seen made comma place cell row most byte later (Adds to) same) ∙ is)
+        ∙ ap (λ n. specs.rows made comma to (cell ++ [ byte ]) row n later) (sym less) ∙ sym (seen made comma place cell row (suc (length later)) byte later (Adds to) same)
+    by_case EndsCell same next =
+      next Fresh [] (row ++ [ made cell ]) out (sym (seen made comma place cell row most byte later EndsCell same) ∙ is)
+        ∙ ap (λ n. specs.rows made comma Fresh [] (row ++ [ made cell ]) n later) (sym less) ∙ sym (seen made comma place cell row (suc (length later)) byte later EndsCell same)
+    by_case EndsRow same next =
+      row_ends (specs.is_empty place (length row)) refl (leb most 1) refl (sym (seen made comma place cell row most byte later EndsRow same) ∙ is)
+        ∙ sym (seen made comma place cell row (suc (length later)) byte later EndsRow same)
+      where
+        all : Option (List (List C) × List ℕ)
+        all = specs.before out (specs.rows made comma Fresh [] [] (length rest) rest)
+        row_ends : (blank : Bool) → specs.is_empty place (length row) ≡ blank → (last : Bool) → leb most 1 ≡ last →
+          after made comma place cell row most byte later EndsRow ≡ Some (out, rest) →
+          specs.before out (specs.rows made comma Fresh [] [] (length rest) rest) ≡ after made comma place cell row (suc (length later)) byte later EndsRow
+        row_ends true empty last less_or ends =
+          next place cell row out (grind_qf only (empty, ends)) ∙ ap (λ n. specs.rows made comma place cell row n later) (sym less) ∙ grind_qf only (empty)
+        row_ends false full true last ends =
+          let stopped : after made comma place cell row most byte later EndsRow ≡ Some ([ row ++ [ made cell ] ], later) = grind_qf only (full, last) in
+          let both : Some (out, rest) ≡ Some ([ row ++ [ made cell ] ], later) = sym ends ∙ stopped in
+          let first : out ≡ [ row ++ [ made cell ] ] = cc only (both) in
+          let second : rest ≡ later = cc only (both) in
+          ap (λ o. specs.before o (specs.rows made comma Fresh [] [] (length rest) rest)) first
+            ∙ ap (λ r. specs.before [ row ++ [ made cell ] ] (specs.rows made comma Fresh [] [] (length r) r)) second
+            ∙ ap (specs.before [ row ++ [ made cell ] ]) (sym (at_last made comma later)) ∙ grind_qf only (full)
+        row_ends false full false last ends =
+          let going : specs.before [ row ++ [ made cell ] ] (specs.rows made comma Fresh [] [] (most - 1) later) ≡ Some (out, rest) = grind_qf only (full, last, ends) in
+          let found = before_some [ row ++ [ made cell ] ] (specs.rows made comma Fresh [] [] (most - 1) later) out rest going in
+          ap (λ o. specs.before o (specs.rows made comma Fresh [] [] (length rest) rest)) found.2
+            ∙ sym (before_twice [ row ++ [ made cell ] ] found.0 (specs.rows made comma Fresh [] [] (length rest) rest))
+            ∙ ap (specs.before [ row ++ [ made cell ] ]) (next Fresh [] [] found.0 found.1 ∙ sym (at_last made comma later)) ∙ grind_qf only (full)
+
+abbrev Right : (text : List ℕ) (comma start : ℕ) (out : List (List Value)) (at : ℕ) → Type 0
+Right text comma start out at =
+  (at ≤ length text)
+  × (specs.before out (specs.rows specs.value_of comma Fresh [] [] (length text - at) (drop at text)) ≡ specs.rows specs.value_of comma Fresh [] [] (length text - start) (drop start text))
+
+further_right : (text : List ℕ) (comma start : ℕ) (out : List (List Value)) (at most : ℕ) (piece : Option (List (List Value) × ℕ)) →
+  piece ≡ specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] most (drop at text)) → Right text comma start out at →
+  Right text comma start (specs.further out at piece).0 (specs.further out at piece).1
+further_right text comma start out at most piece is right = by_case (specs.rows specs.value_of comma Fresh [] [] most (drop at text)) refl
+  where
+    goal : Option (List (List Value) × ℕ) → Type 0
+    goal one = Right text comma start (specs.further out at one).0 (specs.further out at one).1
+    by_case : (all : Option (List (List Value) × List ℕ)) → specs.rows specs.value_of comma Fresh [] [] most (drop at text) ≡ all → goal piece
+    by_case None none = subst goal (sym (is ∙ ap (specs.placed (length text)) none)) right
+    by_case (Some found) some =
+      let there = rest_is text at found right.0 (subst (Tail (drop at text)) some (tail_of specs.value_of comma Fresh [] [] most (drop at text))) in
+      let joined = join specs.value_of comma Fresh [] [] most (drop at text) found.0 found.1 some in
+      let end = length text - length found.1 in
+      subst goal (sym (is ∙ ap (specs.placed (length text)) some))
+        (there.2,
+         ap (λ n. specs.before (out ++ found.0) (specs.rows specs.value_of comma Fresh [] [] n (drop end text))) there.1
+           ∙ ap (λ l. specs.before (out ++ found.0) (specs.rows specs.value_of comma Fresh [] [] (length found.1) l)) there.0
+           ∙ sym (before_twice out found.0 (specs.rows specs.value_of comma Fresh [] [] (length found.1) found.1))
+           ∙ ap (specs.before out) (joined ∙ ap (λ n. specs.rows specs.value_of comma Fresh [] [] n (drop at text)) (length-drop at text))
+           ∙ right.1)
+
+read_piece : (text : List ℕ) (comma : ℕ) (starts : List ℕ) (i from : ℕ) → get_elem? starts i ≡ Some from → from ≤ length text →
+  (most : ℕ) × (specs.piece text comma starts i ≡ specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] most (drop from text)))
+read_piece text comma starts i from at_i fits =
+  let inside : leb from (length text) ≡ true = grind only (fits) in
+  (elim (get_elem? starts (i + 1)) [ Some stop ↦ stop | None ↦ length text ] - from, grind_qf only (at_i, inside))
+
+pub all_rows-loop-piece-preserved {𝓁} : all_rows-loop-piece-preserved-goal {𝓁}
+all_rows-loop-piece-preserved known =
+  let text = known.args.text.now in
+  let comma = known.args.comma in
+  let start = known.args.start in
+  let starts = known.guesses-starts.result in
+  let kept = known.loop-piece.invariant in
+  let i = known.loop-piece.i in
+  let so_far : Right text comma start known.loop-piece.out known.loop-piece.at = (kept.0, kept.1) in
+  elim known.if-i-len.branch [
+    inl way ↦
+      let inside : i < length starts = grind only (way.if-i-len.is, known.len-then-len-2.ensures.value) in
+      let split : known.loop-piece.piece-iterator ≡ specs.piece text comma starts i ∷ over (specs.piece text comma starts) (i + 1) (length starts - (i + 1)) =
+        kept.2 ∙ over_next (specs.piece text comma starts) i (length starts) inside in
+      let this : known.in-Some.field-0 ≡ specs.piece text comma starts i = grind_qf only (split, known.next.ensures.value, known.in-Some.is) in
+      let others : known.borrow-next.new ≡ over (specs.piece text comma starts) (i + 1) (length starts - (i + 1)) = grind_qf only (split, known.next.ensures.value, known.in-Some.is) in
+      let at_i : get_elem? starts i ≡ Some way.element-value.value = ap (λ l. get_elem? l i) (sym way.deref-from.ensures.value) ∙ way.element-value.is in
+      let caught : Right text comma start way.if-at-from.out way.if-at-from.at = elim way.if-at-from.branch [
+          inl less ↦
+            subst (λ o. Right text comma start o way.if-at-from.at) (sym (less.out-is ∙ less.further-at.ensures.rows))
+              (subst (Right text comma start (specs.further known.loop-piece.out known.loop-piece.at less.rows.result).0) (sym (less.at-is ∙ less.further-at.ensures.place))
+                (further_right text comma start known.loop-piece.out known.loop-piece.at _ less.rows.result less.rows.ensures.value so_far))
+        | inr none ↦ subst (λ o. Right text comma start o way.if-at-from.at) (sym none.out-is) (subst (Right text comma start known.loop-piece.out) (sym none.at-is) so_far)
+        ] in
+      let after_it : Right text comma start known.if-i-len.out known.if-i-len.at = elim way.if-at-from-then-i-len.branch [
+          inl same ↦
+            let from_there = subst (Right text comma start way.if-at-from.out) same.if-at-from-then-i-len.is caught in
+            let read = read_piece text comma starts i way.element-value.value at_i from_there.0 in
+            let is = this ∙ read.1 ∙ ap (λ n. specs.placed (length text) (specs.rows specs.value_of comma Fresh [] [] read.0 (drop n text))) (sym same.if-at-from-then-i-len.is) in
+            subst (λ o. Right text comma start o known.if-i-len.at) (sym (way.out-is ∙ same.out-is ∙ same.further-at-then-at-from.ensures.rows))
+              (subst (Right text comma start (specs.further way.if-at-from.out way.if-at-from.at known.in-Some.field-0).0) (sym (way.at-is ∙ same.at-is ∙ same.further-at-then-at-from.ensures.place))
+                (further_right text comma start way.if-at-from.out way.if-at-from.at read.0 known.in-Some.field-0 is caught))
+        | inr other ↦
+            subst (λ o. Right text comma start o known.if-i-len.at) (sym (way.out-is ∙ other.out-is)) (subst (Right text comma start way.if-at-from.out) (sym (way.at-is ∙ other.at-is)) caught)
+        ] in
+      let next : known.if-i-len.i ≡ i + 1 = way.i-is ∙ way.i.is in
+      (after_it.0, after_it.1, others ∙ ap (λ n. over (specs.piece text comma starts) n (length starts - n)) (sym next), omega only (next, inside))
+  | inr way ↦
+      let past : length starts ≤ i = grind only (way.if-i-len.is, known.len-then-len-2.ensures.value) in
+      let none : known.loop-piece.piece-iterator ≡ [] = kept.2 ∙ ap (over (specs.piece text comma starts) i) {y = 0} (omega only (past)) in
+      absurd (grind_qf only (none, known.next.ensures.value, known.in-Some.is))
+  ]
+
+-- ---- Texts as numbers
+
+pub is_before-returns-then-a-b {𝓁} : is_before-returns-then-a-b-goal {𝓁}
+is_before-returns-then-a-b known =
+  let a = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+  let b = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  grind only (known.loop-i.invariant.2, a, b, known.if-a-b.is)
+
+pub is_before-loop-i-preserved {𝓁} : is_before-loop-i-preserved-goal {𝓁}
+is_before-loop-i-preserved known =
+  let a = drop_next known.args.a.now known.loop-i.i known.element-a.is in
+  let b = drop_next known.args.b.now known.loop-i.i known.element-b.is in
+  (grind only (known.i.is, known.if-i-len.is, known.len.ensures.value),
+   grind only (known.i.is, known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value),
+   grind only (known.loop-i.invariant.2, a, b, known.if-a-b.is, known.i.is))
+
+one_ended : (a b : List ℕ) (i : ℕ) → i ≤ length a → i ≤ length b → (length a ≤ i) ⊎ (length b ≤ i) → ltb i (length b) ≡ specs.is_before (drop i a) (drop i b)
+one_ended [] [] zero _ _ past = refl
+one_ended [] (y ∷ b) zero _ _ past = grind
+one_ended (x ∷ a) [] zero _ _ past = grind
+one_ended (x ∷ a) (y ∷ b) zero _ _ past = absurd (grind only (past))
+one_ended [] b (suc i) less _ past = absurd (omega only (less))
+one_ended (x ∷ a) [] (suc i) _ less past = absurd (omega only (less))
+one_ended (x ∷ a) (y ∷ b) (suc i) more less past = grind only (one_ended a b i (omega only (more)) (omega only (less)) (elim past [ inl one ↦ inl (omega only (one)) | inr one ↦ inr (omega only (one)) ]))
+
+pub is_before-returns {𝓁} : is_before-returns-goal {𝓁}
+is_before-returns known =
+  let kept = known.loop-i.invariant in
+  ap (ltb known.loop-i.i) known.len-2.ensures.value
+    ∙ one_ended known.args.a.now known.args.b.now known.loop-i.i kept.0 kept.1 (elim known.not-then-i-len.branch [
+        inl way ↦ inl (grind only (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr (grind only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value))
+      ])
+    ∙ kept.2
+
+-- Putting a text in after the first ones, which come before it.
+put_after : (text : List ℕ) (levels : List Raw) (i : ℕ) (one : Raw) → get_elem? levels i ≡ Some one → specs.is_before one.text text ≡ true →
+  take (i + 1) levels ++ specs.put text (drop (i + 1) levels) ≡ take i levels ++ specs.put text (drop i levels)
+put_after text levels i one at_i less =
+  let here : specs.put text (one ∷ drop (i + 1) levels) ≡ one ∷ specs.put text (drop (i + 1) levels) = grind_qf only (less) in
+  ap (λ l. l ++ specs.put text (drop (i + 1) levels)) (take_next levels i at_i) ∙ append_assoc (take i levels) [ one ] (specs.put text (drop (i + 1) levels))
+    ∙ ap (λ l. take i levels ++ l) (sym here ∙ sym (ap (specs.put text) (drop_next levels i at_i)))
+
+taken : {A : Type 0} (xs : List A) (i : ℕ) → take i xs ++ drop i xs ≡ xs
+taken [] zero = refl
+taken [] (suc i) = refl
+taken (x ∷ xs) zero = refl
+taken (x ∷ xs) (suc i) = ap (λ l. x ∷ l) (taken xs i)
+
+pub put-loop-i-preserved {𝓁} : put-loop-i-preserved-goal {𝓁}
+put-loop-i-preserved known =
+  let kept = known.loop-i.invariant in
+  let found : get_elem? known.args.levels.old known.loop-i.i ≡ Some known.element-value.value = grind_qf in
+  let less : specs.is_before known.element-value.value.text known.args.text.now ≡ true = grind_qf in
+  (grind only (known.i.is, known.if-i-len.is, known.len.ensures.value), refl,
+   ap (λ n. take n known.args.levels.old ++ specs.put known.args.text.now (drop n known.args.levels.old)) known.i.is
+     ∙ put_after known.args.text.now known.args.levels.old known.loop-i.i known.element-value.value found less ∙ kept.2)
+
+pub put-returns-then-eq {𝓁} : put-returns-then-eq-goal {𝓁}
+put-returns-then-eq known =
+  let kept = known.loop-i.invariant in
+  let found : get_elem? known.args.levels.old known.loop-i.i ≡ Some known.element-value.value = grind_qf in
+  let same : list_eq eqb known.element-value.value.text known.args.text.now ≡ true = grind_qf in
+  let next = drop_next known.args.levels.old known.loop-i.i found in
+  let other : specs.is_before known.element-value.value.text known.args.text.now ≡ false = elim known.not-then-i-len.branch [
+      inl way ↦ absurd (grind only (way.if-i-len.is, known.len.ensures.value, known.if-i-len-2.is, known.len-2.ensures.value))
+    | inr way ↦ let there : way.element-value.value ≡ known.element-value.value = grind_qf in grind_qf
+    ] in
+  let here : specs.put known.args.text.now (known.element-value.value ∷ drop (known.loop-i.i + 1) known.args.levels.old) ≡ known.element-value.value ∷ drop (known.loop-i.i + 1) known.args.levels.old =
+    grind_qf only (same, other) in
+  known.end-levels ∙ sym (taken known.args.levels.old known.loop-i.i)
+    ∙ ap (λ l. take known.loop-i.i known.args.levels.old ++ l) (next ∙ sym here ∙ sym (ap (specs.put known.args.text.now) next)) ∙ kept.2
+
+pub levels-loop-row-preserved {𝓁} : levels-loop-row-preserved-goal {𝓁}
+levels-loop-row-preserved known = elim known.if-j-len.branch [
+    inl way ↦ elim way.after-match-deref.branch [ inl text ↦ grind_qf | inr number ↦ grind_qf ]
+  | inr way ↦
+      let none : get_elem? known.in-Some.field-0.now known.args.j ≡ None =
+        get_elem?-eq-none known.in-Some.field-0.now (grind only (way.if-j-len.is, known.len.ensures.value)) in
+      grind_qf
+  ]
+
+pub put-returns {𝓁} : put-returns-goal {𝓁}
+put-returns known =
+  let kept = known.loop-i.invariant in
+  let new : known.args.levels.new ≡ take known.loop-i.i known.args.levels.old ++ (specs.raw known.args.text.now ∷ drop known.loop-i.i known.args.levels.old) = grind_qf in
+  new ∙ ap (λ l. take known.loop-i.i known.args.levels.old ++ l) (elim known.not-then-i-len-2.branch [
+      inl way ↦
+        let past = ended known.args.levels.old known.loop-i.i (grind only (way.if-i-len-2.is, known.len-2.ensures.value)) in
+        ap (λ l. specs.raw known.args.text.now ∷ l) past ∙ sym (ap (specs.put known.args.text.now) past)
+    | inr way ↦
+        let found : get_elem? known.args.levels.old known.loop-i.i ≡ Some way.element-value.value = grind_qf in
+        let same : list_eq eqb way.element-value.value.text known.args.text.now ≡ false = grind_qf in
+        let next = drop_next known.args.levels.old known.loop-i.i found in
+        let other : specs.is_before way.element-value.value.text known.args.text.now ≡ false = elim known.not-then-i-len.branch [
+            inl way2 ↦ absurd (grind only (way2.if-i-len.is, known.len.ensures.value, way.if-i-len-2.is, known.len-2.ensures.value))
+          | inr way2 ↦ let there : way2.element-value.value ≡ way.element-value.value = grind_qf in grind_qf
+          ] in
+        let here : specs.put known.args.text.now (way.element-value.value ∷ drop (known.loop-i.i + 1) known.args.levels.old)
+            ≡ specs.raw known.args.text.now ∷ (way.element-value.value ∷ drop (known.loop-i.i + 1) known.args.levels.old) =
+          grind_qf only (same, other) in
+        ap (λ l. specs.raw known.args.text.now ∷ l) next ∙ sym here ∙ sym (ap (specs.put known.args.text.now) next)
+    ]) ∙ kept.2
+
+-- One more code, and what is left.
+one_code : (codes new : List Float) (x : Float) (levels : List (List Raw)) (j j2 : ℕ) (row rest all : _) (value : Value) →
+  codes ++ specs.codes (drop j levels) row ≡ all → row ≡ value ∷ rest → specs.codes (drop j levels) (value ∷ rest) ≡ x ∷ specs.codes (drop (j + 1) levels) rest →
+  new ≡ codes ++ [ x ] → j2 ≡ j + 1 → new ++ specs.codes (drop j2 levels) rest ≡ all
+one_code codes new x levels j j2 row rest all value kept is here pushed next =
+  ap (λ l. l ++ specs.codes (drop j2 levels) rest) pushed ∙ append_assoc codes [ x ] (specs.codes (drop j2 levels) rest)
+    ∙ ap (λ n. codes ++ (x ∷ specs.codes (drop n levels) rest)) next ∙ ap (λ l. codes ++ l) (sym here ∙ sym (ap (specs.codes (drop j levels)) is)) ∙ kept
+
+pub numbers-loop-value-preserved {𝓁} : numbers-loop-value-preserved-goal {𝓁}
+numbers-loop-value-preserved known =
+  let kept = known.loop-value.invariant in
+  let rest : known.loop-value.value-iterator ≡ known.in-Some-next.field-0.now ∷ known.borrow-next-2.new = grind_qf in
+  let codes_from = λ (n : ℕ) (l : List Value). specs.codes (drop n known.args.levels.now) l in
+  (grind only (known.j.is, kept.0, rest),
+   elim known.if-j-len.branch [
+     inl way ↦
+       let next = drop_next known.args.levels.now known.loop-value.j way.element-levels.is in
+       let here : specs.codes (drop known.loop-value.j known.args.levels.now) (known.in-Some-next.field-0.now ∷ known.borrow-next-2.new)
+           ≡ specs.code way.element-levels.value known.in-Some-next.field-0.now ∷ codes_from (known.loop-value.j + 1) known.borrow-next-2.new =
+         ap (λ l. specs.codes l (known.in-Some-next.field-0.now ∷ known.borrow-next-2.new)) next in
+       one_code known.loop-value.codes known.if-j-len.codes _ known.args.levels.now known.loop-value.j known.j.result _ known.borrow-next-2.new _ known.in-Some-next.field-0.now
+         kept.1 rest here (grind_qf only (way.codes-is, way.push.ensures.value, way.code.ensures.value, way.deref.ensures.value)) known.j.is
+   | inr way ↦
+       let past : length known.args.levels.now ≤ known.loop-value.j = grind only (way.if-j-len.is, known.len-3.ensures.value) in
+       let now = ended known.args.levels.now known.loop-value.j past in
+       let next = ended known.args.levels.now (known.loop-value.j + 1) (omega only (past)) in
+       let here : specs.codes (drop known.loop-value.j known.args.levels.now) (known.in-Some-next.field-0.now ∷ known.borrow-next-2.new)
+           ≡ specs.code [] known.in-Some-next.field-0.now ∷ codes_from (known.loop-value.j + 1) known.borrow-next-2.new =
+         ap (λ l. specs.codes l (known.in-Some-next.field-0.now ∷ known.borrow-next-2.new)) now
+           ∙ ap (λ l. specs.code [] known.in-Some-next.field-0.now ∷ specs.codes l known.borrow-next-2.new) (sym next) in
+       one_code known.loop-value.codes known.if-j-len.codes _ known.args.levels.now known.loop-value.j known.j.result _ known.borrow-next-2.new _ known.in-Some-next.field-0.now
+         kept.1 rest here (grind_qf only (way.codes-is, way.push-else-j-len.ensures.value, way.code-else-j-len.ensures.value)) known.j.is
+   ])

@@ -1,0 +1,46 @@
+-- One step of a loop that counts, or that adds up differences.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.metrics.specs use absolute_from, confused, matches, one_if, tally
+from RattleGenerated.Prelude use List, Some, [], drop, eqb, inl, inr, length, refl, ◌&&◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop_of_length-le, get_elem?
+
+pub matches_step : (t g : ℕ) (truth guess : List ℕ) (i : ℕ) → get_elem? truth i ≡ Some t → get_elem? guess i ≡ Some g →
+  matches (drop i truth) (drop i guess) ≡ one_if (eqb t g) + matches (drop (i + 1) truth) (drop (i + 1) guess)
+matches_step t g truth guess i at_t at_g = rw (drop_next truth i at_t, drop_next guess i at_g) refl
+
+pub confused_step : (a b t g : ℕ) (truth guess : List ℕ) (i : ℕ) → get_elem? truth i ≡ Some t → get_elem? guess i ≡ Some g →
+  confused a b (drop i truth) (drop i guess)
+    ≡ one_if (eqb t a && eqb g b) + confused a b (drop (i + 1) truth) (drop (i + 1) guess)
+confused_step a b t g truth guess i at_t at_g = rw (drop_next truth i at_t, drop_next guess i at_g) refl
+
+pub tally_step : (class x : ℕ) (xs : List ℕ) (i : ℕ) → get_elem? xs i ≡ Some x →
+  tally class (drop i xs) ≡ one_if (eqb x class) + tally class (drop (i + 1) xs)
+tally_step class x xs i at_x = rw (drop_next xs i at_x) refl
+
+pub absolute_step : (total x y : Float) (xs ys : List Float) (i : ℕ) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y →
+  absolute_from (add binary64 total (abs (sub binary64 x y))) (drop (i + 1) xs) (drop (i + 1) ys)
+    ≡ absolute_from total (drop i xs) (drop i ys)
+absolute_step total x y xs ys i at_x at_y = rw (drop_next xs i at_x, drop_next ys i at_y) refl
+
+matches_none : (truth : List ℕ) → matches truth [] ≡ 0
+matches_none [] = refl
+matches_none (_ ∷ _) = refl
+
+pub matches_done : (truth guess : List ℕ) (i : ℕ) → (length truth ≤ i) ⊎ (length guess ≤ i) →
+  matches (drop i truth) (drop i guess) ≡ 0
+matches_done truth guess i (inl past) = rw (drop_of_length-le truth past) refl
+matches_done truth guess i (inr past) = rw (drop_of_length-le guess past, matches_none (drop i truth)) refl
+
+confused_none : (a b : ℕ) (truth : List ℕ) → confused a b truth [] ≡ 0
+confused_none a b [] = refl
+confused_none a b (_ ∷ _) = refl
+
+pub confused_done : (a b : ℕ) (truth guess : List ℕ) (i : ℕ) → (length truth ≤ i) ⊎ (length guess ≤ i) →
+  confused a b (drop i truth) (drop i guess) ≡ 0
+confused_done a b truth guess i (inl past) = rw (drop_of_length-le truth past) refl
+confused_done a b truth guess i (inr past) = rw (drop_of_length-le guess past, confused_none a b (drop i truth)) refl

@@ -1,0 +1,30 @@
+-- Which columns go where.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.math.specs use item
+from RattleIeee.Float use Float
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub is_among : (j : ℕ) → List ℕ → Bool
+is_among j [] = false
+is_among j (one ∷ rest) = cond (eqb one j) true (is_among j rest)
+
+-- The next `count` places from `j` on that aren't among these columns.
+abbrev pub others : (columns : List ℕ) (j count : ℕ) → List ℕ
+others columns j zero = []
+others columns j (suc count) = cond (is_among j columns) (others columns (j + 1) count) (j ∷ others columns (j + 1) count)
+
+abbrev pub picked : (places : List ℕ) (row : List Float) → List Float
+picked places row = map (λ j. item j row) places
+
+abbrev pub beside : (left right : List (List Float)) → List (List Float)
+beside [] right = []
+beside (row ∷ left) [] = row ∷ beside left []
+beside (row ∷ left) (more ∷ right) = (row ++ more) ∷ beside left right
+
+pub beside_map : {A : Type 0} (f g : A → List Float) (rows : List A) → beside (map f rows) (map g rows) ≡ map (λ row. f row ++ g row) rows
+beside_map f g [] = refl
+beside_map f g (row ∷ rows) = ap (λ rest. (f row ++ g row) ∷ rest) (beside_map f g rows)

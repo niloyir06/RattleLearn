@@ -1,0 +1,374 @@
+//! Sums, products and distances on slices of floats.
+//!
+//! Every function has a contract that fixes its result to the bit, NaNs and infinities included.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::num::MaybeNan;
+use std::num::casts::FloatCast;
+use std::simd::{LaneCount, Simd, StdFloat, SupportedLaneCount};
+
+pub type F = MaybeNan<f64>;
+
+/// The sum, from left to right.
+pub fn sum(xs: &[F]) -> F
+    ensures { result ≡ specs.sum xs.now }
+{
+    let mut total: F = 0.0;
+    for &x in xs {
+        total = total + x;
+    }
+    total
+}
+
+/// `x * y + z`, rounded just once.
+pub fn fused(x: F, y: F, z: F) -> F
+    ensures { result ≡ specs.fused x y z }
+{
+    F::new(plain(x).mul_add(plain(y), plain(z)))
+}
+
+/// `N` neighbouring items, as the lanes of a vector. An item past the end is a 0.
+pub fn lanes<const N: usize>(xs: &[F], at: usize) -> Simd<f64, N>
+where
+    LaneCount<N>: SupportedLaneCount,
+    ensures { specs.plain_items result ≡ specs.items_from xs.now at N }
+{
+    let room = if at < xs.len() { xs.len() - at } else { 0 };
+    if room < N {
+        return few_lanes(xs, at);
+    }
+    let mut out = [0.0; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = plain(xs[at + i]);
+        i += 1;
+    }
+    Simd::from_array(out)
+}
+
+/// What `lanes` does when there are fewer items. It is a function of its own, since the optimizer would give up on wide
+/// vectors where this is inlined.
+#[inline(never)]
+pub fn few_lanes<const N: usize>(xs: &[F], at: usize) -> Simd<f64, N>
+where
+    LaneCount<N>: SupportedLaneCount,
+    ensures { specs.plain_items result ≡ specs.items_from xs.now at N }
+{
+    let room = if at < xs.len() { xs.len() - at } else { 0 };
+    let mut out = [0.0; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = if i < room { plain(xs[at + i]) } else { 0.0 };
+        i += 1;
+    }
+    Simd::from_array(out)
+}
+
+/// The sum of 8 numbers, by halves.
+pub fn gathered(xs: [f64; 8]) -> F
+    ensures { (f : _) → specs.plain_items xs ≡ specs.first_eight f → result ≡ specs.gathered f }
+{
+    let [a, b, c, d, e, f, g, h] = xs;
+    let (a, b, c, d) = (F::new(a) + F::new(e), F::new(b) + F::new(f), F::new(c) + F::new(g), F::new(d) + F::new(h));
+    (a + c) + (b + d)
+}
+
+/// Adds the products of the items from `at` on, up to the shorter length.
+pub fn dot_from(total: F, xs: &[F], ys: &[F], at: usize) -> F
+    ensures { result ≡ specs.dot_from total (drop at xs.now) (drop at ys.now) }
+{
+    let mut total = total;
+    let mut i = at;
+    while i < xs.len() && i < ys.len() {
+        total = fused(xs[i], ys[i], total);
+        i += 1;
+    }
+    total
+}
+
+/// The sum of the products, up to the shorter length. It adds up every eighth product, then these 8 sums, and then what
+/// is left.
+pub fn dot(xs: &[F], ys: &[F]) -> F
+    ensures { result ≡ specs.dot xs.now ys.now }
+{
+    let size = if xs.len() < ys.len() { xs.len() } else { ys.len() };
+    let mut sums: Simd<f64, 8> = Simd::splat(0.0);
+    let mut i = 0;
+    while 8 <= size - i {
+        sums = lanes::<8>(xs, i).mul_add(lanes(ys, i), sums);
+        i += 8;
+    }
+    dot_from(gathered(sums.to_array()), xs, ys, i)
+}
+
+/// The products of four rows with one vector. This is faster than `dot` four times.
+pub fn four_dots(xs: &[F], ys: &[F], zs: &[F], ws: &[F], vector: &[F]) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.dot xs.now vector.now }
+    ensures second { result.1 ≡ specs.dot ys.now vector.now }
+    ensures third { result.2 ≡ specs.dot zs.now vector.now }
+    ensures fourth { result.3 ≡ specs.dot ws.now vector.now }
+{
+    let size = vector.len();
+    if (xs.len() < size) | (ys.len() < size) | (zs.len() < size) | (ws.len() < size) {
+        return (dot(xs, vector), dot(ys, vector), dot(zs, vector), dot(ws, vector));
+    }
+    let mut a: Simd<f64, 8> = Simd::splat(0.0);
+    let mut b: Simd<f64, 8> = Simd::splat(0.0);
+    let mut c: Simd<f64, 8> = Simd::splat(0.0);
+    let mut d: Simd<f64, 8> = Simd::splat(0.0);
+    let mut i = 0;
+    'eights: while 8 <= size - i {
+        let some: Simd<f64, 8> = lanes(vector, i);
+        a = lanes::<8>(xs, i).mul_add(some, a);
+        b = lanes::<8>(ys, i).mul_add(some, b);
+        c = lanes::<8>(zs, i).mul_add(some, c);
+        d = lanes::<8>(ws, i).mul_add(some, d);
+        i += 8;
+    }
+    let mut p = gathered(a.to_array());
+    let mut q = gathered(b.to_array());
+    let mut r = gathered(c.to_array());
+    let mut s = gathered(d.to_array());
+    'ones: while i < size {
+        let v = vector[i];
+        p = fused(xs[i], v, p);
+        q = fused(ys[i], v, q);
+        r = fused(zs[i], v, r);
+        s = fused(ws[i], v, s);
+        i += 1;
+    }
+    (p, q, r, s)
+}
+
+/// The squared distances of four rows from one center. This is faster than `squared_distance` four times.
+pub fn four_distances(xs: &[F], ys: &[F], zs: &[F], ws: &[F], center: &[F]) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.squared_distance xs.now center.now }
+    ensures second { result.1 ≡ specs.squared_distance ys.now center.now }
+    ensures third { result.2 ≡ specs.squared_distance zs.now center.now }
+    ensures fourth { result.3 ≡ specs.squared_distance ws.now center.now }
+{
+    let size = center.len();
+    if (xs.len() < size) | (ys.len() < size) | (zs.len() < size) | (ws.len() < size) {
+        return (squared_distance(xs, center), squared_distance(ys, center), squared_distance(zs, center), squared_distance(ws, center));
+    }
+    let mut p: F = 0.0;
+    let mut q: F = 0.0;
+    let mut r: F = 0.0;
+    let mut s: F = 0.0;
+    let mut i = 0;
+    while i < size {
+        let c = center[i];
+        let (x, y, z, w) = (xs[i] - c, ys[i] - c, zs[i] - c, ws[i] - c);
+        p = fused(x, x, p);
+        q = fused(y, y, q);
+        r = fused(z, z, r);
+        s = fused(w, w, s);
+        i += 1;
+    }
+    (p, q, r, s)
+}
+
+/// The square of the Euclidean distance, up to the shorter length.
+pub fn squared_distance(xs: &[F], ys: &[F]) -> F
+    ensures { result ≡ specs.squared_distance xs.now ys.now }
+{
+    let mut total: F = 0.0;
+    let mut i = 0;
+    while i < xs.len() && i < ys.len() {
+        let gap = xs[i] - ys[i];
+        total = fused(gap, gap, total);
+        i += 1;
+    }
+    total
+}
+
+/// A count as a float.
+pub fn count(n: usize) -> F
+    ensures { result ≡ specs.count n }
+{
+    n.cast()
+}
+
+/// The arithmetic mean. That of nothing is a NaN.
+pub fn mean(xs: &[F]) -> F
+    ensures { result ≡ specs.mean xs.now }
+{
+    sum(xs) / count(xs.len())
+}
+
+/// The mean, where each item counts as much as its share says.
+pub fn weighed_mean(shares: &[F], xs: &[F]) -> F
+    ensures { result ≡ specs.weighed_mean shares.now xs.now }
+{
+    dot(shares, xs) / sum(shares)
+}
+
+/// The sum of the squares of the distances from a center.
+pub fn squared_gaps(xs: &[F], center: F) -> F
+    ensures { result ≡ specs.squared_gaps center xs.now }
+{
+    let mut total: F = 0.0;
+    for &x in xs {
+        let gap = x - center;
+        total = total + gap * gap;
+    }
+    total
+}
+
+/// The variance of a population, so it divides by the count.
+pub fn variance(xs: &[F]) -> F
+    ensures { result ≡ specs.variance xs.now }
+{
+    squared_gaps(xs, mean(xs)) / count(xs.len())
+}
+
+/// An item, or 0 past the end.
+pub fn item(xs: &[F], i: usize) -> F
+    ensures { result ≡ specs.item i xs.now }
+{
+    if i < xs.len() { xs[i] } else { 0.0 }
+}
+
+/// The items of a list from `at` to before `end`, as far as it goes.
+pub fn part(xs: &[F], at: usize, end: usize) -> &[F]
+    ensures { result.now ≡ specs.part at end xs.now }
+{
+    let end = if xs.len() < end { xs.len() } else { end };
+    let at = if end < at { end } else { at };
+    &xs[at..end]
+}
+
+/// A column of a matrix that is a list of rows. A row that is too short gives 0.
+pub fn column(rows: &[Vec<F>], j: usize) -> Vec<F>
+    ensures { result ≡ specs.column j rows.now }
+{
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        items.push(item(row, j));
+    }
+    items
+}
+
+/// Where the least item is, and the first of them if there are several. For no items it is 0.
+pub fn argmin(xs: &[F]) -> usize
+    ensures value { result ≡ specs.argmin xs.now }
+{
+    if xs.len() == 0 {
+        return 0;
+    }
+    let mut best = xs[0];
+    let mut at = 0;
+    let mut i = 1;
+    while i < xs.len() {
+        if xs[i] < best {
+            best = xs[i];
+            at = i;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// Where the greatest item is, and the first of them if there are several. For no items it is 0.
+pub fn argmax(xs: &[F]) -> usize
+    ensures value { result ≡ specs.argmax xs.now }
+{
+    if xs.len() == 0 {
+        return 0;
+    }
+    let mut best = xs[0];
+    let mut at = 0;
+    let mut i = 1;
+    while i < xs.len() {
+        if best < xs[i] {
+            best = xs[i];
+            at = i;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// The least number. It ignores a NaN, and that of nothing is infinity.
+pub fn minimum(xs: &[F]) -> F
+    ensures { result ≡ specs.minimum xs.now }
+{
+    let mut best: F = F::new(f64::INFINITY);
+    for &x in xs {
+        best = x.min(best);
+    }
+    best
+}
+
+/// The greatest number. It ignores a NaN, and that of nothing is negative infinity.
+pub fn maximum(xs: &[F]) -> F
+    ensures { result ≡ specs.maximum xs.now }
+{
+    let mut best: F = F::new(f64::NEG_INFINITY);
+    for &x in xs {
+        best = x.max(best);
+    }
+    best
+}
+
+/// The same number as a plain float, which a vector can hold. If it is a NaN, the bits may be those of any.
+pub fn plain(x: F) -> f64
+    ensures { specs.forget_nan_bits result ≡ x }
+{
+    f64::from_bits(x.to_bits())
+}
+
+/// The exponential: one of the two floats around the real value, and always the same one. That of a NaN is a NaN.
+pub fn exp(x: F) -> F
+    ensures { result ≡ specs.exp x }
+{
+    if x.is_nan() {
+        return F::new(f64::NAN);
+    }
+    let lane: Simd<f64, 1> = Simd::splat(plain(x));
+    F::new(lane.exp_faithful().to_array()[0])
+}
+
+/// The exponential of each of four numbers, which takes hardly longer than one.
+pub fn four_exps(a: F, b: F, c: F, d: F) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.exp a }
+    ensures second { result.1 ≡ specs.exp b }
+    ensures third { result.2 ≡ specs.exp c }
+    ensures fourth { result.3 ≡ specs.exp d }
+{
+    if a.is_nan() | b.is_nan() | c.is_nan() | d.is_nan() {
+        return (exp(a), exp(b), exp(c), exp(d));
+    }
+    let lanes: Simd<f64, 4> = Simd::from_array([plain(a), plain(b), plain(c), plain(d)]);
+    let [p, q, r, s] = lanes.exp_faithful().to_array();
+    (F::new(p), F::new(q), F::new(r), F::new(s))
+}
+
+/// The natural logarithm, likewise. That of a number below 0 is a NaN.
+pub fn ln(x: F) -> F
+    ensures { result ≡ specs.ln x }
+{
+    if x.is_nan() {
+        return F::new(f64::NAN);
+    }
+    let lane: Simd<f64, 1> = Simd::splat(plain(x));
+    F::new(lane.ln_faithful().to_array()[0])
+}
+
+/// The items whose labels are this class, up to the end of the shorter list.
+pub fn chosen(xs: &[F], labels: &[usize], class: usize) -> Vec<F>
+    ensures { result ≡ specs.chosen class labels.now xs.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < labels.len() && i < xs.len() {
+        let (label, x) = (labels[i], xs[i]);
+        if label == class {
+            out.push(x);
+        }
+        i += 1;
+    }
+    out
+}

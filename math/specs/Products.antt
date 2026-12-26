@@ -1,0 +1,51 @@
+-- Why a sum of products may be taken 8 lanes at a time.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Simd use zip_with3
+from Rattle.math.specs use common, dot, dot_blocks, dot_from, fused, gathered, item, items_from, lane_sum, plain_items, zero
+from Rattle.math.specs.Lanes use on_lanes3, splat_is
+from Rattle.math.specs.Reading use item_found, item_over, item_plain, over_from
+from Rattle.math.specs.Tables use over
+from RattleIeee.Float use Float, canonicalize
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, replicate
+from std.Bool use cond, false, true
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- After the first `i` products, the lanes of `sums` hold the sums of `dot`.
+abbrev pub Summing : (xs ys sums : List Float) (i : ℕ) → Type 0
+Summing xs ys sums i = (blocks : ℕ) × (i ≡ 8 * blocks) × (plain_items sums ≡ over (lane_sum xs ys blocks) 0 8)
+
+pub summing_start : (xs ys sums : List Float) (w : Float) → canonicalize w ≡ zero → sums ≡ replicate 8 w → Summing xs ys sums 0
+summing_start xs ys sums w is_zero is = (0, refl, ap plain_items is ∙ splat_is w 0 8 ∙ ap (λ x. over (λ _. x) 0 8) is_zero)
+
+here : (xs : List Float) (i blocks : ℕ) → i ≡ 8 * blocks → items_from xs i 8 ≡ over (λ c. item (8 * blocks + c) xs) 0 8
+here xs i blocks is =
+  ap (λ n. over (λ c. item c xs) n 8) (is ∙ (let e : 8 * blocks ≡ 8 * blocks + 0 = omega in e)) ∙ sym (over_from (λ c. item c xs) (8 * blocks) 0 8)
+
+pub summing_next : (xs ys sums p q r : List Float) (i next : ℕ) → Summing xs ys sums i → next ≡ i + 8 →
+  plain_items p ≡ items_from xs i 8 → plain_items q ≡ items_from ys i 8 → plain_items r ≡ zip_with3 fused p q sums →
+  Summing xs ys r next
+summing_next xs ys sums p q r i next so_far step p_is q_is r_is =
+  let blocks = so_far.0 in
+  (suc blocks, omega only (step, so_far.1),
+   on_lanes3 (λ c. item (8 * blocks + c) xs) (λ c. item (8 * blocks + c) ys) (lane_sum xs ys blocks) 0 8 p q sums r
+     (p_is ∙ here xs i blocks so_far.1) (q_is ∙ here ys i blocks so_far.1) so_far.2 r_is)
+
+-- One of the lanes, as a number.
+pub lane_is : (f : ℕ → Float) (array : List Float) (t : ℕ) {x : Float} → t < 8 → plain_items array ≡ over f 0 8 → get_elem? array t ≡ some x →
+  canonicalize x ≡ f t
+lane_is f array t inside is found =
+  ap canonicalize (item_found array t found) ∙ sym (item_plain t array) ∙ ap (item t) is ∙ item_over f 0 8 t inside ∙ ap f (let e : 0 + t ≡ t = omega in e)
+
+pub common_short : (xs ys : List Float) → length ys ≤ length xs → common xs ys ≡ length ys
+common_short xs ys short = ap (λ test. cond test (length xs) (length ys)) (let e : ltb (length xs) (length ys) ≡ false = grind in e)
+
+-- When fewer than 8 products are left, the sums are done.
+pub summing_done : (xs ys : List Float) (size i blocks : ℕ) → common xs ys ≡ size → i ≡ 8 * blocks → i ≤ size → size - i < 8 →
+  dot_from (gathered (lane_sum xs ys blocks)) (drop i xs) (drop i ys) ≡ dot xs ys
+summing_done xs ys size i blocks is place low high =
+  (λ k. dot_from (gathered (lane_sum xs ys blocks)) (drop (place k) xs) (drop (place k) ys))
+    ∙ ap (dot_blocks xs ys) (let e : blocks ≡ size / 8 = omega only (place, low, high) in e ∙ ap (λ n. n / 8) (sym is))

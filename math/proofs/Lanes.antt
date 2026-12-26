@@ -1,0 +1,50 @@
+-- A vector of one lane computes the model of that lane.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.core.specs.Numbers.Elementary.Faithful use AllComputed
+from Rattle.core.specs.Numbers.F64 use NotNan, forget_nan_bits
+from RattleGenerated.Prelude use List, Some, [], cond, false, refl, true, ◌∷◌, ◌≡◌
+from RattleIeee.Float use Float, canonical_nan, fin, inf, is_nan, nan
+from native.List use get_elem?, get_or, length, replicate
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- A float whose NaN bits are forgotten, and that is then no NaN, was that float.
+pub same_number : (value x : Float) → forget_nan_bits value ≡ x → is_nan x ≡ false → value ≡ x
+same_number (nan s p q) x is_x number = absurd (grind_qf (ap is_nan is_x, number))
+same_number (inf s) x is_x _ = is_x
+same_number (fin s m e) x is_x _ = is_x
+
+one_item : (model : Float → Float) (value out : Float) (result : List Float) → AllComputed model [ value ] result →
+  get_elem? result 0 ≡ Some out → is_nan value ≡ false → forget_nan_bits out ≡ model value
+unfolding get_or length
+one_item model value out [] computed found number = absurd (grind_qf found)
+one_item model value out (r ∷ rest) computed found number =
+  let is_out : r ≡ out = grind_qf found in
+  rw (sym is_out) (computed.1 0 omega number)
+
+pub one_lane : (model : Float → Float) (value x out : Float) (lanes result array : List Float) →
+  lanes ≡ replicate 1 value → AllComputed model lanes result → array ≡ result → get_elem? array 0 ≡ Some out →
+  forget_nan_bits value ≡ x → is_nan x ≡ false → forget_nan_bits out ≡ cond (is_nan x) canonical_nan (model x)
+unfolding replicate
+one_lane model value x out lanes result array splat computed same found is_x number =
+  let is_value : value ≡ x = same_number value x is_x number in
+  let one : AllComputed model [ x ] result = rw (sym is_value) (subst (λ l. AllComputed model l result) splat computed) in
+  rw number (one_item model x out result one (rw (sym same) found) number)
+
+at_or : (xs : List Float) (i : ℕ) {x : Float} (d : Float) → get_elem? xs i ≡ Some x → get_or xs i d ≡ x
+unfolding get_or
+at_or [] i d found = absurd (grind_qf only (found))
+at_or (y ∷ xs) zero d found = grind_qf only (found)
+at_or (y ∷ xs) (suc i) d found = at_or xs i d found
+
+-- One of several lanes.
+pub lane_at : (model : Float → Float) (lanes result array : List Float) (i : ℕ) (value x out : Float) →
+  AllComputed model lanes result → array ≡ result → get_elem? array i ≡ Some out → get_elem? lanes i ≡ Some value →
+  i < length lanes → forget_nan_bits value ≡ x → is_nan x ≡ false →
+  forget_nan_bits out ≡ cond (is_nan x) canonical_nan (model x)
+lane_at model lanes result array i value x out computed same found lane inside is_x number =
+  let is_value : value ≡ x = same_number value x is_x number in
+  ap forget_nan_bits (sym (at_or result i _ (ap (λ l. get_elem? l i) (sym same) ∙ found)))
+    ∙ computed.1 i inside (ap is_nan (at_or lanes i _ lane ∙ is_value) ∙ number)
+    ∙ ap model (at_or lanes i _ lane ∙ is_value)
+    ∙ sym (ap (λ b. cond b canonical_nan (model x)) number)

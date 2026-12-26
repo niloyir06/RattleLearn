@@ -1,0 +1,200 @@
+-- Why the sums that are gathered row by row are those of each cluster's rows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_to, line
+from Rattle.algebra.specs.Sums use item_table, line_table
+from Rattle.cluster.specs use AtMost, divided, gather, tallied, zeros
+from Rattle.math.specs use chosen, column, count, item, mean, part, sum_from
+use Rattle.math.specs as math
+from Rattle.math.specs.Tables use length-over, over_shift, table, table_same
+from Rattle.neighbors.specs use label_at
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from native.List use drop, drop_of_length-le, get_elem?, length, length-set, set, take
+from std.Option use some
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub label_table : (f : ℕ → ℕ) (count i : ℕ) → i < count → label_at i (table f count) ≡ f i
+label_table f zero i inside = absurd omega
+label_table f (suc count) zero inside = refl
+label_table f (suc count) (suc i) inside =
+  ap (label_at i) (over_shift f 0 count) ∙ label_table (λ j. f (suc j)) count i omega
+
+table_labels : (xs : List ℕ) → table (λ i. label_at i xs) (length xs) ≡ xs
+table_labels [] = refl
+table_labels (x ∷ xs) = ap (λ l. x ∷ l) (over_shift (λ i. label_at i (x ∷ xs)) 0 (length xs) ∙ table_labels xs)
+
+pub label_found : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x → x ≡ label_at i xs
+label_found [] i found = absurd grind_qf
+label_found (y ∷ xs) zero found = grind_qf only (found)
+label_found (y ∷ xs) (suc i) found = label_found xs i found
+
+pub line_set_same : (rows : List (List Float)) (i : ℕ) (row : List Float) → i < length rows → line i (set rows i row) ≡ row
+line_set_same [] i row inside = absurd omega
+line_set_same (_ ∷ rows) zero row _ = refl
+line_set_same (_ ∷ rows) (suc i) row inside = line_set_same rows i row omega
+
+pub line_set_other : (rows : List (List Float)) (i j : ℕ) (row : List Float) → j ≢ i → line j (set rows i row) ≡ line j rows
+line_set_other [] i j row _ = refl
+line_set_other (_ ∷ rows) zero zero row differ = absurd (differ refl)
+line_set_other (_ ∷ rows) zero (suc j) row _ = refl
+line_set_other (_ ∷ rows) (suc i) zero row _ = refl
+line_set_other (_ ∷ rows) (suc i) (suc j) row differ = line_set_other rows i j row (λ e. differ (ap suc e))
+
+label_set_same : (xs : List ℕ) (i x : ℕ) → i < length xs → label_at i (set xs i x) ≡ x
+label_set_same [] i x inside = absurd omega
+label_set_same (_ ∷ xs) zero x _ = refl
+label_set_same (_ ∷ xs) (suc i) x inside = label_set_same xs i x omega
+
+label_set_other : (xs : List ℕ) (i j x : ℕ) → j ≢ i → label_at j (set xs i x) ≡ label_at j xs
+label_set_other [] i j x _ = refl
+label_set_other (_ ∷ xs) zero zero x differ = absurd (differ refl)
+label_set_other (_ ∷ xs) zero (suc j) x _ = refl
+label_set_other (_ ∷ xs) (suc i) zero x _ = refl
+label_set_other (_ ∷ xs) (suc i) (suc j) x differ = label_set_other xs i j x (λ e. differ (ap suc e))
+
+pub set_past : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → length xs ≤ i → set xs i x ≡ xs
+set_past [] i x _ = refl
+set_past (_ ∷ xs) zero x past = absurd omega
+set_past (y ∷ xs) (suc i) x past = ap (λ l. y ∷ l) (set_past xs i x omega)
+
+-- A label that is counted once more is still at most one more than the bound.
+pub label_grows : (xs : List ℕ) (i n : ℕ) → ((c : ℕ) → label_at c xs ≤ n) → (c : ℕ) → label_at c (set xs i (label_at i xs + 1)) ≤ n + 1
+label_grows [] i n bound c = omega
+label_grows (x ∷ xs) zero n bound zero = omega only (bound 0)
+label_grows (x ∷ xs) zero n bound (suc c) = omega only (bound (suc c))
+label_grows (x ∷ xs) (suc i) n bound zero = omega only (bound 0)
+label_grows (x ∷ xs) (suc i) n bound (suc c) = label_grows xs i n (λ c. bound (suc c)) c
+
+-- ---- The loop over the rows
+
+pub gather_next : (sums : List (List Float)) (owners : List ℕ) (rows : List (List Float)) (i next : ℕ) {owner : ℕ} {row : List Float} →
+  get_elem? owners i ≡ some owner → get_elem? rows i ≡ some row → next ≡ i + 1 →
+  gather (set sums owner (add_to (line owner sums) row)) (drop next owners) (drop next rows) ≡ gather sums (drop i owners) (drop i rows)
+gather_next sums owners rows i next {owner} {row} one other step =
+  (λ k. gather (set sums owner (add_to (line owner sums) row)) (drop (step k) owners) (drop (step k) rows))
+    ∙ (λ k. gather sums (sym (drop_next owners i one) k) (sym (drop_next rows i other) k))
+
+pub tallied_next : (sizes owners : List ℕ) (rows : List (List Float)) (i next : ℕ) {owner : ℕ} {row : List Float} →
+  get_elem? owners i ≡ some owner → get_elem? rows i ≡ some row → next ≡ i + 1 →
+  tallied (set sizes owner (label_at owner sizes + 1)) (drop next owners) (drop next rows) ≡ tallied sizes (drop i owners) (drop i rows)
+tallied_next sizes owners rows i next {owner} {row} one other step =
+  (λ k. tallied (set sizes owner (label_at owner sizes + 1)) (drop (step k) owners) (drop (step k) rows))
+    ∙ (λ k. tallied sizes (sym (drop_next owners i one) k) (sym (drop_next rows i other) k))
+
+pub gather_end : (sums : List (List Float)) (owners : List ℕ) (rows : List (List Float)) (i : ℕ) →
+  (length rows ≤ i) ⊎ (length owners ≤ i) → gather sums (drop i owners) (drop i rows) ≡ sums
+gather_end sums owners rows i (inr past) = ap (λ l. gather sums l (drop i rows)) (drop_of_length-le owners past)
+gather_end sums owners rows i (inl past) = ap (gather sums (drop i owners)) (drop_of_length-le rows past) ∙ none (drop i owners)
+  where
+    none : (owners : List ℕ) → gather sums owners [] ≡ sums
+    none [] = refl
+    none (_ ∷ _) = refl
+
+pub tallied_end : (sizes owners : List ℕ) (rows : List (List Float)) (i : ℕ) →
+  (length rows ≤ i) ⊎ (length owners ≤ i) → tallied sizes (drop i owners) (drop i rows) ≡ sizes
+tallied_end sizes owners rows i (inr past) = ap (λ l. tallied sizes l (drop i rows)) (drop_of_length-le owners past)
+tallied_end sizes owners rows i (inl past) = ap (tallied sizes (drop i owners)) (drop_of_length-le rows past) ∙ none (drop i owners)
+  where
+    none : (owners : List ℕ) → tallied sizes owners [] ≡ sizes
+    none [] = refl
+    none (_ ∷ _) = refl
+
+-- ---- What a cluster's sums and size come to
+
+pub pick : (owner c : ℕ) → owner ≡ c → (x : Float) (more less : List Float) → cond (eqb owner c) (x ∷ more) less ≡ x ∷ more
+pick owner c same x more less = ap (λ test. cond test (x ∷ more) less) (let e : eqb owner c ≡ true = grind in e)
+
+pub skip : (owner c : ℕ) → c ≢ owner → (more less : List Float) → cond (eqb owner c) more less ≡ less
+skip owner c differ more less = ap (λ test. cond test more less) (let e : eqb owner c ≡ false = grind in e)
+
+pub gathered : (sums rows : List (List Float)) (owners : List ℕ) (c width : ℕ) → c < length sums → length (line c sums) ≡ width →
+  (length (line c (gather sums owners rows)) ≡ width)
+  × ((j : ℕ) → j < width → item j (line c (gather sums owners rows)) ≡ sum_from (item j (line c sums)) (chosen c owners (column j rows)))
+gathered sums rows [] c width _ size = (size, λ j _. refl)
+gathered sums [] (owner ∷ owners) c width _ size = (size, λ j _. refl)
+gathered sums (row ∷ rows) (owner ∷ owners) c width inside size = go (ℕ_discrete c owner) (gathered (set sums owner (add_to (line owner sums) row)) rows owners c width)
+  where
+    go : Dec (c ≡ owner) →
+      (c < length (set sums owner (add_to (line owner sums) row)) → length (line c (set sums owner (add_to (line owner sums) row))) ≡ width →
+        (length (line c (gather (set sums owner (add_to (line owner sums) row)) owners rows)) ≡ width)
+        × ((j : ℕ) → j < width → item j (line c (gather (set sums owner (add_to (line owner sums) row)) owners rows))
+            ≡ sum_from (item j (line c (set sums owner (add_to (line owner sums) row)))) (chosen c owners (column j rows)))) →
+      (length (line c (gather (set sums owner (add_to (line owner sums) row)) owners rows)) ≡ width)
+      × ((j : ℕ) → j < width → item j (line c (gather (set sums owner (add_to (line owner sums) row)) owners rows))
+          ≡ sum_from (item j (line c sums)) (chosen c (owner ∷ owners) (column j (row ∷ rows))))
+    go (yes same) rest =
+      let here : line c (set sums owner (add_to (line owner sums) row)) ≡ add_to (line c sums) row =
+        ap (λ o. line c (set sums o (add_to (line o sums) row))) (sym same) ∙ line_set_same sums c (add_to (line c sums) row) inside in
+      let is = rest (omega only (inside, length-set sums owner (add_to (line owner sums) row))) (ap length here ∙ length-over _ 0 (length (line c sums)) ∙ size) in
+      (is.0, λ j below.
+        is.1 j below
+          ∙ ap (λ x. sum_from x (chosen c owners (column j rows)))
+              (ap (item j) here ∙ item_table (λ j. add binary64 (item j (line c sums)) (item j row)) (length (line c sums)) j (omega only (below, size)))
+          ∙ ap (sum_from (item j (line c sums))) (sym (pick owner c (sym same) (item j row) (chosen c owners (column j rows)) (chosen c owners (column j rows)))))
+    go (no differ) rest =
+      let here : line c (set sums owner (add_to (line owner sums) row)) ≡ line c sums = line_set_other sums owner c (add_to (line owner sums) row) differ in
+      let is = rest (omega only (inside, length-set sums owner (add_to (line owner sums) row))) (ap length here ∙ size) in
+      (is.0, λ j below.
+        is.1 j below ∙ ap (λ l. sum_from (item j l) (chosen c owners (column j rows))) here
+          ∙ ap (sum_from (item j (line c sums))) (sym (skip owner c differ (item j row ∷ chosen c owners (column j rows)) (chosen c owners (column j rows)))))
+
+pub counted : (sizes : List ℕ) (rows : List (List Float)) (owners : List ℕ) (c j : ℕ) → c < length sizes →
+  label_at c (tallied sizes owners rows) ≡ label_at c sizes + length (chosen c owners (column j rows))
+counted sizes rows [] c j _ = omega
+counted sizes [] (owner ∷ owners) c j _ = omega
+counted sizes (row ∷ rows) (owner ∷ owners) c j inside =
+  go (ℕ_discrete c owner)
+    (counted (set sizes owner (label_at owner sizes + 1)) rows owners c j (omega only (inside, length-set sizes owner (label_at owner sizes + 1))))
+  where
+    go : Dec (c ≡ owner) →
+      label_at c (tallied (set sizes owner (label_at owner sizes + 1)) owners rows)
+        ≡ label_at c (set sizes owner (label_at owner sizes + 1)) + length (chosen c owners (column j rows)) →
+      label_at c (tallied (set sizes owner (label_at owner sizes + 1)) owners rows)
+        ≡ label_at c sizes + length (chosen c (owner ∷ owners) (column j (row ∷ rows)))
+    go (yes same) rest =
+      let here : label_at c (set sizes owner (label_at owner sizes + 1)) ≡ label_at c sizes + 1 =
+        ap (λ o. label_at c (set sizes o (label_at o sizes + 1))) (sym same) ∙ label_set_same sizes c (label_at c sizes + 1) inside in
+      omega only (rest, here, ap length (pick owner c (sym same) (item j row) (chosen c owners (column j rows)) (chosen c owners (column j rows))))
+    go (no differ) rest =
+      omega only (rest, label_set_other sizes owner c (label_at owner sizes + 1) differ,
+        ap length (skip owner c differ (item j row ∷ chosen c owners (column j rows)) (chosen c owners (column j rows))))
+
+pub no_labels : (count c : ℕ) → label_at c (table (λ _. 0) count) ≤ 0
+no_labels zero c = omega
+no_labels (suc count) zero = omega
+no_labels (suc count) (suc c) = subst (λ l. label_at c l ≤ 0) (sym (over_shift (λ _. 0) 0 count)) (no_labels count c)
+
+-- ---- A block at a time
+
+pub gather_block : (sums : List (List Float)) (owners : List ℕ) (rows : List (List Float)) (at end : ℕ) → at ≤ end →
+  gather (gather sums (take at owners) (take at rows)) (part at end owners) (part at end rows) ≡ gather sums (take end owners) (take end rows)
+gather_block sums owners rows zero end order = refl
+gather_block sums owners rows (suc at) zero order = absurd omega
+gather_block sums [] rows (suc at) (suc end) order = refl
+gather_block sums (owner ∷ owners) [] (suc at) (suc end) order = none (part at end owners)
+  where
+    none : (owners : List ℕ) → gather sums owners [] ≡ sums
+    none [] = refl
+    none (_ ∷ _) = refl
+gather_block sums (owner ∷ owners) (row ∷ rows) (suc at) (suc end) order =
+  gather_block (set sums owner (add_to (line owner sums) row)) owners rows at end omega
+
+pub tallied_block : (sizes owners : List ℕ) (rows : List (List Float)) (at end : ℕ) → at ≤ end →
+  tallied (tallied sizes (take at owners) (take at rows)) (part at end owners) (part at end rows) ≡ tallied sizes (take end owners) (take end rows)
+tallied_block sizes owners rows zero end order = refl
+tallied_block sizes owners rows (suc at) zero order = absurd omega
+tallied_block sizes [] rows (suc at) (suc end) order = refl
+tallied_block sizes (owner ∷ owners) [] (suc at) (suc end) order = none (part at end owners)
+  where
+    none : (owners : List ℕ) → tallied sizes owners [] ≡ sizes
+    none [] = refl
+    none (_ ∷ _) = refl
+tallied_block sizes (owner ∷ owners) (row ∷ rows) (suc at) (suc end) order =
+  tallied_block (set sizes owner (label_at owner sizes + 1)) owners rows at end omega

@@ -1,0 +1,61 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.algebra.specs use line
+from Rattle.columns.crate.needs use beside-loop-row-preserved-goal, impl-Transform-for-Chained-A-B-transform_all-returns-goal, impl-Transform-for-Divided-A-B-transform_all-returns-goal
+use Rattle.columns.specs as specs
+from Rattle.core.specs.Lemmas.Auto use auto
+from RattleGenerated.Prelude use [], drop, refl, ◌++◌, ◌∷◌, ◌≡◌
+from RattleIeee.Float use Float
+from Rattle.model.specs use map_twice
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+next_beside : (row : List Float) (left right : List (List Float)) (i : ℕ) →
+  specs.beside (row ∷ left) (drop i right) ≡ (row ++ line i right) ∷ specs.beside left (drop (suc i) right)
+next_beside row left [] zero = ap (λ l. l ∷ specs.beside left []) (sym (append-nil row))
+next_beside row left [] (suc i) = ap (λ l. l ∷ specs.beside left []) (sym (append-nil row))
+next_beside row left (one ∷ right) zero = refl
+next_beside row left (one ∷ right) (suc i) = next_beside row left right i
+
+pub beside-loop-row-preserved {𝓁} : beside-loop-row-preserved-goal {𝓁}
+beside-loop-row-preserved known =
+  let after : known.i.result ≡ suc known.loop-row.i = grind only (known.i.is) in
+  let next = next_beside known.in-Some.field-0.now known.borrow-next.new known.args.right.now known.loop-row.i in
+  let joined : known.loop-x-2.joined ≡ known.in-Some.field-0.now ++ line known.loop-row.i known.args.right.now = grind (append-nil) in
+  let rows : known.loop-row.row-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new = grind_qf in
+  let pushed : known.borrow-push-3.new ≡ known.loop-row.out ++ [ known.loop-x-2.joined ] = known.push-3.ensures.value in
+  (grind only (known.i.is, rows, known.loop-row.invariant.0),
+   ap (λ l. l ++ specs.beside known.borrow-next.new (drop known.i.result known.args.right.now)) (pushed ∙ ap (λ l. known.loop-row.out ++ [ l ]) joined)
+     ∙ append_assoc known.loop-row.out [ known.in-Some.field-0.now ++ line known.loop-row.i known.args.right.now ] (specs.beside known.borrow-next.new (drop known.i.result known.args.right.now))
+     ∙ ap (λ n. known.loop-row.out ++ ((known.in-Some.field-0.now ++ line known.loop-row.i known.args.right.now) ∷ specs.beside known.borrow-next.new (drop n known.args.right.now))) after
+     ∙ ap (λ l. known.loop-row.out ++ l) (sym next)
+     ∙ ap (λ l. known.loop-row.out ++ specs.beside l (drop known.loop-row.i known.args.right.now)) (sym rows)
+     ∙ known.loop-row.invariant.1)
+
+pub impl-Transform-for-Divided-A-B-transform_all-returns {𝓁} : impl-Transform-for-Divided-A-B-transform_all-returns-goal {𝓁}
+impl-Transform-for-Divided-A-B-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let rows = known.args.rows.now in
+  let changed_a = generics.A-Transform.changed it.chosen in
+  let changed_b = generics.B-Transform.changed it.rest in
+  let part_a : known.deref-2.result.now ≡ map (specs.picked it.columns) rows =
+    grind_qf only (known.deref-2.ensures.value, known.picked_columns.ensures.value, known.deref.ensures.value) in
+  let part_b : known.deref-4.result.now ≡ map (specs.picked it.others) rows =
+    grind_qf only (known.deref-4.ensures.value, known.picked_columns-2.ensures.value, known.deref-3.ensures.value) in
+  let left : known.deref-5.result.now ≡ map (λ row. changed_a (specs.picked it.columns row)) rows =
+    known.deref-5.ensures.value ∙ known.transform_all-left.ensures.value ∙ ap (map changed_a) part_a ∙ map_twice (specs.picked it.columns) changed_a rows in
+  let right : known.deref-6.result.now ≡ map (λ row. changed_b (specs.picked it.others row)) rows =
+    known.deref-6.ensures.value ∙ known.transform_all-right.ensures.value ∙ ap (map changed_b) part_b ∙ map_twice (specs.picked it.others) changed_b rows in
+  known.beside.ensures.value ∙ ap (λ l. specs.beside l known.deref-6.result.now) left ∙ ap (specs.beside (map (λ row. changed_a (specs.picked it.columns row)) rows)) right
+    ∙ specs.beside_map (λ row. changed_a (specs.picked it.columns row)) (λ row. changed_b (specs.picked it.others row)) rows
+
+pub impl-Transform-for-Chained-A-B-transform_all-returns {𝓁} : impl-Transform-for-Chained-A-B-transform_all-returns-goal {𝓁}
+impl-Transform-for-Chained-A-B-transform_all-returns generics known =
+  let first = generics.A-Transform.changed known.args.self.now.first in
+  let second = generics.B-Transform.changed known.args.self.now.second in
+  let made : known.deref.result.now ≡ map first known.args.rows.now = grind_qf only (known.deref.ensures.value, known.transform_all.ensures.value) in
+  known.transform_all-2.ensures.value ∙ ap (map second) made ∙ map_twice first second known.args.rows.now

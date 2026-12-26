@@ -1,0 +1,171 @@
+-- The nearest samples, and what they say.
+
+pub mod Packing
+pub mod Rows
+pub mod Turns
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.math.specs.Every use All
+from RattleIeee.Compare use le, lt
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+from Rattle.algebra.specs use line
+pub from Rattle.algebra.specs use parts
+from Rattle.math.specs use argmax, argmin, count, fused, item, mean, squared_distance, zero as nought
+pub from Rattle.math.specs use forget_nan_bits
+from RattleGenerated.Prelude use ⊤
+from Rattle.math.specs.Tables use table
+from Rattle.metrics.specs use tally
+from RattleIeee.Arithmetic use div, sub
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb
+from native.List use drop, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+abbrev pub distances : List (List Float) → List Float → List Float
+distances rows point = table (λ i. squared_distance point (line i rows)) (length rows)
+
+abbrev pub blanked : ℕ → List Float → List Float
+blanked at xs = table (λ i. cond (eqb i at) (inf false) (item i xs)) (length xs)
+
+-- Takes the place of the least item, then blanks it, and goes on.
+abbrev pub nearest_from : ℕ → List Float → List ℕ
+nearest_from zero xs = []
+nearest_from (suc k) xs = argmin xs ∷ nearest_from k (blanked (argmin xs) xs)
+
+abbrev pub nearest : ℕ → List Float → List ℕ
+nearest k xs = nearest_from k (blanked (length xs) xs)
+
+abbrev pub label_at : ℕ → List ℕ → ℕ
+label_at _ [] = 0
+label_at zero (x ∷ _) = x
+label_at (suc i) (_ ∷ xs) = label_at i xs
+
+abbrev pub labels_at : (labels places : List ℕ) → List ℕ
+labels_at labels places = map (λ place. label_at place labels) places
+
+abbrev pub items_at : List Float → List ℕ → List Float
+items_at xs places = map (λ place. item place xs) places
+
+abbrev pub shares : List ℕ → ℕ → List Float
+shares labels classes = table (λ class. div binary64 (count (tally class labels)) (count (length labels))) classes
+
+abbrev pub class_shares : List (List Float) → List ℕ → (classes k : ℕ) → List Float → List Float
+class_shares rows labels classes k point = shares (labels_at labels (nearest k (distances rows point))) classes
+
+abbrev pub classified : List (List Float) → List ℕ → (classes k : ℕ) → List Float → ℕ
+classified rows labels classes k point = argmax (class_shares rows labels classes k point)
+
+abbrev pub regressed : List (List Float) → List Float → ℕ → List Float → Float
+regressed rows targets k point = mean (items_at targets (nearest k (distances rows point)))
+
+-- ---- The fast way, which goes through the samples once and keeps the `k` nearest so far, each with its place.
+
+abbrev pub Entry : Type 0
+Entry = Float × ℕ
+
+abbrev pub last : List Entry → Float
+last [] = inf false
+last (entry ∷ []) = entry.0
+last (_ ∷ entry ∷ rest) = last (entry ∷ rest)
+
+-- Only a distance under this can still get in.
+abbrev pub limit : ℕ → List Entry → Float
+limit k best = cond (eqb (length best) k) (last best) (inf false)
+
+abbrev pub placed : Entry → List Entry → List Entry
+placed new [] = [ new ]
+placed new (entry ∷ rest) = cond (lt new.0 entry.0) (new ∷ entry ∷ rest) (entry ∷ placed new rest)
+
+-- Whether the sample at `p`, at distance `d`, goes before the one at `i`, at distance `e`.
+abbrev pub Before : (d : Float) (p : ℕ) (e : Float) (i : ℕ) → Type 0
+Before d p e i = (lt d e ≡ true) ⊎ ((le d e ≡ true) × (p < i))
+
+abbrev pub Chain : List Entry → Type 0
+Chain [] = Unit {0}
+Chain (entry ∷ rest) = All (λ other. Before entry.0 entry.1 other.0 other.1) rest × Chain rest
+
+abbrev pub Member : ℕ → List Entry → Type 0
+Member i [] = ⊥
+Member i (entry ∷ rest) = (entry.1 ≡ i) ⊎ Member i rest
+
+abbrev pub Real : List Float → Entry → Type 0
+Real seen entry = (entry.1 < length seen) × (item entry.1 seen ≡ entry.0) × (lt entry.0 (inf false) ≡ true)
+
+-- That `best` has the `k` nearest of the distances seen, or all that are finite if they are fewer.
+abbrev pub Kept : ℕ → List Entry → List Float → Type 0
+Kept k best seen =
+  Chain best × All (Real seen) best
+  × ((i : ℕ) → i < length seen →
+      Member i best ⊎ ((le (limit k best) (item i seen) ≡ true) × All (λ entry. Before entry.0 entry.1 (item i seen) i) best))
+
+-- ---- Distances from 8 rows at once
+
+-- The items of 8 rows, column by column, as plain floats. Only they have to be right, not what stands past the last row.
+abbrev pub IsPacked : ℕ → (rows some : List (List Float)) → Type 0
+IsPacked width rows some =
+  (length some ≡ width) × ((j i : ℕ) → j < width → i < 8 → forget_nan_bits (item i (line j some)) ≡ item j (line i rows))
+
+abbrev pub ArePacked : ℕ → List (List Float) → List (List (List Float)) → Type 0
+ArePacked width rows [] = length rows ≡ 0
+ArePacked width rows (some ∷ groups) = IsPacked width rows some × ArePacked width (drop 8 rows) groups
+
+-- The squared distance of a row from the `i`-th of them.
+abbrev pub reach : Float → List Float → List (List Float) → ℕ → Float
+reach total [] _ i = total
+reach total (_ ∷ _) [] i = total
+reach total (x ∷ xs) (some ∷ more) i =
+  reach (fused (sub binary64 x (forget_nan_bits (item i some))) (sub binary64 x (forget_nan_bits (item i some))) total) xs more i
+
+abbrev pub group_reaches : List (List Float) → List Float → List Float
+group_reaches some x = table (reach nought x some) 8
+
+abbrev pub all_reaches : List (List (List Float)) → List Float → List Float
+all_reaches [] x = []
+all_reaches (some ∷ groups) x = group_reaches some x ++ all_reaches groups x
+
+abbrev pub SameLength : (x y z w : List Float) → ℕ → Type 0
+SameLength x y z w n = (length x ≡ n) × (length y ≡ n) × (length z ≡ n) × (length w ≡ n)
+
+abbrev pub AllLong : ℕ → List (List (List Float)) → Type 0
+AllLong n [] = ⊤
+AllLong n (some ∷ groups) = (length some ≡ n) × AllLong n groups
+
+abbrev pub is_full : List (List Float) → ℕ → Bool
+is_full [] width = true
+is_full (row ∷ rows) width = cond (eqb (length row) width) (is_full rows width) false
+
+-- The definitions for many points at once.
+abbrev pub nearest_all : (rows points : List (List Float)) → ℕ → List (List ℕ)
+nearest_all rows points k = map (λ point. nearest k (distances rows point)) points
+
+abbrev pub class_shares_all : List (List Float) → List ℕ → (classes k : ℕ) → List (List Float) → List (List Float)
+class_shares_all rows labels classes k points = map (class_shares rows labels classes k) points
+
+abbrev pub classified_all : List (List Float) → List ℕ → (classes k : ℕ) → List (List Float) → List ℕ
+classified_all rows labels classes k points = map (classified rows labels classes k) points
+
+abbrev pub regressed_all : List (List Float) → List Float → ℕ → List (List Float) → List Float
+regressed_all rows targets k points = map (regressed rows targets k) points
+
+abbrev pub best_at : ℕ → List (List Entry) → List Entry
+best_at _ [] = []
+best_at zero (best ∷ _) = best
+best_at (suc q) (_ ∷ bests) = best_at q bests
+
+-- That each point's entries are the nearest of these rows.
+abbrev pub KeptAll : ℕ → List (List Entry) → (points rows : List (List Float)) → Type 0
+KeptAll k bests points rows =
+  (length bests ≡ length points)
+  × ((q : ℕ) → q < length points → Kept k (best_at q bests) (distances rows (line q points)))
+
+-- That `visit` takes the rows of a block in, after those of `before`.
+abbrev pub Visited : ℕ → (at size : ℕ) → (old new : List (List Entry)) → (groups : List (List (List Float))) → (points : List (List Float)) → Type 0
+Visited k at size old new groups points =
+  (width : ℕ) (before block : List (List Float)) → length before ≡ at → length block ≡ size → ArePacked width block groups →
+    is_full block width ≡ true → is_full points width ≡ true →
+    KeptAll k old points before → KeptAll k new points (before ++ block)
+
+abbrev pub places : List Entry → List ℕ
+places best = map (λ entry. entry.1) best

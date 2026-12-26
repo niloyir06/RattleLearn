@@ -1,0 +1,442 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs use line
+from Rattle.math.specs use argmax, count, exp, item, ln, maximum, sum, sum_from
+from Rattle.metrics.specs use tally
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+from Rattle.bayes.crate.needs use
+    gather_gaps-loop-i-preserved-goal,
+    gather_gaps-returns-goal,
+    averaged-loop-sum-preserved-goal,
+    averaged-returns-goal,
+    add_weighed_gaps-loop-i-preserved-goal,
+    add_weighed_gaps-returns-goal,
+    gather_weighed-loop-i-preserved-goal,
+    gather_weighed-returns-goal,
+    gather_weighed_gaps-loop-i-preserved-goal,
+    gather_weighed_gaps-returns-goal,
+    all_averaged-loop-class-preserved-goal,
+    fit_weighted-returns-goal,
+    fit-start-preserved-goal,
+    fit-middles-preserved-goal,
+    fit-widths-preserved-goal,
+    fit-returns-clause-means-goal,
+    fit-returns-clause-variances-goal,
+    logs-loop-x-preserved-goal,
+    logs-returns-goal,
+    norms-loop-j-preserved-goal,
+    norms-returns-goal,
+    surprise-loop-j-preserved-goal,
+    impl-Gaussian-joint_by-loop-class-preserved-goal,
+    impl-Gaussian-joint_by-returns-goal,
+    impl-Gaussian-joint_all-loop-class-preserved-goal,
+    impl-Gaussian-joint_all-loop-point-preserved-goal,
+    impl-Gaussian-joint_all-returns-goal,
+    impl-Gaussian-predict_all-loop-joint-preserved-goal,
+    impl-Gaussian-predict_all-returns-goal,
+    impl-Gaussian-probabilities_all-loop-joint-preserved-goal,
+    impl-Gaussian-probabilities_all-returns-goal,
+    impl-Gaussian-joint-loop-class-preserved-goal, impl-Gaussian-joint-returns-goal,
+    normalized-loop-i-preserved-goal, normalized-returns-goal, priors-loop-class-preserved-goal,
+    priors-returns-goal, relative-loop-i-preserved-goal, relative-returns-goal,
+    surprises-loop-j-preserved-goal,
+    surprises-returns-goal
+use Rattle.bayes.specs as specs
+from Rattle.math.specs.Tables use over, over_next, table, table_done, table_push, table_step
+from Rattle.algebra.specs.Sums use item_found
+from Rattle.bayes.crate.proofs.Batches use joint_is, map_twice
+from Rattle.algebra.specs use add_scaled, add_square_gaps, quotients
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.bayes.crate.proofs.Passes use class_means_are, class_variances_are, gaps_end, gaps_next, gathered_end, gathered_next, spreads_are
+from Rattle.cluster.specs use gather, tallied
+from Rattle.cluster.specs.Gather use no_labels, set_past
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.math.specs.Tables use fill_done, fill_next, fill_reads, length-over
+from Rattle.neighbors.specs use label_at
+from native.List use drop, length-map, set
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from RattleIeee.Compare use eq
+from Rattle.math.specs use one, zero
+from RattleGenerated.Prelude use Bool, List, [], cond, false, true, inl, inr, length, ltb, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌⊎◌
+
+pub mod Batches
+pub mod Passes
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub priors-loop-class-preserved {𝓁} : priors-loop-class-preserved-goal {𝓁}
+priors-loop-class-preserved known = grind (
+  table_step (λ class. div binary64 (count (tally class known.args.labels.now)) (count (length known.args.labels.now))) known.loop-class.out known.loop-class.class
+    (known.args.classes) (grind_qf))
+
+pub priors-returns {𝓁} : priors-returns-goal {𝓁}
+priors-returns known = grind (
+  table_done (λ class. div binary64 (count (tally class known.args.labels.now)) (count (length known.args.labels.now))) known.loop-class.out known.loop-class.class
+    (known.args.classes) (grind))
+
+pub surprises-loop-j-preserved {𝓁} : surprises-loop-j-preserved-goal {𝓁}
+surprises-loop-j-preserved known = grind (
+  table_step (specs.surprise known.args.means.now known.args.variances.now known.args.point.now) known.loop-j.out known.loop-j.j
+    (length known.args.point.now) (grind_qf))
+
+pub surprises-returns {𝓁} : surprises-returns-goal {𝓁}
+surprises-returns known = grind (
+  table_done (specs.surprise known.args.means.now known.args.variances.now known.args.point.now) known.loop-j.out known.loop-j.j
+    (length known.args.point.now) (grind))
+
+pub impl-Gaussian-joint-loop-class-preserved {𝓁} : impl-Gaussian-joint-loop-class-preserved-goal {𝓁}
+impl-Gaussian-joint-loop-class-preserved known = grind (
+  table_step (specs.joint_item known.args.self.now.priors known.args.self.now.means known.args.self.now.variances known.args.point.now) known.loop-class.out known.loop-class.class
+    (length known.args.self.now.priors) (grind_qf))
+
+pub impl-Gaussian-joint-returns {𝓁} : impl-Gaussian-joint-returns-goal {𝓁}
+impl-Gaussian-joint-returns known = grind (
+  table_done (specs.joint_item known.args.self.now.priors known.args.self.now.means known.args.self.now.variances known.args.point.now) known.loop-class.out known.loop-class.class
+    (length known.args.self.now.priors) (grind))
+
+pub relative-loop-i-preserved {𝓁} : relative-loop-i-preserved-goal {𝓁}
+relative-loop-i-preserved known = grind (
+  table_step (λ i. exp (sub binary64 (item i known.args.xs.now) (maximum known.args.xs.now))) known.loop-i.out known.loop-i.i
+    (length known.args.xs.now) (grind_qf))
+
+pub relative-returns {𝓁} : relative-returns-goal {𝓁}
+relative-returns known = grind (
+  table_done (λ i. exp (sub binary64 (item i known.args.xs.now) (maximum known.args.xs.now))) known.loop-i.out known.loop-i.i
+    (length known.args.xs.now) (grind))
+
+pub normalized-loop-i-preserved {𝓁} : normalized-loop-i-preserved-goal {𝓁}
+normalized-loop-i-preserved known = grind (
+  table_step (λ i. div binary64 (item i known.args.xs.now) (sum known.args.xs.now)) known.loop-i.out known.loop-i.i
+    (length known.args.xs.now) (grind_qf))
+
+pub normalized-returns {𝓁} : normalized-returns-goal {𝓁}
+normalized-returns known = grind (
+  table_done (λ i. div binary64 (item i known.args.xs.now) (sum known.args.xs.now)) known.loop-i.out known.loop-i.i
+    (length known.args.xs.now) (grind))
+
+pub logs-loop-x-preserved {𝓁} : logs-loop-x-preserved-goal {𝓁}
+logs-loop-x-preserved known = grind (append_assoc)
+
+pub logs-returns {𝓁} : logs-returns-goal {𝓁}
+logs-returns known = grind (append-nil)
+
+pub norms-loop-j-preserved {𝓁} : norms-loop-j-preserved-goal {𝓁}
+norms-loop-j-preserved known = grind (table_step (λ j. ln (mul binary64 specs.two_pi (item j known.args.variances.now))) known.loop-j.out known.loop-j.j known.args.width (grind_qf))
+
+pub norms-returns {𝓁} : norms-returns-goal {𝓁}
+norms-returns known = grind (table_done (λ j. ln (mul binary64 specs.two_pi (item j known.args.variances.now))) known.loop-j.out known.loop-j.j known.args.width (grind))
+
+pub surprise-loop-j-preserved {𝓁} : surprise-loop-j-preserved-goal {𝓁}
+surprise-loop-j-preserved known =
+  let j = known.loop-j.j in
+  let inside : j < length known.args.point.now = grind_qf in
+  let point = item_found known.args.point.now j known.element-point.is in
+  let total : known.total.result ≡ add binary64 known.loop-j.total ((specs.normed_surprise known.args.means.now known.args.variances.now known.args.norms.now known.args.point.now) j) =
+    grind_qf only (known.total.is, known.gap.is, known.item.ensures.value, known.item-2.ensures.value, known.item-3.ensures.value, point) in
+  (λ i. sum_from (total i) (over (specs.normed_surprise known.args.means.now known.args.variances.now known.args.norms.now known.args.point.now) (known.j.is i) (length known.args.point.now - known.j.is i)))
+    ∙ ap (sum_from known.loop-j.total) (sym (over_next (specs.normed_surprise known.args.means.now known.args.variances.now known.args.norms.now known.args.point.now) j (length known.args.point.now) inside)) ∙ known.loop-j.invariant
+
+pub impl-Gaussian-joint_by-loop-class-preserved {𝓁} : impl-Gaussian-joint_by-loop-class-preserved-goal {𝓁}
+impl-Gaussian-joint_by-loop-class-preserved known =
+  let class = known.loop-class.class in
+  let inside : class < length known.args.logs.now = grind_qf in
+  let log = item_found known.args.logs.now class known.element-logs.is in
+  let total : known.surprise-total.result ≡ specs.total_surprise (line class known.args.self.now.means) (line class known.args.self.now.variances) (line class known.args.norms.now) known.args.point.now =
+    grind_qf only (known.surprise-total.ensures.value, known.line.ensures.value, known.line-2.ensures.value, known.line-3.ensures.value, known.deref.ensures.value, known.deref-2.ensures.value) in
+  table_push (specs.joint_item_by known.args.logs.now known.args.self.now.means known.args.self.now.variances known.args.norms.now known.args.point.now) known.loop-class.out _ class known.class.result (length known.args.logs.now) _ inside known.class.is known.push.ensures.value
+    (known.reduced.ensures.value ∙ (λ i. specs.reduced (log i) (total i))) known.loop-class.invariant
+
+pub impl-Gaussian-joint_by-returns {𝓁} : impl-Gaussian-joint_by-returns-goal {𝓁}
+impl-Gaussian-joint_by-returns known = grind (table_done (specs.joint_item_by known.args.logs.now known.args.self.now.means known.args.self.now.variances known.args.norms.now known.args.point.now) known.loop-class.out known.loop-class.class (length known.args.logs.now) (grind))
+
+pub impl-Gaussian-joint_all-loop-class-preserved {𝓁} : impl-Gaussian-joint_all-loop-class-preserved-goal {𝓁}
+impl-Gaussian-joint_all-loop-class-preserved known = grind (table_step (λ class. specs.norms known.len-width.result (line class known.args.self.now.variances)) known.loop-class.all_norms known.loop-class.class (length known.logs-logs.result) (grind_qf))
+
+pub impl-Gaussian-joint_all-loop-point-preserved {𝓁} : impl-Gaussian-joint_all-loop-point-preserved-goal {𝓁}
+impl-Gaussian-joint_all-loop-point-preserved known =
+  let point = known.in-Some.field-0.now in
+  let width = known.len-width.result in
+  let shares = known.args.self.now.priors in
+  let logs : known.logs-logs.result ≡ specs.logs shares = known.logs-logs.ensures.value ∙ ap specs.logs known.deref.ensures.value in
+  let count : length known.logs-logs.result ≡ length shares = ap length logs ∙ length-map shares ln in
+  let f : ℕ → List Float = λ class. specs.norms width (line class known.args.self.now.variances) in
+  let norms : known.loop-class.all_norms ≡ table f (length shares) =
+    sym (table_done f known.loop-class.all_norms known.loop-class.class (length known.logs-logs.result) (grind_qf only (known.loop-class-test.is, known.len-2.ensures.value)))
+      ∙ known.loop-class.invariant ∙ ap (table f) count in
+  let value : known.if-len-width.value ≡ specs.joint shares known.args.self.now.means known.args.self.now.variances point = elim known.if-len-width.branch [
+      inl way ↦
+        way.value-is ∙ way.joint_by.ensures.value
+          ∙ (λ i. specs.joint_by ((way.deref-then-len-width.ensures.value ∙ logs) i) known.args.self.now.means known.args.self.now.variances
+              ((way.deref-then-len-width-2.ensures.value ∙ norms) i) (way.deref-then-len-width-3.ensures.value i))
+          ∙ joint_is shares known.args.self.now.means known.args.self.now.variances point width (grind_qf only (way.if-len-width.is, known.len-4.ensures.value))
+    | inr way ↦ way.value-is ∙ way.joint.ensures.value ∙ ap (specs.joint shares known.args.self.now.means known.args.self.now.variances) way.deref-else-len-width.ensures.value
+    ] in
+  grind (append_assoc, value)
+
+pub impl-Gaussian-joint_all-returns {𝓁} : impl-Gaussian-joint_all-returns-goal {𝓁}
+impl-Gaussian-joint_all-returns known = grind (append-nil)
+
+pub impl-Gaussian-predict_all-loop-joint-preserved {𝓁} : impl-Gaussian-predict_all-loop-joint-preserved-goal {𝓁}
+impl-Gaussian-predict_all-loop-joint-preserved known = grind (append_assoc)
+
+pub impl-Gaussian-predict_all-returns {𝓁} : impl-Gaussian-predict_all-returns-goal {𝓁}
+impl-Gaussian-predict_all-returns known =
+  let done : known.loop-joint.out ≡ map argmax known.joint_all-all.result = grind (append-nil known.loop-joint.out) in
+  done ∙ ap (map argmax) known.joint_all-all.ensures.value ∙ map_twice argmax known.args.self.now.priors known.args.self.now.means known.args.self.now.variances known.args.points.now
+
+pub impl-Gaussian-probabilities_all-loop-joint-preserved {𝓁} : impl-Gaussian-probabilities_all-loop-joint-preserved-goal {𝓁}
+impl-Gaussian-probabilities_all-loop-joint-preserved known = grind (append_assoc)
+
+pub impl-Gaussian-probabilities_all-returns {𝓁} : impl-Gaussian-probabilities_all-returns-goal {𝓁}
+impl-Gaussian-probabilities_all-returns known =
+  let f : List Float → List Float = λ joint. specs.normalized (specs.relative joint) in
+  let done : known.loop-joint.out ≡ map f known.joint_all-all.result = grind (append-nil known.loop-joint.out) in
+  done ∙ ap (map f) known.joint_all-all.ensures.value ∙ map_twice f known.args.self.now.priors known.args.self.now.means known.args.self.now.variances known.args.points.now
+
+pub gather_gaps-loop-i-preserved {𝓁} : gather_gaps-loop-i-preserved-goal {𝓁}
+gather_gaps-loop-i-preserved known =
+  let owners = known.args.owners.now in
+  let rows = known.args.rows.now in
+  let middles = known.args.means.now in
+  let owner = known.element-owners.value in
+  let sums = known.loop-i.sums in
+  let i = known.loop-i.i in
+  let inside : i < length rows = grind_qf only (known.loop-i-test.is, known.len.ensures.value) in
+  let found = has_some rows i inside in
+  let rest = gaps_next middles sums owners rows i known.i.result known.element-owners.is found.1 known.i.is ∙ known.loop-i.invariant in
+  let next : known.if-owner-len.sums ≡ set sums owner (add_square_gaps (line owner sums) (line owner middles) found.0) = elim known.if-owner-len.branch [
+      inl way ↦ way.sums-is ∙ ap (set sums owner)
+        (sym way.deref_mut.ensures.after ∙ way.add_square_gaps.ensures.value
+          ∙ (λ k. add_square_gaps ((way.deref_mut.ensures.before ∙ line_found sums owner way.element-sums.is) k) (way.line.ensures.value k)
+              ((way.deref.ensures.value ∙ line_found rows i way.element-rows.is ∙ sym (line_found rows i found.1)) k)))
+    | inr way ↦ way.sums-is ∙ sym (set_past sums owner _ (omega only (way.if-owner-len.is, known.len-3.ensures.value))) ] in
+  ap (λ l. specs.gather_gaps middles l (drop known.i.result owners) (drop known.i.result rows)) next ∙ rest
+
+pub gather_gaps-returns {𝓁} : gather_gaps-returns-goal {𝓁}
+gather_gaps-returns known =
+  let past : (length known.args.rows.now ≤ known.loop-i.i) ⊎ (length known.args.owners.now ≤ known.loop-i.i) =
+    grind_qf only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  known.end-sums ∙ sym (gaps_end known.args.means.now known.loop-i.sums known.args.owners.now known.args.rows.now known.loop-i.i past) ∙ known.loop-i.invariant
+
+pub averaged-loop-sum-preserved {𝓁} : averaged-loop-sum-preserved-goal {𝓁}
+averaged-loop-sum-preserved known = grind (append_assoc)
+
+pub averaged-returns {𝓁} : averaged-returns-goal {𝓁}
+averaged-returns known = grind (append-nil)
+
+-- ---- With weights
+
+when_true : {A : Type 0} (x y : A) {t : Bool} → t ≡ true → cond t x y ≡ x
+when_true x y is = ap (λ t. cond t x y) is
+
+when_false : {A : Type 0} (x y : A) {t : Bool} → t ≡ false → cond t x y ≡ y
+when_false x y is = ap (λ t. cond t x y) is
+
+pub add_weighed_gaps-loop-i-preserved {𝓁} : add_weighed_gaps-loop-i-preserved-goal {𝓁}
+add_weighed_gaps-loop-i-preserved known =
+  let old = known.args.sums.old in
+  let xs = known.args.xs.now in
+  let centers = known.args.centers.now in
+  let i = known.loop-i.i in
+  let f : (ℕ → Float) = (λ j. add binary64 (item j old) (mul binary64 known.args.weight (mul binary64 (sub binary64 (item j xs) (item j centers)) (sub binary64 (item j xs) (item j centers))))) in
+  let inside : i < length old = grind only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.sums-keeps_length) in
+  let gap : known.gap.result ≡ sub binary64 (item i xs) (item i centers) = known.gap.is ∙ (λ k. sub binary64 (known.item.ensures.value k) (known.item-2.ensures.value k)) in
+  let sum = item_found old i (sym (fill_reads f known.loop-i.sums old i known.loop-i.invariant inside) ∙ known.element-sums.is) in
+  fill_next f known.loop-i.sums old i known.i.result _ known.loop-i.invariant inside
+    (λ k. add binary64 (sum k) (mul binary64 known.args.weight (mul binary64 (gap k) (gap k)))) known.i.is
+
+pub add_weighed_gaps-returns {𝓁} : add_weighed_gaps-returns-goal {𝓁}
+add_weighed_gaps-returns known =
+  let old = known.args.sums.old in
+  let xs = known.args.xs.now in
+  let centers = known.args.centers.now in
+  known.end-sums
+    ∙ fill_done (λ j. add binary64 (item j old) (mul binary64 known.args.weight (mul binary64 (sub binary64 (item j xs) (item j centers)) (sub binary64 (item j xs) (item j centers)))))
+        known.loop-i.sums old known.loop-i.i known.loop-i.invariant (grind only (known.loop-i-test.is, known.len.ensures.value, known.loop-i.sums-keeps_length))
+
+pub gather_weighed-loop-i-preserved {𝓁} : gather_weighed-loop-i-preserved-goal {𝓁}
+gather_weighed-loop-i-preserved known =
+  let labels = known.args.labels.now in
+  let rows = known.args.rows.now in
+  let change = specs.with_row known.args.weights.now in
+  let label = known.element-labels.value in
+  let sums = known.loop-i.sums in
+  let i = known.loop-i.i in
+  let inside : i < length rows = grind_qf only (known.loop-i-test.is, known.len.ensures.value) in
+  let found = has_some rows i inside in
+  let rest = gathered_next change sums labels rows i known.i.result known.element-labels.is found.1 known.i.is ∙ known.loop-i.invariant in
+  let next : known.if-label-len.sums ≡ set sums label (change i label (line label sums) found.0) = elim known.if-label-len.branch [
+      inl way ↦ way.sums-is ∙ ap (set sums label)
+        (sym way.deref_mut.ensures.after ∙ way.add_scaled.ensures.value
+          ∙ (λ k. add_scaled ((way.deref_mut.ensures.before ∙ line_found sums label way.element-sums.is) k) (way.item.ensures.value k)
+              ((way.deref.ensures.value ∙ line_found rows i way.element-rows.is ∙ sym (line_found rows i found.1)) k)))
+    | inr way ↦ way.sums-is ∙ sym (set_past sums label _ (omega only (way.if-label-len.is, known.len-3.ensures.value))) ] in
+  ap (λ l. specs.gathered change known.i.result l (drop known.i.result labels) (drop known.i.result rows)) next ∙ rest
+
+pub gather_weighed-returns {𝓁} : gather_weighed-returns-goal {𝓁}
+gather_weighed-returns known =
+  let past : (length known.args.rows.now ≤ known.loop-i.i) ⊎ (length known.args.labels.now ≤ known.loop-i.i) =
+    grind_qf only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  known.end-sums ∙ sym (gathered_end (specs.with_row known.args.weights.now) known.loop-i.sums known.args.labels.now known.args.rows.now known.loop-i.i past) ∙ known.loop-i.invariant
+
+pub gather_weighed_gaps-loop-i-preserved {𝓁} : gather_weighed_gaps-loop-i-preserved-goal {𝓁}
+gather_weighed_gaps-loop-i-preserved known =
+  let labels = known.args.labels.now in
+  let rows = known.args.rows.now in
+  let change = specs.with_gaps known.args.means.now known.args.weights.now in
+  let label = known.element-labels.value in
+  let sums = known.loop-i.sums in
+  let i = known.loop-i.i in
+  let inside : i < length rows = grind_qf only (known.loop-i-test.is, known.len.ensures.value) in
+  let found = has_some rows i inside in
+  let rest = gathered_next change sums labels rows i known.i.result known.element-labels.is found.1 known.i.is ∙ known.loop-i.invariant in
+  let next : known.if-label-len.sums ≡ set sums label (change i label (line label sums) found.0) = elim known.if-label-len.branch [
+      inl way ↦ way.sums-is ∙ ap (set sums label)
+        (sym way.deref_mut.ensures.after ∙ way.add_weighed_gaps.ensures.value
+          ∙ (λ k. specs.add_weighed_gaps ((way.deref_mut.ensures.before ∙ line_found sums label way.element-sums.is) k) (way.item.ensures.value k) (way.line.ensures.value k)
+              ((way.deref.ensures.value ∙ line_found rows i way.element-rows.is ∙ sym (line_found rows i found.1)) k)))
+    | inr way ↦ way.sums-is ∙ sym (set_past sums label _ (omega only (way.if-label-len.is, known.len-3.ensures.value))) ] in
+  ap (λ l. specs.gathered change known.i.result l (drop known.i.result labels) (drop known.i.result rows)) next ∙ rest
+
+pub gather_weighed_gaps-returns {𝓁} : gather_weighed_gaps-returns-goal {𝓁}
+gather_weighed_gaps-returns known =
+  let past : (length known.args.rows.now ≤ known.loop-i.i) ⊎ (length known.args.labels.now ≤ known.loop-i.i) =
+    grind_qf only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  known.end-sums ∙ sym (gathered_end (specs.with_gaps known.args.means.now known.args.weights.now) known.loop-i.sums known.args.labels.now known.args.rows.now known.loop-i.i past) ∙ known.loop-i.invariant
+
+pub all_averaged-loop-class-preserved {𝓁} : all_averaged-loop-class-preserved-goal {𝓁}
+all_averaged-loop-class-preserved known =
+  let totals = known.args.totals.now in
+  let sums = known.args.sums.now in
+  let class = known.loop-class.class in
+  let total = item_found totals class known.element-totals.is in
+  let test_is : eq (item class totals) zero ≡ eq known.element-totals.value known.new.result = λ k. eq (sym total k) (sym known.new.ensures.value k) in
+  let by_is : known.if-total-new.by ≡ specs.divisor (item class totals) = elim known.if-total-new.branch [
+      inl way ↦ way.by-is ∙ way.new-by.ensures.value ∙ sym (when_true one (item class totals) (test_is ∙ way.if-total-new.is))
+    | inr way ↦ way.by-is ∙ total ∙ sym (when_false one (item class totals) (test_is ∙ way.if-total-new.is))
+    ] in
+  table_push (λ class. specs.averaged (line class sums) (specs.divisor (item class totals)) known.args.more) known.loop-class.out _ class known.class.result (length totals) _
+    (grind only (known.loop-class-test.is, known.len-2.ensures.value)) known.class.is known.push.ensures.value
+    (known.averaged.ensures.value ∙ (λ k. specs.averaged (known.line.ensures.value k) (by_is k) known.args.more)) known.loop-class.invariant
+
+pub fit-start-preserved {𝓁} : fit-start-preserved-goal {𝓁}
+fit-start-preserved known =
+  let class = known.start.class in
+  let inside : class < known.args.classes = known.start-test.is in
+  (table_push (λ _. specs.zeros known.args.width) known.start.sums _ class known.class.result known.args.classes _ inside known.class.is known.push.ensures.value known.zeros.ensures.value known.start.invariant.0,
+   table_push (λ _. specs.zeros known.args.width) known.start.gaps _ class known.class.result known.args.classes _ inside known.class.is known.push-2.ensures.value known.zeros-2.ensures.value known.start.invariant.1,
+   table_push (λ _. 0) known.start.sizes _ class known.class.result known.args.classes _ inside known.class.is known.push-3.ensures.value refl known.start.invariant.2)
+
+pub fit-middles-preserved {𝓁} : fit-middles-preserved-goal {𝓁}
+fit-middles-preserved known =
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let width = known.args.width in
+  let classes = known.args.classes in
+  let class = known.middles.class in
+  let inside : class < classes = known.middles-test.is in
+  let done : classes - known.start.class ≡ 0 = omega only (known.start-test.is) in
+  let sums_start : known.deref_mut.result.old ≡ table (λ _. specs.zeros width) classes =
+    known.deref_mut.ensures.before ∙ sym (table_done (λ _. specs.zeros width) known.start.sums known.start.class classes done) ∙ known.start.invariant.0 in
+  let sizes_start : known.deref_mut-2.result.old ≡ table (λ _. 0) classes =
+    known.deref_mut-2.ensures.before ∙ sym (table_done (λ _. 0) known.start.sizes known.start.class classes done) ∙ known.start.invariant.2 in
+  let same : length known.deref_mut.result.old ≡ length known.deref_mut-2.result.old =
+    ap length sums_start ∙ length-over _ 0 classes ∙ sym (length-over {A = ℕ} (λ _. 0) 0 classes) ∙ sym (ap length sizes_start) in
+  let sums : known.borrow-deref_mut.new ≡ gather (table (λ _. specs.zeros width) classes) labels rows =
+    sym known.deref_mut.ensures.after ∙ known.gather.ensures.sums same ∙ ap (λ l. gather l labels rows) sums_start in
+  let sizes : known.borrow-deref_mut-2.new ≡ tallied (table (λ _. 0) classes) labels rows =
+    sym known.deref_mut-2.ensures.after
+      ∙ (known.gather.ensures.sizes same 0 (λ c. subst (λ l. label_at c l ≤ 0) (sym sizes_start) (no_labels classes c))
+          (grind only (known.ranges.rows-length, known.target-width, known.wide_words))).0
+      ∙ ap (λ l. tallied l labels rows) sizes_start in
+  let value : known.quotients.result ≡ specs.class_means (specs.columns rows width) labels class =
+    known.quotients.ensures.value
+      ∙ (λ k. quotients ((known.line.ensures.value ∙ ap (line class) (known.deref-2.ensures.value ∙ sums)) k)
+          ((known.label_at.ensures.value ∙ ap (label_at class) (known.deref-3.ensures.value ∙ sizes)) k))
+      ∙ class_means_are rows width labels classes class inside in
+  table_push (specs.class_means (specs.columns rows width) labels) known.middles.means _ class known.class.result classes _ inside known.class.is known.push-4.ensures.value value known.middles.invariant
+
+pub fit-returns-clause-means {𝓁} : fit-returns-clause-means-goal {𝓁}
+fit-returns-clause-means known =
+  sym (table_done (specs.class_means (specs.columns known.args.rows.now known.args.width) known.args.labels.now) known.middles.means known.middles.class known.args.classes
+    (let e : known.args.classes - known.middles.class ≡ 0 = omega only (known.middles-test.is) in e)) ∙ known.middles.invariant
+
+pub fit-widths-preserved {𝓁} : fit-widths-preserved-goal {𝓁}
+fit-widths-preserved known =
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let width = known.args.width in
+  let classes = known.args.classes in
+  let class = known.widths.class in
+  let inside : class < classes = known.widths-test.is in
+  let done : classes - known.start.class ≡ 0 = omega only (known.start-test.is) in
+  let sums_start : known.deref_mut.result.old ≡ table (λ _. specs.zeros width) classes =
+    known.deref_mut.ensures.before ∙ sym (table_done (λ _. specs.zeros width) known.start.sums known.start.class classes done) ∙ known.start.invariant.0 in
+  let sizes_start : known.deref_mut-2.result.old ≡ table (λ _. 0) classes =
+    known.deref_mut-2.ensures.before ∙ sym (table_done (λ _. 0) known.start.sizes known.start.class classes done) ∙ known.start.invariant.2 in
+  let same : length known.deref_mut.result.old ≡ length known.deref_mut-2.result.old =
+    ap length sums_start ∙ length-over _ 0 classes ∙ sym (length-over {A = ℕ} (λ _. 0) 0 classes) ∙ sym (ap length sizes_start) in
+  let sums : known.borrow-deref_mut.new ≡ gather (table (λ _. specs.zeros width) classes) labels rows =
+    sym known.deref_mut.ensures.after ∙ known.gather.ensures.sums same ∙ ap (λ l. gather l labels rows) sums_start in
+  let sizes : known.borrow-deref_mut-2.new ≡ tallied (table (λ _. 0) classes) labels rows =
+    sym known.deref_mut-2.ensures.after
+      ∙ (known.gather.ensures.sizes same 0 (λ c. subst (λ l. label_at c l ≤ 0) (sym sizes_start) (no_labels classes c))
+          (grind only (known.ranges.rows-length, known.target-width, known.wide_words))).0
+      ∙ ap (λ l. tallied l labels rows) sizes_start in
+  let means : known.middles.means ≡ specs.all_means (specs.columns rows width) labels classes =
+    sym (table_done (specs.class_means (specs.columns rows width) labels) known.middles.means known.middles.class classes
+      (let e : classes - known.middles.class ≡ 0 = omega only (known.middles-test.is) in e)) ∙ known.middles.invariant in
+  let gaps : known.borrow-deref_mut-3.new ≡ specs.gather_gaps (specs.all_means (specs.columns rows width) labels classes) (table (λ _. specs.zeros width) classes) labels rows =
+    sym known.deref_mut-3.ensures.after ∙ known.gather_gaps.ensures.value
+      ∙ (λ k. specs.gather_gaps ((known.deref-4.ensures.value ∙ means) k)
+          ((known.deref_mut-3.ensures.before ∙ sym (table_done (λ _. specs.zeros width) known.start.gaps known.start.class classes done) ∙ known.start.invariant.1) k) labels rows) in
+  let value : known.raised.result ≡ specs.class_variances (specs.columns rows width) labels known.extra.result class =
+    known.raised.ensures.value
+      ∙ (λ k. specs.raised ((known.line-2.ensures.value ∙ ap (line class) (known.deref-5.ensures.value ∙ gaps)) k)
+          ((known.label_at-2.ensures.value ∙ ap (label_at class) (known.deref-6.ensures.value ∙ sizes)) k) known.extra.result)
+      ∙ class_variances_are rows width labels known.extra.result classes class inside in
+  table_push (specs.class_variances (specs.columns rows width) labels known.extra.result) known.widths.variances _ class known.class.result classes _ inside known.class.is known.push-5.ensures.value value known.widths.invariant
+
+pub fit-returns-clause-variances {𝓁} : fit-returns-clause-variances-goal {𝓁}
+fit-returns-clause-variances known =
+  let cols = specs.columns known.args.rows.now known.args.width in
+  let extra : known.extra.result ≡ specs.extra known.args.smoothing cols =
+    known.extra.is ∙ ap (mul binary64 known.args.smoothing) (known.maximum.ensures.value
+      ∙ ap maximum (known.deref.ensures.value ∙ known.spreads-moments.ensures.variances ∙ spreads_are known.args.rows.now known.args.width)) in
+  sym (table_done (specs.class_variances cols known.args.labels.now known.extra.result) known.widths.variances known.widths.class known.args.classes
+    (let e : known.args.classes - known.widths.class ≡ 0 = omega only (known.widths-test.is) in e)) ∙ known.widths.invariant
+    ∙ ap (λ more. specs.all_variances cols known.args.labels.now more known.args.classes) extra
+
+pub fit_weighted-returns {𝓁} : fit_weighted-returns-goal {𝓁}
+fit_weighted-returns known =
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let weights = known.args.weights.now in
+  let width = known.args.width in
+  let classes = known.args.classes in
+  let cols = specs.columns rows width in
+  let extra : known.extra.result ≡ specs.extra known.args.smoothing cols =
+    known.extra.is ∙ ap (mul binary64 known.args.smoothing) (known.maximum.ensures.value
+      ∙ ap maximum (known.deref.ensures.value ∙ known.spreads-moments.ensures.variances ∙ spreads_are rows width)) in
+  let totals : known.totals-totals.result ≡ specs.totals labels weights classes = known.totals-totals.ensures.value in
+  let sums : known.borrow-deref_mut.new ≡ specs.gathered (specs.with_row weights) 0 (specs.blanks classes width) labels rows =
+    sym known.deref_mut.ensures.after ∙ known.gather_weighed.ensures.value
+      ∙ ap (λ l. specs.gathered (specs.with_row weights) 0 l labels rows) (known.deref_mut.ensures.before ∙ known.blanks-sums.ensures.value) in
+  let means : known.all_averaged-means.result ≡ specs.weighed_means rows labels weights width classes =
+    known.all_averaged-means.ensures.value
+      ∙ (λ k. specs.all_averaged ((known.deref-2.ensures.value ∙ sums) k) ((known.deref-3.ensures.value ∙ totals) k) (known.new.ensures.value k)) in
+  let gaps : known.borrow-deref_mut-2.new ≡ specs.gathered (specs.with_gaps (specs.weighed_means rows labels weights width classes) weights) 0 (specs.blanks classes width) labels rows =
+    sym known.deref_mut-2.ensures.after ∙ known.gather_weighed_gaps.ensures.value
+      ∙ (λ k. specs.gathered (specs.with_gaps ((known.deref-4.ensures.value ∙ means) k) weights) 0 ((known.deref_mut-2.ensures.before ∙ known.blanks-gaps.ensures.value) k) labels rows) in
+  λ k. record {
+    priors = (known.averaged-priors.ensures.value
+      ∙ (λ k. specs.averaged ((known.deref-7.ensures.value ∙ totals) k) ((known.sum.ensures.value ∙ ap sum (known.deref-8.ensures.value ∙ totals)) k) (known.new-2.ensures.value k))) k;
+    means = means k;
+    variances = (known.all_averaged-variances.ensures.value
+      ∙ (λ k. specs.all_averaged ((known.deref-5.ensures.value ∙ gaps) k) ((known.deref-6.ensures.value ∙ totals) k) (extra k))) k;
+  }

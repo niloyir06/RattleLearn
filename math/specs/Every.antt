@@ -1,0 +1,27 @@
+-- What holds for each item of a list.
+
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub All : {A : Type 0} → (A → Type 0) → List A → Type 0
+All Q [] = Unit {0}
+All Q (x ∷ xs) = Q x × All Q xs
+
+pub All-append : {A : Type 0} (Q : A → Type 0) (xs ys : List A) → All Q xs → All Q ys → All Q (xs ++ ys)
+All-append Q [] ys _ others = others
+All-append Q (x ∷ xs) ys all others = (all.0, All-append Q xs ys all.1 others)
+
+pub All-front : {A : Type 0} (Q : A → Type 0) (xs ys : List A) → All Q (xs ++ ys) → All Q xs
+All-front Q [] ys _ = tt
+All-front Q (x ∷ xs) ys all = (all.0, All-front Q xs ys all.1)
+
+pub All-back : {A : Type 0} (Q : A → Type 0) (xs ys : List A) → All Q (xs ++ ys) → All Q ys
+All-back Q [] ys all = all
+All-back Q (x ∷ xs) ys all = All-back Q xs ys all.1
+
+pub All-map : {A : Type 0} (Q R : A → Type 0) (xs : List A) → ((x : A) → Q x → R x) → All Q xs → All R xs
+All-map Q R [] f all = all
+All-map Q R (x ∷ xs) f all = (f x all.0, All-map Q R xs f all.1)
+
+pub All-both : {A : Type 0} (Q R : A → Type 0) (xs : List A) → All Q xs → All R xs → All (λ x. Q x × R x) xs
+All-both Q R [] _ _ = tt
+All-both Q R (x ∷ xs) one other = ((one.0, other.0), All-both Q R xs one.1 other.1)

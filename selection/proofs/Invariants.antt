@@ -1,0 +1,99 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.math.specs.Tables use over
+from Rattle.selection.crate.given use
+    add_places-given, classes_of-given, cross_val_score-given, dealt-given, folds-given, has-given, shuffled_stratified_folds-given, stratified_folds-given, held_out-given, picked-given, picked_rows-given, placed-given, repeat-given
+use Rattle.selection.specs as specs
+from std.List use []
+from RattleGenerated.Prelude use cond, drop, length, ltb, ◌+◌, ◌++◌, ◌-◌, ◌≡◌
+
+abbrev pub repeat {𝓁} : repeat-given {𝓁, _}
+repeat = record {
+  loop-i = λ now. now.out.old ++ over (λ _. now.item) now.i (now.count - now.i) ≡ now.args.out.old ++ specs.copies now.count now.item;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub folds {𝓁} : folds-given {𝓁, _}
+folds = record {
+  loop-fold = λ now.
+    now.out ++ specs.folds_from now.size now.count (now.count - now.fold) now.fold ≡ specs.folds now.size now.count;
+  loop-fold-measure = λ now. now.count - now.fold;
+}
+
+abbrev pub placed {𝓁} : placed-given {𝓁, _}
+placed = record {
+  loop-p = λ now.
+    specs.placed_in now.out (drop now.p now.order.now) (drop now.p now.labels.now) ≡ specs.placed now.order.now now.labels.now;
+  loop-p-measure = λ now. length now.order - now.p;
+}
+
+abbrev pub held_out {𝓁} : held_out-given {𝓁, _}
+held_out = record {
+  loop-p = λ now.
+    now.labels ++ over (λ p. cond (ltb p now.held) 0 1) now.p (now.size - now.p)
+      ≡ specs.table (λ p. cond (ltb p now.held) 0 1) now.size;
+  loop-p-measure = λ now. now.size - now.p;
+}
+
+abbrev pub picked {𝓁} : (T : _) → picked-given {𝓁, _} T
+picked T = record {
+  loop-i = λ now.
+    now.out ++ specs.picked now.fold now.inside (drop now.i now.folds.now) (drop now.i now.items.now)
+      ≡ specs.picked now.fold now.inside now.folds.now now.items.now;
+  loop-i-measure = λ now. length now.folds - now.i;
+}
+
+abbrev pub picked_rows {𝓁} : picked_rows-given {𝓁, _}
+picked_rows = record {
+  loop-i = λ now.
+    now.out ++ specs.picked now.fold now.inside (drop now.i now.folds.now) (drop now.i now.rows.now)
+      ≡ specs.picked now.fold now.inside now.folds.now now.rows.now;
+  loop-i-measure = λ now. length now.folds - now.i;
+}
+
+abbrev pub cross_val_score {𝓁} : (generics : _) → cross_val_score-given {𝓁, _} generics
+cross_val_score generics = record {
+  loop-fold = λ now.
+    let score = specs.fold_score (generics.E-Estimator.learned now.estimator.now) generics.E-Model-Predictor.answer
+      (generics.S-Score.worth now.score.now) now.rows.now now.targets.now now.width now.folds.now in
+    now.out ++ over score now.fold (now.count - now.fold) ≡ specs.table score now.count;
+  loop-fold-measure = λ now. now.count - now.fold;
+}
+
+abbrev pub has {𝓁} : has-given {𝓁, _}
+has = record { loop-x = λ now. specs.has now.item now.x-iterator ≡ specs.has now.item now.items.now }
+
+abbrev pub classes_of {𝓁} : classes_of-given {𝓁, _}
+classes_of = record { loop-label = λ now. specs.firsts now.seen now.label-iterator ≡ specs.firsts [] now.labels.now }
+
+abbrev pub add_places {𝓁} : add_places-given {𝓁, _}
+add_places = record {
+  loop-label = λ now.
+    (now.i + length now.label-iterator ≡ length now.labels.now)
+    × (now.out.old ++ specs.places now.class now.i now.label-iterator ≡ now.args.out.old ++ specs.places now.class 0 now.labels.now);
+}
+
+abbrev pub dealt {𝓁} : dealt-given {𝓁, _}
+dealt = record {
+  loop-fold = λ now.
+    now.out ++ specs.dealt_from now.start now.end now.count (now.count - now.fold) now.fold ≡ specs.dealt now.start now.end now.count;
+  loop-fold-measure = λ now. now.count - now.fold;
+}
+
+abbrev pub stratified_folds {𝓁} : stratified_folds-given {𝓁, _}
+stratified_folds = record {
+  loop-class = λ now.
+    (now.order ++ specs.by_class now.labels.now now.class-iterator ≡ specs.by_class now.labels.now now.classes)
+    × (now.folds ++ specs.strata now.labels.now now.count (length now.order) now.class-iterator
+        ≡ specs.strata now.labels.now now.count 0 now.classes);
+}
+
+abbrev pub shuffled_stratified_folds {𝓁} : shuffled_stratified_folds-given {𝓁, _}
+shuffled_stratified_folds = record {
+  loop-class = λ now.
+    let rest = specs.shuffled_strata now.labels.now now.count (length now.order) now.class-iterator now.random.old in
+    let all = specs.shuffled_strata now.labels.now now.count 0 now.classes now.args.random.old in
+    (now.order ++ specs.by_class now.labels.now now.class-iterator ≡ specs.by_class now.labels.now now.classes)
+    × (now.folds ++ rest.0 ≡ all.0) × (rest.1 ≡ all.1);
+}

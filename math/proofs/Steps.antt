@@ -1,0 +1,70 @@
+-- One step of a loop over two slices, read by an index.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌
+from RattleGenerated.Prelude use
+    List, Some, [], cond, drop, eqb, false, inl, inr, length, refl, true, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use argmax_from, argmin_from, chosen, distance_from, dot_from, fused, item, zero
+from native.List use drop_of_length-le, get_elem?
+
+pub dot_step : (total x y : Float) (xs ys : List Float) (i : ℕ) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y →
+  dot_from (fused x y total) (drop (i + 1) xs) (drop (i + 1) ys)
+    ≡ dot_from total (drop i xs) (drop i ys)
+dot_step total x y xs ys i at_x at_y = rw (drop_next xs i at_x, drop_next ys i at_y) refl
+
+pub distance_step : (total x y : Float) (xs ys : List Float) (i : ℕ) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y →
+  distance_from (fused (sub binary64 x y) (sub binary64 x y) total) (drop (i + 1) xs) (drop (i + 1) ys)
+    ≡ distance_from total (drop i xs) (drop i ys)
+distance_step total x y xs ys i at_x at_y = rw (drop_next xs i at_x, drop_next ys i at_y) refl
+
+pub item_found : (xs : List Float) (i : ℕ) {x : Float} → get_elem? xs i ≡ Some x → item i xs ≡ x
+item_found [] i found = grind
+item_found (y ∷ xs) none found = grind
+item_found (y ∷ xs) (suc i) found = item_found xs i found
+
+pub item_missing : (xs : List Float) (i : ℕ) → length xs ≤ i → item i xs ≡ zero
+item_missing [] i _ = refl
+item_missing (y ∷ xs) none past = absurd omega
+item_missing (y ∷ xs) (suc i) past = item_missing xs i omega
+
+pub argmin_less : (best x : Float) (at i : ℕ) (xs : List Float) → get_elem? xs i ≡ Some x → lt x best ≡ true →
+  argmin_from x i (i + 1) (drop (i + 1) xs) ≡ argmin_from best at i (drop i xs)
+argmin_less best x at i xs found less = rw (drop_next xs i found, less) refl
+
+pub argmin_else : (best x : Float) (at i : ℕ) (xs : List Float) → get_elem? xs i ≡ Some x → lt x best ≡ false →
+  argmin_from best at (i + 1) (drop (i + 1) xs) ≡ argmin_from best at i (drop i xs)
+argmin_else best x at i xs found less = rw (drop_next xs i found, less) refl
+
+pub argmax_more : (best x : Float) (at i : ℕ) (xs : List Float) → get_elem? xs i ≡ Some x → lt best x ≡ true →
+  argmax_from x i (i + 1) (drop (i + 1) xs) ≡ argmax_from best at i (drop i xs)
+argmax_more best x at i xs found more = rw (drop_next xs i found, more) refl
+
+pub argmax_else : (best x : Float) (at i : ℕ) (xs : List Float) → get_elem? xs i ≡ Some x → lt best x ≡ false →
+  argmax_from best at (i + 1) (drop (i + 1) xs) ≡ argmax_from best at i (drop i xs)
+argmax_else best x at i xs found more = rw (drop_next xs i found, more) refl
+
+pub chosen_step : (class label : ℕ) (x : Float) (labels : List ℕ) (xs : List Float) (i : ℕ) →
+  get_elem? labels i ≡ Some label → get_elem? xs i ≡ Some x →
+  chosen class (drop i labels) (drop i xs)
+    ≡ cond (eqb label class) (x ∷ chosen class (drop (i + 1) labels) (drop (i + 1) xs))
+      (chosen class (drop (i + 1) labels) (drop (i + 1) xs))
+chosen_step class label x labels xs i at_label at_x = rw (drop_next labels i at_label, drop_next xs i at_x) refl
+
+chosen_none : (class : ℕ) (labels : List ℕ) → chosen class labels [] ≡ []
+chosen_none class [] = refl
+chosen_none class (_ ∷ _) = refl
+
+pub chosen_done : (class : ℕ) (labels : List ℕ) (xs : List Float) (i : ℕ) →
+  (length labels ≤ i) ⊎ (length xs ≤ i) → chosen class (drop i labels) (drop i xs) ≡ []
+chosen_done class labels xs i (inl past) = rw (drop_of_length-le labels past) refl
+chosen_done class labels xs i (inr past) = rw (drop_of_length-le xs past, chosen_none class (drop i labels)) refl
+
+dot_none : (total : Float) (xs : List Float) → dot_from total xs [] ≡ total
+dot_none total [] = refl
+dot_none total (_ ∷ _) = refl
+
+pub dot_ends : (total : Float) (xs ys : List Float) (i : ℕ) → length ys ≤ i → dot_from total (drop i xs) (drop i ys) ≡ total
+dot_ends total xs ys i past = rw (drop_of_length-le ys past) (dot_none total (drop i xs))

@@ -1,0 +1,99 @@
+-- How a column is cut into bins.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use columns, line
+from Rattle.binning.types use Binned
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits
+from Rattle.math.specs use zero
+from Rattle.math.specs.Tables use over, table
+from Rattle.tree.specs use between, tidied
+from RattleIeee.Bits use to_bits
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary64, is_nan
+from native.Bool use eqb, leb, ltb
+from native.List use length, get_elem?
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Option use some
+from std.Path use ◌≡◌
+from std.List use List, [], map, ◌∷◌
+
+-- 2^63 and 2^64 - 1.
+abbrev pub key_of : Float → ℕ
+key_of x =
+  cond (is_nan x) 18446744073709551615 (cond (ltb (to_bits binary64 x) 9223372036854775808) (to_bits binary64 x + 9223372036854775808)
+    (18446744073709551615 - to_bits binary64 x))
+
+abbrev pub of_key : ℕ → Float
+of_key key =
+  forget_nan_bits (from_bits (cond (ltb key 9223372036854775808) (18446744073709551615 - key) (key - 9223372036854775808)))
+
+-- No number comes after a greater one.
+abbrev pub InOrder : List ℕ → Type 0
+InOrder xs = (i j x y : ℕ) → i < j → get_elem? xs i ≡ some x → get_elem? xs j ≡ some y → x ≤ y
+
+abbrev pub inserted : ℕ → List ℕ → List ℕ
+inserted x [] = [ x ]
+inserted x (y ∷ ys) = cond (leb x y) (x ∷ y ∷ ys) (y ∷ inserted x ys)
+
+abbrev pub sorted : List ℕ → List ℕ
+sorted [] = []
+sorted (x ∷ xs) = inserted x (sorted xs)
+
+abbrev pub levels_after : ℕ → List ℕ → List ℕ
+levels_after last [] = []
+levels_after last (x ∷ xs) = cond (eqb x last) (levels_after x xs) (x ∷ levels_after x xs)
+
+abbrev pub levels : List ℕ → List ℕ
+levels [] = []
+levels (x ∷ xs) = x ∷ levels_after x xs
+
+abbrev pub key_at : ℕ → List ℕ → ℕ
+key_at _ [] = 0
+key_at none (x ∷ _) = x
+key_at (suc i) (_ ∷ xs) = key_at i xs
+
+abbrev pub middle : List ℕ → (i j : ℕ) → Float
+middle keys i j = between (of_key (key_at i keys)) (of_key (key_at j keys))
+
+-- With n keys, `k` shares end at (n - 1) * k / bins. That is written such that nothing gets too large.
+abbrev pub quantile_at : (last bins k : ℕ) → ℕ
+quantile_at last bins k = last / bins * k + last % bins * k / bins
+
+abbrev pub quantile : List ℕ → (bins k : ℕ) → Float
+quantile keys bins k =
+  cond (eqb bins 0 || ltb 256 bins || ltb bins k || eqb (length keys) 0) zero
+    (middle keys (quantile_at (length keys - 1) bins k)
+      (cond (eqb ((length keys - 1) % bins * k % bins) 0) (quantile_at (length keys - 1) bins k)
+        (quantile_at (length keys - 1) bins k + 1)))
+
+abbrev pub cuts_of : (keys values : List ℕ) → (bins : ℕ) → List Float
+cuts_of keys values bins =
+  cond (leb (length values) bins) (over (λ k. middle values (k - 1) k) 1 (length values - 1))
+    (over (quantile keys bins) 1 (bins - 1))
+
+abbrev pub cuts : List Float → (bins : ℕ) → List Float
+cuts col bins = cuts_of (sorted (map key_of col)) (levels (sorted (map key_of col))) bins
+
+abbrev pub is_rising_after : Float → List Float → Bool
+is_rising_after last [] = true
+is_rising_after last (cut ∷ cuts) = cond (le last cut) (is_rising_after cut cuts) false
+
+abbrev pub is_rising : List Float → Bool
+is_rising [] = true
+is_rising (cut ∷ cuts) = is_rising_after cut cuts
+
+abbrev pub bin_of : Float → List Float → ℕ
+bin_of x [] = 0
+bin_of x (cut ∷ cuts) = cond (le x cut) 0 (suc (bin_of x cuts))
+
+abbrev pub code_of : List Float → Float → ℕ
+code_of cuts x = bin_of x cuts % 256
+
+abbrev pub col_at : ℕ → List (List Float) → List Float
+col_at j cols = tidied (line j cols)
+
+abbrev pub binned : List Float → ℕ → Binned
+binned col bins = record { cuts = cuts col bins; codes = map (code_of (cuts col bins)) col }
+
+abbrev pub bin_all : List (List Float) → (width bins : ℕ) → List Binned
+bin_all rows width bins = table (λ j. binned (col_at j (columns rows width)) bins) width

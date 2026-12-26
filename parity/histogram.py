@@ -1,0 +1,278 @@
+"""A slow, plain version of binned trees, forests and boosting, straight from their definitions.
+
+It is written in Python's whole numbers and floats, without looking at how the library does it: it goes through all samples
+for each bin of each feature at each node. The library has to give the same bits.
+"""
+
+import math
+import struct
+
+import numpy as np
+
+from harness import plain_dot
+
+WORDS = 2**64
+
+
+def bits(x):
+    return struct.unpack(">Q", struct.pack(">d", x))[0]
+
+
+def of_bits(word):
+    return struct.unpack(">d", struct.pack(">Q", word))[0]
+
+
+def divided(a, b):
+    """A quotient as floats have it, where Python would raise an error."""
+    with np.errstate(all="ignore"):
+        return float(np.float64(a) / np.float64(b))
+
+
+def mean(values):
+    total = 0.0
+    for value in values:
+        total += value
+    return divided(total, len(values))
+
+
+def plain_total(values, start=0.0):
+    for value in values:
+        start += value
+    return start
+
+
+# ---- Bins
+
+
+def between(low, high):
+    middle = low * 0.5 + high * 0.5
+    return middle if middle < high else low
+
+
+def cuts_of(column, bins):
+    """The column without -0."""
+    order = sorted(column, key=lambda x: (math.isnan(x), 0.0 if math.isnan(x) else x))
+    levels = [x for i, x in enumerate(order) if i == 0 or not (x == order[i - 1] or (math.isnan(x) and math.isnan(order[i - 1])))]
+    if len(levels) <= bins:
+        return [between(a, b) for a, b in zip(levels, levels[1:])]
+    out = []
+    for k in range(1, bins):
+        whole, left = divmod((len(order) - 1) * k, bins)
+        out.append(between(order[whole], order[whole + (left > 0)]))
+    return out
+
+
+def code_of(x, cuts):
+    for bin, cut in enumerate(cuts):
+        if x <= cut:
+            return bin
+    return len(cuts)
+
+
+# ---- Whole numbers
+
+
+def scale_for(size):
+    if math.isnan(size):
+        return 1.0
+    exponent = (bits(size) % 2**63) >> 52
+    return of_bits((2107 - exponent if 61 < exponent < 2108 else 2046) << 52)
+
+
+def whole(x, scale):
+    """Without what is behind the point, and between the least and the greatest signed word."""
+    product = x * scale
+    if math.isnan(product):
+        return 0
+    return max(-(2**63), min(int(max(-1e300, min(product, 1e300))), 2**63 - 1)) % WORDS
+
+
+def value(word):
+    return float(word - WORDS if word >= 2**63 else word)
+
+
+def mix(x):
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9 % WORDS
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EB % WORDS
+    return x ^ (x >> 31)
+
+
+def key_after(key, step):
+    return mix((key + step) % WORDS)
+
+
+# ---- Trees. A sample is (its codes, its slot, its pull, its weight).
+
+
+def totals(samples, slots):
+    return [sum(pull for _, slot, pull, _ in samples if slot == one) % WORDS for one in range(slots)], (
+        sum(weight for _, slot, _, weight in samples if slot < slots) % WORDS
+    )
+
+
+def worth(samples, slots, ridge):
+    pulls, weight = totals(samples, slots)
+    squares = None
+    for pull in pulls:
+        square = value(pull) * value(pull)
+        squares = square if squares is None else squares + square
+    return divided(squares or 0.0, value(weight) + ridge)
+
+
+def best_split(samples, slots, limits, width, key):
+    order, base = list(range(width)), key_after(key, 3)
+    best = (-math.inf, 0, 0)
+    for i in range(width):
+        if i >= limits["tries"] and best[0] > -math.inf:
+            break
+        if limits["tries"] < width:
+            j = i + key_after(base, i) % (width - i)
+            order[i], order[j] = order[j], order[i]
+        feature = order[i]
+        here = (-math.inf, 0)
+        for bin in sorted({codes[feature] for codes, slot, pull, weight in samples if slot < slots and (pull or weight)}):
+            low = [sample for sample in samples if sample[0][feature] <= bin]
+            high = [sample for sample in samples if sample[0][feature] > bin]
+            if min(totals(low, slots)[1], totals(high, slots)[1]) >= limits["least"]:
+                score = worth(low, slots, limits["ridge"]) + worth(high, slots, limits["ridge"])
+                if score > here[0]:
+                    here = (score, bin)
+        if here[0] > best[0]:
+            best = (here[0], feature, here[1])
+    return best
+
+
+def share(sample):
+    return divided(value(sample[2]), value(sample[3]))
+
+
+def grow(samples, slots, limits, cuts, depth, key):
+    pulls, weight = totals(samples, slots)
+    below = value(weight) + limits["ridge"]
+    leaf = [0.0 if below == 0 else divided(value(pull), below) * limits["rate"] for pull in pulls]
+    is_pure = all(s[1] == samples[0][1] and share(s) == share(samples[0]) for s in samples)
+    if depth == 0 or is_pure:
+        return leaf
+    score, feature, bin = best_split(samples, slots, limits, len(cuts), key)
+    if not worth(samples, slots, limits["ridge"]) + limits["gain"] < score:
+        return leaf
+    low = [sample for sample in samples if sample[0][feature] <= bin]
+    high = [sample for sample in samples if sample[0][feature] > bin]
+    cut = cuts[feature][bin] if bin < len(cuts[feature]) else 0.0
+    return (
+        feature, cut,
+        grow(low, slots, limits, cuts, depth - 1, key_after(key, 1)),
+        grow(high, slots, limits, cuts, depth - 1, key_after(key, 2)),
+    )
+
+
+def leaf_of(tree, row):
+    while isinstance(tree, tuple):
+        tree = tree[2] if row[tree[0]] <= tree[1] else tree[3]
+    return tree
+
+
+def binned(x, bins):
+    x = x + 0.0
+    cuts = [cuts_of(list(map(float, column)), bins) for column in x.T]
+    codes = [[code_of(row[j], cuts[j]) % 256 for j in range(x.shape[1])] for row in x]
+    return cuts, codes
+
+
+# ---- Forests
+
+
+def forest(x, marks, slots, least, rate, plan):
+    """`marks` has the slot, the pull and the weight of each row. Each side of a cut has to weigh at least `least`."""
+    cuts, codes = binned(x, plan["bins"])
+    limits = dict(least=least, tries=plan["tries"], ridge=0.0, gain=-math.inf, rate=rate)
+    trees = []
+    for i in range(plan["trees"]):
+        key, counts = key_after(plan["seed"], i), [1] * len(x)
+        if plan["bootstrap"]:
+            random = np.random.RandomState(key % 2**32)
+            counts = np.bincount([random.randint(len(x)) for _ in x], minlength=len(x)).tolist()
+        samples = [
+            (codes[row], slot, pull * n % WORDS, weight * n % WORDS)
+            for row, ((slot, pull, weight), n) in enumerate(zip(marks, counts)) if weight * n % WORDS
+        ]
+        trees.append(grow(samples, slots, limits, cuts, plan["depth"], key))
+    return trees
+
+
+def farthest(values):
+    low, high = min(values), max(values)
+    return low if low + high < 0 else high
+
+
+def scale_of(values):
+    return scale_for(float(len(values)) * farthest(values))
+
+
+def even(weights, size):
+    return [1.0] * size if weights is None else weights
+
+
+def least_weight(plan, weights, unit):
+    """The lightest row that weighs something counts as 1."""
+    lightest = min((weight for weight in weights if weight > 0), default=math.inf)
+    return min(plan["least"] * whole(lightest, unit), WORDS - 1)
+
+
+def weighed_mean(weights, values):
+    return divided(plain_dot(weights, values), plain_total(weights))
+
+
+def class_forest(x, labels, classes, plan, weights=None):
+    weights = even(weights, len(x))
+    unit = scale_of(weights)
+    marks = [(int(label), whole(weight, unit), whole(weight, unit)) for label, weight in zip(labels, weights)]
+    return forest(x, marks, classes, least_weight(plan, weights, unit), 1.0, plan)
+
+
+def number_forest(x, targets, plan, weights=None):
+    weights = even(weights, len(x))
+    base = weighed_mean(weights, targets)
+    pulls = [weight * (target - base) for weight, target in zip(weights, targets)]
+    scale, unit = scale_of(pulls), scale_of(weights)
+    marks = [(0, whole(pull, scale), whole(weight, unit)) for pull, weight in zip(pulls, weights)]
+    return base, forest(x, marks, 1, least_weight(plan, weights, unit), unit / scale, plan)
+
+
+# ---- Boosting
+
+
+def next_tree(codes, cuts, pulls, weights, most, plan, key):
+    scale, unit = scale_of(pulls), scale_for(float(len(pulls)) * most)
+    limits = dict(
+        least=whole(plan["least"], unit) if plan["least"] > 0 else 0, tries=plan["tries"], ridge=plan["ridge"] * unit,
+        gain=plan["gain"] * scale / unit * scale, rate=plan["rate"] * unit / scale,
+    )
+    samples = [(codes[i], 0, whole(pull, scale), whole(weight, unit)) for i, (pull, weight) in enumerate(zip(pulls, weights))]
+    return grow(samples, 1, limits, cuts, plan["depth"], key)
+
+
+def boosted(x, targets, base, slopes, plan, shares=None):
+    """`slopes` gives the pulls and the weights from the sums so far."""
+    cuts, codes = binned(x, plan["bins"])
+    sums, trees, shares = [base] * len(x), [], even(shares, len(x))
+    for i in range(plan["rounds"]):
+        pulls, weights = [[share * x for share, x in zip(shares, xs)] for xs in slopes(targets, sums)]
+        trees.append(next_tree(codes, cuts, pulls, weights, farthest(shares), plan, key_after(plan["seed"], i)))
+        sums = [total + leaf_of(trees[-1], row)[0] for total, row in zip(sums, x)]
+    return trees, sums
+
+
+def many_boosted(x, labels, bases, softmax, plan, shares=None):
+    """`softmax` gives the chances for some rows of sums."""
+    cuts, codes = binned(x, plan["bins"])
+    sums, rounds, shares = [list(bases) for _ in x], [], even(shares, len(x))
+    for i in range(plan["rounds"]):
+        chances, key = softmax(sums), key_after(plan["seed"], i)
+        rounds.append([
+            next_tree(codes, cuts, [share * (float(label == k) - p[k]) for share, label, p in zip(shares, labels, chances)],
+                      [share * (p[k] * (1.0 - p[k])) for share, p in zip(shares, chances)], farthest(shares), plan, key_after(key, k))
+            for k in range(len(bases))
+        ])
+        sums = [[total + leaf_of(tree, row)[0] for total, tree in zip(totals, rounds[-1])] for totals, row in zip(sums, x)]
+    return rounds, sums

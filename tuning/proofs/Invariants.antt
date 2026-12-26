@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tuning.crate.given use best_of-given, mean_score-given, mean_scores-given
+use Rattle.tuning.specs as specs
+from RattleGenerated.Prelude use ℕ, Some, drop, false, length, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use get_elem?
+from std.List use map
+
+abbrev pub mean_score {𝓁} : mean_score-given {𝓁, _}
+mean_score = record { loop-one = λ now. specs.mean_after now.out now.one-iterator ≡ specs.mean_score now.scores.now }
+
+abbrev pub best_of {𝓁} : best_of-given {𝓁, _}
+best_of = record {
+  loop-i = λ now.
+    (now.at < now.i) × (now.i ≤ length now.means.now) × (get_elem? now.means.now now.at ≡ Some now.best)
+    × (specs.best_from now.is_loss now.best now.at now.i (drop now.i now.means.now) ≡ specs.best_of now.is_loss now.means.now)
+    × ((j : ℕ) (mean : Float) → j < now.i → get_elem? now.means.now j ≡ Some mean → specs.is_better now.is_loss mean now.best ≡ false);
+  loop-i-measure = λ now. length now.means - now.i;
+}
+
+abbrev pub mean_scores {𝓁} : (generics : _) → mean_scores-given {𝓁, _} generics
+mean_scores generics = record {
+  loop-candidate = λ now.
+    let mean = specs.mean_of generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth now.score.now)
+      now.rows.now now.targets.now now.width now.folds.now now.count in
+    now.out ++ map mean now.candidate-iterator ≡ map mean now.candidates.now;
+}

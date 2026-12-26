@@ -1,0 +1,1028 @@
+//! Every model of this library behind the traits of `model`, so that a pipeline or `cross_val_score` can take any of them.
+//!
+//! The settings are the fields of each struct. A class is a number from 0 to before `classes`. Where there is a number of
+//! threads, the result doesn't depend on it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.bayes.specs as of_bayes };
+ghost { use Rattle.boosting.specs as of_boosting };
+ghost { use Rattle.cluster.specs as of_cluster };
+ghost { use Rattle.forest.specs as of_forest };
+ghost { use Rattle.linear.specs as of_linear };
+ghost { use Rattle.neighbors.specs as of_neighbors };
+ghost { use Rattle.preprocessing.specs as of_preprocessing };
+ghost { use Rattle.tree.specs as of_tree };
+ghost { use Rattle.weighing.specs as of_weighing };
+ghost { from native.List use length };
+
+use algebra::{copied, line};
+use bayes::Gaussian;
+use boosting::{Boosted, ManyBoosted};
+use forest::Forest;
+use linear::{Linear, Weighed};
+use math::{F, argmax};
+use model::{Clusterer, Estimator, Predictor, Transform, Transformer, Weighted};
+use parallel::{Job, Rowwise};
+use preprocessing::{MinMaxScaler, StandardScaler};
+use random::Random;
+use tree::Tree;
+use weighing::usable;
+
+/// A copy of some rows.
+fn all_copied(rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(copied(row));
+    }
+    out
+}
+
+/// A copy of some classes.
+fn labels_copied(labels: &[usize]) -> Vec<usize>
+    ensures { result ≡ labels.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(label);
+    }
+    out
+}
+
+// ---- Linear models
+
+/// `Ridge`, or `LinearRegression` if `alpha` is 0. There is no model if its slope isn't within the tolerance.
+#[derive(Clone, Copy)]
+pub struct Ridge {
+    pub alpha: F,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// Answers with a line's height.
+#[derive(Drop)]
+pub struct Regression {
+    pub line: Linear,
+}
+
+impl Predictor for Regression {
+    type Answer = F;
+
+    ghost answer = { λ it row. of_linear.prediction it.line.weights it.line.intercept row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        self.line.predict_all(rows)
+    }
+}
+
+impl Estimator for Ridge {
+    type Target = F;
+    type Model = Regression;
+
+    ghost learned = { λ it rows targets width. specs.ridge it.alpha it.tolerance rows targets (of_linear.evenly rows targets width) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<Regression>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &linear::evenly(rows, targets, width))
+    }
+}
+
+impl Ridge {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], by: &Weighed) -> Option<Regression>
+        ensures { result ≡ specs.ridge self.now.alpha self.now.tolerance rows.now targets.now by.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match linear::fit_ridge(rows, targets, by, self.alpha, self.tolerance, self.threads) {
+            None => None,
+            Some(line) => Some(Regression { line }),
+        }
+    }
+}
+
+impl Weighted for Ridge {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.ridge it.alpha it.tolerance rows targets (of_linear.weighed rows targets weights width)) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<Regression>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &linear::weighed(rows, targets, copied(weights), width))
+    }
+}
+
+/// `LogisticRegression` for the classes 0 and 1. There is no model if its slope isn't within the tolerance.
+#[derive(Clone, Copy)]
+pub struct Logistic {
+    pub c: F,
+    pub rounds: usize,
+    pub tolerance: F,
+}
+
+/// Answers with class 1 above a line and with class 0 on it or below.
+#[derive(Drop)]
+pub struct Side {
+    pub line: Linear,
+}
+
+impl Predictor for Side {
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.side_of (of_linear.prediction it.line.weights it.line.intercept row) };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        sides(&self.line.predict_all(rows))
+    }
+}
+
+/// The side of each height.
+fn sides(heights: &[F]) -> Vec<usize>
+    ensures { result ≡ map specs.side_of heights.now }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    for &height in heights {
+        out.push(side(height));
+    }
+    out
+}
+
+fn side(height: F) -> usize
+    ensures { result ≡ specs.side_of height }
+{
+    if F::new(0.0) < height { 1 } else { 0 }
+}
+
+impl Estimator for Logistic {
+    type Target = usize;
+    type Model = Side;
+
+    ghost learned = { λ it rows targets width. specs.logistic (of_linear.constant it.c (length targets)) it.rounds it.tolerance rows targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Side> {
+        self.fit_by(rows, targets, &linear::constant(self.c, targets.len()), width)
+    }
+}
+
+impl Logistic {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[usize], scales: &[F], width: usize) -> Option<Side>
+        ensures { result ≡ specs.logistic scales.now self.now.rounds self.now.tolerance rows.now targets.now width }
+    {
+        match linear::fit_logistic(rows, &linear::indicators(targets, 1), width, scales, self.rounds, self.tolerance) {
+            None => None,
+            Some(line) => Some(Side { line }),
+        }
+    }
+}
+
+impl Weighted for Logistic {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.logistic (of_linear.grown it.c weights) it.rounds it.tolerance rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Side> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &linear::grown(self.c, weights), width)
+    }
+}
+
+/// `ElasticNet`, or `Lasso` if `share` is 1. There is no model if its slope isn't within the tolerance after `rounds`
+/// rounds. The share is what scikit-learn calls `l1_ratio`.
+#[derive(Clone, Copy)]
+pub struct ElasticNet {
+    pub alpha: F,
+    pub share: F,
+    pub tolerance: F,
+    pub rounds: usize,
+    pub threads: usize,
+}
+
+impl Estimator for ElasticNet {
+    type Target = F;
+    type Model = Regression;
+
+    ghost learned = {
+        λ it rows targets width. specs.elastic it.alpha it.share it.tolerance it.rounds rows targets (of_linear.evenly rows targets width)
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<Regression>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &linear::evenly(rows, targets, width))
+    }
+}
+
+impl ElasticNet {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], by: &Weighed) -> Option<Regression>
+        ensures {
+            result ≡ specs.elastic self.now.alpha self.now.share self.now.tolerance self.now.rounds rows.now targets.now by.now
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match sparse::fit_elastic(rows, targets, by, self.alpha, self.share, self.tolerance, self.rounds, self.threads) {
+            None => None,
+            Some(line) => Some(Regression { line }),
+        }
+    }
+}
+
+impl Weighted for ElasticNet {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.elastic it.alpha it.share it.tolerance it.rounds rows targets (of_linear.weighed rows targets weights width)) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<Regression>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &linear::weighed(rows, targets, copied(weights), width))
+    }
+}
+
+/// Logistic regression for any number of classes, as `OneVsRestClassifier(LogisticRegression())` does it.
+///
+/// Each class gets a line of its own, which tells it from all others. There is no model if one of the lines isn't good
+/// enough. This isn't the model that `LogisticRegression` alone fits to more than two classes.
+#[derive(Clone, Copy)]
+pub struct OneVsRest {
+    pub classes: usize,
+    pub line: Logistic,
+    pub threads: usize,
+}
+
+/// Answers with the class whose line is the highest there, and the first of them if there are several.
+#[derive(Drop)]
+pub struct Highest {
+    pub lines: Vec<Linear>,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+struct Against<'a> {
+    rows: &'a [Vec<F>],
+    labels: &'a [usize],
+    scales: &'a [F],
+    width: usize,
+    line: Logistic,
+}
+
+impl Job for Against<'_> {
+    type Out = Option<Linear>;
+
+    ghost made = { λ it class. specs.against it.scales.now it.line.rounds it.line.tolerance it.rows.now it.labels.now it.width class };
+
+    #[partial]
+    fn make(&self, class: usize) -> Option<Linear> {
+        let ones = linear::indicators(self.labels, class);
+        linear::fit_logistic(self.rows, &ones, self.width, self.scales, self.line.rounds, self.line.tolerance)
+    }
+}
+
+/// All lines, or nothing if one is missing.
+fn all_there(found: Vec<Option<Linear>>) -> Option<Vec<Linear>>
+    ensures { result ≡ specs.all_there found }
+{
+    let mut out = Vec::with_capacity(found.len());
+    for one in found {
+        match one {
+            None => return None,
+            Some(line) => out.push(line),
+        }
+    }
+    Some(out)
+}
+
+impl Highest {
+    /// How high each class's line is at a row.
+    pub fn heights(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.heights self.now.lines row.now }
+    {
+        let mut out = Vec::with_capacity(self.lines.len());
+        for line in &self.lines {
+            out.push(line.predict(row));
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Highests<'a> {
+    model: &'a Highest,
+}
+
+impl Rowwise for Highests<'_> {
+    type Out = usize;
+
+    ghost answered = { λ it. specs.highest it.model.now.lines };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(argmax(&self.model.heights(row)));
+        }
+        out
+    }
+}
+
+impl Predictor for Highest {
+    type Answer = usize;
+
+    ghost answer = { λ it. specs.highest it.lines };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Highests { model: self }, rows, self.threads)
+    }
+}
+
+impl Estimator for OneVsRest {
+    type Target = usize;
+    type Model = Highest;
+
+    ghost learned = { λ it rows targets width. specs.one_vs_rest it (of_linear.constant it.line.c (length targets)) rows targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Highest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &linear::constant(self.line.c, targets.len()), width)
+    }
+}
+
+impl OneVsRest {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[usize], scales: &[F], width: usize) -> Option<Highest>
+        ensures { result ≡ specs.one_vs_rest self.now scales.now rows.now targets.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let found = parallel::run(&Against { rows, labels: targets, scales, width, line: self.line }, self.classes, self.threads);
+        match all_there(found) {
+            None => None,
+            Some(lines) => Some(Highest { lines, threads: self.threads }),
+        }
+    }
+}
+
+impl Weighted for OneVsRest {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.one_vs_rest it (of_linear.grown it.line.c weights) rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Highest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &linear::grown(self.line.c, weights), width)
+    }
+}
+
+/// Logistic regression for three or more classes, as `LogisticRegression` does it: it fits the lines of all classes
+/// together, for the softmax of their heights.
+///
+/// For two classes `LogisticRegression` has just one line, and `Logistic` is what does that here. This would share the
+/// weights out among two lines, which changes what `c` means.
+#[derive(Clone, Copy)]
+pub struct Multinomial {
+    pub classes: usize,
+    pub c: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// Answers with the likeliest class, which is the one whose line is the highest.
+#[derive(Drop)]
+pub struct Softmaxed {
+    pub highest: Highest,
+}
+
+impl Predictor for Softmaxed {
+    type Answer = usize;
+
+    ghost answer = { λ it. specs.highest it.highest.lines };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.highest.predict_all(rows)
+    }
+}
+
+impl Estimator for Multinomial {
+    type Target = usize;
+    type Model = Softmaxed;
+
+    ghost learned = { λ it rows targets width. specs.multinomial it (of_linear.constant it.c (length targets)) rows targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Softmaxed>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, linear::constant(self.c, targets.len()), width)
+    }
+}
+
+impl Multinomial {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[usize], scales: Vec<F>, width: usize) -> Option<Softmaxed>
+        ensures { result ≡ specs.multinomial self.now scales rows.now targets.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match multinomial::fit(rows, targets, width, self.classes, scales, self.rounds, self.tolerance, self.threads) {
+            None => None,
+            Some(lines) => Some(Softmaxed { highest: Highest { lines, threads: self.threads } }),
+        }
+    }
+}
+
+impl Weighted for Multinomial {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.multinomial it (of_linear.grown it.c weights) rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Softmaxed>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, linear::grown(self.c, weights), width)
+    }
+}
+
+// ---- Neighbours
+
+/// `KNeighborsClassifier` with `k` neighbours.
+#[derive(Clone, Copy)]
+pub struct KNeighborsClassifier {
+    pub classes: usize,
+    pub k: usize,
+    pub threads: usize,
+}
+
+/// Keeps the samples, and answers with the most common class of the nearest ones.
+#[derive(Drop)]
+pub struct Votes {
+    pub settings: KNeighborsClassifier,
+    pub rows: Vec<Vec<F>>,
+    pub labels: Vec<usize>,
+}
+
+impl Predictor for Votes {
+    type Answer = usize;
+
+    ghost answer = { λ it row. of_neighbors.classified it.rows it.labels it.settings.classes it.settings.k row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        neighbors::classify_all(&self.rows, &self.labels, self.settings.classes, self.settings.k, rows, self.settings.threads)
+    }
+}
+
+impl Estimator for KNeighborsClassifier {
+    type Target = usize;
+    type Model = Votes;
+
+    ghost learned = { λ it rows targets _. Some (record { settings = it; rows = rows; labels = targets }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], _width: usize) -> Option<Votes> {
+        Some(Votes { settings: *self, rows: all_copied(rows), labels: labels_copied(targets) })
+    }
+}
+
+/// `KNeighborsRegressor` with `k` neighbours.
+#[derive(Clone, Copy)]
+pub struct KNeighborsRegressor {
+    pub k: usize,
+    pub threads: usize,
+}
+
+/// Keeps the samples, and answers with the mean target of the nearest ones.
+#[derive(Drop)]
+pub struct Means {
+    pub settings: KNeighborsRegressor,
+    pub rows: Vec<Vec<F>>,
+    pub targets: Vec<F>,
+}
+
+impl Predictor for Means {
+    type Answer = F;
+
+    ghost answer = { λ it row. of_neighbors.regressed it.rows it.targets it.settings.k row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        neighbors::regress_all(&self.rows, &self.targets, self.settings.k, rows, self.settings.threads)
+    }
+}
+
+impl Estimator for KNeighborsRegressor {
+    type Target = F;
+    type Model = Means;
+
+    ghost learned = { λ it rows targets _. Some (record { settings = it; rows = rows; targets = targets }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], _width: usize) -> Option<Means> {
+        Some(Means { settings: *self, rows: all_copied(rows), targets: copied(targets) })
+    }
+}
+
+// ---- Naive Bayes and trees
+
+/// `GaussianNB`, with its `var_smoothing`.
+#[derive(Clone, Copy)]
+pub struct GaussianNB {
+    pub classes: usize,
+    pub smoothing: F,
+}
+
+impl Predictor for Likeliest {
+    type Answer = usize;
+
+    ghost answer = { λ it row. of_bayes.predicted it.shape.priors it.shape.means it.shape.variances row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        self.shape.predict_all(rows)
+    }
+}
+
+/// Answers with the likeliest class.
+#[derive(Drop)]
+pub struct Likeliest {
+    pub shape: Gaussian,
+}
+
+impl Estimator for GaussianNB {
+    type Target = usize;
+    type Model = Likeliest;
+
+    ghost learned = { λ it rows targets width. Some (record { shape = specs.gaussian it.classes it.smoothing rows targets width }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Likeliest> {
+        Some(Likeliest { shape: bayes::fit(rows, targets, width, self.classes, self.smoothing) })
+    }
+}
+
+impl Weighted for GaussianNB {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { shape = of_bayes.fit_weighted rows targets weights width it.classes it.smoothing })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Likeliest> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        Some(Likeliest { shape: bayes::fit_weighted(rows, targets, weights, width, self.classes, self.smoothing) })
+    }
+}
+
+/// `DecisionTreeClassifier`, with its `max_depth`.
+#[derive(Clone, Copy)]
+pub struct DecisionTree {
+    pub classes: usize,
+    pub depth: usize,
+}
+
+/// Answers with the most common class of the leaf.
+#[derive(Drop)]
+pub struct Grown {
+    pub tree: Tree,
+}
+
+impl Predictor for Grown {
+    type Answer = usize;
+
+    ghost answer = { λ it row. of_tree.predicted it.tree row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.tree.predict(row));
+        }
+        out
+    }
+}
+
+impl Estimator for DecisionTree {
+    type Target = usize;
+    type Model = Grown;
+
+    ghost learned = { λ it rows targets width. Some (record { tree = of_tree.fit rows targets width it.classes it.depth }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Grown> {
+        Some(Grown { tree: tree::fit(rows, targets, width, self.classes, self.depth) })
+    }
+}
+
+// ---- Forests and boosting
+
+/// `RandomForestClassifier`.
+#[derive(Clone, Copy)]
+pub struct RandomForestClassifier {
+    pub classes: usize,
+    pub plan: forest::Plan,
+    pub threads: usize,
+}
+
+/// Answers with the class that the trees give the greatest share.
+#[derive(Drop)]
+pub struct ClassForest {
+    pub forest: Forest,
+    pub threads: usize,
+}
+
+impl Predictor for ClassForest {
+    type Answer = usize;
+
+    ghost answer = { λ it row. of_forest.class_of it.forest row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.forest.classes(rows, self.threads)
+    }
+}
+
+impl Estimator for RandomForestClassifier {
+    type Target = usize;
+    type Model = ClassForest;
+
+    ghost learned = { λ it rows targets width. Some (record { forest = of_forest.fit_classes rows targets (of_linear.constant of_linear.one (length targets)) width it.classes it.plan; threads = it.threads }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<ClassForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let ones = linear::constant(1.0, targets.len());
+        let forest = forest::fit_classes(rows, targets, &ones, width, self.classes, self.plan, self.threads);
+        Some(ClassForest { forest, threads: self.threads })
+    }
+}
+
+impl Weighted for RandomForestClassifier {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { forest = of_forest.fit_classes rows targets weights width it.classes it.plan; threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<ClassForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let forest = forest::fit_classes(rows, targets, weights, width, self.classes, self.plan, self.threads);
+        Some(ClassForest { forest, threads: self.threads })
+    }
+}
+
+/// `RandomForestRegressor`.
+#[derive(Clone, Copy)]
+pub struct RandomForestRegressor {
+    pub plan: forest::Plan,
+    pub threads: usize,
+}
+
+/// Answers with the mean of the trees' numbers.
+#[derive(Drop)]
+pub struct NumberForest {
+    pub forest: Forest,
+    pub threads: usize,
+}
+
+impl Predictor for NumberForest {
+    type Answer = F;
+
+    ghost answer = { λ it row. of_forest.number it.forest row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.forest.numbers(rows, self.threads)
+    }
+}
+
+impl Estimator for RandomForestRegressor {
+    type Target = F;
+    type Model = NumberForest;
+
+    ghost learned = { λ it rows targets width. Some (record { forest = of_forest.fit_numbers rows targets (of_linear.constant of_linear.one (length targets)) width it.plan; threads = it.threads }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<NumberForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let ones = linear::constant(1.0, targets.len());
+        let forest = forest::fit_numbers(rows, targets, &ones, width, self.plan, self.threads);
+        Some(NumberForest { forest, threads: self.threads })
+    }
+}
+
+impl Weighted for RandomForestRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { forest = of_forest.fit_numbers rows targets weights width it.plan; threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<NumberForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let forest = forest::fit_numbers(rows, targets, weights, width, self.plan, self.threads);
+        Some(NumberForest { forest, threads: self.threads })
+    }
+}
+
+/// `HistGradientBoostingRegressor`.
+#[derive(Clone, Copy)]
+pub struct BoostingRegressor {
+    pub plan: boosting::Plan,
+    pub threads: usize,
+}
+
+/// Answers with a start plus what each tree adds.
+#[derive(Drop)]
+pub struct BoostedNumbers {
+    pub model: Boosted,
+    pub threads: usize,
+}
+
+impl Predictor for BoostedNumbers {
+    type Answer = F;
+
+    ghost answer = { λ it row. of_boosting.answer it.model row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.model.answers(rows, self.threads)
+    }
+}
+
+impl Estimator for BoostingRegressor {
+    type Target = F;
+    type Model = BoostedNumbers;
+
+    ghost learned = { λ it rows targets width. Some (record { model = of_boosting.fit_numbers rows targets (of_linear.constant of_linear.one (length targets)) width it.plan; threads = it.threads }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<BoostedNumbers>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        let ones = linear::constant(1.0, targets.len());
+        let model = boosting::fit_numbers(rows, targets, &ones, width, &self.plan, self.threads);
+        Some(BoostedNumbers { model, threads: self.threads })
+    }
+}
+
+impl Weighted for BoostingRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { model = of_boosting.fit_numbers rows targets weights width it.plan; threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let model = boosting::fit_numbers(rows, targets, weights, width, &self.plan, self.threads);
+        Some(BoostedNumbers { model, threads: self.threads })
+    }
+}
+
+/// `HistGradientBoostingClassifier`. Up to two classes need one tree a round, and more need one each.
+#[derive(Clone, Copy)]
+pub struct BoostingClassifier {
+    pub classes: usize,
+    pub plan: boosting::Plan,
+    pub threads: usize,
+}
+
+/// The trees of a `BoostingClassifier`.
+#[derive(Drop)]
+pub enum Booster {
+    Two(Boosted),
+    Many(ManyBoosted),
+}
+
+/// Answers with the likeliest class.
+#[derive(Drop)]
+pub struct BoostedClasses {
+    pub model: Booster,
+    pub threads: usize,
+}
+
+impl Predictor for BoostedClasses {
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.boosted_class it.model row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        match &self.model {
+            Booster::Two(model) => sides(&model.answers(rows, self.threads)),
+            Booster::Many(model) => model.classes(rows, self.threads),
+        }
+    }
+}
+
+impl Estimator for BoostingClassifier {
+    type Target = usize;
+    type Model = BoostedClasses;
+
+    ghost learned = {
+        λ it rows targets width.
+          Some (record { model = specs.boosted rows targets (of_linear.constant of_linear.one (length targets)) width it.classes it.plan; threads = it.threads })
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<BoostedClasses>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        Some(BoostedClasses { model: self.boosted(rows, targets, &linear::constant(1.0, targets.len()), width), threads: self.threads })
+    }
+}
+
+impl BoostingClassifier {
+    fn boosted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Booster
+        ensures { result ≡ specs.boosted rows.now targets.now weights.now width self.now.classes self.now.plan }
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        if self.classes <= 2 {
+            Booster::Two(boosting::fit_chances(rows, &linear::indicators(targets, 1), weights, width, &self.plan, self.threads))
+        } else {
+            Booster::Many(boosting::fit_classes(rows, targets, weights, width, self.classes, &self.plan, self.threads))
+        }
+    }
+}
+
+impl Weighted for BoostingClassifier {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { model = specs.boosted rows targets weights width it.classes it.plan; threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<BoostedClasses>
+        total_if { 2 + self.now.threads < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        Some(BoostedClasses { model: self.boosted(rows, targets, weights, width), threads: self.threads })
+    }
+}
+
+// ---- K-means
+
+/// `KMeans`. With 0 `tries` the first centers are samples that are chosen at random, as with `init="random"`. Otherwise it
+/// chooses them far from each other, as `k-means++` does, each from so many samples. scikit-learn tries 2 plus the
+/// natural logarithm of `clusters`.
+///
+/// `RandomState` chooses others for the same seed. If there are fewer samples than clusters, each sample is a center.
+#[derive(Clone, Copy)]
+pub struct KMeans {
+    pub clusters: usize,
+    pub rounds: usize,
+    pub tries: usize,
+    pub seed: u32,
+    pub threads: usize,
+}
+
+/// Answers with the nearest center's number.
+#[derive(Drop)]
+pub struct Centers {
+    pub centers: Vec<Vec<F>>,
+    pub threads: usize,
+}
+
+/// Some samples, each at most once.
+pub fn starts(rows: &[Vec<F>], clusters: usize, seed: u32) -> Vec<Vec<F>>
+    ensures { result ≡ specs.starts rows.now clusters seed }
+{
+    let order = Random::new(seed).order(rows.len());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while (i < clusters) && (i < order.len()) {
+        out.push(copied(line(rows, order[i])));
+        i += 1;
+    }
+    out
+}
+
+impl Predictor for Centers {
+    type Answer = usize;
+
+    ghost answer = { λ it row. of_cluster.assigned it.centers row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        cluster::labels(&self.centers, rows, self.threads)
+    }
+}
+
+impl Clusterer for KMeans {
+    type Model = Centers;
+
+    ghost grouped = {
+        λ it rows width.
+          record { centers = of_cluster.fit rows width (specs.first_centers rows it.clusters it.tries it.seed) it.rounds; threads = it.threads }
+    };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Centers
+        total_if { 2 < this-call.lock_limit }
+    {
+        let first = if self.tries == 0 {
+            starts(rows, self.clusters, self.seed)
+        } else {
+            seeding::spread_starts(rows, self.clusters, self.tries, self.seed, self.threads)
+        };
+        Centers { centers: cluster::fit(rows, width, first, self.rounds, self.threads), threads: self.threads }
+    }
+}
+
+// ---- Scaling
+
+/// Learns a `StandardScaler`.
+#[derive(Clone, Copy)]
+pub struct Standardize;
+
+/// Changes rows by a `StandardScaler`.
+#[derive(Drop)]
+pub struct Standardized {
+    pub scaler: StandardScaler,
+}
+
+impl Transform for Standardized {
+    ghost changed = { λ it row. of_preprocessing.standardized it.scaler.means it.scaler.scales row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.scaler.transform_all(rows)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}
+
+impl Transformer for Standardize {
+    type Fitted = Standardized;
+
+    ghost prepared = { λ _ rows width. record { scaler = specs.standard rows width } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Standardized {
+        Standardized { scaler: StandardScaler::fit(rows, width) }
+    }
+}
+
+/// Learns a `MinMaxScaler`, which moves each column to the range from `low` to `high`.
+#[derive(Clone, Copy)]
+pub struct Rescale {
+    pub low: F,
+    pub high: F,
+}
+
+/// Changes rows by a `MinMaxScaler`.
+#[derive(Drop)]
+pub struct Rescaled {
+    pub scaler: MinMaxScaler,
+}
+
+impl Transform for Rescaled {
+    ghost changed = { λ it row. of_preprocessing.ranged it.scaler.scales it.scaler.offsets row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.scaler.transform(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}
+
+impl Transformer for Rescale {
+    type Fitted = Rescaled;
+
+    ghost prepared = { λ it rows width. record { scaler = specs.min_max it.low it.high rows width } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Rescaled {
+        Rescaled { scaler: MinMaxScaler::fit(rows, width, self.low, self.high) }
+    }
+}

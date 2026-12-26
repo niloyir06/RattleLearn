@@ -1,0 +1,51 @@
+-- How a loop reads the lanes of a vector from a list, one by one.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.math.specs use forget_nan_bits, item, plain_items
+from Rattle.math.specs.Tables use Filled, fill_done, fill_next, over, table
+from RattleIeee.Float use Float
+from native.List use get_elem?, length, length-map, map-set, set
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub item_found : (xs : List Float) (i : ℕ) {x : Float} → get_elem? xs i ≡ some x → x ≡ item i xs
+item_found [] i found = absurd grind_qf
+item_found (y ∷ xs) none found = grind_qf only (found)
+item_found (y ∷ xs) (suc i) found = item_found xs i found
+
+pub over_from : {A : Type 0} (f : ℕ → A) (at start count : ℕ) → over (λ i. f (at + i)) start count ≡ over f (at + start) count
+over_from f at start none = refl
+over_from f at start (suc count) =
+  ap (λ rest. f (at + start) ∷ rest)
+    (over_from f at (start + 1) count ∙ ap (λ i. over f i count) (let e : at + (start + 1) ≡ at + start + 1 = omega in e))
+
+pub map_at : {A : Type 0} {B : Type 0} (f : A → B) (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x → get_elem? (map f xs) i ≡ some (f x)
+map_at f [] i found = absurd grind_qf
+map_at f (y ∷ xs) none found = grind_qf only (found)
+map_at f (y ∷ xs) (suc i) found = map_at f xs i found
+
+pub lane_next : (f : ℕ → Float) (now old : List Float) (i next : ℕ) (x : Float) → Filled f (plain_items now) (plain_items old) i →
+  i < length old → forget_nan_bits x ≡ f i → next ≡ i + 1 → Filled f (plain_items (set now i x)) (plain_items old) next
+lane_next f now old i next x filled inside is step =
+  subst (λ l. Filled f l (plain_items old) next) (sym (map-set forget_nan_bits now i x))
+    (fill_next f (plain_items now) (plain_items old) i next (forget_nan_bits x) filled
+      (omega only (inside, length-map old forget_nan_bits)) is step)
+
+pub lanes_done : (xs now old : List Float) (at i count : ℕ) → Filled (λ i. item (at + i) xs) (plain_items now) (plain_items old) i →
+  length old ≡ count → count ≤ i → plain_items now ≡ over (λ c. item c xs) at count
+lanes_done xs now old at i count filled size past =
+  fill_done (λ i. item (at + i) xs) (plain_items now) (plain_items old) i filled (omega only (past, size, length-map old forget_nan_bits))
+    ∙ ap (table (λ i. item (at + i) xs)) (length-map old forget_nan_bits ∙ size)
+    ∙ over_from (λ c. item c xs) at 0 count ∙ ap (λ n. over (λ c. item c xs) n count) (let e : at + 0 ≡ at = omega in e)
+
+pub item_over : (f : ℕ → Float) (start count t : ℕ) → t < count → item t (over f start count) ≡ f (start + t)
+item_over f start none t inside = absurd omega
+item_over f start (suc count) none inside = ap f (let e : start ≡ start + 0 = omega in e)
+item_over f start (suc count) (suc t) inside =
+  item_over f (start + 1) count t omega ∙ ap f (let e : start + 1 + t ≡ start + suc t = omega in e)
+
+pub item_plain : (t : ℕ) (xs : List Float) → item t (plain_items xs) ≡ forget_nan_bits (item t xs)
+item_plain t [] = refl
+item_plain none (x ∷ xs) = refl
+item_plain (suc t) (x ∷ xs) = item_plain t xs

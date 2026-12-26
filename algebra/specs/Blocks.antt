@@ -1,0 +1,98 @@
+-- A pass through the rows, a block at a time: it adds the same rows in the same order.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_all, add_row, add_scaled, add_square_gaps, add_to, combination, gradient, line, penalized, product, row_all, scale_all
+from Rattle.algebra.specs.Sums use gaps_all, item_table
+from Rattle.math.specs use chain, column, dot, item, part
+from Rattle.math.specs.Parts use part_table
+from Rattle.math.specs.Tables use length-over, over_shift, table, table_same
+from RattleIeee.Arithmetic use mul, sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop, get_elem?, length, take, take_of_length-le
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub scale_none : (sums factors : List Float) → scale_all sums factors [] ≡ sums
+scale_none sums [] = refl
+scale_none sums (_ ∷ _) = refl
+
+pub row_none : (first : ℕ) (sums : List (List Float)) (factors : List Float) → row_all first sums factors [] ≡ sums
+row_none first sums [] = refl
+row_none first sums (_ ∷ _) = refl
+
+-- The first `at` rows and then those up to `end` are the first `end` rows.
+pub scale_block : (sums factors : List Float) (rows : List (List Float)) (at end : ℕ) → at ≤ end →
+  scale_all (scale_all sums (take at factors) (take at rows)) (part at end factors) (part at end rows) ≡ scale_all sums (take end factors) (take end rows)
+scale_block sums factors rows none end order = refl
+scale_block sums factors rows (suc at) none order = absurd omega
+scale_block sums [] rows (suc at) (suc end) order = refl
+scale_block sums (factor ∷ factors) [] (suc at) (suc end) order = scale_none sums (part at end factors)
+scale_block sums (factor ∷ factors) (row ∷ rows) (suc at) (suc end) order = scale_block (add_scaled sums factor row) factors rows at end omega
+
+pub row_block : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) (at end : ℕ) → at ≤ end →
+  row_all first (row_all first sums (take at factors) (take at rows)) (part at end factors) (part at end rows) ≡ row_all first sums (take end factors) (take end rows)
+row_block first sums factors rows none end order = refl
+row_block first sums factors rows (suc at) none order = absurd omega
+row_block first sums [] rows (suc at) (suc end) order = refl
+row_block first sums (factor ∷ factors) [] (suc at) (suc end) order = row_none first sums (part at end factors)
+row_block first sums (factor ∷ factors) (row ∷ rows) (suc at) (suc end) order = row_block first (add_row first sums factor row) factors rows at end omega
+
+-- When no row is left, the pass is done, whether or not there are more factors.
+pub scale_whole : (sums factors : List Float) (rows : List (List Float)) (at : ℕ) → length rows ≤ at →
+  scale_all sums (take at factors) (take at rows) ≡ scale_all sums factors rows
+scale_whole sums factors [] at past = ap (scale_all sums (take at factors)) (take_of_length-le [] {i = at} past) ∙ scale_none sums _ ∙ sym (scale_none sums factors)
+scale_whole sums factors (row ∷ rows) none past = absurd omega
+scale_whole sums [] (row ∷ rows) (suc at) past = refl
+scale_whole sums (factor ∷ factors) (row ∷ rows) (suc at) past = scale_whole (add_scaled sums factor row) factors rows at omega
+
+pub row_whole : (first : ℕ) (sums : List (List Float)) (factors : List Float) (rows : List (List Float)) (at : ℕ) → length rows ≤ at →
+  row_all first sums (take at factors) (take at rows) ≡ row_all first sums factors rows
+row_whole first sums factors [] at past = ap (row_all first sums (take at factors)) (take_of_length-le [] {i = at} past) ∙ row_none first sums _ ∙ sym (row_none first sums factors)
+row_whole first sums factors (row ∷ rows) none past = absurd omega
+row_whole first sums [] (row ∷ rows) (suc at) past = refl
+row_whole first sums (factor ∷ factors) (row ∷ rows) (suc at) past = row_whole first (add_row first sums factor row) factors rows at omega
+
+-- No sums stay none.
+pub row_empty : (first : ℕ) (factors : List Float) (rows : List (List Float)) → row_all first [] factors rows ≡ []
+row_empty first [] rows = refl
+row_empty first (_ ∷ _) [] = refl
+row_empty first (factor ∷ factors) (row ∷ rows) = row_empty first factors rows
+
+pub line_part : (at end i : ℕ) (rows : List (List Float)) → at + i < end → line i (part at end rows) ≡ line (at + i) rows
+line_part at none i rows inside = absurd omega
+line_part none (suc end) i [] inside = refl
+line_part none (suc end) none (x ∷ rows) inside = refl
+line_part none (suc end) (suc i) (x ∷ rows) inside = go end i rows omega ∙ ap (λ n. line n (x ∷ rows)) (let e : suc i ≡ none + suc i = omega in e)
+  where
+    go : (end i : ℕ) (rows : List (List Float)) → i < end → line i (take end rows) ≡ line i rows
+    go none i rows inside = absurd omega
+    go (suc end) i [] inside = refl
+    go (suc end) none (x ∷ rows) inside = refl
+    go (suc end) (suc i) (x ∷ rows) inside = go end i rows omega
+line_part (suc at) (suc end) i [] inside = refl
+line_part (suc at) (suc end) i (x ∷ rows) inside =
+  line_part at end i rows omega ∙ ap (λ n. line n (x ∷ rows)) (let e : suc (at + i) ≡ suc at + i = omega in e)
+
+pub product_part : (rows : List (List Float)) (vector : List Float) (at end : ℕ) → at ≤ end →
+  product (part at end rows) vector ≡ part at end (product rows vector)
+product_part rows vector at end order =
+  part_table (λ i. dot (line i (part at end rows)) vector) (λ i. dot (line i rows) vector) rows at end order
+    (λ i inside. ap (λ row. dot row vector) (line_part at end i rows inside))
+
+pub table_map : {A : Type 0} (f : List Float → A) (rows : List (List Float)) → table (λ i. f (line i rows)) (length rows) ≡ map f rows
+table_map f [] = refl
+table_map f (row ∷ rows) = ap (λ l. f row ∷ l) (over_shift (λ i. f (line i (row ∷ rows))) 0 (length rows) ∙ table_map f rows)
+
+pub line_found : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ some row → row ≡ line i rows
+line_found [] i found = absurd grind_qf
+line_found (y ∷ rows) none found = grind_qf only (found)
+line_found (y ∷ rows) (suc i) found = line_found rows i found
+
+-- The slope of a penalized fit from the rows' sum.
+pub penalized_is : (rows : List (List Float)) (residuals penalties weights : List Float) (width : ℕ) →
+  penalized (combination residuals rows width) penalties weights ≡ gradient rows residuals penalties weights width
+penalized_is rows residuals penalties weights width =
+  ap (table (λ j. sub binary64 (item j (combination residuals rows width)) (mul binary64 (item j penalties) (item j weights)))) (length-over _ 0 width)
+    ∙ table_same _ _ width (λ j inside.
+        ap (λ x. sub binary64 x (mul binary64 (item j penalties) (item j weights))) (item_table (λ j. chain residuals (column j rows)) width j inside))

@@ -1,0 +1,163 @@
+-- What is learned from rows to make them ready, and how they change.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+pub from Rattle.algebra.specs use zeros
+from Rattle.binning.specs use key_of, levels, of_key, sorted
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use column, count, dot, item, maximum, mean, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.preparing.types use Constant, Filler, Greatest, Mean, Median, MostCommon, Norm, Polynomial, Sizes, Squares
+from Rattle.preprocessing.specs use epsilon, ten
+from Rattle.preprocessing.types use StandardScaler
+from Rattle.tree.specs use tidied
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, fin, is_nan
+from RattleIntegers.Integer use negsuc
+from Rattle.math.specs use two
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- ---- What a column is like
+
+abbrev pub present : List Float → List Float
+present [] = []
+present (x ∷ xs) = cond (is_nan x) [] [ x ] ++ present xs
+
+abbrev pub ordered : List Float → List Float
+ordered col = map of_key (sorted (map key_of (tidied (present col))))
+
+abbrev pub median : List Float → Float
+median xs =
+  cond (eqb (length xs % 2) 1) (item (length xs / 2) xs)
+    (div binary64 (add binary64 (item (length xs / 2 - 1) xs) (item (length xs / 2) xs)) two)
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+-- What lies at a part of the way from one number to another. It starts at the nearer one, as NumPy does.
+abbrev pub between : (low high part : Float) → Float
+between low high part =
+  cond (lt part half) (add binary64 low (mul binary64 (sub binary64 high low) part))
+    (sub binary64 high (mul binary64 (sub binary64 high low) (sub binary64 one part)))
+
+abbrev pub quartile_of : List Float → (at left : ℕ) → Float
+quartile_of xs at left =
+  cond (eqb left 0) (item at xs) (between (item at xs) (item (at + 1) xs) (div binary64 (count left) (count 4)))
+
+abbrev pub quartile : List Float → (k : ℕ) → Float
+quartile xs k =
+  cond (eqb (length xs) 0 || ltb 4 k) zero
+    (quartile_of xs ((length xs - 1) / 4 * k + (length xs - 1) % 4 * k / 4) ((length xs - 1) % 4 * k % 4))
+
+-- `last` is the number before these, and `run` says how often it has come up. `best` came up `most` times.
+abbrev pub common_after : (best : Float) (most : ℕ) (last : Float) (run : ℕ) → List Float → Float
+common_after best most last run [] = best
+common_after best most last run (x ∷ xs) =
+  let now = cond (eq x last) (run + 1) 1 in
+  common_after (cond (ltb most now) x best) (cond (ltb most now) now most) x now xs
+
+abbrev pub most_common : List Float → Float
+most_common xs = common_after zero 0 zero 0 xs
+
+-- ---- Filling in what is missing
+
+abbrev pub fill_of : Filler → List Float → Float
+fill_of Mean col = cond (eqb (length (present col)) 0) zero (mean (present col))
+fill_of Median col = median (ordered col)
+fill_of MostCommon col = most_common (ordered col)
+fill_of (Constant x) col = x
+
+abbrev pub filled_item : (fills row : List Float) → ℕ → Float
+filled_item fills row j = cond (is_nan (item j row)) (item j fills) (item j row)
+
+abbrev pub filled : (fills row : List Float) → List Float
+filled fills row = table (filled_item fills row) (length row)
+
+abbrev pub fills : List (List Float) → ℕ → Filler → List Float
+fills rows width filler = table (λ j. fill_of filler (column j rows)) width
+
+-- ---- Scaling
+
+abbrev pub safe_scale : Float → Float
+safe_scale scale = cond (lt scale (mul binary64 ten epsilon)) one scale
+
+abbrev pub quartiles_apart : List Float → Float
+quartiles_apart xs = safe_scale (sub binary64 (quartile xs 3) (quartile xs 1))
+
+abbrev pub robust : List (List Float) → ℕ → StandardScaler
+robust rows width = record {
+  means = table (λ j. median (ordered (column j rows))) width;
+  scales = table (λ j. quartiles_apart (ordered (column j rows))) width;
+}
+
+abbrev pub size_of_column : List Float → Float
+size_of_column col = safe_scale (maximum (map abs (present col)))
+
+abbrev pub max_abs : List (List Float) → ℕ → StandardScaler
+max_abs rows width = record {
+  means = table (λ _. zero) width;
+  scales = table (λ j. size_of_column (column j rows)) width;
+}
+
+abbrev pub norm_of : Norm → List Float → Float
+norm_of Sizes row = sum (map abs row)
+norm_of Squares row = sqrt binary64 (dot row row)
+norm_of Greatest row = maximum (map abs row)
+
+abbrev pub normalized : Norm → List Float → List Float
+normalized norm row = map (λ x. div binary64 x (safe_scale (norm_of norm row))) row
+
+abbrev pub cut_at : (limit : Float) → List Float → List Float
+cut_at limit row = map (λ x. cond (lt limit x) one zero) row
+
+-- ---- Categories
+
+abbrev pub known_keys : List Float → List ℕ
+known_keys col = levels (sorted (map key_of (tidied col)))
+
+abbrev pub all_keys : List (List Float) → ℕ → List (List ℕ)
+all_keys rows width = table (λ j. known_keys (column j rows)) width
+
+-- The key of an item. A zero has the same one with either sign.
+abbrev pub key_at : ℕ → List Float → ℕ
+key_at j row = key_of (add binary64 (item j row) zero)
+
+abbrev pub place_from : (i key : ℕ) → List ℕ → Float
+place_from i key [] = canonical_nan
+place_from i key (k ∷ keys) = cond (eqb k key) (count i) (place_from (i + 1) key keys)
+
+abbrev pub places : ℕ → List (List ℕ) → List Float → List Float
+places j [] row = []
+places j (keys ∷ rest) row = place_from 0 (key_at j row) keys ∷ places (j + 1) rest row
+
+abbrev pub mark : (key k : ℕ) → Float
+mark key k = cond (eqb k key) one zero
+
+abbrev pub marks : ℕ → List (List ℕ) → List Float → List Float
+marks j [] row = []
+marks j (keys ∷ rest) row = map (mark (key_at j row)) keys ++ marks (j + 1) rest row
+
+abbrev pub chosen_keys : Bool → List ℕ → List ℕ
+chosen_keys skips [] = []
+chosen_keys skips (key ∷ keys) = cond skips [] [ key ] ++ chosen_keys false keys
+
+-- ---- Products of columns
+
+abbrev pub gathered : (ℕ → List Float) → (start count : ℕ) → List Float
+gathered f start none = []
+gathered f start (suc count) = f start ++ gathered f (start + 1) count
+
+abbrev pub products : List Float → Bool → (degree from : ℕ) → List Float
+products row crosses_only none from = [ one ]
+products row crosses_only (suc degree) from =
+  gathered (λ i. map (mul binary64 (item i row)) (products row crosses_only degree (cond crosses_only (i + 1) i))) from (length row - from)
+
+-- Those that start with the item at `i`.
+abbrev pub products_with : List Float → Bool → (degree i : ℕ) → List Float
+products_with row crosses_only degree i = map (mul binary64 (item i row)) (products row crosses_only degree (cond crosses_only (i + 1) i))
+
+abbrev pub polynomial : Polynomial → List Float → List Float
+polynomial it row = cond it.bias [ one ] [] ++ gathered (λ degree. products row it.crosses_only degree 0) 1 it.degree

@@ -1,0 +1,373 @@
+//! Gaussian naive Bayes, as `sklearn.naive_bayes.GaussianNB` fits it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use algebra::{add_scaled, add_square_gaps, line, quotients, spreads, zeros};
+use cluster::gather;
+use weighing::totals;
+use math::{F, argmax, chosen, count, exp, item, ln, maximum, sum};
+use metrics::tally;
+use neighbors::label_at;
+
+/// For each class its share of the samples, and for each class and column the mean and the variance.
+#[derive(Drop)]
+pub struct Gaussian {
+    pub priors: Vec<F>,
+    pub means: Vec<Vec<F>>,
+    pub variances: Vec<Vec<F>>,
+}
+
+/// The share of each class among the samples.
+pub fn priors(labels: &[usize], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.priors labels.now classes }
+{
+    let mut out = Vec::new();
+    let mut class = 0;
+    while class < classes {
+        out.push(count(tally(labels, class)) / count(labels.len()));
+        class += 1;
+    }
+    out
+}
+
+/// Adds the squares of each row's distances from its class's means to the sums of its class.
+pub fn gather_gaps(sums: &mut [Vec<F>], means: &[Vec<F>], owners: &[usize], rows: &[Vec<F>])
+    ensures { sums.new ≡ specs.gather_gaps means.now sums.old owners.now rows.now }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < owners.len()) {
+        let owner = owners[i];
+        if owner < sums.len() {
+            add_square_gaps(&mut sums[owner], line(means, owner), &rows[i]);
+        }
+        i += 1;
+    }
+}
+
+/// Each sum over a total, plus something more.
+pub fn averaged(sums: &[F], by: F, more: F) -> Vec<F>
+    ensures { result ≡ specs.averaged sums.now by more }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    for &sum in sums {
+        out.push(sum / by + more);
+    }
+    out
+}
+
+/// Each sum over how many items it has, plus something more.
+pub fn raised(sums: &[F], size: usize, more: F) -> Vec<F>
+    ensures { result ≡ specs.raised sums.now size more }
+{
+    averaged(sums, count(size), more)
+}
+
+/// Fits the model. `smoothing` times the largest variance of a column is added to each variance.
+///
+/// It goes through the rows once for the sums of all classes and once for the squares.
+pub fn fit(rows: &[Vec<F>], labels: &[usize], width: usize, classes: usize, smoothing: F) -> Gaussian
+    ensures priors { result.priors ≡ specs.priors labels.now classes }
+    ensures means { result.means ≡ specs.all_means (specs.columns rows.now width) labels.now classes }
+    ensures variances {
+        result.variances
+          ≡ specs.all_variances (specs.columns rows.now width) labels.now
+            (specs.extra smoothing (specs.columns rows.now width)) classes
+    }
+{
+    let moments = spreads(rows, width);
+    let extra = smoothing * maximum(&moments.1);
+    let mut sums = Vec::with_capacity(classes);
+    let mut gaps = Vec::with_capacity(classes);
+    let mut sizes = Vec::with_capacity(classes);
+    let mut class = 0;
+    'start: while class < classes {
+        sums.push(zeros(width));
+        gaps.push(zeros(width));
+        sizes.push(0);
+        class += 1;
+    }
+    gather(&mut sums, &mut sizes, labels, rows);
+    let mut means = Vec::with_capacity(classes);
+    let mut class = 0;
+    'middles: while class < classes {
+        means.push(quotients(line(&sums, class), label_at(&sizes, class)));
+        class += 1;
+    }
+    gather_gaps(&mut gaps, &means, labels, rows);
+    let mut variances = Vec::with_capacity(classes);
+    let mut class = 0;
+    'widths: while class < classes {
+        variances.push(raised(line(&gaps, class), label_at(&sizes, class), extra));
+        class += 1;
+    }
+    Gaussian { priors: priors(labels, classes), means, variances }
+}
+
+// ---- With weights
+
+/// Each sum plus the square of an item's distance from a center, times a weight.
+pub fn add_weighed_gaps(sums: &mut [F], weight: F, centers: &[F], xs: &[F])
+    ensures { sums.new ≡ specs.add_weighed_gaps sums.old weight centers.now xs.now }
+{
+    let mut i = 0;
+    while i < sums.len() {
+        let gap = item(xs, i) - item(centers, i);
+        sums[i] = sums[i] + weight * (gap * gap);
+        i += 1;
+    }
+}
+
+/// Adds each row, times its weight, to the sums of its class.
+pub fn gather_weighed(sums: &mut [Vec<F>], labels: &[usize], weights: &[F], rows: &[Vec<F>])
+    ensures { sums.new ≡ specs.gathered (specs.with_row weights.now) 0 sums.old labels.now rows.now }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < labels.len()) {
+        let label = labels[i];
+        if label < sums.len() {
+            add_scaled(&mut sums[label], item(weights, i), &rows[i]);
+        }
+        i += 1;
+    }
+}
+
+/// Adds the squares of each row's distances from its class's means, times its weight, to the sums of its class.
+pub fn gather_weighed_gaps(sums: &mut [Vec<F>], means: &[Vec<F>], labels: &[usize], weights: &[F], rows: &[Vec<F>])
+    ensures { sums.new ≡ specs.gathered (specs.with_gaps means.now weights.now) 0 sums.old labels.now rows.now }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < labels.len()) {
+        let label = labels[i];
+        if label < sums.len() {
+            add_weighed_gaps(&mut sums[label], item(weights, i), line(means, label), &rows[i]);
+        }
+        i += 1;
+    }
+}
+
+/// Sums of 0 for each class and column.
+fn blanks(classes: usize, width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.blanks classes width }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(zeros(width));
+        class += 1;
+    }
+    out
+}
+
+/// Each class's sums over its total, plus something more. A class without any weight has sums of 0, and keeps them.
+fn all_averaged(sums: &[Vec<F>], totals: &[F], more: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_averaged sums.now totals.now more }
+{
+    let mut out = Vec::with_capacity(totals.len());
+    let mut class = 0;
+    while class < totals.len() {
+        let total = totals[class];
+        let by = if total == F::new(0.0) { F::new(1.0) } else { total };
+        out.push(averaged(line(sums, class), by, more));
+        class += 1;
+    }
+    out
+}
+
+/// The same fit, where each row counts as much as its weight says. What is added to the variances doesn't depend on the
+/// weights, as in scikit-learn.
+pub fn fit_weighted(rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize, classes: usize, smoothing: F) -> Gaussian
+    ensures { result ≡ specs.fit_weighted rows.now labels.now weights.now width classes smoothing }
+{
+    let moments = spreads(rows, width);
+    let extra = smoothing * maximum(&moments.1);
+    let totals = totals(labels, weights, classes);
+    let mut sums = blanks(classes, width);
+    gather_weighed(&mut sums, labels, weights, rows);
+    let means = all_averaged(&sums, &totals, F::new(0.0));
+    let mut gaps = blanks(classes, width);
+    gather_weighed_gaps(&mut gaps, &means, labels, weights, rows);
+    let variances = all_averaged(&gaps, &totals, extra);
+    let priors = averaged(&totals, sum(&totals), F::new(0.0));
+    Gaussian { priors, means, variances }
+}
+
+// ---- Predictions
+
+/// What each column adds to minus twice the logarithm of the density.
+pub fn surprises(means: &[F], variances: &[F], point: &[F]) -> Vec<F>
+    ensures { result ≡ specs.surprises means.now variances.now point.now }
+{
+    let mut out = Vec::new();
+    let mut j = 0;
+    while j < point.len() {
+        let gap = item(point, j) - item(means, j);
+        out.push(ln(F::new(6.283185307179586) * item(variances, j)) + gap * gap / item(variances, j));
+        j += 1;
+    }
+    out
+}
+
+/// The logarithm of each item.
+pub fn logs(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.logs xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(ln(x));
+    }
+    out
+}
+
+/// The logarithm of 2π times each of the first variances.
+pub fn norms(variances: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.norms width variances.now }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(ln(F::new(6.283185307179586) * item(variances, j)));
+        j += 1;
+    }
+    out
+}
+
+/// The sum of the `surprises`, if `norms` are those of the variances.
+pub fn surprise(means: &[F], variances: &[F], norms: &[F], point: &[F]) -> F
+    ensures { result ≡ specs.total_surprise means.now variances.now norms.now point.now }
+{
+    let mut total: F = 0.0;
+    let mut j = 0;
+    while j < point.len() {
+        let gap = point[j] - item(means, j);
+        total = total + (item(norms, j) + gap * gap / item(variances, j));
+        j += 1;
+    }
+    total
+}
+
+/// The logarithm of a prior, less half a class's surprise at a point.
+///
+/// A class that no sample was of has no means either. Its logarithm is -∞, and so it stays impossible.
+pub fn reduced(log: F, surprise: F) -> F
+    ensures { result ≡ specs.reduced log surprise }
+{
+    if log == F::new(f64::NEG_INFINITY) { log } else { log - F::new(0.5) * surprise }
+}
+
+impl Gaussian {
+    /// The logarithm of each class's prior times its density at a point.
+    pub fn joint(&self, point: &[F]) -> Vec<F>
+        ensures { result ≡ specs.joint self.now.priors self.now.means self.now.variances point.now }
+    {
+        let mut out = Vec::new();
+        let mut class = 0;
+        while class < self.priors.len() {
+            let surprise = sum(&surprises(line(&self.means, class), line(&self.variances, class), point));
+            out.push(reduced(ln(item(&self.priors, class)), surprise));
+            class += 1;
+        }
+        out
+    }
+
+    /// `joint`, from the logarithms of the priors and of the variances.
+    pub fn joint_by(&self, logs: &[F], norms: &[Vec<F>], point: &[F]) -> Vec<F>
+        ensures { result ≡ specs.joint_by logs.now self.now.means self.now.variances norms.now point.now }
+    {
+        let mut out = Vec::with_capacity(logs.len());
+        let mut class = 0;
+        while class < logs.len() {
+            let total = surprise(line(&self.means, class), line(&self.variances, class), line(norms, class), point);
+            out.push(reduced(logs[class], total));
+            class += 1;
+        }
+        out
+    }
+
+    /// `joint` for each point. It computes the logarithms once.
+    pub fn joint_all(&self, points: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ specs.joint_all self.now.priors self.now.means self.now.variances points.now }
+    {
+        let width = line(points, 0).len();
+        let logs = logs(&self.priors);
+        let mut all_norms = Vec::with_capacity(logs.len());
+        let mut class = 0;
+        while class < logs.len() {
+            all_norms.push(norms(line(&self.variances, class), width));
+            class += 1;
+        }
+        let mut out = Vec::with_capacity(points.len());
+        for point in points {
+            out.push(if point.len() <= width { self.joint_by(&logs, &all_norms, point) } else { self.joint(point) });
+        }
+        out
+    }
+
+    /// `predict` for each point.
+    pub fn predict_all(&self, points: &[Vec<F>]) -> Vec<usize>
+        ensures { result ≡ specs.predicted_all self.now.priors self.now.means self.now.variances points.now }
+    {
+        let all = self.joint_all(points);
+        let mut out = Vec::with_capacity(points.len());
+        for joint in &all {
+            out.push(argmax(joint));
+        }
+        out
+    }
+
+    /// `probabilities` for each point.
+    pub fn probabilities_all(&self, points: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ specs.probabilities_all self.now.priors self.now.means self.now.variances points.now }
+    {
+        let all = self.joint_all(points);
+        let mut out = Vec::with_capacity(points.len());
+        for joint in &all {
+            out.push(normalized(&relative(joint)));
+        }
+        out
+    }
+
+    /// The most likely class. Of equally likely ones it is the least.
+    pub fn predict(&self, point: &[F]) -> usize
+        ensures { result ≡ specs.predicted self.now.priors self.now.means self.now.variances point.now }
+    {
+        argmax(&self.joint(point))
+    }
+
+    /// The probability of each class.
+    pub fn probabilities(&self, point: &[F]) -> Vec<F>
+        ensures {
+            result ≡ specs.normalized (specs.relative (specs.joint self.now.priors self.now.means self.now.variances point.now))
+        }
+    {
+        normalized(&relative(&self.joint(point)))
+    }
+}
+
+/// The exponential of each item, over that of the greatest one.
+pub fn relative(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.relative xs.now }
+{
+    let top = maximum(xs);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(exp(item(xs, i) - top));
+        i += 1;
+    }
+    out
+}
+
+/// Each item's share of the sum.
+pub fn normalized(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.normalized xs.now }
+{
+    let total = sum(xs);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(item(xs, i) / total);
+        i += 1;
+    }
+    out
+}

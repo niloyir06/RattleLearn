@@ -1,0 +1,56 @@
+-- Rows that are all equally long, and their distances from a point.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs use squared_distance
+from Rattle.math.specs.Tables use over_shift
+from Rattle.neighbors.specs use distances, is_full
+from RattleIeee.Float use Float
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Full rows
+
+pub both : (a b : Bool) → cond a b false ≡ true → (a ≡ true) × (b ≡ true)
+both true b holds = (refl, holds)
+both false b never = absurd grind_qf
+
+pub full_line : (rows : List (List Float)) (width i : ℕ) → is_full rows width ≡ true → i < length rows → length (line i rows) ≡ width
+full_line [] width i _ inside = absurd omega
+full_line (row ∷ rows) width zero full _ = grind only ((both (eqb (length row) width) (is_full rows width) full).0)
+full_line (row ∷ rows) width (suc i) full inside = full_line rows width i (both (eqb (length row) width) (is_full rows width) full).1 omega
+
+pub full_parts : (xs ys : List (List Float)) (width : ℕ) → is_full (xs ++ ys) width ≡ true → (is_full xs width ≡ true) × (is_full ys width ≡ true)
+full_parts [] ys width full = (refl, full)
+full_parts (row ∷ xs) ys width full =
+  let parts = both (eqb (length row) width) (is_full (xs ++ ys) width) full in
+  let rest = full_parts xs ys width parts.1 in
+  (ap (λ test. cond test (is_full xs width) false) parts.0 ∙ rest.0, rest.1)
+
+-- ---- Distances
+
+pub distances_map : (rows : List (List Float)) (point : List Float) → distances rows point ≡ map (squared_distance point) rows
+distances_map [] point = refl
+distances_map (row ∷ rows) point =
+  ap (λ l. squared_distance point row ∷ l)
+    (over_shift (λ i. squared_distance point (line i (row ∷ rows))) 0 (length rows) ∙ distances_map rows point)
+
+pub map_append : (f : List Float → Float) (xs ys : List (List Float)) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+map_append f [] ys = refl
+map_append f (x ∷ xs) ys = ap (λ l. f x ∷ l) (map_append f xs ys)
+
+pub distances_append : (xs ys : List (List Float)) (point : List Float) → distances (xs ++ ys) point ≡ distances xs point ++ distances ys point
+distances_append xs ys point =
+  distances_map (xs ++ ys) point ∙ map_append (squared_distance point) xs ys
+    ∙ (λ k. sym (distances_map xs point) k ++ sym (distances_map ys point) k)
+
+-- ---- Rows by their places
+
+pub line_at : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ some row → line i rows ≡ row
+line_at [] i found = absurd grind_qf
+line_at (_ ∷ rows) zero found = grind_qf only (found)
+line_at (_ ∷ rows) (suc i) found = line_at rows i found

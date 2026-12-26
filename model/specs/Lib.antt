@@ -1,0 +1,21 @@
+-- What a pipeline learns.
+
+from RattleIeee.Float use Float
+from Prim.Native.Nat use ℕ
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub paired : {T M P : Type 0} → (T → M → P) → T → Option M → Option P
+paired pair transform (some model) = some (pair transform model)
+paired pair transform none = none
+
+abbrev pub joined : {T M P Target : Type 0} → (pair : T → M → P) → (changed : T → List Float → List Float) →
+  (new_width : T → ℕ → ℕ) → (transform : T) → (learned : List (List Float) → List Target → ℕ → Option M) →
+  List (List Float) → List Target → ℕ → Option P
+joined pair changed new_width transform learned rows targets width =
+  paired pair transform (learned (map (changed transform) rows) targets (new_width transform width))
+
+pub map_twice : {A B C : Type 0} (f : A → B) (g : B → C) (xs : List A) → map g (map f xs) ≡ map (λ x. g (f x)) xs
+map_twice f g [] = refl
+map_twice f g (x ∷ xs) = ap (λ rest. g (f x) ∷ rest) (map_twice f g xs)

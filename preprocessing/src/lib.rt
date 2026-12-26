@@ -1,0 +1,162 @@
+//! Rescales the columns of a matrix, as scikit-learn's `StandardScaler` and `MinMaxScaler` do.
+//!
+//! A matrix is a list of rows, and `width` says how many columns to fit. An item that a row lacks counts as 0.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use algebra::{spreads, zeros};
+use math::{F, column, count, item, maximum, minimum};
+
+/// The distance from 1 to the next float.
+const EPSILON: f64 = 2.220446049250313e-16;
+
+/// Moves each column to a mean of 0 and a variance of 1.
+#[derive(Drop)]
+pub struct StandardScaler {
+    pub means: Vec<F>,
+    pub scales: Vec<F>,
+}
+
+/// Whether a column's variance is no more than rounding errors give, as scikit-learn decides it.
+pub fn is_constant(variance: F, mean: F, n: F) -> bool
+    ensures { result ≡ specs.is_constant variance mean n }
+{
+    let epsilon = F::new(EPSILON);
+    let error = n * mean * epsilon;
+    variance <= n * epsilon * variance + error * error
+}
+
+/// Fills `out` with a row's items, each less its column's mean and over its column's scale.
+pub fn scale(out: &mut [F], row: &[F], means: &[F], scales: &[F])
+    ensures { out.new ≡ specs.scale (length out.old) means.now scales.now row.now }
+{
+    let size = out.len();
+    let mut j = 0;
+    if (row.len() < size) | (means.len() < size) | (scales.len() < size) {
+        'short: while j < size {
+            out[j] = (item(row, j) - item(means, j)) / item(scales, j);
+            j += 1;
+        }
+        return;
+    }
+    'long: while j < size {
+        out[j] = (row[j] - means[j]) / scales[j];
+        j += 1;
+    }
+}
+
+impl StandardScaler {
+    pub fn fit(rows: &[Vec<F>], width: usize) -> StandardScaler
+        ensures means { result.means ≡ specs.means rows.now width }
+        ensures scales { result.scales ≡ specs.deviations rows.now width }
+    {
+        let (means, variances) = spreads(rows, width);
+        let size = count(rows.len());
+        let mut scales = Vec::with_capacity(width);
+        let mut j = 0;
+        while j < width {
+            let spread = item(&variances, j);
+            let scale: F = if is_constant(spread, item(&means, j), size) { 1.0 } else { spread.sqrt() };
+            scales.push(scale);
+            j += 1;
+        }
+        StandardScaler { means, scales }
+    }
+
+    pub fn transform(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.standardized self.now.means self.now.scales row.now }
+    {
+        let mut out = zeros(row.len());
+        scale(&mut out, row, &self.means, &self.scales);
+        out
+    }
+
+    /// `transform` for each row.
+    pub fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ specs.standardized_all self.now.means self.now.scales rows.now }
+    {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.transform(row));
+        }
+        out
+    }
+
+    pub fn inverse_transform(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.unstandardized self.now.means self.now.scales row.now }
+    {
+        let mut out = Vec::new();
+        let mut j = 0;
+        while j < row.len() {
+            out.push(item(row, j) * item(&self.scales, j) + item(&self.means, j));
+            j += 1;
+        }
+        out
+    }
+}
+
+/// Moves each column to the range from `low` to `high`.
+#[derive(Drop)]
+pub struct MinMaxScaler {
+    pub scales: Vec<F>,
+    pub offsets: Vec<F>,
+}
+
+/// What a column is multiplied by.
+pub fn range_scale(xs: &[F], low: F, high: F) -> F
+    ensures { result ≡ specs.range_scale low high xs.now }
+{
+    let range = maximum(xs) - minimum(xs);
+    let safe: F = if range < F::new(10.0) * F::new(EPSILON) { 1.0 } else { range };
+    (high - low) / safe
+}
+
+/// What is then added to it.
+pub fn range_offset(xs: &[F], low: F, high: F) -> F
+    ensures { result ≡ specs.range_offset low high xs.now }
+{
+    low - minimum(xs) * range_scale(xs, low, high)
+}
+
+impl MinMaxScaler {
+    pub fn fit(rows: &[Vec<F>], width: usize, low: F, high: F) -> MinMaxScaler
+        ensures scales { result.scales ≡ specs.range_scales low high rows.now width }
+        ensures offsets { result.offsets ≡ specs.range_offsets low high rows.now width }
+    {
+        let mut scales = Vec::new();
+        let mut offsets = Vec::new();
+        let mut j = 0;
+        while j < width {
+            let xs = column(rows, j);
+            scales.push(range_scale(&xs, low, high));
+            offsets.push(range_offset(&xs, low, high));
+            j += 1;
+        }
+        MinMaxScaler { scales, offsets }
+    }
+
+    pub fn transform(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.ranged self.now.scales self.now.offsets row.now }
+    {
+        let mut out = Vec::new();
+        let mut j = 0;
+        while j < row.len() {
+            out.push(item(row, j) * item(&self.scales, j) + item(&self.offsets, j));
+            j += 1;
+        }
+        out
+    }
+
+    pub fn inverse_transform(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.unranged self.now.scales self.now.offsets row.now }
+    {
+        let mut out = Vec::new();
+        let mut j = 0;
+        while j < row.len() {
+            out.push((item(row, j) - item(&self.offsets, j)) / item(&self.scales, j));
+            j += 1;
+        }
+        out
+    }
+}

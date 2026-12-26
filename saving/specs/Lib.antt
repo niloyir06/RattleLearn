@@ -1,0 +1,198 @@
+-- Which words stand for which values, and the bytes of a file.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.bayes.types use Gaussian
+from Rattle.boosting.types use Boosted, ManyBoosted
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits
+from Rattle.estimators.types use
+    BoostedClasses, BoostedNumbers, Booster, Centers, ClassForest, Grown, Highest, KNeighborsClassifier, KNeighborsRegressor,
+    Likeliest, Many, Means, NumberForest, Regression, Rescaled, Side, Softmaxed, Standardized, Two, Votes
+from Rattle.flat.types use Flat, Node
+from Rattle.forest.types use Forest
+from Rattle.linear.types use Linear
+from Rattle.preparing.types use Filled, Greatest, Marked, Normalize, Ordered, Polynomial, Sizes, Squares, Threshold
+from Rattle.preprocessing.types use MinMaxScaler, StandardScaler
+from Rattle.reduction.types use Projection
+from Rattle.sheets.types use Raw
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleIeee.Float use Float
+from native.List use get_elem?, length
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- ---- Bytes
+
+abbrev pub mix : (a b : ℕ) → ℕ
+mix a b = (a * 1099511628211 % 2 ^ 64 + b) % 2 ^ 64
+
+abbrev pub checksum : (sum : ℕ) → List ℕ → ℕ
+checksum sum [] = sum
+checksum sum (word ∷ words) = checksum (mix sum word) words
+
+abbrev pub bytes_of : List ℕ → List ℕ
+bytes_of [] = []
+bytes_of (word ∷ words) = little_endian 8 word ++ bytes_of words
+
+abbrev pub AreWords : List ℕ → Type 0
+AreWords words = (i word : ℕ) → get_elem? words i ≡ some word → word < 2 ^ 64
+
+abbrev pub format : ℕ
+format = 3552304663675294802
+
+-- The bytes of a file for a value: the mark of the format, the value's kind, the checksum of its words, and those.
+abbrev pub IsPacked : {A : Type 0} (kind : ℕ) (Means : List ℕ → A → Type 0) → List ℕ → A → Type 0
+IsPacked kind Means bytes value =
+  (words : List ℕ) × (bytes ≡ bytes_of (format ∷ kind ∷ checksum 7 words ∷ words)) × AreWords (format ∷ kind ∷ checksum 7 words ∷ words)
+    × Means words value
+
+-- ---- Numbers and lists
+
+abbrev pub IsNumber : List ℕ → ℕ → Type 0
+IsNumber words value = words ≡ [ value ]
+
+abbrev pub IsByte : List ℕ → ℕ → Type 0
+IsByte words value = (words ≡ [ value ]) × (value < 256)
+
+abbrev pub IsBool : List ℕ → Bool → Type 0
+IsBool words value = words ≡ [ cond value 1 0 ]
+
+-- The bits of a float. Each NaN's bits stand for the same value.
+abbrev pub IsFloat : List ℕ → Float → Type 0
+IsFloat words value = (bits : ℕ) × (words ≡ [ bits ]) × (forget_nan_bits (from_bits bits) ≡ value)
+
+-- One value's words, and then another's.
+abbrev pub Both : {A B : Type 0} (First : List ℕ → A → Type 0) (Second : List ℕ → B → Type 0) → List ℕ → A → B → Type 0
+Both First Second words a b = (u v : List ℕ) × (words ≡ u ++ v) × First u a × Second v b
+
+abbrev pub Pair : {A B : Type 0} (First : List ℕ → A → Type 0) (Second : List ℕ → B → Type 0) → List ℕ → A × B → Type 0
+Pair First Second words pair = Both First Second words pair.0 pair.1
+
+-- The words of each item in turn.
+abbrev pub EachIn : {A : Type 0} (Item : List ℕ → A → Type 0) → List ℕ → List A → Type 0
+EachIn Item words [] = words ≡ []
+EachIn Item words (x ∷ xs) = (u v : List ℕ) × (words ≡ u ++ v) × Item u x × EachIn Item v xs
+
+-- How many items there are, and then those.
+abbrev pub Listed : {A : Type 0} (Item : List ℕ → A → Type 0) → List ℕ → List A → Type 0
+Listed Item words xs = (rest : List ℕ) × (words ≡ length xs ∷ rest) × EachIn Item rest xs
+
+-- ---- Models
+
+abbrev pub IsNormalize : List ℕ → Normalize → Type 0
+IsNormalize words value = words ≡ [ elim value.norm [ Sizes ↦ 0 | Squares ↦ 1 | Greatest ↦ 2 ] ]
+
+-- 0 and a leaf's values, or 1, what a split asks, and its two sides.
+abbrev pub IsTree : List ℕ → Tree → Type 0
+IsTree words (Leaf parts) = (rest : List ℕ) × (words ≡ 0 ∷ rest) × Listed IsFloat rest parts
+IsTree words (Split feature cut left right) =
+  (f c u v : List ℕ) × (words ≡ 1 ∷ ((f ++ c) ++ (u ++ v))) × IsNumber f feature × IsFloat c cut × IsTree u left × IsTree v right
+
+abbrev pub splits : Tree → ℕ
+splits (Leaf _) = 0
+splits (Split _ _ left right) = suc (splits left + splits right)
+
+abbrev pub IsLinear : List ℕ → Linear → Type 0
+IsLinear words value = Both (Listed IsFloat) IsFloat words value.weights value.intercept
+
+abbrev pub IsStandardScaler : List ℕ → StandardScaler → Type 0
+IsStandardScaler words value = Both (Listed IsFloat) (Listed IsFloat) words value.means value.scales
+
+abbrev pub IsMinMaxScaler : List ℕ → MinMaxScaler → Type 0
+IsMinMaxScaler words value = Both (Listed IsFloat) (Listed IsFloat) words value.scales value.offsets
+
+abbrev pub IsGaussian : List ℕ → Gaussian → Type 0
+IsGaussian words value = Both (Listed IsFloat) (Pair (Listed (Listed IsFloat)) (Listed (Listed IsFloat))) words value.priors (value.means, value.variances)
+
+abbrev pub IsNode : List ℕ → Node → Type 0
+IsNode words value = Both IsFloat (Pair IsNumber IsNumber) words value.cut (value.feature, value.high)
+
+abbrev pub IsFlat : List ℕ → Flat → Type 0
+IsFlat words value = Both (Listed IsNode) (Pair (Listed IsFloat) (Pair IsNumber IsNumber)) words value.nodes (value.values, (value.slots, value.depth))
+
+abbrev pub IsForest : List ℕ → Forest → Type 0
+IsForest words value = Both IsFloat (Pair IsNumber (Listed IsFlat)) words value.base (value.slots, value.trees)
+
+abbrev pub IsBoosted : List ℕ → Boosted → Type 0
+IsBoosted words value = Both IsFloat (Listed IsFlat) words value.base value.trees
+
+abbrev pub IsManyBoosted : List ℕ → ManyBoosted → Type 0
+IsManyBoosted words value = Both (Listed IsFloat) (Listed (Listed IsFlat)) words value.bases value.rounds
+
+abbrev pub IsBooster : List ℕ → Booster → Type 0
+IsBooster words (Two one) = (rest : List ℕ) × (words ≡ 0 ∷ rest) × IsBoosted rest one
+IsBooster words (Many many) = (rest : List ℕ) × (words ≡ 1 ∷ rest) × IsManyBoosted rest many
+
+abbrev pub IsFilled : List ℕ → Filled → Type 0
+IsFilled words value = (Listed IsFloat) words value.fills
+
+abbrev pub IsOrdered : List ℕ → Ordered → Type 0
+IsOrdered words value = (Listed (Listed IsNumber)) words value.keys
+
+abbrev pub IsMarked : List ℕ → Marked → Type 0
+IsMarked words value = (Listed (Listed IsNumber)) words value.keys
+
+abbrev pub IsThreshold : List ℕ → Threshold → Type 0
+IsThreshold words value = IsFloat words value.limit
+
+abbrev pub IsPolynomial : List ℕ → Polynomial → Type 0
+IsPolynomial words value = Both IsNumber (Pair IsBool IsBool) words value.degree (value.crosses_only, value.bias)
+
+abbrev pub IsProjection : List ℕ → Projection → Type 0
+IsProjection words value = Both (Listed IsFloat) (Pair (Listed IsLinear) (Pair (Listed IsFloat) (Pair IsFloat IsNumber))) words value.centers (value.lines, (value.variances, (value.total, value.threads)))
+
+abbrev pub IsRegression : List ℕ → Regression → Type 0
+IsRegression words value = IsLinear words value.line
+
+abbrev pub IsSide : List ℕ → Side → Type 0
+IsSide words value = IsLinear words value.line
+
+abbrev pub IsHighest : List ℕ → Highest → Type 0
+IsHighest words value = Both (Listed IsLinear) IsNumber words value.lines value.threads
+
+abbrev pub IsSoftmaxed : List ℕ → Softmaxed → Type 0
+IsSoftmaxed words value = IsHighest words value.highest
+
+abbrev pub IsKNeighborsClassifier : List ℕ → KNeighborsClassifier → Type 0
+IsKNeighborsClassifier words value = Both IsNumber (Pair IsNumber IsNumber) words value.classes (value.k, value.threads)
+
+abbrev pub IsVotes : List ℕ → Votes → Type 0
+IsVotes words value = Both IsKNeighborsClassifier (Pair (Listed (Listed IsFloat)) (Listed IsNumber)) words value.settings (value.rows, value.labels)
+
+abbrev pub IsKNeighborsRegressor : List ℕ → KNeighborsRegressor → Type 0
+IsKNeighborsRegressor words value = Both IsNumber IsNumber words value.k value.threads
+
+abbrev pub IsMeans : List ℕ → Means → Type 0
+IsMeans words value = Both IsKNeighborsRegressor (Pair (Listed (Listed IsFloat)) (Listed IsFloat)) words value.settings (value.rows, value.targets)
+
+abbrev pub IsLikeliest : List ℕ → Likeliest → Type 0
+IsLikeliest words value = IsGaussian words value.shape
+
+abbrev pub IsGrown : List ℕ → Grown → Type 0
+IsGrown words value = IsTree words value.tree
+
+abbrev pub IsClassForest : List ℕ → ClassForest → Type 0
+IsClassForest words value = Both IsForest IsNumber words value.forest value.threads
+
+abbrev pub IsNumberForest : List ℕ → NumberForest → Type 0
+IsNumberForest words value = Both IsForest IsNumber words value.forest value.threads
+
+abbrev pub IsBoostedNumbers : List ℕ → BoostedNumbers → Type 0
+IsBoostedNumbers words value = Both IsBoosted IsNumber words value.model value.threads
+
+abbrev pub IsBoostedClasses : List ℕ → BoostedClasses → Type 0
+IsBoostedClasses words value = Both IsBooster IsNumber words value.model value.threads
+
+abbrev pub IsCenters : List ℕ → Centers → Type 0
+IsCenters words value = Both (Listed (Listed IsFloat)) IsNumber words value.centers value.threads
+
+abbrev pub IsStandardized : List ℕ → Standardized → Type 0
+IsStandardized words value = IsStandardScaler words value.scaler
+
+abbrev pub IsRaw : List ℕ → Raw → Type 0
+IsRaw words value = (Listed IsByte) words value.text
+
+abbrev pub IsRescaled : List ℕ → Rescaled → Type 0
+IsRescaled words value = IsMinMaxScaler words value.scaler

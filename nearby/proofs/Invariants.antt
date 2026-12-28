@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs use line
+from Rattle.boxes.specs use Fits, Good, Planted, members, plains
+from Rattle.boxes.types use Few, Tree, Two
+from Rattle.math.specs use argmax, item, mean
+from Rattle.nearby.crate.closures use nearest_split-closure-2-Value
+from Rattle.nearby.crate.given use
+    class_shares_all-given, classify_all-given, every-given, put-given, regress_all-given, seek-given, seek-size-type, take_in-given, tree_nearest-given
+use Rattle.nearby.specs as specs
+use Rattle.neighbors.specs as rows
+from Rattle.neighbors.specs use AllLong, all_reaches, nearest_all
+from RattleGenerated.Prelude use List, Option, Some, [], drop, length, take, ℕ, ⊤, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from RattleOwnership.References use RefValue
+from std.List use map
+
+abbrev pub put {𝓁} : put-given {𝓁, _}
+put = record {
+  loop-i = λ now.
+    (now.i ≤ length now.best.old) × (now.best.old ≡ now.args.best.old)
+    × (take now.i now.best.old ++ specs.put now.new (drop now.i now.best.old) ≡ specs.put now.new now.best.old)
+    × (specs.clear now.new (drop now.i now.best.old) ≡ specs.clear now.new now.best.old);
+  loop-i-measure = λ now. length now.best - now.i;
+}
+
+abbrev pub take_in {𝓁} : take_in-given {𝓁, _}
+take_in = record {
+  loop-i = λ now.
+    (now.i ≤ now.size)
+    × ((far : ℕ → Float) (seen : List ℕ) → specs.Told 8 far now.places.now now.at (plains now.distances.now) → specs.Near now.k now.args.best.old far seen →
+        specs.Near now.k now.best.old far (seen ++ take now.i (drop now.at now.places.now)));
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub size : Tree → ℕ
+size (Few _ _) = 0
+size (Two _ first _ last) = size first + size last + 1
+
+abbrev pub seek-size {𝓁} : seek-size-type {𝓁}
+seek-size _ tree _ _ _ = size tree.now
+
+abbrev pub seek {𝓁} : seek-given {𝓁, _}
+seek = record {
+  loop-some = λ now. (rows : List (List Float)) (width : ℕ) (seen : List ℕ) → Good width now.point.now → Fits width rows (Few now.places.now now.packed.now) →
+    specs.Near now.k now.args.best.old (specs.away now.point.now rows) seen →
+    AllLong (length now.point.now) now.some-iterator × (length now.places.now ≤ now.at + 8 * length now.some-iterator)
+    × specs.Near now.k now.best.old (specs.away now.point.now rows) (seen ++ take now.at now.places.now)
+    × specs.Told (length now.places.now) (specs.away now.point.now rows) now.places.now now.at (all_reaches now.some-iterator now.point.now);
+}
+
+abbrev pub tree_nearest {𝓁} : tree_nearest-given {𝓁, _}
+tree_nearest = record {
+  loop-point = λ now. Planted now.rows.now (Some now.tree.now) → now.out ++ nearest_all now.rows.now now.point-iterator now.k ≡ nearest_all now.rows.now now.points.now now.k;
+}
+
+abbrev pub every {𝓁} : every-given {𝓁, _}
+every = record {
+  loop-i = λ now. ⊤;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+-- `nearest_split` calls itself with a thread fewer, from its second closure.
+abbrev pub nearest_split-size : RefValue (List (List Float)) → RefValue (Option Tree) → RefValue (List (List Float)) → ℕ → ℕ → ℕ
+nearest_split-size _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub nearest_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} → nearest_split-closure-2-Value (RefValue (List (List Float))) (RefValue (Option Tree)) (RefValue (List (List Float))) ℕ ℕ → Unit {0} → ℕ
+nearest_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2
+
+abbrev pub class_shares_all {𝓁} : class_shares_all-given {𝓁, _}
+class_shares_all = record {
+  loop-places = λ now.
+    now.out ++ map (λ places. rows.shares (rows.labels_at now.labels.now places) now.classes) now.places-iterator
+      ≡ map (λ places. rows.shares (rows.labels_at now.labels.now places) now.classes) now.all;
+}
+
+abbrev pub classify_all {𝓁} : classify_all-given {𝓁, _}
+classify_all = record {
+  loop-places = λ now.
+    now.out ++ map (λ places. argmax (rows.shares (rows.labels_at now.labels.now places) now.classes)) now.places-iterator
+      ≡ map (λ places. argmax (rows.shares (rows.labels_at now.labels.now places) now.classes)) now.all;
+}
+
+abbrev pub regress_all {𝓁} : regress_all-given {𝓁, _}
+regress_all = record {
+  loop-places = λ now.
+    now.out ++ map (λ places. mean (rows.items_at now.targets.now places)) now.places-iterator
+      ≡ map (λ places. mean (rows.items_at now.targets.now places)) now.all;
+}

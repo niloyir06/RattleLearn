@@ -1,7 +1,5 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
-pub mod Keeping
-pub mod Steps
 
 from Rattle.algebra.specs use line
 from Rattle.core.specs.Lemmas.Auto use auto
@@ -13,7 +11,7 @@ from Rattle.math.specs.Tables use block_parts, fill_done, fill_length, fill_next
 from Rattle.math.specs use argmax, mean, zero
 from Rattle.neighbors.specs.Turns use
     best_empty, best_found, kept_none, map_nearest, nearest_table, next_turn, placed_here, placed_later
-from Rattle.neighbors.crate.proofs.Keeping use kept_nearest, kept_pass, kept_step, limit_full, limit_open
+from Rattle.neighbors.specs.Keeping use kept_nearest, kept_pass, kept_step, limit_full, limit_open
 use Rattle.neighbors.specs as specs
 from Rattle.neighbors.specs.Rows use full_line, full_parts, line_at
 from Rattle.neighbors.specs.Packing use
@@ -34,7 +32,6 @@ from native.List use take-append-drop
 from Prim.Native.Nat use suc, ◌/◌
 from std.Path use ap, subst, sym, ◌∙◌
 from Rattle.neighbors.crate.needs use
-    nearest_split-returns-goal,
     packed-items-preserved-goal, packed-columns-preserved-goal, groups-loop-c-preserved-goal, groups-returns-goal, put_reaches-sums-init-goal,
     put_reaches-sums-preserved-goal, put_reaches-puts-preserved-goal, put_reaches-returns-goal, reach_four-loop-some-preserved-goal, reach_four-returns-goal,
     limit-returns-goal,
@@ -49,12 +46,9 @@ from Rattle.neighbors.crate.needs use
     quick_nearest-finish-preserved-goal,
     quick_nearest-returns-goal,
     absorb-returns-goal,
-    class_shares_all-returns-goal,
-    classify_all-returns-goal,
-    regress_all-returns-goal,
     blanked-loop-i-preserved-goal, blanked-returns-goal, distances-loop-i-preserved-goal,
     distances-returns-goal, label_at-returns-goal, shares-loop-class-preserved-goal, shares-returns-goal
-from Rattle.neighbors.crate.proofs.Steps use label_found, label_missing
+from Rattle.neighbors.specs.Steps use label_found, label_missing
 from RattleGenerated.Prelude use cond, eqb, false, inl, inr, length
 from RattleIeee.Arithmetic use div
 from RattleIeee.Float use binary64, inf
@@ -412,32 +406,3 @@ absorb-returns known =
     subst (λ best. specs.Kept known.args.k best (seen ++ ds)) (sym known.end-best)
       (subst (λ l. specs.Kept known.args.k known.loop-i.best (seen ++ l)) (take_of_length-le ds done)
         (known.loop-i.invariant.2 seen size kept))
-
-pub class_shares_all-returns {𝓁} : class_shares_all-returns-goal {𝓁}
-class_shares_all-returns known =
-  let f : List ℕ → List Float = λ places. specs.shares (specs.labels_at known.args.labels.now places) known.args.classes in
-  let done : known.loop-places.out ≡ map f known.nearest_split-all.result = grind (append-nil known.loop-places.out) in
-  done ∙ ap (map f) known.nearest_split-all.ensures.value ∙ map_nearest f known.args.rows.now known.args.points.now known.args.k
-
-pub classify_all-returns {𝓁} : classify_all-returns-goal {𝓁}
-classify_all-returns known =
-  let f : List ℕ → ℕ = λ places. argmax (specs.shares (specs.labels_at known.args.labels.now places) known.args.classes) in
-  let done : known.loop-places.out ≡ map f known.nearest_split-all.result = grind (append-nil known.loop-places.out) in
-  done ∙ ap (map f) known.nearest_split-all.ensures.value ∙ map_nearest f known.args.rows.now known.args.points.now known.args.k
-
-pub regress_all-returns {𝓁} : regress_all-returns-goal {𝓁}
-regress_all-returns known =
-  let f : List ℕ → Float = λ places. mean (specs.items_at known.args.targets.now places) in
-  let done : known.loop-places.out ≡ map f known.nearest_split-all.result = grind (append-nil known.loop-places.out) in
-  done ∙ ap (map f) known.nearest_split-all.ensures.value ∙ map_nearest f known.args.rows.now known.args.points.now known.args.k
-
-pub nearest_split-returns {𝓁} : nearest_split-returns-goal {𝓁}
-nearest_split-returns known =
-  let f : List Float → List ℕ = λ point. specs.nearest known.args.k (specs.distances known.args.rows.now point) in
-  let points = known.args.points.now in
-  let middle = known.len-3.result - known.len-4.result / known.useful-threads.result in
-  let (back, front) = known.join-last.ensures.value in
-  known.append.ensures.elements
-    ∙ (λ i. (front.lower.self-returns ∙ front.lower.nearest_split.ensures ∙ ap (map f) known.split_at-front.ensures.front) i
-          ++ (back.lower.self-returns ∙ back.lower.nearest_all.ensures ∙ ap (map f) known.split_at-front.ensures.rest) i)
-    ∙ sym (map-append f (take middle points) (drop middle points)) ∙ ap (map f) (take-append-drop middle points)

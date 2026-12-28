@@ -1,0 +1,332 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Sums use item_table
+from Rattle.boxes.specs use Fits, Good, Planted, Side, bound, lines, members, plains
+from Rattle.boxes.specs.Keeping use length-lines
+from Rattle.boxes.types use Few, Tree, Two
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.math.specs use argmax, forget_nan_bits, item, mean
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Reading use item_found
+from Rattle.nearby.crate.needs use
+    class_shares_all-returns-goal, classify_all-returns-goal, nearest_split-returns-goal, offer-returns-goal, offer-returns-then-goes-goal, put-loop-i-preserved-goal,
+    put-returns-clause-entries-goal, put-returns-then-not-goes-clause-entries-goal, put-returns-then-not-goes-goal, regress_all-returns-goal,
+    seek-loop-some-init-goal, seek-loop-some-preserved-goal, seek-returns-goal, take_in-loop-i-preserved-goal, take_in-returns-goal,
+    tree_nearest-loop-point-preserved-goal
+use Rattle.nearby.specs as specs
+from Rattle.nearby.specs.Keeping use
+    near_eight, near_half, near_instead, near_kept, near_more, near_next, near_none, near_skip, near_turned, packed_enough, told_here, told_later, told_start
+use Rattle.neighbors.specs as rows
+from Rattle.neighbors.specs use AllLong, Entry, Kept, all_reaches, group_reaches, limit, nearest_all
+from Rattle.neighbors.specs.Keeping use kept_nearest
+from Rattle.neighbors.specs.Packing use packed_long
+from Rattle.neighbors.specs.Steps use label_found
+from Rattle.neighbors.specs.Turns use map_nearest
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], cond, drop, false, inl, inr, length, refl, take, true, ℕ, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌∷◌
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, inf
+from native.List use drop_of_length-le, get_elem?, length-drop, take-append-drop, take_of_length-le
+from std.List use append-nil, append_assoc, map, map-append
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Putting an entry in
+
+put_later : (new e : Entry) (rest : List Entry) → specs.goes e new ≡ true → specs.put new (e ∷ rest) ≡ e ∷ specs.put new rest
+put_later new e rest is = ap (λ test. cond test (e ∷ specs.put new rest) (new ∷ e ∷ rest)) is
+
+put_here : (new e : Entry) (rest : List Entry) → specs.goes e new ≡ false → specs.put new (e ∷ rest) ≡ new ∷ e ∷ rest
+put_here new e rest is = ap (λ test. cond test (e ∷ specs.put new rest) (new ∷ e ∷ rest)) is
+
+pub put-loop-i-preserved {𝓁} : put-loop-i-preserved-goal {𝓁}
+put-loop-i-preserved known =
+  let best : List Entry = known.args.best.old in
+  let new : Entry = known.args.new in
+  let i = known.loop-i.i in
+  let e : Entry = known.element-value.value in
+  let found : get_elem? best i ≡ Some e = ap (λ l. get_elem? l i) (sym known.deref.ensures.value) ∙ known.element-value.is in
+  let rest = drop_next best i found in
+  let first : specs.goes e new ≡ true = sym known.goes.ensures.value ∙ known.if-not-goes.is in
+  let next = known.i.is in
+  let was = known.loop-i.invariant in
+  (omega only (next, known.loop-i-test.is, known.len.ensures.value), refl,
+   (λ j. take (next j) best ++ specs.put new (drop (next j) best))
+     ∙ ap (λ l. l ++ specs.put new (drop (i + 1) best)) (take_next best i found)
+     ∙ append_assoc (take i best) [ e ] (specs.put new (drop (i + 1) best))
+     ∙ ap (λ l. take i best ++ l) (sym (ap (specs.put new) rest ∙ put_later new e (drop (i + 1) best) first)) ∙ was.2,
+   (λ j. specs.clear new (drop (next j) best))
+     ∙ sym (ap (specs.clear new) rest ∙ ap (λ test. cond test (specs.clear new (drop (i + 1) best)) (specs.goes new e)) first) ∙ was.3)
+
+pub put-returns-then-not-goes {𝓁} : put-returns-then-not-goes-goal {𝓁}
+put-returns-then-not-goes known =
+  let best : List Entry = known.args.best.old in
+  let new : Entry = known.args.new in
+  let i = known.loop-i.i in
+  let e : Entry = known.element-value.value in
+  let found : get_elem? best i ≡ Some e = ap (λ l. get_elem? l i) (sym known.deref.ensures.value) ∙ known.element-value.is in
+  let again : known.element-value-2.value ≡ e =
+    grind_qf only (found, ap (λ l. get_elem? l i) (sym known.deref-then-not-goes.ensures.value) ∙ known.element-value-2.is) in
+  known.goes-clear.ensures.value ∙ ap (specs.goes new) again
+    ∙ sym (ap (specs.clear new) (drop_next best i found)
+        ∙ ap (λ test. cond test (specs.clear new (drop (i + 1) best)) (specs.goes new e)) (sym known.goes.ensures.value ∙ known.if-not-goes.is))
+    ∙ known.loop-i.invariant.3
+
+pub put-returns-then-not-goes-clause-entries {𝓁} : put-returns-then-not-goes-clause-entries-goal {𝓁}
+put-returns-then-not-goes-clause-entries known =
+  let best : List Entry = known.args.best.old in
+  let new : Entry = known.args.new in
+  let i = known.loop-i.i in
+  let e : Entry = known.element-value.value in
+  let found : get_elem? best i ≡ Some e = ap (λ l. get_elem? l i) (sym known.deref.ensures.value) ∙ known.element-value.is in
+  let rest = drop_next best i found in
+  known.insert.ensures.value
+    ∙ ap (λ l. take i best ++ l)
+        (ap (λ l. new ∷ l) rest ∙ sym (ap (specs.put new) rest ∙ put_here new e (drop (i + 1) best) (sym known.goes.ensures.value ∙ known.if-not-goes.is)))
+    ∙ known.loop-i.invariant.2
+
+pub put-returns-clause-entries {𝓁} : put-returns-clause-entries-goal {𝓁}
+put-returns-clause-entries known =
+  let best : List Entry = known.args.best.old in
+  let new : Entry = known.args.new in
+  let i = known.loop-i.i in
+  let past : length best ≤ i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  known.push.ensures.value ∙ ap (λ l. l ++ [ new ]) (sym (take_of_length-le best past))
+    ∙ ap (λ l. take i best ++ specs.put new l) (sym (drop_of_length-le best past)) ∙ known.loop-i.invariant.2
+
+pub offer-returns-then-goes {𝓁} : offer-returns-then-goes-goal {𝓁}
+offer-returns-then-goes known _ far seen is near =
+  let best : List Entry = known.args.best.old in
+  let k = known.args.k in
+  let found : get_elem? best (k - 1) ≡ Some known.element-value.value = ap (λ l. get_elem? l (k - 1)) (sym known.deref-last.ensures.value) ∙ known.element-value.is in
+  subst (λ b. specs.Near k b far (seen ++ [ known.args.at ])) (sym known.end-best)
+    (near_skip k best far seen known.args.distance known.args.at near (sym known.len.ensures.value ∙ known.if-len-k.is) (omega only (known.if-k-eq0.is)) found is
+      (sym known.goes.ensures.value ∙ known.if-goes.is))
+
+pub offer-returns {𝓁} : offer-returns-goal {𝓁}
+offer-returns known held far seen is near =
+  let best : List Entry = known.args.best.old in
+  let k = known.args.k in
+  let new : Entry = (known.args.distance , known.args.at) in
+  let less = known.if-len-k.best in
+  let real : lt known.args.distance (inf false) ≡ true = ap (lt known.args.distance) (sym known.new.ensures.value) ∙ known.if-not-distance-new.is in
+  let clear : specs.clear new less ≡ true = sym known.put.ensures.value ∙ held in
+  subst (λ b. specs.Near k b far (seen ++ [ known.args.at ])) (sym known.put.ensures.entries)
+    (elim known.if-len-k.branch [
+        inl way ↦
+          (let full : length best ≡ k = sym known.len.ensures.value ∙ way.if-len-k.is in
+           let found : get_elem? best (k - 1) ≡ Some way.element-value.value = ap (λ l. get_elem? l (k - 1)) (sym way.deref-last.ensures.value) ∙ way.element-value.is in
+           let less_is : less ≡ take (k - 1) best = way.best-is ∙ way.pop.ensures.rest ∙ ap (λ n. take (n - 1) best) full in
+           subst (λ l. specs.Near k (specs.put new l) far (seen ++ [ known.args.at ])) (sym less_is)
+             (near_instead k best far seen known.args.distance known.args.at near full (omega only (known.if-k-eq0.is)) found is real
+               (sym way.goes-then-len-k.ensures.value ∙ way.if-not-goes.is) (ap (specs.clear new) (sym less_is) ∙ clear)))
+      | inr way ↦
+          subst (λ l. specs.Near k (specs.put new l) far (seen ++ [ known.args.at ])) (sym way.best-is)
+            (near_more k best far seen known.args.distance known.args.at near (λ full. way.if-len-k.is (known.len.ensures.value ∙ full)) is real
+              (ap (specs.clear new) (sym way.best-is) ∙ clear))
+      ])
+
+-- ---- Leaves
+
+pub take_in-loop-i-preserved {𝓁} : take_in-loop-i-preserved-goal {𝓁}
+take_in-loop-i-preserved known =
+  let places : List ℕ = known.args.places.now in
+  let at = known.args.at in
+  let i = known.loop-i.i in
+  let ds : List Float = known.args.distances.now in
+  let p = known.element-places.value in
+  let small : known.if-left-lt8.size ≤ 8 = elim known.if-left-lt8.branch [ inl way ↦ omega only (way.if-left-lt8.is, way.size-is) | inr way ↦ omega only (way.size-is) ] in
+  let inside : i < 8 = omega only (small, known.loop-i-test.is) in
+  let there : at + i < length places = elim known.if-left-lt8.branch [
+      inl way ↦ omega only (way.size-is, known.loop-i-test.is, known.left.is, known.len-2.ensures.value)
+    | inr way ↦ omega only (way.if-left-lt8.is, way.size-is, known.loop-i-test.is, known.left.is, known.len-2.ensures.value) ] in
+  (omega only (known.i.is, known.loop-i-test.is),
+   λ far seen told near.
+     near_next known.args.k known.borrow-offer.new far seen places at i known.i.result known.element-places.is known.i.is
+       (known.offer.ensures.value known.if-not-offer.is far (seen ++ take i (drop at places))
+         (ap far (sym (label_found places (at + i) known.element-places.is)) ∙ told i inside there
+           ∙ item_table (λ i. forget_nan_bits (item i ds)) 8 i inside ∙ ap forget_nan_bits (sym (item_found ds i known.element-distances.is)) ∙ sym known.new.ensures.value)
+         (known.loop-i.invariant.1 far seen told near)))
+
+pub take_in-returns {𝓁} : take_in-returns-goal {𝓁}
+take_in-returns known _ far seen told near =
+  let rest : List ℕ = drop known.args.at known.args.places.now in
+  let i = known.loop-i.i in
+  let same : take i rest ≡ take 8 rest = elim known.if-left-lt8.branch [
+      inl way ↦
+        (let size : length rest ≤ i = omega only (length-drop known.args.at known.args.places.now, way.size-is, known.loop-i-test.is, known.left.is, known.len-2.ensures.value) in
+         let few : length rest ≤ 8 = omega only (length-drop known.args.at known.args.places.now, way.if-left-lt8.is, known.left.is, known.len-2.ensures.value) in
+         take_of_length-le rest size ∙ sym (take_of_length-le rest few))
+    | inr way ↦ ap (λ n. take n rest) (let e : i ≡ 8 = omega only (way.size-is, known.loop-i-test.is, known.loop-i.invariant.0) in e) ] in
+  subst (λ b. specs.Near known.args.k b far (seen ++ take 8 rest)) (sym known.end-best)
+    (subst (λ l. specs.Near known.args.k known.loop-i.best far (seen ++ l)) same (known.loop-i.invariant.1 far seen told near))
+
+pub seek-loop-some-init {𝓁} : seek-loop-some-init-goal {𝓁}
+seek-loop-some-init known rows width seen good fits near =
+  let point : List Float = known.args.point.now in
+  let places : List ℕ = known.in-Few.field-0 in
+  let packed : List (List (List Float)) = known.in-Few.field-1 in
+  let all : known.into_iter.result ≡ packed = known.into_iter.ensures.value in
+  subst (λ l. AllLong (length point) l × (length places ≤ 0 + 8 * length l) × specs.Near known.args.k known.args.best.old (specs.away point rows) (seen ++ [])
+      × specs.Told (length places) (specs.away point rows) places 0 (all_reaches l point)) (sym all)
+    (subst (λ w. AllLong w packed) (sym good.0) (packed_long width (lines rows places) packed fits.0),
+     omega only (packed_enough width (lines rows places) packed fits.0, length-lines rows places),
+     subst (specs.Near known.args.k known.args.best.old (specs.away point rows)) (sym (append-nil seen)) near,
+     told_start rows point places packed width good.0 fits.0 fits.1)
+
+pub seek-loop-some-preserved {𝓁} : seek-loop-some-preserved-goal {𝓁}
+seek-loop-some-preserved known rows width seen good fits near =
+  let point : List Float = known.args.point.now in
+  let places : List ℕ = known.in-Few.field-0 in
+  let at = known.loop-some.at in
+  let next = known.if-at-len.value in
+  let some : List (List Float) = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let far : (ℕ → Float) = specs.away point rows in
+  let held = known.loop-some.invariant rows width seen good fits near in
+  let split : known.loop-some.some-iterator ≡ some ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let longs : AllLong (length point) (some ∷ rest) = subst (AllLong (length point)) split held.0 in
+  let told : specs.Told (length places) far places at (group_reaches some point ++ all_reaches rest point) = subst (λ l. specs.Told (length places) far places at (all_reaches l point)) split held.3 in
+  let reached : plains known.reach_one.result ≡ group_reaches some point = known.reach_one.ensures.value ∙ ap (λ g. group_reaches g point) known.deref-in-Few.ensures.value in
+  let told_eight : specs.Told 8 far places at (group_reaches some point) = told_here (length places) far places at (group_reaches some point) (all_reaches rest point) refl omega told in
+  let cases : (next ≡ at + 8) ⊎ ((length places ≤ at) × (next ≡ at)) = elim known.if-at-len.branch [
+      inl way ↦ inl way.value-is
+    | inr way ↦ inr (omega only (way.if-at-len.is, known.len-in-Few-2.ensures.value), way.value-is) ] in
+  let size : length places ≤ at + 8 * suc (length rest) = subst (λ l. length places ≤ at + 8 * length l) split held.1 in
+  (longs.1,
+   elim cases [ inl step ↦ omega only (step, size) | inr past ↦ omega only (past.0, past.1) ],
+   near_eight known.args.k known.borrow-take_in.new far seen places at next cases
+     (subst (λ l. specs.Near known.args.k known.borrow-take_in.new far ((seen ++ take at places) ++ take 8 (drop at l))) known.deref.ensures.value
+       (known.take_in.ensures.value known.if-not-take_in.is far (seen ++ take at places)
+         (subst (λ l. specs.Told 8 far l at (plains known.reach_one.result)) (sym known.deref.ensures.value) (subst (specs.Told 8 far places at) (sym reached) told_eight)) held.2)),
+   told_later (length places) far places at next (group_reaches some point) (all_reaches rest point) refl omega
+     (elim cases [ inl step ↦ inl step | inr past ↦ inr (omega only (past.0, past.1)) ]) told)
+
+pub seek-returns {𝓁} : seek-returns-goal {𝓁}
+seek-returns known _ rows width seen good fits near =
+  let point : List Float = known.args.point.now in
+  let k = known.args.k in
+  let far : (ℕ → Float) = specs.away point rows in
+  let start : List Entry = known.args.best.old in
+  let end : List Entry = known.args.best.new in
+  elim known.match-tree.branch [
+      inl way ↦
+        (let places : List ℕ = way.in-Few.field-0 in
+         let held = way.loop-some.invariant rows width seen good (subst (Fits width rows) way.in-Few.is fits) near in
+         let last : way.loop-some.some-iterator ≡ [] = grind_qf only (way.next.ensures.value, way.in-None.is) in
+         let past : length places ≤ way.loop-some.at + 8 * 0 = subst (λ l. length places ≤ way.loop-some.at + 8 * length l) last held.1 in
+         subst (λ t. specs.Near k end far (seen ++ members t)) (sym way.in-Few.is)
+           (subst (λ b. specs.Near k b far (seen ++ places)) (sym way.end-best)
+             (subst (λ l. specs.Near k way.loop-some.best far (seen ++ l)) (take_of_length-le places (omega only (past))) held.2)))
+    | inr way ↦
+        (let a : List Side = way.in-Two.field-0 in
+         let first : Tree = way.in-Two.field-1 in
+         let b : List Side = way.in-Two.field-2 in
+         let last : Tree = way.in-Two.field-3 in
+         let fit : Fits width rows (Two a first b last) = subst (Fits width rows) way.in-Two.is fits in
+         let to_first = way.bound-to_first.ensures.value ∙ ap (bound point) way.deref-in-Two.ensures.value in
+         let to_last = way.bound-to_last.ensures.value ∙ ap (bound point) way.deref-in-Two-2.ensures.value in
+         subst (λ t. specs.Near k end far (seen ++ members t)) (sym way.in-Two.is)
+           (elim way.if-to_last-to_first.branch [
+               inl turn ↦
+                 (let mid : List Entry = turn.if-not-limit-to_last.best in
+                  let one : specs.Near k mid far (seen ++ members last) =
+                    near_half k width rows point start mid seen last b turn.limit.result way.bound-to_last.result good fit.2
+                      (turn.limit.ensures.value ∙ ap (limit k) turn.deref-then-to_last-to_first.ensures.value) to_last
+                      (elim turn.if-not-limit-to_last.branch [
+                          inl near_it ↦ inl (subst (λ n. specs.Near k n far (seen ++ members last)) (sym near_it.best-is)
+                            (subst (λ t. specs.Near k near_it.borrow-seek-then-not-limit-to_last.new far (seen ++ members t)) near_it.deref-last.ensures.value
+                              (near_it.seek.ensures.value near_it.if-not-seek.is rows width seen good (subst (Fits width rows) (sym near_it.deref-last.ensures.value) fit.3) near)))
+                        | inr far_off ↦ inr (far_off.if-not-limit-to_last.is, far_off.best-is) ]) near in
+                  near_turned k end far seen (members first) (members last)
+                    (near_half k width rows point mid end (seen ++ members last) first a turn.limit-then-to_last-to_first.result way.bound-to_first.result good fit.0
+                      (turn.limit-then-to_last-to_first.ensures.value ∙ ap (limit k) turn.deref-then-to_last-to_first-2.ensures.value) to_first
+                      (elim turn.if-not-limit-to_first.branch [
+                          inl near_it ↦ inl
+                            (subst (λ t. specs.Near k end far ((seen ++ members last) ++ members t)) near_it.deref-first.ensures.value
+                              (near_it.seek-then-not-limit-to_first.ensures.value near_it.if-not-seek-then-not-limit-to_first.is rows width (seen ++ members last) good
+                                (subst (Fits width rows) (sym near_it.deref-first.ensures.value) fit.1) one))
+                        | inr far_off ↦ inr (far_off.if-not-limit-to_first.is, far_off.end-best) ]) one))
+             | inr turn ↦
+                 (let mid : List Entry = turn.if-not-limit-to_first-else-to_last-to_first.best in
+                  let one : specs.Near k mid far (seen ++ members first) =
+                    near_half k width rows point start mid seen first a turn.limit-else-to_last-to_first.result way.bound-to_first.result good fit.0
+                      (turn.limit-else-to_last-to_first.ensures.value ∙ ap (limit k) turn.deref-else-to_last-to_first.ensures.value) to_first
+                      (elim turn.if-not-limit-to_first-else-to_last-to_first.branch [
+                          inl near_it ↦ inl (subst (λ n. specs.Near k n far (seen ++ members first)) (sym near_it.best-is)
+                            (subst (λ t. specs.Near k near_it.borrow-seek-then-not-limit-to_first-4.new far (seen ++ members t)) near_it.deref-first-then-not-limit-to_first.ensures.value
+                              (near_it.seek-then-not-limit-to_first-2.ensures.value near_it.if-not-seek-then-not-limit-to_first-2.is rows width seen good
+                                (subst (Fits width rows) (sym near_it.deref-first-then-not-limit-to_first.ensures.value) fit.1) near)))
+                        | inr far_off ↦ inr (far_off.if-not-limit-to_first-else-to_last-to_first.is, far_off.best-is) ]) near in
+                  subst (specs.Near k end far) (append_assoc seen (members first) (members last))
+                    (near_half k width rows point mid end (seen ++ members first) last b turn.limit-else-to_last-to_first-2.result way.bound-to_last.result good fit.2
+                      (turn.limit-else-to_last-to_first-2.ensures.value ∙ ap (limit k) turn.deref-else-to_last-to_first-2.ensures.value) to_last
+                      (elim turn.if-not-limit-to_last-else-to_last-to_first.branch [
+                          inl near_it ↦ inl
+                            (subst (λ t. specs.Near k end far ((seen ++ members first) ++ members t)) near_it.deref-last-then-not-limit-to_last.ensures.value
+                              (near_it.seek-then-not-limit-to_last.ensures.value near_it.if-not-seek-then-not-limit-to_last.is rows width (seen ++ members first) good
+                                (subst (Fits width rows) (sym near_it.deref-last-then-not-limit-to_last.ensures.value) fit.3) one))
+                        | inr far_off ↦ inr (far_off.if-not-limit-to_last-else-to_last-to_first.is, far_off.end-best) ]) one))
+             ]))
+    ]
+
+-- ---- Many points
+
+pub tree_nearest-loop-point-preserved {𝓁} : tree_nearest-loop-point-preserved-goal {𝓁}
+tree_nearest-loop-point-preserved known planted =
+  let table : List (List Float) = known.args.rows.now in
+  let k = known.args.k in
+  let f : (List Float → List ℕ) = λ point. rows.nearest k (rows.distances table point) in
+  let point : List Float = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let best : List Entry = known.borrow-seek.new in
+  let tree : Tree = known.args.tree.now in
+  let width : known.len-width.result ≡ length (line 0 table) = known.len-width.ensures.value ∙ ap length known.line.ensures.value in
+  let good : Good (length (line 0 table)) known.deref-2.result.now =
+    subst (λ p. Good (length (line 0 table)) p) (known.deref.ensures.value ∙ sym known.deref-2.ensures.value) (subst (λ w. Good w known.deref.result.now) width (known.is_good.ensures.value known.if-not-is_good.is)) in
+  let near : specs.Near k best (specs.away known.deref-2.result.now table) (members tree) =
+    known.seek.ensures.value known.if-not-seek.is table (length (line 0 table)) [] good planted.1
+      (subst (λ b. specs.Near k b (specs.away known.deref-2.result.now table) []) (sym known.new-best.ensures.value) (near_none k (specs.away known.deref-2.result.now table))) in
+  let kept : Kept k best (rows.distances table known.deref-2.result.now) = near_kept k best table known.deref-2.result.now (members tree) (omega only (known.if-k-eq0.is)) planted.0 near in
+  let found : known.places.result ≡ f point =
+    known.places.ensures.value ∙ ap rows.places known.deref-3.ensures.value ∙ kept_nearest k best (rows.distances table known.deref-2.result.now) kept (sym known.len-2.ensures.value ∙ known.if-len-k.is)
+      ∙ ap f known.deref-2.ensures.value in
+  let split : known.loop-point.point-iterator ≡ point ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  ap (λ l. l ++ map f rest) (known.push.ensures.value ∙ ap (λ l. known.loop-point.out ++ [ l ]) found)
+    ∙ append_assoc known.loop-point.out [ f point ] (map f rest) ∙ ap (λ l. known.loop-point.out ++ map f l) (sym split) ∙ known.loop-point.invariant planted
+
+pub nearest_split-returns {𝓁} : nearest_split-returns-goal {𝓁}
+nearest_split-returns known planted =
+  let f : (List Float → List ℕ) = λ point. rows.nearest known.args.k (rows.distances known.args.rows.now point) in
+  let points = known.args.points.now in
+  let middle = known.len.result - known.len-2.result / known.args.threads in
+  let (back, front) = known.join-last.ensures.value in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.nearest_split.ensures planted ∙ ap (map f) known.split_at-front.ensures.front) i
+          ++ (back.lower.self-returns ∙ back.lower.nearest_here.ensures planted ∙ ap (map f) known.split_at-front.ensures.rest) i)
+    ∙ sym (map-append f (take middle points) (drop middle points)) ∙ ap (map f) (take-append-drop middle points)
+
+-- ---- What the nearest rows say
+
+pub class_shares_all-returns {𝓁} : class_shares_all-returns-goal {𝓁}
+class_shares_all-returns known =
+  let f : List ℕ → List Float = λ places. rows.shares (rows.labels_at known.args.labels.now places) known.args.classes in
+  let done : known.loop-places.out ≡ map f known.nearest_all-all.result = grind (append-nil known.loop-places.out) in
+  done ∙ ap (map f) known.nearest_all-all.ensures.value ∙ map_nearest f known.args.rows.now known.args.points.now known.args.k
+
+pub classify_all-returns {𝓁} : classify_all-returns-goal {𝓁}
+classify_all-returns known =
+  let f : List ℕ → ℕ = λ places. argmax (rows.shares (rows.labels_at known.args.labels.now places) known.args.classes) in
+  let done : known.loop-places.out ≡ map f known.nearest_all-all.result = grind (append-nil known.loop-places.out) in
+  done ∙ ap (map f) known.nearest_all-all.ensures.value ∙ map_nearest f known.args.rows.now known.args.points.now known.args.k
+
+pub regress_all-returns {𝓁} : regress_all-returns-goal {𝓁}
+regress_all-returns known =
+  let f : List ℕ → Float = λ places. mean (rows.items_at known.args.targets.now places) in
+  let done : known.loop-places.out ≡ map f known.nearest_all-all.result = grind (append-nil known.loop-places.out) in
+  done ∙ ap (map f) known.nearest_all-all.ensures.value ∙ map_nearest f known.args.rows.now known.args.points.now known.args.k

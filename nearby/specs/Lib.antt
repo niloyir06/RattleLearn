@@ -1,0 +1,51 @@
+-- What a search through a tree knows of the rows that it has seen, in whatever order it sees them.
+
+pub mod Keeping
+
+from Rattle.algebra.specs use line
+from Rattle.math.specs use item, squared_distance
+from Rattle.math.specs.Every use All
+from Rattle.neighbors.specs use Before, Chain, Entry, Member, label_at
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, inf
+from native.Bool use ltb
+from native.List use length
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+-- Whether one entry goes before another: it is nearer, or as near and its place is less.
+abbrev pub goes : Entry → Entry → Bool
+goes e f = cond (lt e.0 f.0) true (cond (le e.0 f.0) (ltb e.1 f.1) false)
+
+-- An entry put in after those that go before it.
+abbrev pub put : Entry → List Entry → List Entry
+put new [] = [ new ]
+put new (e ∷ rest) = cond (goes e new) (e ∷ put new rest) (new ∷ e ∷ rest)
+
+-- Whether it goes before the next one. If neither goes before the other, they can't be ordered.
+abbrev pub clear : Entry → List Entry → Bool
+clear new [] = true
+clear new (e ∷ rest) = cond (goes e new) (clear new rest) (goes new e)
+
+abbrev pub Among : ℕ → List ℕ → Type 0
+Among i [] = ⊥
+Among i (x ∷ xs) = (x ≡ i) ⊎ Among i xs
+
+abbrev pub away : List Float → List (List Float) → ℕ → Float
+away point rows i = squared_distance point (line i rows)
+
+abbrev pub Seen : (ℕ → Float) → List ℕ → Entry → Type 0
+Seen far seen entry = Among entry.1 seen × (far entry.1 ≡ entry.0) × (lt entry.0 (inf false) ≡ true)
+
+-- That `best` has the `k` nearest of the rows seen, or all of them if they are fewer. `far` has the distances.
+abbrev pub Near : ℕ → List Entry → (ℕ → Float) → List ℕ → Type 0
+Near k best far seen =
+  Chain best × All (Seen far seen) best × (length best ≤ k)
+  × ((i : ℕ) → Among i seen → Member i best ⊎ ((length best ≡ k) × All (λ e. Before e.0 e.1 (far i) i) best))
+
+-- That the first of these distances are those of the rows at the places from `at` on.
+abbrev pub Told : ℕ → (ℕ → Float) → List ℕ → ℕ → List Float → Type 0
+Told most far places at ds = (i : ℕ) → i < most → at + i < length places → far (label_at (at + i) places) ≡ item i ds

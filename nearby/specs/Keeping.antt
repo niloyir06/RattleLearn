@@ -1,0 +1,397 @@
+-- Why a search through a tree finds the nearest rows.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Sums use item_table
+from Rattle.boxes.specs use Good, Holds, Moved, Side, bound, lines, members, places
+from Rattle.boxes.specs.Keeping use length-lines
+from Rattle.boxes.types use Tree
+from Rattle.boxes.specs.Bounds use beyond
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some, take_next
+from Rattle.math.specs use item, squared_distance
+from Rattle.math.specs.Every use All, All-append, All-back, All-both, All-front, All-map
+from Rattle.math.specs.Order use le_of_lt, le_self, le_trans, lt_le_trans, lt_of_not_le, lt_trans, not_le
+from Rattle.math.specs.Tables use length-over, over
+from Rattle.nearby.specs use Among, Near, Seen, Told, away, clear, goes, put
+from Rattle.neighbors.specs use ArePacked, Before, Chain, Entry, Kept, Member, Real, all_reaches, distances, is_full, label_at, last, limit
+from Rattle.neighbors.specs.Keeping use All-member, at_most_last, chain-front, last_at, last_in, member-front
+from Rattle.neighbors.specs.Packing use reaches_are
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, fin, inf, nan
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-append, length-drop, take, take-add, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, Permᴰ, [], append_assoc, map, ◌++◌, ◌∷◌
+use std.List.Permᴰ as Permᴰ
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The order
+
+le_end : (x y : Float) → le x y ≡ true → le y y ≡ true
+le_end x y passes = grind_qf
+
+le_lt_trans : (x y z : Float) → le x y ≡ true → lt y z ≡ true → lt x z ≡ true
+le_lt_trans x y z first second = lt_of_not_le z x (le_end y z (le_of_lt y z second)) (le_self x y first) (go (le z x) refl)
+  where
+    go : (test : Bool) → le z x ≡ test → le z x ≡ false
+    go false is = is
+    go true back = absurd (grind_qf only (le_trans z x y back first, not_le z y second))
+
+pub goes_before : (e f : Entry) → goes e f ≡ true → Before e.0 e.1 f.0 f.1
+goes_before e f holds = go (lt e.0 f.0) refl (le e.0 f.0) refl holds
+  where
+    go : (less : Bool) → lt e.0 f.0 ≡ less → (most : Bool) → le e.0 f.0 ≡ most → cond less true (cond most (ltb e.1 f.1) false) ≡ true → Before e.0 e.1 f.0 f.1
+    go true is _ _ _ = inl is
+    go false _ true is first = inr (is, grind only (first))
+    go false _ false _ never = absurd grind_qf
+
+pub before_trans : (d : Float) (p : ℕ) (e : Float) (q : ℕ) (f : Float) (r : ℕ) → Before d p e q → Before e q f r → Before d p f r
+before_trans d p e q f r (inl one) (inl two) = inl (lt_trans d e f one two)
+before_trans d p e q f r (inl one) (inr two) = inl (lt_le_trans d e f one two.0)
+before_trans d p e q f r (inr one) (inl two) = inl (le_lt_trans d e f one.0 two)
+before_trans d p e q f r (inr one) (inr two) = inr (le_trans d e f one.0 two.0, omega only (one.1, two.1))
+
+-- ---- Among
+
+pub among_front : (i : ℕ) (xs ys : List ℕ) → Among i xs → Among i (xs ++ ys)
+among_front i [] ys never = absurd never
+among_front i (x ∷ xs) ys (inl same) = inl same
+among_front i (x ∷ xs) ys (inr rest) = inr (among_front i xs ys rest)
+
+pub among_back : (i : ℕ) (xs ys : List ℕ) → Among i ys → Among i (xs ++ ys)
+among_back i [] ys there = there
+among_back i (x ∷ xs) ys there = inr (among_back i xs ys there)
+
+pub among_split : (i : ℕ) (xs ys : List ℕ) → Among i (xs ++ ys) → Among i xs ⊎ Among i ys
+among_split i [] ys there = inr there
+among_split i (x ∷ xs) ys (inl same) = inl (inl same)
+among_split i (x ∷ xs) ys (inr rest) = elim (among_split i xs ys rest) [ inl one ↦ inl (inr one) | inr other ↦ inr other ]
+
+among_all : (Q : ℕ → Type 0) (i : ℕ) (xs : List ℕ) → All Q xs → Among i xs → Q i
+among_all Q i [] _ never = absurd never
+among_all Q i (x ∷ xs) all (inl same) = subst Q same all.0
+among_all Q i (x ∷ xs) all (inr rest) = among_all Q i xs all.1 rest
+
+among_moves : (i : ℕ) {xs ys : List ℕ} → Permᴰ xs ys → Among i xs → Among i ys
+among_moves i Permᴰ.nil there = there
+among_moves i (Permᴰ.cons same rest) (inl is) = inl (sym same ∙ is)
+among_moves i (Permᴰ.cons same rest) (inr there) = inr (among_moves i rest there)
+among_moves i (Permᴰ.swap one other) (inl is) = inr (inl (sym one ∙ is))
+among_moves i (Permᴰ.swap one other) (inr (inl is)) = inl (sym other ∙ is)
+among_moves i (Permᴰ.swap one other) (inr (inr there)) = inr (inr there)
+among_moves i (Permᴰ.trans first second) there = among_moves i second (among_moves i first there)
+
+among_over : (i start count : ℕ) → start ≤ i → i < start + count → Among i (over (λ i. i) start count)
+among_over i start none low high = absurd omega
+among_over i start (suc count) low high = elim (let cases : (start ≡ i) ⊎ (start + 1 ≤ i) = omega in cases) [
+    inl same ↦ inl same
+  | inr later ↦ inr (among_over i (start + 1) count later omega)
+  ]
+
+over_under : (start count : ℕ) (n : ℕ) → start + count ≤ n → All (λ i. i < n) (over (λ i. i) start count)
+over_under start none n _ = tt
+over_under start (suc count) n inside = (omega, over_under (start + 1) count n omega)
+
+-- ---- Putting an entry in
+
+All-put : (Q : Entry → Type 0) (new : Entry) (best : List Entry) → Q new → All Q best → All Q (put new best)
+All-put Q new [] q _ = (q, tt)
+All-put Q new (e ∷ best) q all = go (goes e new) (All-put Q new best q all.1)
+  where
+    go : (test : Bool) → All Q (put new best) → All Q (cond test (e ∷ put new best) (new ∷ e ∷ best))
+    go true later = (all.0, later)
+    go false _ = (q, all)
+
+member_new : (new : Entry) (best : List Entry) → Member new.1 (put new best)
+member_new new [] = inl refl
+member_new new (e ∷ best) = go (goes e new) (member_new new best)
+  where
+    go : (test : Bool) → Member new.1 (put new best) → Member new.1 (cond test (e ∷ put new best) (new ∷ e ∷ best))
+    go true later = inr later
+    go false _ = inl refl
+
+member_old : (i : ℕ) (new : Entry) (best : List Entry) → Member i best → Member i (put new best)
+member_old i new [] never = absurd never
+member_old i new (e ∷ best) member = go (goes e new) member (member_old i new best)
+  where
+    go : (test : Bool) → Member i (e ∷ best) → (Member i best → Member i (put new best)) → Member i (cond test (e ∷ put new best) (new ∷ e ∷ best))
+    go true (inl same) _ = inl same
+    go true (inr m) later = inr (later m)
+    go false m _ = inr m
+
+length_put : (new : Entry) (best : List Entry) → length (put new best) ≡ suc (length best)
+length_put new [] = refl
+length_put new (e ∷ best) = go (goes e new) (length_put new best)
+  where
+    go : (test : Bool) → length (put new best) ≡ suc (length best) → length (cond test (e ∷ put new best) (new ∷ e ∷ best)) ≡ suc (suc (length best))
+    go true later = ap suc later
+    go false _ = refl
+
+chain_put : (new : Entry) (best : List Entry) → Chain best → clear new best ≡ true → Chain (put new best)
+chain_put new [] _ _ = (tt, tt)
+chain_put new (e ∷ best) chain is_clear = go (goes e new) refl is_clear (chain_put new best chain.1)
+  where
+    go : (test : Bool) → goes e new ≡ test → cond test (clear new best) (goes new e) ≡ true → (clear new best ≡ true → Chain (put new best)) →
+      Chain (cond test (e ∷ put new best) (new ∷ e ∷ best))
+    go true first rest later = (All-put _ new best (goes_before e new first) chain.0, later rest)
+    go false _ first _ =
+      let before = goes_before new e first in
+      ((before, All-map _ _ best (λ f after. before_trans new.0 new.1 e.0 e.1 f.0 f.1 before after) chain.0), chain)
+
+-- ---- One more row
+
+seen_more : (far : ℕ → Float) (seen more : List ℕ) (best : List Entry) → All (Seen far seen) best → All (Seen far (seen ++ more)) best
+seen_more far seen more best = All-map _ _ best (λ e s. (among_front e.1 seen more s.0, s.1, s.2))
+
+seen_new : (far : ℕ → Float) (seen : List ℕ) (d : Float) (at : ℕ) → far at ≡ d → lt d (inf false) ≡ true → Seen far (seen ++ [ at ]) (d, at)
+seen_new far seen d at is real = (among_back at seen [ at ] (inl refl), is, real)
+
+pub near_none : (k : ℕ) (far : ℕ → Float) → Near k [] far []
+near_none k far = (tt, tt, omega, λ i never. absurd never)
+
+-- There is still room.
+pub near_more : (k : ℕ) (best : List Entry) (far : ℕ → Float) (seen : List ℕ) (d : Float) (at : ℕ) → Near k best far seen → length best ≢ k →
+  far at ≡ d → lt d (inf false) ≡ true → clear (d, at) best ≡ true → Near k (put (d, at) best) far (seen ++ [ at ])
+near_more k best far seen d at near room is real is_clear =
+  (chain_put (d, at) best near.0 is_clear,
+   All-put _ (d, at) best (seen_new far seen d at is real) (seen_more far seen [ at ] best near.1),
+   (let less : length best < k = grind only (near.2, room) in omega only (less, length_put (d, at) best)),
+   λ i there. elim (among_split i seen [ at ] there) [
+       inl old ↦ elim (near.3 i old) [
+           inl member ↦ inl (member_old i (d, at) best member)
+         | inr both ↦ absurd (room both.0)
+         ]
+     | inr new ↦ elim new [
+           inl same ↦ inl (subst (λ j. Member j (put (d, at) best)) same (member_new (d, at) best))
+         | inr never ↦ absurd never
+         ]
+     ])
+
+-- The last entry makes room.
+near_swap : (k : ℕ) (best : List Entry) (w : Entry) (far : ℕ → Float) (seen : List ℕ) (d : Float) (at : ℕ) → Near k (best ++ [ w ]) far seen →
+  length (best ++ [ w ]) ≡ k → far at ≡ d → lt d (inf false) ≡ true → Before d at w.0 w.1 → clear (d, at) best ≡ true →
+  Near k (put (d, at) best) far (seen ++ [ at ])
+near_swap k best w far seen d at near full is real first is_clear =
+  (chain_put (d, at) best front.0 is_clear,
+   All-put _ (d, at) best (seen_new far seen d at is real) (seen_more far seen [ at ] best (All-front _ best [ w ] near.1)),
+   omega only (size),
+   λ i there. elim (among_split i seen [ at ] there) [
+       inl old ↦ elim (near.3 i old) [
+           inl member ↦ elim (member-front i best w member) [
+               inl m ↦ inl (member_old i (d, at) best m)
+             | inr same ↦ inr (size, subst (λ j. All (λ e. Before e.0 e.1 (far j) j) (put (d, at) best)) same
+                 (subst (λ y. All (λ e. Before e.0 e.1 y w.1) (put (d, at) best)) (sym w_seen.1) (All-put _ (d, at) best first front.1)))
+             ]
+         | inr both ↦ inr (size, All-put _ (d, at) best
+             (before_trans d at w.0 w.1 (far i) i first (All-back _ best [ w ] both.1).0) (All-front _ best [ w ] both.1))
+         ]
+     | inr new ↦ elim new [
+           inl same ↦ inl (subst (λ j. Member j (put (d, at) best)) same (member_new (d, at) best))
+         | inr never ↦ absurd never
+         ]
+     ])
+  where
+    front : Chain best × All (λ e. Before e.0 e.1 w.0 w.1) best
+    front = chain-front best w near.0
+
+    w_seen : Seen far seen w
+    w_seen = (All-back _ best [ w ] near.1).0
+
+    size : length (put (d, at) best) ≡ k
+    size = omega only (length_put (d, at) best, length-append best [ w ], full)
+
+whole : (best : List Entry) (k : ℕ) {w : Entry} → length best ≡ k → 0 < k → get_elem? best (k - 1) ≡ some w → take (k - 1) best ++ [ w ] ≡ best
+whole best k {w} full some_k found = sym (take_next best (k - 1) found) ∙ take_of_length-le best (omega only (full, some_k))
+
+pub near_instead : (k : ℕ) (best : List Entry) {w : Entry} (far : ℕ → Float) (seen : List ℕ) (d : Float) (at : ℕ) → Near k best far seen →
+  length best ≡ k → 0 < k → get_elem? best (k - 1) ≡ some w → far at ≡ d → lt d (inf false) ≡ true → goes (d, at) w ≡ true →
+  clear (d, at) (take (k - 1) best) ≡ true → Near k (put (d, at) (take (k - 1) best)) far (seen ++ [ at ])
+near_instead k best {w} far seen d at near full some_k found is real first is_clear =
+  let same = whole best k full some_k found in
+  near_swap k (take (k - 1) best) w far seen d at (subst (λ b. Near k b far seen) (sym same) near) (ap length same ∙ full) is real
+    (goes_before (d, at) w first) is_clear
+
+-- Rows that all entries go before change nothing.
+near_past : (k : ℕ) (best : List Entry) (far : ℕ → Float) (seen more : List ℕ) → Near k best far seen → length best ≡ k →
+  All (λ i. All (λ e. Before e.0 e.1 (far i) i) best) more → Near k best far (seen ++ more)
+near_past k best far seen more near full past =
+  (near.0, seen_more far seen more best near.1, near.2,
+   λ i there. elim (among_split i seen more there) [
+       inl old ↦ near.3 i old
+     | inr new ↦ inr (full, among_all (λ i. All (λ e. Before e.0 e.1 (far i) i) best) i more past new)
+     ])
+
+pub near_skip : (k : ℕ) (best : List Entry) {w : Entry} (far : ℕ → Float) (seen : List ℕ) (d : Float) (at : ℕ) → Near k best far seen →
+  length best ≡ k → 0 < k → get_elem? best (k - 1) ≡ some w → far at ≡ d → goes w (d, at) ≡ true → Near k best far (seen ++ [ at ])
+near_skip k best {w} far seen d at near full some_k found is first =
+  near_past k best far seen [ at ] near full (subst (λ b. All (λ e. Before e.0 e.1 (far at) at) b) same
+    (All-append _ front [ w ]
+      (All-map _ _ front (λ e before. before_trans e.0 e.1 w.0 w.1 (far at) at before last_first) (chain-front front w (subst Chain (sym same) near.0)).1)
+      (last_first, tt)), tt)
+  where
+    front : List Entry
+    front = take (k - 1) best
+
+    same : front ++ [ w ] ≡ best
+    same = whole best k full some_k found
+
+    last_first : Before w.0 w.1 (far at) at
+    last_first = subst (λ y. Before w.0 w.1 y at) (sym is) (goes_before w (d, at) first)
+
+-- ---- Many rows at once
+
+not_past_top : (x : Float) → lt (inf false) x ≡ false
+not_past_top (fin false _ _) = refl
+not_past_top (fin true _ _) = refl
+not_past_top (inf false) = refl
+not_past_top (inf true) = refl
+not_past_top (nan _ _ _) = refl
+
+pub near_far : (k : ℕ) (best : List Entry) (far : ℕ → Float) (seen more : List ℕ) (b : Float) → Near k best far seen → lt (limit k best) b ≡ true →
+  All (λ i. lt (limit k best) (far i) ≡ true) more → Near k best far (seen ++ more)
+near_far k best far seen more b near over past = go (eqb (length best) k) refl
+  where
+    go : (test : Bool) → eqb (length best) k ≡ test → Near k best far (seen ++ more)
+    go false other = absurd (grind_qf only (over, not_past_top b, ap (λ test. lt (cond test (last best) (inf false)) b) other))
+    go true full =
+      near_past k best far seen more near (grind only (full))
+        (All-map _ _ more (λ i less. All-map _ _ best
+            (λ e most. inl (le_lt_trans e.0 (last best) (far i) most (sym (ap (λ test. lt (cond test (last best) (inf false)) (far i)) full) ∙ less)))
+            (at_most_last best near.0 (All-map _ _ best (λ e s. s.2) near.1))) past)
+
+pub box_past : (width : ℕ) (rows : List (List Float)) (point : List Float) (limit : Float) (sides : List Side) (xs : List ℕ) → Good width point →
+  All (Holds width rows sides) xs → lt limit (bound point sides) ≡ true → All (λ i. lt limit (away point rows i) ≡ true) xs
+box_past width rows point limit sides xs good inside past =
+  All-map _ _ xs (λ i held. beyond limit point (line i rows) sides good.1 (good.0 ∙ sym held.1) held.0 past) inside
+
+pub near_same : (k : ℕ) (best : List Entry) (far : ℕ → Float) (xs ys : List ℕ) → ((i : ℕ) → Among i xs → Among i ys) → ((i : ℕ) → Among i ys → Among i xs) →
+  Near k best far xs → Near k best far ys
+near_same k best far xs ys on back near =
+  (near.0, All-map _ _ best (λ e s. (on e.1 s.0, s.1, s.2)) near.1, near.2, λ i there. near.3 i (back i there))
+
+-- The two halves of a box may be seen in either order.
+pub near_turned : (k : ℕ) (best : List Entry) (far : ℕ → Float) (seen xs ys : List ℕ) → Near k best far ((seen ++ ys) ++ xs) → Near k best far (seen ++ (xs ++ ys))
+near_turned k best far seen xs ys =
+  near_same k best far ((seen ++ ys) ++ xs) (seen ++ (xs ++ ys))
+    (λ i there. elim (among_split i (seen ++ ys) xs there) [
+        inl a ↦ elim (among_split i seen ys a) [
+            inl s ↦ among_front i seen (xs ++ ys) s
+          | inr y ↦ among_back i seen (xs ++ ys) (among_back i xs ys y)
+          ]
+      | inr x ↦ among_back i seen (xs ++ ys) (among_front i xs ys x)
+      ])
+    (λ i there. elim (among_split i seen (xs ++ ys) there) [
+        inl s ↦ among_front i (seen ++ ys) xs (among_front i seen ys s)
+      | inr b ↦ elim (among_split i xs ys b) [
+            inl x ↦ among_back i (seen ++ ys) xs x
+          | inr y ↦ among_front i (seen ++ ys) xs (among_back i seen ys y)
+          ]
+      ])
+
+-- ---- All rows
+
+pub near_kept : (k : ℕ) (best : List Entry) (rows : List (List Float)) (point : List Float) (found : List ℕ) → 0 < k → Moved (places (length rows)) found →
+  Near k best (away point rows) found → Kept k best (distances rows point)
+near_kept k best rows point found some_k moved near =
+  (near.0,
+   All-map _ _ best (λ e s. (let inside = under e.1 s.0 in (omega only (inside, size), at e.1 inside ∙ s.1, s.2))) near.1,
+   λ i inside.
+     let i_in : i < length rows = omega only (inside, size) in
+     elim (near.3 i (among_moves i moved (among_over i 0 (length rows) omega (omega only (i_in))))) [
+         inl member ↦ inl member
+       | inr both ↦ inr (subst (λ y. (le (limit k best) y ≡ true) × All (λ e. Before e.0 e.1 y i) best) (sym (at i i_in)) (over (away point rows i) i both, both.1))
+       ])
+  where
+    size : length (distances rows point) ≡ length rows
+    size = length-over _ 0 (length rows)
+
+    at : (i : ℕ) → i < length rows → item i (distances rows point) ≡ away point rows i
+    at i inside = item_table (λ i. squared_distance point (line i rows)) (length rows) i inside
+
+    under : (i : ℕ) → Among i found → i < length rows
+    under i there = among_all (λ i. i < length rows) i (places (length rows)) (over_under 0 (length rows) (length rows) omega) (among_moves i (Permᴰ.symm moved) there)
+
+    over : (y : Float) (i : ℕ) → (length best ≡ k) × All (λ e. Before e.0 e.1 y i) best → le (limit k best) y ≡ true
+    over y i both =
+      let found = last_in (λ e. Before e.0 e.1 y i) best (λ empty. absurd (omega only (empty, both.0, some_k))) both.1 in
+      ap (λ test. le (cond test (last best) (inf false)) y) (let e : eqb (length best) k ≡ true = grind only (both.0) in e)
+        ∙ ap (λ x. le x y) found.1 ∙ elim found.2 [ inl less ↦ le_of_lt found.0.0 y less | inr also ↦ also.0 ]
+
+-- ---- Leaves
+
+pub at_later : (xs : List ℕ) (n i : ℕ) → get_elem? (drop n xs) i ≡ get_elem? xs (n + i)
+at_later xs none i = ap (get_elem? xs) (let e : i ≡ 0 + i = omega in e)
+at_later [] (suc n) i = refl
+at_later (x ∷ xs) (suc n) i = at_later xs n i ∙ ap (get_elem? (x ∷ xs)) (let e : suc (n + i) ≡ suc n + i = omega in e)
+
+-- One more row of those from `at` on.
+pub near_next : (k : ℕ) (new : List Entry) (far : ℕ → Float) (seen places : List ℕ) (at i next : ℕ) {p : ℕ} → get_elem? places (at + i) ≡ some p → next ≡ i + 1 →
+  Near k new far ((seen ++ take i (drop at places)) ++ [ p ]) → Near k new far (seen ++ take next (drop at places))
+near_next k new far seen places at i next {p} found step near =
+  subst (Near k new far) (append_assoc seen (take i (drop at places)) [ p ]
+    ∙ ap (λ l. seen ++ l) (sym (take_next (drop at places) i (at_later places at i ∙ found)) ∙ ap (λ n. take n (drop at places)) (sym step))) near
+
+item_ahead : (xs ys : List Float) (i : ℕ) → i < length xs → item i (xs ++ ys) ≡ item i xs
+item_ahead [] ys i inside = absurd omega
+item_ahead (x ∷ xs) ys none inside = refl
+item_ahead (x ∷ xs) ys (suc i) inside = item_ahead xs ys i omega
+
+item_after : (xs ys : List Float) (j : ℕ) → item (length xs + j) (xs ++ ys) ≡ item j ys
+item_after [] ys j = ap (λ i. item i ys) (let e : 0 + j ≡ j = omega in e)
+item_after (x ∷ xs) ys j = ap (λ i. item i (x ∷ (xs ++ ys))) (let e : suc (length xs) + j ≡ suc (length xs + j) = omega in e) ∙ item_after xs ys j
+
+item_took : (n i : ℕ) (xs : List Float) → i < n → item i (take n xs) ≡ item i xs
+item_took none i xs inside = absurd omega
+item_took (suc n) i [] inside = refl
+item_took (suc n) none (x ∷ xs) inside = refl
+item_took (suc n) (suc i) (x ∷ xs) inside = item_took n i xs omega
+
+item_lines : (rows : List (List Float)) (point : List Float) (xs : List ℕ) (i : ℕ) → i < length xs →
+  item i (map (squared_distance point) (lines rows xs)) ≡ away point rows (label_at i xs)
+item_lines rows point [] i inside = absurd omega
+item_lines rows point (x ∷ xs) none inside = refl
+item_lines rows point (x ∷ xs) (suc i) inside = item_lines rows point xs i omega
+
+pub told_start : (rows : List (List Float)) (point : List Float) (xs : List ℕ) (packed : List (List (List Float))) (width : ℕ) → length point ≡ width →
+  ArePacked width (lines rows xs) packed → is_full (lines rows xs) width ≡ true → Told (length xs) (away point rows) xs 0 (all_reaches packed point)
+told_start rows point xs packed width long are full i inside _ =
+  ap (λ j. away point rows (label_at j xs)) (let e : 0 + i ≡ i = omega in e) ∙ sym (item_lines rows point xs i inside)
+    ∙ ap (item i) (sym (reaches_are (lines rows xs) packed point (subst (λ w. ArePacked w (lines rows xs) packed) (sym long) are) (ap (is_full (lines rows xs)) long ∙ full)))
+    ∙ item_took (length (lines rows xs)) i (all_reaches packed point) (omega only (inside, length-lines rows xs))
+
+pub told_here : (n : ℕ) (far : ℕ → Float) (xs : List ℕ) (at : ℕ) (ds es : List Float) → length ds ≡ 8 → length xs ≤ n → Told n far xs at (ds ++ es) → Told 8 far xs at ds
+told_here n far xs at ds es eight most told i inside there = told i (omega only (there, most)) there ∙ item_ahead ds es i (omega only (inside, eight))
+
+pub told_later : (n : ℕ) (far : ℕ → Float) (xs : List ℕ) (at next : ℕ) (ds es : List Float) → length ds ≡ 8 → length xs ≤ n →
+  (next ≡ at + 8) ⊎ (length xs ≤ next) → Told n far xs at (ds ++ es) → Told n far xs next es
+told_later n far xs at next ds es eight most (inr past) told i inside there = absurd (omega only (past, there))
+told_later n far xs at next ds es eight most (inl step) told i inside there =
+  ap (λ j. far (label_at j xs)) (let e : next + i ≡ at + (length ds + i) = omega only (step, eight) in e)
+    ∙ told (length ds + i) (omega only (step, there, most, eight)) (omega only (step, there, eight)) ∙ item_after ds es i
+
+pub near_eight : (k : ℕ) (new : List Entry) (far : ℕ → Float) (seen xs : List ℕ) (at next : ℕ) → (next ≡ at + 8) ⊎ ((length xs ≤ at) × (next ≡ at)) →
+  Near k new far ((seen ++ take at xs) ++ take 8 (drop at xs)) → Near k new far (seen ++ take next xs)
+near_eight k new far seen xs at next cases near =
+  subst (Near k new far) (append_assoc seen (take at xs) (take 8 (drop at xs)) ∙ ap (λ l. seen ++ l) (sym (take-add at 8 xs) ∙ same cases)) near
+  where
+    same : (next ≡ at + 8) ⊎ ((length xs ≤ at) × (next ≡ at)) → take (at + 8) xs ≡ take next xs
+    same (inl step) = ap (λ n. take n xs) (sym step)
+    same (inr past) = take_of_length-le xs (omega only (past.0)) ∙ sym (take_of_length-le xs (omega only (past.0, past.1)))
+
+pub packed_enough : (width : ℕ) (rows : List (List Float)) (packed : List (List (List Float))) → ArePacked width rows packed → length rows ≤ 8 * length packed
+packed_enough width rows [] none_left = omega only (none_left)
+packed_enough width rows (g ∷ packed) are = omega only (packed_enough width (drop 8 rows) packed are.1, length-drop 8 rows)
+
+-- ---- Boxes
+
+-- After one half of a box: either a search went through it, or it is too far away.
+pub near_half : (k width : ℕ) (rows : List (List Float)) (point : List Float) (old new : List Entry) (seen : List ℕ) (tree : Tree) (sides : List Side) (edge b : Float) →
+  Good width point → All (Holds width rows sides) (members tree) → edge ≡ limit k old → b ≡ bound point sides →
+  Near k new (away point rows) (seen ++ members tree) ⊎ ((lt edge b ≡ true) × (new ≡ old)) → Near k old (away point rows) seen → Near k new (away point rows) (seen ++ members tree)
+near_half k width rows point old new seen tree sides edge b good holds edge_is b_is (inl near) _ = near
+near_half k width rows point old new seen tree sides edge b good holds edge_is b_is (inr past) near =
+  let over : lt (limit k old) (bound point sides) ≡ true = (λ i. lt (sym edge_is i) (sym b_is i)) ∙ past.0 in
+  subst (λ n. Near k n (away point rows) (seen ++ members tree)) (sym past.1)
+    (near_far k old (away point rows) seen (members tree) (bound point sides) near over (box_past width rows point (limit k old) sides (members tree) good holds over))

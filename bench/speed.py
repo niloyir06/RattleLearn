@@ -173,15 +173,27 @@ def logistic(d, program):
     return ["LogisticRegression fit", "LogisticRegression predict"], theirs, mine
 
 
-def neighbors(d, program):
+def neighbors(d, program, x=None, points=None):
+    x, points = (d.x, d.points) if x is None else (x, points)
+
     def theirs():
-        spent, guess = timed(lambda: KNeighborsClassifier(5).fit(d.x, d.classes).predict(d.points))
+        spent, guess = timed(lambda: KNeighborsClassifier(5).fit(x, d.classes).predict(points))
         return [spent], guess
 
     def mine(guess, threads):
-        times, words = ours(program, "neighbors", threads, CLASSES, 5, matrix(d.x), counts(d.classes), matrix(d.points))
+        times, words = ours(program, "neighbors", threads, CLASSES, 5, matrix(x), counts(d.classes), matrix(points))
         return times, agreement(ints(words), guess, 1)
-    return [f"KNeighborsClassifier, {len(d.points)} points"], theirs, mine
+    return [f"KNeighborsClassifier, {x.shape[1]} columns, {len(points)} points"], theirs, mine
+
+
+def neighbors_few(d, program):
+    rng = np.random.default_rng(d.n)
+    return neighbors(d, program, rng.normal(size=(d.n, 3)), rng.normal(size=(min(d.n, 1000), 3)))
+
+
+def neighbors_many(d, program):
+    rng = np.random.default_rng(d.n)
+    return neighbors(d, program, rng.normal(size=(d.n, 3)), rng.normal(size=(min(d.n, 10_000), 3)))
 
 
 def density(d, program, width=3):
@@ -546,7 +558,7 @@ def spread(d, program):
 # The most rows to try. A tree's time grows with the square of them.
 OPERATIONS = {
     scaler: 100_000, classification: 100_000, regression: 100_000, squares: 100_000, ridge: 100_000,
-    logistic: 100_000, neighbors: 100_000, kmeans: 100_000, bayes: 100_000, tree: 100_000,
+    logistic: 100_000, neighbors: 100_000, neighbors_few: 100_000, neighbors_many: 100_000, kmeans: 100_000, bayes: 100_000, tree: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
     texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
@@ -555,7 +567,7 @@ OPERATIONS = {
     joining: 10_000, joining_average: 10_000, joining_complete: 10_000, joining_single: 10_000,
 }
 THREADED = {
-    squares, ridge, neighbors, kmeans, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
+    squares, ridge, neighbors, neighbors_few, neighbors_many, kmeans, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
     principal, exact_principal, lasso, one_vs_rest, multinomial, spread, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, silhouettes,
 }

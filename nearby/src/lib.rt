@@ -1,0 +1,310 @@
+//! The nearest rows to many points at once, and what they say, as in `sklearn.neighbors`.
+//!
+//! Where a short trial says that it pays, the rows are sorted into the boxes of a tree, and the search leaves out all boxes
+//! that are too far away. Otherwise each point is compared with every row. The results are the same.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.boxes.specs use Fits, Good, Planted, members, plains };
+ghost { from Rattle.neighbors.specs use class_shares_all as all_shares, classified_all, nearest_all as all_nearest, regressed_all };
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use drop, take };
+ghost { from std.List use ◌++◌ };
+
+use algebra::{copied, line};
+use boxes::{Tree, bound, is_good, plant, reach_one};
+use math::{F, argmax, mean};
+use neighbors::{items_at, labels_at, limit, places, shares, useful};
+
+// ---- One point
+
+/// Whether one entry goes before another: it is nearer, or as near and its place is less.
+fn goes(a: (F, usize), b: (F, usize)) -> bool
+    ensures { result ≡ specs.goes a b }
+{
+    if a.0 < b.0 {
+        true
+    } else if a.0 <= b.0 {
+        a.1 < b.1
+    } else {
+        false
+    }
+}
+
+/// Puts an entry in after those that go before it. It gives `false` if it doesn't go before the next one either.
+fn put(best: &mut Vec<(F, usize)>, new: (F, usize)) -> bool
+    ensures { result ≡ specs.clear new best.old }
+    ensures entries { best.new ≡ specs.put new best.old }
+{
+    let mut i = 0;
+    while i < best.len() {
+        if !goes(best[i], new) {
+            let clear = goes(new, best[i]);
+            best.insert(i, new);
+            return clear;
+        }
+        i += 1;
+    }
+    best.push(new);
+    true
+}
+
+/// Takes one more row in. It gives up with `false` at a distance that isn't finite, unless it is too far anyway.
+fn offer(best: &mut Vec<(F, usize)>, k: usize, distance: F, at: usize) -> bool
+    ensures {
+        result ≡ true → (far : ℕ → Float) (seen : List ℕ) → far at ≡ distance → specs.Near k best.old far seen →
+          specs.Near k best.new far (seen ++ [ at ])
+    }
+{
+    if k == 0 {
+        return false;
+    }
+    if best.len() == k {
+        let last = best[k - 1];
+        if goes(last, (distance, at)) {
+            return true;
+        }
+        if !goes((distance, at), last) {
+            return false;
+        }
+        best.pop();
+    }
+    if !(distance < F::new(f64::INFINITY)) {
+        return false;
+    }
+    put(best, (distance, at))
+}
+
+/// Takes the rows in whose places are the 8 from `at` on, or as many as there are.
+fn take_in(best: &mut Vec<(F, usize)>, k: usize, places: &[usize], at: usize, distances: &[f64; 8]) -> bool
+    ensures {
+        result ≡ true → (far : ℕ → Float) (seen : List ℕ) → specs.Told 8 far places.now at (plains distances.now) →
+          specs.Near k best.old far seen → specs.Near k best.new far (seen ++ take 8 (drop at places.now))
+    }
+{
+    if places.len() <= at {
+        return true;
+    }
+    let left = places.len() - at;
+    let size = if left < 8 { left } else { 8 };
+    let mut i = 0;
+    while i < size {
+        if !offer(best, k, F::new(distances[i]), places[at + i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Takes all rows of a tree in, but leaves out boxes that are too far away. It gives up with `false` when it has compared
+/// the point with more than `left` groups of 8 rows.
+fn seek(best: &mut Vec<(F, usize)>, tree: &Tree, point: &[F], k: usize, left: &mut usize) -> bool
+    ensures {
+        result ≡ true → (rows : List (List Float)) (width : ℕ) (seen : List ℕ) → Good width point.now → Fits width rows tree.now →
+          specs.Near k best.old (specs.away point.now rows) seen →
+          specs.Near k best.new (specs.away point.now rows) (seen ++ members tree.now)
+    }
+{
+    match tree {
+        Tree::Few(places, packed) => {
+            if *left < packed.len() {
+                return false;
+            }
+            *left -= packed.len();
+            let mut at: usize = 0;
+            for some in packed {
+                if !take_in(best, k, places, at, &reach_one(point, some)) {
+                    return false;
+                }
+                at = if at < places.len() { at + 8 } else { at };
+            }
+            true
+        }
+        Tree::Two(a, first, b, last) => {
+            let to_first = bound(point, a);
+            let to_last = bound(point, b);
+            if to_last < to_first {
+                if !(limit(best, k) < to_last) {
+                    if !seek(best, last, point, k, left) {
+                        return false;
+                    }
+                }
+                if !(limit(best, k) < to_first) {
+                    if !seek(best, first, point, k, left) {
+                        return false;
+                    }
+                }
+            } else {
+                if !(limit(best, k) < to_first) {
+                    if !seek(best, first, point, k, left) {
+                        return false;
+                    }
+                }
+                if !(limit(best, k) < to_last) {
+                    if !seek(best, last, point, k, left) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }
+    }
+}
+
+// ---- Many points
+
+/// The places of the `k` nearest rows to each point, found with the tree of the rows. It gives `None` when it has compared
+/// points with more than `left` groups of 8 rows, if there are fewer than `k` rows, or if a distance isn't finite.
+pub fn tree_nearest(rows: &[Vec<F>], tree: &Tree, points: &[Vec<F>], k: usize, left: usize) -> Option<Vec<Vec<usize>>>
+    ensures { Planted rows.now (Some tree.now) → (all : _) → result ≡ Some all → all ≡ all_nearest rows.now points.now k }
+{
+    if k == 0 {
+        return None;
+    }
+    let width = line(rows, 0).len();
+    let mut left = left;
+    let mut out = Vec::with_capacity(points.len());
+    for point in points {
+        if !is_good(point, width) {
+            return None;
+        }
+        let mut best = Vec::new();
+        if !seek(&mut best, tree, point, k, &mut left) {
+            return None;
+        }
+        if best.len() != k {
+            return None;
+        }
+        out.push(places(&best));
+    }
+    Some(out)
+}
+
+/// Copies of every `step`th row.
+fn every(rows: &[Vec<F>], step: usize) -> Vec<Vec<F>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(copied(&rows[i]));
+        i = if (0 < step) & (step < rows.len() - i) { i + step } else { rows.len() };
+    }
+    out
+}
+
+/// Whether to use a tree. It takes the time to plant one, so there have to be enough points for each thread. Then a tree of
+/// about 1024 of the rows is tried on a few of the points. In a table with many columns that have little to do with each
+/// other, hardly any box can be left out, and a comparison with every row is faster.
+pub fn is_worth_it(rows: &[Vec<F>], points: &[Vec<F>], k: usize, threads: usize) -> bool {
+    if (points.len() / 200 < threads) | (points.len() < 200) | (rows.len().saturating_mul(points.len()) < 2097152) {
+        return false;
+    }
+    let some = every(rows, rows.len() / 1024 + 1);
+    let tries = every(points, points.len() / 8);
+    // A third of the groups of the small tree, and an eighth of those of the whole one.
+    let (few, most) = (some.len() / 24, rows.len() / 64);
+    let left = tries.len().saturating_mul(if few < most { few } else { most });
+    match plant(&some) {
+        Some(tree) => tree_nearest(&some, &tree, &tries, k, left).is_some(),
+        None => false,
+    }
+}
+
+/// `nearest_all` on this thread, with the tree of the rows if there is one.
+fn nearest_here(rows: &[Vec<F>], tree: &Option<Tree>, points: &[Vec<F>], k: usize) -> Vec<Vec<usize>>
+    ensures { Planted rows.now tree.now → result ≡ all_nearest rows.now points.now k }
+{
+    if let Some(tree) = tree {
+        // If the trial was misleading, this gives up in time.
+        if let Some(all) = tree_nearest(rows, tree, points, k, points.len().saturating_mul(rows.len() / 64)) {
+            return all;
+        }
+    }
+    neighbors::nearest_all(rows, points, k)
+}
+
+/// The same on several threads, which share the points out.
+fn nearest_split(rows: &[Vec<F>], tree: &Option<Tree>, points: &[Vec<F>], k: usize, threads: usize) -> Vec<Vec<usize>>
+    ensures { Planted rows.now tree.now → result ≡ all_nearest rows.now points.now k }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return nearest_here(rows, tree, points, k);
+    }
+    let (front, back) = points.split_at(points.len() - points.len() / threads);
+    let others = threads - 1;
+    let (mut last, mut all) = std::thread::join(
+        move || nearest_here(rows, tree, back, k),
+        move || total_if { 2 < this-call.lock_limit } { nearest_split(rows, tree, front, k, others) },
+    );
+    all.append(&mut last);
+    all
+}
+
+/// The places of the `k` nearest rows to each point, the nearest first. Of equally near ones the first comes first.
+pub fn nearest_all(rows: &[Vec<F>], points: &[Vec<F>], k: usize, threads: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ all_nearest rows.now points.now k }
+    total_if { 2 < this-call.lock_limit }
+{
+    if is_worth_it(rows, points, k, threads) {
+        let tree = plant(rows);
+        return nearest_split(rows, &tree, points, k, threads);
+    }
+    nearest_split(rows, &None, points, k, useful(threads, rows.len(), points.len()))
+}
+
+// ---- What the nearest rows say
+
+/// `neighbors::class_shares` for each point.
+pub fn class_shares_all(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    classes: usize,
+    k: usize,
+    points: &[Vec<F>],
+    threads: usize,
+) -> Vec<Vec<F>>
+    ensures { result ≡ all_shares rows.now labels.now classes k points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_all(rows, points, k, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for places in &all {
+        out.push(shares(&labels_at(labels, places), classes));
+    }
+    out
+}
+
+/// `neighbors::classify` for each point.
+pub fn classify_all(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    classes: usize,
+    k: usize,
+    points: &[Vec<F>],
+    threads: usize,
+) -> Vec<usize>
+    ensures { result ≡ classified_all rows.now labels.now classes k points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_all(rows, points, k, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for places in &all {
+        out.push(argmax(&shares(&labels_at(labels, places), classes)));
+    }
+    out
+}
+
+/// `neighbors::regress` for each point.
+pub fn regress_all(rows: &[Vec<F>], targets: &[F], k: usize, points: &[Vec<F>], threads: usize) -> Vec<F>
+    ensures { result ≡ regressed_all rows.now targets.now k points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_all(rows, points, k, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for places in &all {
+        out.push(mean(&items_at(targets, places)));
+    }
+    out
+}

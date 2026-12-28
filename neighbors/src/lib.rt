@@ -330,25 +330,6 @@ pub fn useful(threads: usize, rows: usize, points: usize) -> usize
     if most < threads { most } else { threads }
 }
 
-/// `nearest_all` on several threads, which share the points out.
-pub fn nearest_split(rows: &[Vec<F>], points: &[Vec<F>], k: usize, threads: usize) -> Vec<Vec<usize>>
-    ensures { result ≡ specs.nearest_all rows.now points.now k }
-    total_if { 2 < this-call.lock_limit }
-{
-    let threads = useful(threads, rows.len(), points.len());
-    if threads < 2 {
-        return nearest_all(rows, points, k);
-    }
-    let (front, back) = points.split_at(points.len() - points.len() / threads);
-    let others = threads - 1;
-    let (mut last, mut all) = std::thread::join(
-        move || nearest_all(rows, back, k),
-        move || total_if { 2 < this-call.lock_limit } { nearest_split(rows, front, k, others) },
-    );
-    all.append(&mut last);
-    all
-}
-
 pub fn label_at(labels: &[usize], i: usize) -> usize
     ensures { result ≡ specs.label_at i labels.now }
 {
@@ -409,57 +390,4 @@ pub fn regress(rows: &[Vec<F>], targets: &[F], k: usize, point: &[F]) -> F
     ensures { result ≡ specs.regressed rows.now targets.now k point.now }
 {
     mean(&items_at(targets, &nearest(&distances(rows, point), k)))
-}
-
-/// `class_shares` for each point.
-pub fn class_shares_all(
-    rows: &[Vec<F>],
-    labels: &[usize],
-    classes: usize,
-    k: usize,
-    points: &[Vec<F>],
-    threads: usize,
-) -> Vec<Vec<F>>
-    ensures { result ≡ specs.class_shares_all rows.now labels.now classes k points.now }
-    total_if { 2 < this-call.lock_limit }
-{
-    let all = nearest_split(rows, points, k, threads);
-    let mut out = Vec::with_capacity(all.len());
-    for places in &all {
-        out.push(shares(&labels_at(labels, places), classes));
-    }
-    out
-}
-
-/// `classify` for each point.
-pub fn classify_all(
-    rows: &[Vec<F>],
-    labels: &[usize],
-    classes: usize,
-    k: usize,
-    points: &[Vec<F>],
-    threads: usize,
-) -> Vec<usize>
-    ensures { result ≡ specs.classified_all rows.now labels.now classes k points.now }
-    total_if { 2 < this-call.lock_limit }
-{
-    let all = nearest_split(rows, points, k, threads);
-    let mut out = Vec::with_capacity(all.len());
-    for places in &all {
-        out.push(argmax(&shares(&labels_at(labels, places), classes)));
-    }
-    out
-}
-
-/// `regress` for each point.
-pub fn regress_all(rows: &[Vec<F>], targets: &[F], k: usize, points: &[Vec<F>], threads: usize) -> Vec<F>
-    ensures { result ≡ specs.regressed_all rows.now targets.now k points.now }
-    total_if { 2 < this-call.lock_limit }
-{
-    let all = nearest_split(rows, points, k, threads);
-    let mut out = Vec::with_capacity(all.len());
-    for places in &all {
-        out.push(mean(&items_at(targets, places)));
-    }
-    out
 }

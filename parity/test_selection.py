@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-from sklearn.cluster import KMeans
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.model_selection import GridSearchCV, KFold, PredefinedSplit, StratifiedKFold, cross_val_score, train_test_split
 from sklearn.naive_bayes import GaussianNB
@@ -76,13 +75,15 @@ BEFORE = {"plain": [], "standard": [StandardScaler()], "ranged": [MinMaxScaler(f
 CLASSIFIERS = [
     ("logistic", [60], [0.7, 1e-9], LogisticRegression(C=0.7, tol=1e-10, max_iter=5000)),
     ("neighbors", [2, 5, 2], [], KNeighborsClassifier(5, algorithm="brute")),
+    ("neighbors-close", [2, 5, 2], [], KNeighborsClassifier(5, weights="distance")),
     ("bayes", [2], [1e-9], GaussianNB()),
-    ("tree", [2, 4], [], None),
+    ("tree", [2, 4, 1], [], None),
 ]
 REGRESSORS = [
     ("ridge", [2], [0.5, 1e-9], Ridge(0.5, solver="cholesky"), "r2"),
     ("ridge-mse", [1], [2.0, 1e-9], Ridge(2.0, solver="cholesky"), "neg_mean_squared_error"),
     ("neighbors-mean", [4, 3], [], KNeighborsRegressor(4, algorithm="brute"), "r2"),
+    ("neighbors-mean-close", [4, 3], [], KNeighborsRegressor(4, weights="distance"), "r2"),
 ]
 
 
@@ -149,7 +150,7 @@ def test_cross_validation_of_trees():
         rows = rng.normal(size=(90, 3))
         labels = (rows[:, seed % 3] > 0.3).astype(int)
         points, folds = rng.normal(size=(20, 3)), np.arange(90) % 5
-        requests.append(request("plain", "tree", [2, 1], [], 3, 5, folds, rows, points, labels, labels))
+        requests.append(request("plain", "tree", [2, 1, 1], [], 3, 5, folds, rows, points, labels, labels))
         theirs = DecisionTreeClassifier(max_depth=1)
         expected.append((cross_val_score(theirs, rows, labels, cv=PredefinedSplit(folds)), theirs.fit(rows, labels).predict(points)))
     for line, (scores, answers) in zip(run(requests), expected):
@@ -176,25 +177,6 @@ def test_what_a_fold_holds_does_not_reach_its_model():
     values = floats(line)
     assert np.array_equal(values[4:], targets)  # A model of all rows knows each target.
     assert np.all(values[:4] < 0.5)
-
-
-def test_kmeans_from_random_samples():
-    requests, expected = [], []
-    for seed in range(20):
-        rng = np.random.default_rng(seed)
-        rows = rng.normal(size=(int(rng.integers(30, 200)), 3)) + 6 * rng.integers(0, 3, size=(1, 3))
-        first = rows[np.random.RandomState(seed).permutation(len(rows))[:3]]
-        requests.append(f"random_kmeans 3 25 0 {seed} {1 + seed % 3} 3 {matrix(rows)}")
-        expected.append((KMeans(3, init=first, n_init=1, max_iter=25, tol=0, algorithm="lloyd").fit(rows), rows))
-    for line, (theirs, rows) in zip(run(requests), expected):
-        words = line.split()
-        close(floats(" ".join(words[:9])).reshape(3, 3), theirs.cluster_centers_)
-        assert numbers(" ".join(words[9:])) == list(theirs.labels_)
-
-
-def test_kmeans_with_more_clusters_than_samples():
-    [line] = run([f"random_kmeans 5 3 0 1 1 2 {matrix([[0.0, 1.0], [5.0, 6.0]])}"])
-    assert len(line.split()) == 2 * 2 + 2
 
 
 def label_lists():

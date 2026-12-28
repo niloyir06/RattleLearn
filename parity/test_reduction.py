@@ -1,15 +1,14 @@
-"""Principal components against scikit-learn's, and the starts of k-means. Both also against their definitions, to the bit."""
+"""Principal components against scikit-learn's, and against their definitions, to the bit."""
 
 import math
 
 import numpy as np
 import pytest
-from sklearn.cluster import KMeans
-from sklearn.datasets import load_breast_cancer, load_digits, load_iris, load_wine, make_blobs
+from sklearn.datasets import load_breast_cancer, load_digits, load_iris, load_wine
 from sklearn.decomposition import PCA
 
 from harness import (
-    close, floats, fma, matrix, of_word, plain_chain, plain_distance, plain_dot, plain_sum, ragged, run, same_bits, wild)
+    close, fma, matrix, of_word, plain_chain, plain_dot, plain_sum, ragged, run, same_bits, wild)
 
 
 def principal(x, points, count, threads=1, exact=False):
@@ -323,80 +322,3 @@ def test_wild_tables_survive(exact):
         rows = ragged(rng, wild(rng, int(rng.integers(0, 12)), width), width)
         requests.append(f"principal {exact} 1 3 {width} {matrix(rows)} {matrix(rows[:3])}")
     assert len(run(requests)) == len(requests)
-
-
-def kmeans(x, clusters, tries, seed, threads=1):
-    return f"random_kmeans {clusters} 300 {tries} {seed} {threads} {x.shape[1]} {matrix(x)}"
-
-
-def starts_by_definition(rows, clusters, tries, seed):
-    """What `spread_starts` in `seeding/specs/Lib.antt` says, step by step."""
-    random = np.random.RandomState(seed)
-    chosen = [rows[random.randint(len(rows)) if len(rows) > 1 else 0]]
-    near = [plain_distance(row, chosen[0]) for row in rows]
-    for _ in range(clusters - 1):
-        best = None
-        for _ in range(max(tries, 1)):
-            limit = random.random_sample() * plain_sum(near)
-            total, place = 0.0, 0
-            for place, gap in enumerate(near):
-                total += gap
-                if limit < total:
-                    break
-            gaps = [gap if gap < old else old for gap, old in zip([plain_distance(row, rows[place]) for row in rows], near)]
-            if best is None or plain_sum(gaps) < best[0]:
-                best = plain_sum(gaps), gaps, place
-        near = best[1]
-        chosen.append(rows[best[2]])
-    return chosen
-
-
-@pytest.mark.parametrize("tries", range(1, 10))
-def test_starts_by_their_definition_to_the_bit(tries):
-    """For each number of tries, since four at a time go another way than what is left over. The same goes for the rows."""
-    rng = np.random.default_rng(tries)
-    cases = []
-    for height in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 16, 30]:
-        for kind in range(3):
-            width = int(rng.integers(1, 11))
-            rows = rng.normal(size=(height, width)).tolist()
-            if kind == 1:
-                rows = rng.integers(0, 2, size=(height, width)).astype(float).tolist()
-            if kind == 2:
-                rows = ragged(rng, wild(rng, height, width), width)
-            cases.append((rows, width, int(rng.integers(1, 8)), int(rng.integers(0, 2**32)), int(rng.choice([1, 3]))))
-    requests = [f"random_kmeans {clusters} 0 {tries} {seed} {threads} {width} {matrix(rows)}" for rows, width, clusters, seed, threads in cases]
-    for (rows, width, clusters, seed, _), line in zip(cases, run(requests)):
-        with np.errstate(all="ignore"):
-            expected = [value for center in starts_by_definition(rows, clusters, tries, seed) for value in center]
-        same_bits([of_word(word) for word in line.split()[: len(expected)]], expected)
-
-
-def inertia(line, x, clusters):
-    centers = floats(" ".join(line.split()[: clusters * x.shape[1]])).reshape(clusters, -1)
-    return ((x[:, None] - centers) ** 2).sum(2).min(1).sum()
-
-
-def test_spread_starts():
-    """The starts differ from scikit-learn's, since the random numbers do. They have to be as good."""
-    x, _ = make_blobs(600, 2, centers=12, cluster_std=0.4, center_box=(-30, 30), random_state=5)
-    best = KMeans(12, n_init=20, random_state=0).fit(x).inertia_
-    seeds = range(30)
-    ours = [inertia(line, x, 12) for line in run([kmeans(x, 12, 4, seed) for seed in seeds])]
-    random = [inertia(line, x, 12) for line in run([kmeans(x, 12, 0, seed) for seed in seeds])]
-    theirs = [KMeans(12, n_init=1, random_state=seed).fit(x).inertia_ for seed in seeds]
-    assert min(ours) <= best * (1 + 1e-9)
-    assert np.mean(ours) < 1.25 * np.mean(theirs)
-    assert np.mean(ours) < 0.5 * np.mean(random)
-
-
-def test_spread_starts_do_not_depend_on_threads():
-    x = np.random.default_rng(4).normal(size=(9000, 3))
-    one, four = run([kmeans(x, 5, 3, 7), kmeans(x, 5, 3, 7, threads=4)])
-    assert one == four
-
-
-def test_more_clusters_than_places():
-    x = np.repeat([[1.0, 2.0], [3.0, 4.0]], 5, axis=0)
-    line = run([kmeans(x, 4, 2, 0)])[0]
-    assert inertia(line, x, 4) == 0

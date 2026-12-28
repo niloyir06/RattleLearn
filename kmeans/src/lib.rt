@@ -1,0 +1,92 @@
+//! K-means from several starts, of which the best one is kept, as `KMeans` runs it.
+//!
+//! Everywhere here, there is one weight for each row, or `weights` is empty, and then all rows count the same.
+//! `weighing::usable` tells whether weights make sense.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use math::F;
+use random::Random;
+use seeding::{scattered, spread};
+
+/// How to look for the centers.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    pub clusters: usize,
+    /// The most rounds of one run. A run ends sooner if a round moves no center.
+    pub rounds: usize,
+    /// How many samples to try for each of the first centers, as `k-means++` does. With 0, they are random samples.
+    pub tries: usize,
+    /// How many runs there are, each from other first centers. 0 is like 1.
+    pub starts: usize,
+    pub seed: u32,
+}
+
+/// The centers that a run starts from.
+pub fn first_centers(rows: &[Vec<F>], weights: &[F], clusters: usize, tries: usize, random: &mut Random, threads: usize) -> Vec<Vec<F>>
+    ensures value { result ≡ (specs.first_centers rows.now weights.now clusters tries random.old).0 }
+    ensures rest { random.new ≡ (specs.first_centers rows.now weights.now clusters tries random.old).1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if tries == 0 {
+        return scattered(rows, weights, clusters, random);
+    }
+    spread(rows, weights, clusters, tries, random, threads)
+}
+
+/// Where the rounds lead from these centers.
+pub fn settled(rows: &[Vec<F>], weights: &[F], width: usize, start: Vec<Vec<F>>, rounds: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.settled rows.now weights.now width start rounds }
+    total_if { 2 < this-call.lock_limit }
+{
+    if weights.len() == rows.len() {
+        return weighed_means::fit(rows, weights, width, start, rounds, threads);
+    }
+    cluster::fit(rows, width, start, rounds, threads)
+}
+
+/// How far the rows are from their centers: the sum of the squared distances, each times the row's weight.
+pub fn inertia(centers: &[Vec<F>], rows: &[Vec<F>], weights: &[F], threads: usize) -> F
+    ensures { result ≡ specs.inertia centers.now rows.now weights.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if weights.len() == rows.len() {
+        return weighed_means::inertia(centers, rows, weights, threads);
+    }
+    cluster::inertia(centers, rows, threads)
+}
+
+/// One run.
+pub fn run(rows: &[Vec<F>], weights: &[F], width: usize, plan: &Plan, random: &mut Random, threads: usize) -> Vec<Vec<F>>
+    ensures value { result ≡ (specs.run rows.now weights.now width plan.now random.old).0 }
+    ensures rest { random.new ≡ (specs.run rows.now weights.now width plan.now random.old).1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let first = first_centers(rows, weights, plan.clusters, plan.tries, random, threads);
+    settled(rows, weights, width, first, plan.rounds, threads)
+}
+
+/// The centers of the run that has the least inertia. Of equally good ones it is the first.
+pub fn fit(rows: &[Vec<F>], weights: &[F], width: usize, plan: &Plan, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.fit rows.now weights.now width plan.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut random = Random::new(plan.seed);
+    let mut best = run(rows, weights, width, plan, &mut random, threads);
+    if plan.starts < 2 {
+        return best;
+    }
+    let mut least = inertia(&best, rows, weights, threads);
+    let mut left = plan.starts - 1;
+    while 0 < left {
+        let next = run(rows, weights, width, plan, &mut random, threads);
+        let reached = inertia(&next, rows, weights, threads);
+        if reached < least {
+            best = next;
+            least = reached;
+        }
+        left -= 1;
+    }
+    best
+}

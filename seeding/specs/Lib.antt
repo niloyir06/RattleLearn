@@ -1,19 +1,20 @@
 -- How the first centers are chosen.
 
 from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
-from Rattle.algebra.specs use line
-from Rattle.math.specs use squared_distance, zero
+pub from Rattle.algebra.specs use line
+from Rattle.math.specs use item, one, squared_distance, zero
+from Rattle.math.specs.Tables use table
 pub from Rattle.math.specs use sum
 pub from Rattle.random.specs use step
-from Rattle.random.specs use below, seeded, uniform
+from Rattle.random.specs use uniform
 from Rattle.seeding.types use Trial
 from RattleIeee.Arithmetic use add, mul
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, binary64
-from native.Bool use eqb
-from native.List use length
-from std.Bool use Bool, cond, ◌||◌
-from std.List use List, [], map, ◌∷◌
+from native.Bool use eqb, leb
+from native.List use length, set
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 
 -- The words that the random numbers are made of.
 abbrev pub Random : Type 0
@@ -44,37 +45,105 @@ picked_from limit total at i (x ∷ xs) = cond (lt limit (add binary64 total x))
 abbrev pub picked : (limit : Float) → List Float → ℕ
 picked limit xs = picked_from limit zero 0 0 xs
 
-abbrev pub near_with : List (List Float) → (near : List Float) → (place : ℕ) → List Float
-near_with rows near place = lesser_all near (map (gap (line place rows)) rows)
+-- ---- Weights. An empty list stands for rows that all count the same.
 
-abbrev pub trial_at : List (List Float) → (near : List Float) → (place : ℕ) → Trial
-trial_at rows near place = record { place = place; near = near_with rows near place; total = sum (near_with rows near place) }
+abbrev pub weighed : (weights gaps : List Float) → List Float
+weighed [] gaps = gaps
+weighed (weight ∷ weights) gaps = table (λ i. mul binary64 (item i (weight ∷ weights)) (item i gaps)) (length gaps)
 
-abbrev pub tried : List (List Float) → (near : List Float) → Random → Trial
-tried rows near random = trial_at rows near (picked (mul binary64 (uniform random) (sum near)) near)
+abbrev pub four_at : ℕ → List Four → Four
+four_at _ [] = (zero, zero, zero, zero)
+four_at none (four ∷ _) = four
+four_at (suc i) (_ ∷ gaps) = four_at i gaps
+
+abbrev pub scaled : Float → Four → Four
+scaled weight four = (mul binary64 weight four.0, mul binary64 weight four.1, mul binary64 weight four.2, mul binary64 weight four.3)
+
+abbrev pub weighed_fours : (weights : List Float) (gaps : List Four) → List Four
+weighed_fours [] gaps = gaps
+weighed_fours (weight ∷ weights) gaps = table (λ i. scaled (item i (weight ∷ weights)) (four_at i gaps)) (length gaps)
+
+abbrev pub shares : (weights : List Float) (size : ℕ) → List Float
+shares [] size = table (λ _. one) size
+shares (weight ∷ weights) size = weight ∷ weights
+
+-- A place in a list, the more likely the greater its number is.
+abbrev pub any_of : List Float → Random → ℕ
+any_of xs random = picked (mul binary64 (uniform random) (sum xs)) xs
+
+-- ---- Samples that are far from each other
+
+-- How far the rows are from the nearest center, squared and times their weights, with one more center.
+abbrev pub near_with : (rows : List (List Float)) (weights near : List Float) (place : ℕ) → List Float
+near_with rows weights near place = lesser_all near (weighed weights (map (gap (line place rows)) rows))
+
+abbrev pub trial_at : (rows : List (List Float)) (weights near : List Float) (place : ℕ) → Trial
+trial_at rows weights near place = record {
+  place = place;
+  near = near_with rows weights near place;
+  total = sum (near_with rows weights near place);
+}
+
+abbrev pub tried : (rows : List (List Float)) (weights near : List Float) → Random → Trial
+tried rows weights near random = trial_at rows weights near (any_of near random)
 
 abbrev pub better : (best next : Trial) → Trial
 better best next = cond (lt next.total best.total) next best
 
 -- `count` more trials.
-abbrev pub more_tried : List (List Float) → (near : List Float) → (count : ℕ) → Trial → Random → Trial × Random
-more_tried rows near none best random = (best, random)
-more_tried rows near (suc count) best random = more_tried rows near count (better best (tried rows near random)) (step (step random))
+abbrev pub more_tried : (rows : List (List Float)) (weights near : List Float) (count : ℕ) → Trial → Random → Trial × Random
+more_tried rows weights near none best random = (best, random)
+more_tried rows weights near (suc count) best random =
+  more_tried rows weights near count (better best (tried rows weights near random)) (step (step random))
 
-abbrev pub best_tried : List (List Float) → (near : List Float) → (tries : ℕ) → Random → Trial × Random
-best_tried rows near tries random = more_tried rows near (tries - 1) (tried rows near random) (step (step random))
+abbrev pub best_tried : (rows : List (List Float)) (weights near : List Float) (tries : ℕ) → Random → Trial × Random
+best_tried rows weights near tries random = more_tried rows weights near (tries - 1) (tried rows weights near random) (step (step random))
 
--- `count` more centers.
-abbrev pub more_centers : List (List Float) → (tries count : ℕ) → (near : List Float) → Random → List (List Float)
-more_centers rows tries none near random = []
-more_centers rows tries (suc count) near random =
-  line (best_tried rows near tries random).0.place rows
-    ∷ more_centers rows tries count (best_tried rows near tries random).0.near (best_tried rows near tries random).1
+-- `count` more centers, and what is left of the random numbers.
+abbrev pub more_centers : (rows : List (List Float)) (weights : List Float) (tries count : ℕ) (near : List Float) → Random → List (List Float) × Random
+more_centers rows weights tries none near random = ([], random)
+more_centers rows weights tries (suc count) near random =
+  (line (best_tried rows weights near tries random).0.place rows
+    ∷ (more_centers rows weights tries count (best_tried rows weights near tries random).0.near (best_tried rows weights near tries random).1).0,
+   (more_centers rows weights tries count (best_tried rows weights near tries random).0.near (best_tried rows weights near tries random).1).1)
 
-abbrev pub starts_from : List (List Float) → (tries count first : ℕ) → Random → List (List Float)
-starts_from rows tries count first random = line first rows ∷ more_centers rows tries count (map (gap (line first rows)) rows) random
+abbrev pub spread_from : (rows : List (List Float)) (weights : List Float) (tries count first : ℕ) → Random → List (List Float) × Random
+spread_from rows weights tries count first random =
+  (line first rows ∷ (more_centers rows weights tries count (weighed weights (map (gap (line first rows)) rows)) random).0,
+   (more_centers rows weights tries count (weighed weights (map (gap (line first rows)) rows)) random).1)
 
-abbrev pub spread_starts : List (List Float) → (clusters tries seed : ℕ) → List (List Float)
-spread_starts rows clusters tries seed =
-  cond (eqb (length rows) 0 || eqb clusters 0) []
-    (starts_from rows tries (clusters - 1) (below (length rows) (seeded seed)).0 (below (length rows) (seeded seed)).1)
+abbrev pub spread : (rows : List (List Float)) (weights : List Float) (clusters tries : ℕ) → Random → List (List Float) × Random
+spread rows weights clusters tries random =
+  cond (eqb (length rows) 0 || eqb clusters 0) ([], random)
+    (spread_from rows weights tries (clusters - 1) (any_of (shares weights (length rows)) random) (step (step random)))
+
+-- ---- Samples that may be near each other
+
+abbrev pub has : ℕ → List ℕ → Bool
+has place [] = false
+has place (other ∷ places) = cond (eqb other place) true (has place places)
+
+abbrev pub with_place : List ℕ → ℕ → List ℕ
+with_place found place = cond (has place found) found (found ++ [ place ])
+
+-- `count` draws from the same shares. Only new places are added.
+abbrev pub drawn : (shares : List Float) (count : ℕ) (found : List ℕ) → Random → List ℕ × Random
+drawn shares none found random = (found, random)
+drawn shares (suc count) found random = drawn shares count (with_place found (any_of shares random)) (step (step random))
+
+abbrev pub cleared : List Float → List ℕ → List Float
+cleared shares [] = shares
+cleared shares (place ∷ places) = cleared (set shares place zero) places
+
+-- At most `rounds` times it draws as many places as are missing, from the shares of the others.
+abbrev pub drawn_places : (clusters rounds : ℕ) (shares : List Float) (found : List ℕ) → Random → List ℕ × Random
+drawn_places clusters none shares found random = (found, random)
+drawn_places clusters (suc rounds) shares found random =
+  cond (leb clusters (length found) || not (lt zero (sum shares))) (found, random)
+    (drawn_places clusters rounds (cleared shares (drawn shares (clusters - length found) found random).0)
+      (drawn shares (clusters - length found) found random).0 (drawn shares (clusters - length found) found random).1)
+
+abbrev pub scattered : (rows : List (List Float)) (weights : List Float) (clusters : ℕ) → Random → List (List Float) × Random
+scattered rows weights clusters random =
+  (map (λ place. line place rows) (drawn_places clusters clusters (shares weights (length rows)) [] random).0,
+   (drawn_places clusters clusters (shares weights (length rows)) [] random).1)

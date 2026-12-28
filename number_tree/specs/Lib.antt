@@ -1,0 +1,45 @@
+-- A tree for numbers.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.binning.specs use key_of
+from Rattle.fixed.specs use whole
+from Rattle.forest.specs use pulls, scale_of
+from Rattle.math.specs use item, weighed_mean, zero
+from Rattle.tree.specs use grow, loaded, tidy_columns
+from Rattle.tree.types use Leaf, Mark, Split, Tree
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Float use Float, binary64
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub marks : (i : ℕ) → (pulls weights : List Float) → (scale unit : Float) → List Mark
+marks i [] weights scale unit = []
+marks i (pull ∷ pulls) weights scale unit =
+  (record { class = 0; pull = whole pull scale; load = whole (item i weights) unit }) ∷ marks (i + 1) pulls weights scale unit
+
+abbrev pub kind_of : Float → ℕ
+kind_of target = key_of (add binary64 target zero)
+
+abbrev pub kinds : (targets : List Float) → List ℕ
+kinds targets = map kind_of targets
+
+abbrev pub raised_one : (base rate : Float) → Float → Float
+raised_one base rate part = add binary64 base (mul binary64 part rate)
+
+abbrev pub raised : (base rate : Float) → List Float → List Float
+raised base rate parts = map (raised_one base rate) parts
+
+abbrev pub with_values : (base rate : Float) → Tree → Tree
+with_values base rate (Leaf parts) = Leaf (raised base rate parts)
+with_values base rate (Split feature t left right) = Split feature t (with_values base rate left) (with_values base rate right)
+
+abbrev pub number_marks : (targets weights : List Float) → List Mark
+number_marks targets weights =
+  marks 0 (pulls 0 targets weights (weighed_mean weights targets)) weights
+    (scale_of (pulls 0 targets weights (weighed_mean weights targets))) (scale_of weights)
+
+abbrev pub fit : List (List Float) → (targets weights : List Float) → (width least depth : ℕ) → Tree
+fit rows targets weights width least depth =
+  with_values (weighed_mean weights targets)
+    (div binary64 (scale_of weights) (scale_of (pulls 0 targets weights (weighed_mean weights targets))))
+    (grow (tidy_columns rows width) (number_marks targets weights) (kinds targets) (record { classes = 1; least = least }) depth
+      (loaded 0 (number_marks targets weights)))

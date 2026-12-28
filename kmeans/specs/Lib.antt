@@ -1,0 +1,46 @@
+-- The best of several runs.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
+use Rattle.cluster.specs as of_cluster
+from Rattle.kmeans.types use Plan
+pub from Rattle.random.specs use seeded
+pub from Rattle.seeding.specs use Random
+from Rattle.seeding.specs use scattered, spread
+use Rattle.weighed_means.specs as of_weighed
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List
+
+abbrev pub first_centers : (rows : List (List Float)) (weights : List Float) (clusters tries : ℕ) (random : Random) → List (List Float) × Random
+first_centers rows weights clusters tries random =
+  cond (eqb tries 0) (scattered rows weights clusters random) (spread rows weights clusters tries random)
+
+abbrev pub settled : (rows : List (List Float)) (weights : List Float) (width : ℕ) (start : List (List Float)) (rounds : ℕ) → List (List Float)
+settled rows weights width start rounds =
+  cond (eqb (length weights) (length rows)) (of_weighed.fit rows weights width start rounds) (of_cluster.fit rows width start rounds)
+
+abbrev pub inertia : (centers rows : List (List Float)) (weights : List Float) → Float
+inertia centers rows weights =
+  cond (eqb (length weights) (length rows)) (of_weighed.inertia centers rows weights) (of_cluster.inertia centers rows)
+
+abbrev pub run : (rows : List (List Float)) (weights : List Float) (width : ℕ) (plan : Plan) (random : Random) → List (List Float) × Random
+run rows weights width plan random =
+  let first = first_centers rows weights plan.clusters plan.tries random in
+  (settled rows weights width first.0 plan.rounds, first.1)
+
+abbrev pub better : (rows : List (List Float)) (weights : List Float) (best next : List (List Float)) → List (List Float)
+better rows weights best next = cond (lt (inertia next rows weights) (inertia best rows weights)) next best
+
+abbrev pub more_runs : (rows : List (List Float)) (weights : List Float) (width : ℕ) (plan : Plan) (left : ℕ) (best : List (List Float)) (random : Random) → List (List Float)
+more_runs rows weights width plan zero best random = best
+more_runs rows weights width plan (suc left) best random =
+  let next = run rows weights width plan random in
+  more_runs rows weights width plan left (better rows weights best next.0) next.1
+
+abbrev pub fit : (rows : List (List Float)) (weights : List Float) (width : ℕ) (plan : Plan) → List (List Float)
+fit rows weights width plan =
+  let first = run rows weights width plan (seeded plan.seed) in
+  more_runs rows weights width plan (plan.starts - 1) first.0 first.1

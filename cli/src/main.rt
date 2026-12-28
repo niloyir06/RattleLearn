@@ -13,11 +13,11 @@ use linear::Linear;
 use math::F;
 use preprocessing::{MinMaxScaler, StandardScaler};
 use estimators::{
-    BoostingClassifier, BoostingRegressor, DecisionTree, ElasticNet, GaussianNB, KMeans, KNeighborsClassifier,
+    BoostingClassifier, BoostingRegressor, DecisionTree, DecisionTreeRegressor, ElasticNet, GaussianNB, KMeans, KNeighborsClassifier,
     KNeighborsRegressor, Logistic, Multinomial, OneVsRest, RandomForestClassifier, RandomForestRegressor, Rescale,
     Ridge, Standardize,
 };
-use model::{Accuracy, Clusterer, Estimator, Grouper, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted};
+use model::{Accuracy, Clusterer, Estimator, Grouper, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted, WeightedClusterer};
 use preparing::{Fill, Filler, MaxAbs, Norm, Normalize, OneHot, Ordinal, Polynomial, Robust, Threshold};
 use random::Random;
 use density::Density;
@@ -619,7 +619,7 @@ fn answer(line: &str) -> String {
             let model = linear::fit_logistic(&rows, &targets, width, &linear::constant(scale, targets.len()), rounds, tolerance);
             fitted(model, &rows, |model, rows| rows.iter().map(|row| model.probability(row)).collect())
         }
-        name @ ("neighbors" | "neighbors-each") => {
+        name @ ("neighbors" | "neighbors-close" | "neighbors-each") => {
             let threads = words.count();
             let (classes, k) = (words.count(), words.count());
             let rows = words.matrix();
@@ -627,10 +627,20 @@ fn answer(line: &str) -> String {
             let targets = words.floats();
             let points = words.matrix();
             let mut out = Vec::new();
-            if name == "neighbors" {
-                let guesses = nearby::classify_all(&rows, &labels, classes, k, &points, threads);
-                let shares = nearby::class_shares_all(&rows, &labels, classes, k, &points, threads);
-                let means = nearby::regress_all(&rows, &targets, k, &points, threads);
+            if name != "neighbors-each" {
+                let (guesses, shares, means) = if name == "neighbors" {
+                    (
+                        nearby::classify_all(&rows, &labels, classes, k, &points, threads),
+                        nearby::class_shares_all(&rows, &labels, classes, k, &points, threads),
+                        nearby::regress_all(&rows, &targets, k, &points, threads),
+                    )
+                } else {
+                    (
+                        closeness::classify_all(&rows, &labels, classes, k, &points, threads),
+                        closeness::class_shares_all(&rows, &labels, classes, k, &points, threads),
+                        closeness::regress_all(&rows, &targets, k, &points, threads),
+                    )
+                };
                 for i in 0..points.len() {
                     out.push(guesses[i].to_string());
                     out.push(show_all(&shares[i]));
@@ -680,13 +690,22 @@ fn answer(line: &str) -> String {
             let places: Vec<String> = neighbors::nearest(&words.floats(), k).iter().map(|at| at.to_string()).collect();
             places.join(" ")
         }
-        "kmeans" => {
+        name @ ("kmeans" | "kmeans-weighted") => {
             let threads = words.count();
             let (width, rounds) = (words.count(), words.count());
             let start = words.matrix();
             let rows = words.matrix();
-            let centers = cluster::fit(&rows, width, start, rounds, threads);
-            let mut out = vec![show(cluster::inertia(&centers, &rows, threads))];
+            let (centers, inertia) = if name == "kmeans" {
+                let centers = cluster::fit(&rows, width, start, rounds, threads);
+                let inertia = cluster::inertia(&centers, &rows, threads);
+                (centers, inertia)
+            } else {
+                let weights = words.floats();
+                let centers = weighed_means::fit(&rows, &weights, width, start, rounds, threads);
+                let inertia = weighed_means::inertia(&centers, &rows, &weights, threads);
+                (centers, inertia)
+            };
+            let mut out = vec![show(inertia)];
             for center in &centers {
                 out.push(show_all(center));
             }
@@ -734,14 +753,26 @@ fn answer(line: &str) -> String {
             }
             out.join(" ")
         }
+        "tree-numbers" => {
+            let (width, depth, least) = (words.count(), words.count(), words.count());
+            let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
+            let grown = number_tree::fit(&rows, &targets, &weights, width, least, depth);
+            let mut out = Vec::new();
+            for point in &words.matrix() {
+                out.push(show(grown.number(point)));
+            }
+            out.push(show_tree(&grown));
+            out.join(" ")
+        }
         name @ ("tree" | "tree-weighted") => {
-            let (width, classes, depth) = (words.count(), words.count(), words.count());
+            let (width, classes, depth, least) = (words.count(), words.count(), words.count(), words.count());
+            let limits = tree::Limits { classes, least };
             let rows = words.matrix();
             let labels = words.counts();
             let grown = if name == "tree" {
-                tree::fit(&rows, &labels, width, classes, depth)
+                tree::fit(&rows, &labels, width, limits, depth)
             } else {
-                tree::fit_weighted(&rows, &labels, &words.floats(), width, classes, depth)
+                tree::fit_weighted(&rows, &labels, &words.floats(), width, limits, depth)
             };
             let mut out = Vec::new();
             for point in &words.matrix() {
@@ -969,7 +1000,14 @@ fn answer(line: &str) -> String {
                     likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
                 }
                 "bayes" => likely(taught_classes(GaussianNB { classes, smoothing: number(0) }, &rows, &labels, width, &by), &points),
-                "tree" => likely(taught_classes(DecisionTree { classes, depth: settings[0] }, &rows, &labels, width, &by), &points),
+                "tree" => {
+                    let estimator = DecisionTree { classes, depth: settings[0], least: settings[1] };
+                    likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
+                }
+                "tree-mean" => {
+                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1] };
+                    numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                }
                 "forest" | "forest-mean" => {
                     let (trees, depth, tries) = (settings[0], settings[1], settings[2]);
                     let plan = forest::Plan { trees, depth, least: 1, tries, bins: 255, seed: 3, bootstrap: settings[3] == 1 };
@@ -1116,9 +1154,9 @@ fn answer(line: &str) -> String {
                     .map(|c| Pipeline { transformer: Standardize, estimator: Balanced { estimator: line(c), classes: 2 } })
                     .collect();
                 search(&all, &Accuracy, |class| class.to_string(), &data, &labels)
-            } else if name == "neighbors" {
+            } else if name == "neighbors" || name == "neighbors-close" {
                 let all: Vec<KNeighborsClassifier> =
-                    settings.iter().map(|&k| KNeighborsClassifier { classes: 2, k, threads: 2 }).collect();
+                    settings.iter().map(|&k| KNeighborsClassifier { classes: 2, k, by_distance: name == "neighbors-close", threads: 2 }).collect();
                 search(&all, &Accuracy, |class| class.to_string(), &data, &labels)
             } else {
                 let all: Vec<Ridge> = others.iter().map(|&alpha| Ridge { alpha, tolerance: F::new(1e-9), threads: 1 }).collect();
@@ -1460,8 +1498,12 @@ fn answer(line: &str) -> String {
                     let estimator = Multinomial { classes, c: numbers[0], rounds, tolerance: numbers[1], threads };
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
-                "neighbors-mean" => {
-                    let estimator = KNeighborsRegressor { k: settings[0], threads: settings[1] };
+                "tree-mean" => {
+                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1] };
+                    piped(&before, estimator, &R2, show, &data, &targets)
+                }
+                name @ ("neighbors-mean" | "neighbors-mean-close") => {
+                    let estimator = KNeighborsRegressor { k: settings[0], by_distance: name == "neighbors-mean-close", threads: settings[1] };
                     piped(&before, estimator, &R2, show, &data, &targets)
                 }
                 "balanced-logistic" => {
@@ -1482,8 +1524,8 @@ fn answer(line: &str) -> String {
                     let estimator = Logistic { c: numbers[0], rounds: settings[0], tolerance: numbers[1] };
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
-                "neighbors" => {
-                    let estimator = KNeighborsClassifier { classes: settings[0], k: settings[1], threads: settings[2] };
+                name @ ("neighbors" | "neighbors-close") => {
+                    let estimator = KNeighborsClassifier { classes: settings[0], k: settings[1], by_distance: name == "neighbors-close", threads: settings[2] };
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
                 "forest" => {
@@ -1507,7 +1549,7 @@ fn answer(line: &str) -> String {
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
                 _ => {
-                    let estimator = DecisionTree { classes: settings[0], depth: settings[1] };
+                    let estimator = DecisionTree { classes: settings[0], depth: settings[1], least: settings[2] };
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
             }
@@ -1529,7 +1571,7 @@ fn answer(line: &str) -> String {
                 }
                 _ => {
                     let labels = words.counts();
-                    let estimator = KNeighborsClassifier { classes: 3, k: 5, threads: 2 };
+                    let estimator = KNeighborsClassifier { classes: 3, k: 5, by_distance: false, threads: 2 };
                     importances(&estimator, &Accuracy, &rows, &labels, width, repeats, seed)
                 }
             }
@@ -1559,9 +1601,12 @@ fn answer(line: &str) -> String {
                     let estimator = Multinomial { classes, c: numbers[0], rounds: 100, tolerance: numbers[1], threads: settings[1] };
                     chance_piped(&before, estimator, &data, &labels)
                 }
-                "neighbors" => chance_piped(&before, KNeighborsClassifier { classes, k: settings[1], threads: 2 }, &data, &labels),
+                name @ ("neighbors" | "neighbors-close") => {
+                    let by_distance = name == "neighbors-close";
+                    chance_piped(&before, KNeighborsClassifier { classes, k: settings[1], by_distance, threads: 2 }, &data, &labels)
+                }
                 "bayes" => chance_piped(&before, GaussianNB { classes, smoothing: numbers[0] }, &data, &labels),
-                "tree" => chance_piped(&before, DecisionTree { classes, depth: settings[1] }, &data, &labels),
+                "tree" => chance_piped(&before, DecisionTree { classes, depth: settings[1], least: 1 }, &data, &labels),
                 "forest" => {
                     let (trees, depth, tries) = (settings[1], settings[2], settings[3]);
                     let plan = forest::Plan { trees, depth, least: 1, tries, bins: 255, seed: 3, bootstrap: true };
@@ -1584,12 +1629,21 @@ fn answer(line: &str) -> String {
                 }
             }
         }
-        "random_kmeans" => {
-            let (clusters, rounds, tries, seed) = (words.count(), words.count(), words.count(), words.count() as u32);
+        name @ ("random_kmeans" | "random_kmeans-weighted") => {
+            let (clusters, rounds, tries) = (words.count(), words.count(), words.count());
+            let (starts, seed) = (words.count(), words.count() as u32);
             let threads = words.count();
             let width = words.count();
             let rows = words.matrix();
-            let model = KMeans { clusters, rounds, tries, seed, threads }.fit(&rows, width);
+            let settings = KMeans { clusters, rounds, tries, starts, seed, threads };
+            let model = if name == "random_kmeans" {
+                settings.fit(&rows, width)
+            } else {
+                match settings.fit_weighted(&rows, &words.floats(), width) {
+                    Some(model) => model,
+                    None => return "none".to_string(),
+                }
+            };
             let mut out: Vec<String> = model.centers.iter().map(|center| show_all(center)).collect();
             out.push(show_counts(&model.predict_all(&rows)));
             out.join(" ")

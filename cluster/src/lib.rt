@@ -260,7 +260,42 @@ pub fn moved(rows: &[Vec<F>], width: usize, full: bool, centers: &[Vec<F>], thre
     out
 }
 
-/// The centers after `rounds` rounds from the ones at the start.
+/// Whether two rows are the same, bit for bit. With a NaN they may count as different.
+fn same_row(xs: &[F], ys: &[F]) -> bool
+    ensures { result ≡ true → xs.now ≡ ys.now }
+{
+    if xs.len() != ys.len() {
+        return false;
+    }
+    let mut j = 0;
+    while (j < xs.len()) && (j < ys.len()) {
+        if xs[j].to_bits() != ys[j].to_bits() {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// Whether all rows are the same.
+pub fn same_rows(a: &[Vec<F>], b: &[Vec<F>]) -> bool
+    ensures { result ≡ true → a.now ≡ b.now }
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while (i < a.len()) && (i < b.len()) {
+        if !same_row(&a[i], &b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The centers after `rounds` rounds from the ones at the start. Once a round moves no center, neither would the next ones,
+/// so it leaves them out.
 pub fn fit(rows: &[Vec<F>], width: usize, start: Vec<Vec<F>>, rounds: usize, threads: usize) -> Vec<Vec<F>>
     ensures { result ≡ specs.fit rows.now width start rounds }
     total_if { 2 < this-call.lock_limit }
@@ -269,7 +304,11 @@ pub fn fit(rows: &[Vec<F>], width: usize, start: Vec<Vec<F>>, rounds: usize, thr
     let mut centers = start;
     let mut round = 0;
     while round < rounds {
-        centers = moved(rows, width, full, &centers, threads);
+        let next = moved(rows, width, full, &centers, threads);
+        if same_rows(&next, &centers) {
+            return next;
+        }
+        centers = next;
         round += 1;
     }
     centers

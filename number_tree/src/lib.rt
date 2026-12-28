@@ -1,0 +1,78 @@
+//! Decision trees for numbers by the squared error, as `DecisionTreeRegressor` grows them.
+//!
+//! This tries a cut after every value of every feature, while the forests only have the edges of at most 256 bins. The
+//! `tree` crate grows it, for one class. What a sample pulls is how far its number is above the mean of all, times its
+//! weight, as a whole multiple of a small unit. So the sums are exact, and no order of the samples changes them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use binning::key_of;
+use fixed::whole;
+use forest::{pulls, unit_of};
+use math::{F, item, weighed_mean};
+use tree::{Limits, Mark, Tree, grow, loaded, tidy_columns};
+
+/// Each sample's pull and weight as whole numbers.
+pub fn marks(pulls: &[F], weights: &[F], scale: F, unit: F) -> Vec<Mark>
+    ensures { result ≡ specs.marks 0 pulls.now weights.now scale unit }
+{
+    let mut out = Vec::with_capacity(pulls.len());
+    let mut i = 0;
+    for &pull in pulls {
+        out.push(Mark { class: 0, pull: whole(pull, scale), load: whole(item(weights, i), unit) });
+        i += 1;
+    }
+    out
+}
+
+/// A number for each target, which is the same for equal ones. A -0 counts as 0.
+pub fn kinds(targets: &[F]) -> Vec<usize>
+    ensures { result ≡ specs.kinds targets.now }
+{
+    let mut out = Vec::with_capacity(targets.len());
+    for &target in targets {
+        out.push(key_of(target + F::new(0.0)) as usize);
+    }
+    out
+}
+
+/// Each value times the rate, on top of the base.
+pub fn raised(parts: &[F], base: F, rate: F) -> Vec<F>
+    ensures { result ≡ specs.raised base rate parts.now }
+{
+    let mut out = Vec::with_capacity(parts.len());
+    for &part in parts {
+        out.push(base + part * rate);
+    }
+    out
+}
+
+/// The same tree with such values in its leaves.
+pub fn with_values(tree: &Tree, base: F, rate: F) -> Tree
+    ensures { result ≡ specs.with_values base rate tree.now }
+{
+    match tree {
+        Tree::Leaf(parts) => Tree::Leaf(raised(parts, base, rate)),
+        Tree::Split(feature, threshold, left, right) => {
+            Tree::Split(*feature, *threshold, Box::new(with_values(left, base, rate)), Box::new(with_values(right, base, rate)))
+        }
+    }
+}
+
+/// Grows a tree of at most this depth, with at least `least` samples in each leaf. A leaf has the mean of their numbers.
+///
+/// `weights` says how much each sample counts. They should be 0 or more, with a sum that is neither 0 nor infinite, as
+/// `weighing::usable` tests. A sample that weighs nothing is as good as not there.
+pub fn fit(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, least: usize, depth: usize) -> Tree
+    ensures { result ≡ specs.fit rows.now targets.now weights.now width least depth }
+{
+    let base = weighed_mean(weights, targets);
+    let pulls = pulls(targets, weights, base);
+    let scale = unit_of(&pulls);
+    let unit = unit_of(weights);
+    let marks = marks(&pulls, weights, scale, unit);
+    let limits = Limits { classes: 1, least };
+    let grown = grow(&tidy_columns(rows, width), &marks, &kinds(targets), &loaded(&marks), limits, depth);
+    with_values(&grown, base, unit / scale)
+}

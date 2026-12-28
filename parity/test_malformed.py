@@ -38,7 +38,9 @@ def test_malformed_input():
         lambda: f"labels {small()} {rows()} {rows()}",
         lambda: f"kmeans {small()} {small()} {small()} {rows()} {rows()}",
         lambda: f"bayes {small()} {small()} {number()} {rows()} {labels()} {rows()}",
-        lambda: f"tree {small()} {small()} {small()} {rows()} {labels()} {rows()}",
+        lambda: f"tree {small()} {small()} {small()} {small()} {rows()} {labels()} {rows()}",
+        lambda: f"tree-numbers {small()} {small()} {small()} {rows()} {vector(numbers())} {vector(numbers())} {rows()}",
+        lambda: f"neighbors-close {small()} {small()} {small()} {rows()} {labels()} {vector(numbers())} {rows()}",
     ]
     for make in makers:
         requests = [make() for _ in range(500)]
@@ -53,7 +55,7 @@ def test_same_input_same_answer():
     rng = np.random.default_rng(81)
     x = rng.normal(size=(50, 3))
     labels = (x[:, 0] > 0).astype(int)
-    requests = [f"logistic 3 {to_word(1)} 20 {to_word(1e-8)} {matrix(x)} {counts(labels)}", f"tree 3 2 4 {matrix(x)} {counts(labels)} {matrix(x)}"]
+    requests = [f"logistic 3 {to_word(1)} 20 {to_word(1e-8)} {matrix(x)} {counts(labels)}", f"tree 3 2 4 1 {matrix(x)} {counts(labels)} {matrix(x)}"]
     assert run(requests) == run(requests)
 
 

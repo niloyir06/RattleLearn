@@ -20,6 +20,7 @@ from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import MinMaxScaler, PolynomialFeatures, StandardScaler
+from sklearn.tree import DecisionTreeRegressor
 
 from harness import counts, matrix, of_word, run, vector
 from test_selection import labels_of, request
@@ -70,6 +71,7 @@ EXACT = [
     ("iris", "standard", "neighbors", lambda k: [k, 5, 1], [], lambda: KNeighborsClassifier(5)),
     ("wine", "ranged", "neighbors", lambda k: [k, 7, 4], [], lambda: KNeighborsClassifier(7)),
     ("digits", "plain", "neighbors", lambda k: [k, 3, 4], [], lambda: KNeighborsClassifier(3)),
+    ("wine", "ranged", "neighbors-close", lambda k: [k, 7, 2], [], lambda: KNeighborsClassifier(7, weights="distance")),
     ("digits", "standard-principal", "neighbors", lambda k: [k, 9, 4], [], lambda: KNeighborsClassifier(9)),
     ("iris", "plain", "bayes", lambda k: [k], [1e-9], GaussianNB),
     ("wine", "standard-principal", "bayes", lambda k: [k], [1e-9], GaussianNB),
@@ -103,6 +105,8 @@ NUMBERS = [
     ("squares-standard", "elastic", [100000, 4], [1.0, 0.5, 1e-12], lambda: ElasticNet(1.0, l1_ratio=0.5, tol=1e-13, max_iter=10**6)),
     ("median-standard", "elastic", [100000, 1], [0.3, 0.9, 1e-12], lambda: ElasticNet(0.3, l1_ratio=0.9, tol=1e-13, max_iter=10**6)),
     ("standard", "neighbors-mean", [10, 1], [], lambda: KNeighborsRegressor(10)),
+    ("standard", "neighbors-mean-close", [10, 2], [], lambda: KNeighborsRegressor(10, weights="distance")),
+    ("standard", "tree-mean", [2, 30], [], lambda: DecisionTreeRegressor(max_depth=2, min_samples_leaf=30)),
     ("standard-principal", "neighbors-mean", [25, 4], [], lambda: KNeighborsRegressor(25)),
 ]
 

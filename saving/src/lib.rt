@@ -15,7 +15,7 @@ use boosting::{Boosted, ManyBoosted};
 use columns::{Chained, Divided, Nothing, Unchanged};
 use estimators::{
     BoostedClasses, BoostedNumbers, Booster, Centers, ClassForest, Grown, Highest, KNeighborsClassifier, KNeighborsRegressor,
-    Likeliest, Means, NumberForest, Regression, Rescaled, Side, Softmaxed, Standardized, Votes,
+    Likeliest, Means, NumberForest, NumberTree, Regression, Rescaled, Side, Softmaxed, Standardized, Votes,
 };
 use flat::{Flat, Node};
 use forest::Forest;
@@ -940,32 +940,33 @@ impl Saved for Softmaxed {
 
 impl Saved for KNeighborsClassifier {
     ghost Means = { specs.IsKNeighborsClassifier };
-    ghost kind = { 29 };
+    ghost kind = { 54 };
 
     fn mark() -> u64 {
-        29
+        54
     }
 
     fn save(&self, out: &mut Vec<u64>) {
         self.classes.save(out);
         self.k.save(out);
+        self.by_distance.save(out);
         self.threads.save(out);
     }
 
     fn load(from: &[u64], at: usize) -> Option<(KNeighborsClassifier, usize)> {
-        match <(usize, (usize, usize))>::load(from, at) {
+        match <(usize, (usize, (bool, usize)))>::load(from, at) {
             None => None,
-            Some(((classes, (k, threads)), end)) => Some((KNeighborsClassifier { classes, k, threads }, end)),
+            Some(((classes, (k, (by_distance, threads))), end)) => Some((KNeighborsClassifier { classes, k, by_distance, threads }, end)),
         }
     }
 }
 
 impl Saved for Votes {
     ghost Means = { specs.IsVotes };
-    ghost kind = { 30 };
+    ghost kind = { 55 };
 
     fn mark() -> u64 {
-        30
+        55
     }
 
     fn save(&self, out: &mut Vec<u64>) {
@@ -984,31 +985,32 @@ impl Saved for Votes {
 
 impl Saved for KNeighborsRegressor {
     ghost Means = { specs.IsKNeighborsRegressor };
-    ghost kind = { 31 };
+    ghost kind = { 56 };
 
     fn mark() -> u64 {
-        31
+        56
     }
 
     fn save(&self, out: &mut Vec<u64>) {
         self.k.save(out);
+        self.by_distance.save(out);
         self.threads.save(out);
     }
 
     fn load(from: &[u64], at: usize) -> Option<(KNeighborsRegressor, usize)> {
-        match <(usize, usize)>::load(from, at) {
+        match <(usize, (bool, usize))>::load(from, at) {
             None => None,
-            Some(((k, threads), end)) => Some((KNeighborsRegressor { k, threads }, end)),
+            Some(((k, (by_distance, threads)), end)) => Some((KNeighborsRegressor { k, by_distance, threads }, end)),
         }
     }
 }
 
 impl Saved for Means {
     ghost Means = { specs.IsMeans };
-    ghost kind = { 32 };
+    ghost kind = { 57 };
 
     fn mark() -> u64 {
-        32
+        57
     }
 
     fn save(&self, out: &mut Vec<u64>) {
@@ -1061,6 +1063,26 @@ impl Saved for Grown {
         match <Tree>::load(from, at) {
             None => None,
             Some((tree, end)) => Some((Grown { tree }, end)),
+        }
+    }
+}
+
+impl Saved for NumberTree {
+    ghost Means = { specs.IsNumberTree };
+    ghost kind = { 58 };
+
+    fn mark() -> u64 {
+        58
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.tree.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(NumberTree, usize)> {
+        match <Tree>::load(from, at) {
+            None => None,
+            Some((tree, end)) => Some((NumberTree { tree }, end)),
         }
     }
 }

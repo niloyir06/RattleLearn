@@ -3,7 +3,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero
 from Rattle.algebra.specs use add_to, line
-from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some, take_next
 from Rattle.algebra.specs.Sums use item_found
 from Rattle.math.specs use count, item, squared_distance
 from Rattle.neighbors.specs.Rows use line_at
@@ -14,6 +14,7 @@ from Rattle.cluster.specs.Reaches use
     four_labels_are, label_is, leasts_first, leasts_next
 from Rattle.neighbors.specs.Packing use packed_long, reaches_long
 from Rattle.algebra.specs.Blocks use line_found
+from Rattle.core.specs.Numbers.F64 use from_bits
 from Rattle.math.specs use argmin_from, forget_nan_bits, part
 from Rattle.math.specs.Parts use map_part, part_length
 from Rattle.math.specs.Tables use table_push_four
@@ -48,7 +49,8 @@ from Rattle.cluster.crate.needs use
     labels_by-returns-goal,
     piece-blocks-init-goal,
     piece-blocks-preserved-goal,
-    gaps-loop-i-preserved-goal, gaps-returns-goal
+    gaps-loop-i-preserved-goal, gaps-returns-goal,
+    fit-returns-then-same_rows-goal, same_row-loop-j-preserved-goal, same_row-returns-goal, same_rows-loop-i-preserved-goal, same_rows-returns-goal
 use Rattle.cluster.specs as specs
 from Rattle.math.specs.Tables use
     block_parts, fill_done, fill_length, fill_next, fill_reads, length-over, over, table, table_done, table_step
@@ -426,3 +428,60 @@ moved-finish-preserved known full =
 pub moved-returns {𝓁} : moved-returns-goal {𝓁}
 moved-returns known full =
   sym (table_done (λ c. table (specs.moved_item known.args.centers.now known.args.rows.now c) known.args.width) known.finish.out known.finish.c (length known.args.centers.now) (omega only (known.finish-test.is, known.len-2.ensures.value))) ∙ known.finish.invariant full
+
+-- ---- Rounds that change nothing
+
+same_next : {A : Type 0} (xs ys : List A) (i next : ℕ) {x y : A} → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y → next ≡ i + 1 → x ≡ y →
+  take i xs ≡ take i ys → take next xs ≡ take next ys
+same_next xs ys i next at_x at_y step same so_far =
+  ap (λ n. take n xs) step ∙ take_next xs i at_x ∙ (λ k. so_far k ++ [ same k ]) ∙ sym (take_next ys i at_y) ∙ ap (λ n. take n ys) (sym step)
+
+same_all : {A : Type 0} (xs ys : List A) (i : ℕ) → length xs ≡ length ys → length xs ≤ i → take i xs ≡ take i ys → xs ≡ ys
+same_all xs ys i size past same = sym (take_of_length-le xs past) ∙ same ∙ take_of_length-le ys (omega only (size, past))
+
+pub same_row-loop-j-preserved {𝓁} : same_row-loop-j-preserved-goal {𝓁}
+same_row-loop-j-preserved known =
+  let held = known.loop-j.invariant in
+  let same : known.element-xs.value ≡ known.element-ys.value =
+    sym known.to_bits.ensures.value ∙ ap (λ bits. forget_nan_bits (from_bits bits)) known.if-to_bits-to_bits.is ∙ known.to_bits-then-j-len.ensures.value in
+  (held.0, omega only (known.j.is, known.if-j-len.is, known.len-3.ensures.value),
+   same_next known.args.xs.now known.args.ys.now known.loop-j.j known.j.result known.element-xs.is known.element-ys.is known.j.is same held.2)
+
+pub same_row-returns {𝓁} : same_row-returns-goal {𝓁}
+same_row-returns known _ =
+  let held = known.loop-j.invariant in
+  let past : length known.args.xs.now ≤ known.loop-j.j = elim known.not-then-j-len.branch [
+      inl way ↦ omega only (way.if-j-len.is, known.len-3.ensures.value)
+    | inr way ↦ omega only (way.if-j-len-then-j-len.is, way.len-then-j-len.ensures.value, held.0) ] in
+  same_all known.args.xs.now known.args.ys.now known.loop-j.j held.0 past held.2
+
+pub same_rows-loop-i-preserved {𝓁} : same_rows-loop-i-preserved-goal {𝓁}
+same_rows-loop-i-preserved known =
+  let held = known.loop-i.invariant in
+  let same : known.element-a.value ≡ known.element-b.value =
+    sym known.deref.ensures.value ∙ known.same_row.ensures.value known.if-not-same_row.is ∙ known.deref-then-i-len.ensures.value in
+  (held.0, omega only (known.i.is, known.if-i-len.is, known.len-3.ensures.value),
+   same_next known.args.a.now known.args.b.now known.loop-i.i known.i.result known.element-a.is known.element-b.is known.i.is same held.2)
+
+pub same_rows-returns {𝓁} : same_rows-returns-goal {𝓁}
+same_rows-returns known _ =
+  let held = known.loop-i.invariant in
+  let past : length known.args.a.now ≤ known.loop-i.i = elim known.not-then-i-len.branch [
+      inl way ↦ omega only (way.if-i-len.is, known.len-3.ensures.value)
+    | inr way ↦ omega only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value, held.0) ] in
+  same_all known.args.a.now known.args.b.now known.loop-i.i held.0 past held.2
+
+-- Centers that a round leaves where they are stay there.
+stays : (width : ℕ) (rows centers : List (List Float)) (left : ℕ) → specs.moved width centers rows ≡ centers → specs.rounds_from width rows left centers ≡ centers
+stays width rows centers zero same = refl
+stays width rows centers (suc left) same = ap (specs.rounds_from width rows left) same ∙ stays width rows centers left same
+
+pub fit-returns-then-same_rows {𝓁} : fit-returns-then-same_rows-goal {𝓁}
+fit-returns-then-same_rows known =
+  let rows = known.args.rows.now in
+  let width = known.args.width in
+  let centers = known.loop-round.centers in
+  let next : known.moved-next.result ≡ specs.moved width centers rows =
+    known.moved-next.ensures.value (λ full. sym known.is_full-full.ensures.value ∙ full) ∙ ap (λ c. specs.moved width c rows) known.deref.ensures.value in
+  let same : known.moved-next.result ≡ centers = sym known.deref-2.ensures.value ∙ known.same_rows.ensures.value known.if-same_rows.is ∙ known.deref-3.ensures.value in
+  same ∙ sym (stays width rows centers (known.args.rounds - known.loop-round.round) (sym next ∙ same)) ∙ known.loop-round.invariant

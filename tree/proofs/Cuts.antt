@@ -1,22 +1,23 @@
 -- Why the fast way gives the same scores: both sides of a cut have the same samples in any order.
 
 from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌+◌, ◌≤◌
-from Rattle.math.specs use count, item, sum_from, zero
+from Rattle.math.specs use item, sum_from, zero
+from Rattle.fixed.specs use value
 from Rattle.math.specs.Tables use over, table
 from Rattle.math.specs.Every use All-append, All-map
 from Rattle.math.specs.Order use
     below_top, le_self, le_trans, lt_irrefl, lt_le_trans, lt_trans, not_above, not_le, not_lt, number
-from Rattle.tree.types use Mark
+from Rattle.tree.types use Limits, Mark
 from Rattle.tree.specs use
-    heft, load_in, mark_at, marks_at, mass,
+    heft, mark_at, marks_at, mass, pull_in,
     Above, All, Has, Rated, Rates, at_most, between, beyond, cut_score, cut_scores, falls_from, halfway, next_above,
     next_from, purity, purity_of, squares, squares_from, masses, threshold_after, threshold_at
 from Rattle.core.specs.Numbers.F64.Plain use least
 from RattleIeee.Arithmetic use add, div, mul
 from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64, inf, is_nan
-from native.Bool use eqb
-from native.List use length, set
+from native.Bool use eqb, ltb
+from native.List use length, length-map
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, Permᴰ, [], append-nil, map, ◌++◌, ◌∷◌
 use std.List.Permᴰ as Permᴰ
@@ -84,10 +85,10 @@ pub mass-moves : (class : ℕ) (marks : List Mark) {xs ys : List ℕ} → Perm�
   mass class (marks_at marks xs) ≡ mass class (marks_at marks ys)
 mass-moves class marks Permᴰ.nil = refl
 mass-moves class marks (Permᴰ.cons same rest) =
-  λ i. (load_in class (mark_at (same i) marks) + mass-moves class marks rest i) % 18446744073709551616
+  λ i. (pull_in class (mark_at (same i) marks) + mass-moves class marks rest i) % 18446744073709551616
 mass-moves class marks (Permᴰ.swap {a} {b} {a'} {b'} {l} one other) =
-  add_swap (load_in class (mark_at a marks)) (load_in class (mark_at b marks)) (mass class (marks_at marks l))
-    ∙ (λ i. (load_in class (mark_at (other i) marks) + (load_in class (mark_at (one i) marks) + mass class (marks_at marks l)) % 18446744073709551616) % 18446744073709551616)
+  add_swap (pull_in class (mark_at a marks)) (pull_in class (mark_at b marks)) (mass class (marks_at marks l))
+    ∙ (λ i. (pull_in class (mark_at (other i) marks) + (pull_in class (mark_at (one i) marks) + mass class (marks_at marks l)) % 18446744073709551616) % 18446744073709551616)
 mass-moves class marks (Permᴰ.trans first second) = mass-moves class marks first ∙ mass-moves class marks second
 
 pub heft-moves : (marks : List Mark) {xs ys : List ℕ} → Permᴰ xs ys → heft (marks_at marks xs) ≡ heft (marks_at marks ys)
@@ -196,21 +197,31 @@ mod _ (col : List Float) (t : Float) where
     (rw here (all_beyond xs all).0, rw here (ap (λ l. x ∷ l) (all_beyond xs all).1))
 
 squares_same : (f : ℕ → ℕ) (total : Float) (start n : ℕ) →
-  sum_from total (over (λ class. mul binary64 (count (f class)) (count (f class))) start n) ≡ squares_from total (over f start n)
+  sum_from total (over (λ class. mul binary64 (value (f class)) (value (f class))) start n) ≡ squares_from total (over f start n)
 squares_same f total start none = refl
-squares_same f total start (suc n) = squares_same f (add binary64 total (mul binary64 (count (f start)) (count (f start)))) (start + 1) n
+squares_same f total start (suc n) = squares_same f (add binary64 total (mul binary64 (value (f start)) (value (f start)))) (start + 1) n
 
-purity_same : (marks : List Mark) (classes : ℕ) → purity marks classes ≡ purity_of (masses marks classes) (heft marks)
-purity_same marks classes =
-  ap (λ sum. cond (eqb (heft marks) 0) (inf true) (div binary64 sum (count (heft marks))))
-    (squares_same (λ class. mass class marks) zero 0 classes)
+pub length-moves : {xs ys : List ℕ} → Permᴰ xs ys → length xs ≡ length ys
+length-moves Permᴰ.nil = refl
+length-moves (Permᴰ.cons same rest) = ap suc (length-moves rest)
+length-moves (Permᴰ.swap one other) = refl
+length-moves (Permᴰ.trans first second) = length-moves first ∙ length-moves second
 
-purity-moves : (marks : List Mark) (classes : ℕ) {xs ys : List ℕ} → Permᴰ xs ys →
-  purity (marks_at marks xs) classes ≡ purity_of (masses (marks_at marks ys) classes) (heft (marks_at marks ys))
-purity-moves marks classes {xs} {ys} moves =
-  purity_same (marks_at marks xs) classes
-  ∙ ap (λ f. purity_of (table f classes) (heft (marks_at marks xs))) (fun_ext λ class. mass-moves class marks moves)
-  ∙ ap (purity_of (masses (marks_at marks ys) classes)) (heft-moves marks moves)
+purity_same : (marks : List Mark) (limits : Limits) →
+  purity marks limits ≡ purity_of (masses marks limits.classes) (heft marks) (ltb (length marks) limits.least)
+purity_same marks limits =
+  ap (λ sum. cond (ltb (length marks) limits.least || eqb (heft marks) 0) (inf true) (div binary64 sum (value (heft marks))))
+    (squares_same (λ class. mass class marks) zero 0 limits.classes)
+
+purity-moves : (marks : List Mark) (limits : Limits) {xs ys : List ℕ} → Permᴰ xs ys →
+  purity (marks_at marks xs) limits
+    ≡ purity_of (masses (marks_at marks ys) limits.classes) (heft (marks_at marks ys)) (ltb (length ys) limits.least)
+purity-moves marks limits {xs} {ys} moves =
+  purity_same (marks_at marks xs) limits
+  ∙ ap (λ f. purity_of (table f limits.classes) (heft (marks_at marks xs)) (ltb (length (marks_at marks xs)) limits.least))
+      (fun_ext λ class. mass-moves class marks moves)
+  ∙ (λ i. purity_of (masses (marks_at marks ys) limits.classes) (heft-moves marks moves i)
+      (ltb ((length-map xs (λ place. mark_at place marks) ∙ length-moves moves) i) limits.least))
 
 -- ---- The score of a new value
 
@@ -221,15 +232,15 @@ between_below v next below = go (lt (halfway v next) next) refl
     go true under = under
     go false _ = below
 
-pub rated_cut : (col : List Float) (marks : List Mark) (classes : ℕ) (v next : Float) (seen rest : List ℕ) →
+pub rated_cut : (col : List Float) (marks : List Mark) (limits : Limits) (v next : Float) (seen rest : List ℕ) →
   le next next ≡ true → lt v next ≡ true → le v (between v next) ≡ true →
   All (λ p. Above next (item p col)) seen → All (λ p. le (item p col) v ≡ true) rest →
   (inf false ≡ next) ⊎ Has col next seen →
-  Rates col marks classes (seen ++ rest) v
-    (add binary64 (purity_of (masses (marks_at marks rest) classes) (heft (marks_at marks rest)))
-      (purity_of (masses (marks_at marks seen) classes) (heft (marks_at marks seen))))
-rated_cut col marks classes v next seen rest sound below between_ok higher lower found places moves =
-  ap (cut_score col marks places classes) threshold
+  Rates col marks limits (seen ++ rest) v
+    (add binary64 (purity_of (masses (marks_at marks rest) limits.classes) (heft (marks_at marks rest)) (ltb (length rest) limits.least))
+      (purity_of (masses (marks_at marks seen) limits.classes) (heft (marks_at marks seen)) (ltb (length seen) limits.least)))
+rated_cut col marks limits v next seen rest sound below between_ok higher lower found places moves =
+  ap (cut_score col marks places limits) threshold
     ∙ (λ i. add binary64 (left i) (right i))
   where
     parted : All (Parted col v next) (seen ++ rest)
@@ -270,14 +281,14 @@ rated_cut col marks classes v next seen rest sound below between_ok higher lower
       ∙ (λ i. (all_beyond col (between v next) seen on_right).1 i ++ (all_at_most col (between v next) rest on_left).1 i)
       ∙ append-nil seen
 
-    left : purity (marks_at marks (at_most col (between v next) places)) classes
-      ≡ purity_of (masses (marks_at marks rest) classes) (heft (marks_at marks rest))
-    left = purity-moves marks classes
+    left : purity (marks_at marks (at_most col (between v next) places)) limits
+      ≡ purity_of (masses (marks_at marks rest) limits.classes) (heft (marks_at marks rest)) (ltb (length rest) limits.least)
+    left = purity-moves marks limits
       (subst (λ l. Permᴰ (at_most col (between v next) places) l) split_left
         (at_most-moves col (between v next) (Permᴰ.symm moves)))
 
-    right : purity (marks_at marks (beyond col (between v next) places)) classes
-      ≡ purity_of (masses (marks_at marks seen) classes) (heft (marks_at marks seen))
-    right = purity-moves marks classes
+    right : purity (marks_at marks (beyond col (between v next) places)) limits
+      ≡ purity_of (masses (marks_at marks seen) limits.classes) (heft (marks_at marks seen)) (ltb (length seen) limits.least)
+    right = purity-moves marks limits
       (subst (λ l. Permᴰ (beyond col (between v next) places) l) split_right
         (beyond-moves col (between v next) (Permᴰ.symm moves)))

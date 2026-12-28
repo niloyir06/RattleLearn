@@ -1,0 +1,119 @@
+//! What the nearest rows say if a nearer one counts more, as with `weights="distance"` in `sklearn.neighbors`.
+//!
+//! A row counts 1 divided by its distance. If some rows are where the point is, only these count, and all the same.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::line;
+use math::{F, argmax, squared_distance, sum, weighed_mean};
+use nearby::nearest_all;
+use neighbors::{items_at, labels_at};
+use weighing::totals;
+
+/// The squared distances of a point from the rows at some places.
+pub fn gaps(rows: &[Vec<F>], point: &[F], places: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.gaps rows.now point.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(squared_distance(point, line(rows, place)));
+    }
+    out
+}
+
+/// Whether one of these is 0.
+pub fn has_zero(gaps: &[F]) -> bool
+    ensures { result ≡ specs.has_zero gaps.now }
+{
+    for &gap in gaps {
+        if gap == F::new(0.0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// How much rows at these squared distances count.
+pub fn closeness(gaps: &[F]) -> Vec<F>
+    ensures { result ≡ specs.closeness gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    if has_zero(gaps) {
+        'there: for &gap in gaps {
+            out.push(if gap == F::new(0.0) { F::new(1.0) } else { F::new(0.0) });
+        }
+        return out;
+    }
+    'apart: for &gap in gaps {
+        out.push(F::new(1.0) / gap.sqrt());
+    }
+    out
+}
+
+/// The part of the weight that each class has.
+pub fn shares(labels: &[usize], weights: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.shares labels.now weights.now classes }
+{
+    let all = sum(weights);
+    let mut out = Vec::with_capacity(classes);
+    for &total in &totals(labels, weights, classes) {
+        out.push(total / all);
+    }
+    out
+}
+
+/// The part of each class among the `k` rows that are nearest to each point, as `predict_proba` gives it.
+pub fn class_shares_all(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    classes: usize,
+    k: usize,
+    points: &[Vec<F>],
+    threads: usize,
+) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.class_shares rows.now labels.now classes k) points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_all(rows, points, k, threads);
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while (i < points.len()) && (i < all.len()) {
+        let weights = closeness(&gaps(rows, &points[i], &all[i]));
+        out.push(shares(&labels_at(labels, &all[i]), &weights, classes));
+        i += 1;
+    }
+    out
+}
+
+/// The class that weighs the most among them. Of equally heavy ones it is the least.
+pub fn classify_all(rows: &[Vec<F>], labels: &[usize], classes: usize, k: usize, points: &[Vec<F>], threads: usize) -> Vec<usize>
+    ensures { result ≡ map (specs.classified rows.now labels.now classes k) points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = class_shares_all(rows, labels, classes, k, points, threads);
+    let mut out = Vec::with_capacity(all.len());
+    for shares in &all {
+        out.push(argmax(shares));
+    }
+    out
+}
+
+/// The weighed mean of their targets.
+pub fn regress_all(rows: &[Vec<F>], targets: &[F], k: usize, points: &[Vec<F>], threads: usize) -> Vec<F>
+    ensures { result ≡ map (specs.regressed rows.now targets.now k) points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = nearest_all(rows, points, k, threads);
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while (i < points.len()) && (i < all.len()) {
+        let weights = closeness(&gaps(rows, &points[i], &all[i]));
+        out.push(weighed_mean(&weights, &items_at(targets, &all[i])));
+        i += 1;
+    }
+    out
+}

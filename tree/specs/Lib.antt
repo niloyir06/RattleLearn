@@ -4,15 +4,15 @@ from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌+◌
 from Rattle.algebra.specs use columns, line
 from Rattle.core.specs.Numbers.F64.Plain use least
 pub from Rattle.math.specs.Every use All
-from Rattle.math.specs use argmax, count, item, maximum, one, sum, two, zero
+from Rattle.math.specs use argmax, item, maximum, sum, two, zero
 from Rattle.math.specs.Tables use table
-from Rattle.fixed.specs use scale_for, whole
+from Rattle.fixed.specs use scale_for, value, whole
 from Rattle.neighbors.specs use label_at
-from Rattle.tree.types use Leaf, Mark, Split, Tree
+from Rattle.tree.types use Leaf, Limits, Mark, Split, Tree
 from RattleIeee.Arithmetic use add, div, mul
-from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64, inf
-from native.Bool use eqb
+from native.Bool use eqb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.List use List, Permᴰ, [], map, ◌∷◌
@@ -22,26 +22,26 @@ from std.Path use ◌≡◌
 -- ---- What samples weigh. All sums are of 64 bits, and wrap.
 
 abbrev pub mark_at : ℕ → List Mark → Mark
-mark_at _ [] = record { class = 0; load = 0 }
+mark_at _ [] = record { class = 0; pull = 0; load = 0 }
 mark_at none (mark ∷ _) = mark
 mark_at (suc i) (_ ∷ marks) = mark_at i marks
 
 abbrev pub marks_at : List Mark → (places : List ℕ) → List Mark
 marks_at marks places = map (λ place. mark_at place marks) places
 
-abbrev pub load_in : ℕ → Mark → ℕ
-load_in class mark = cond (eqb mark.class class) mark.load 0
+abbrev pub pull_in : ℕ → Mark → ℕ
+pull_in class mark = cond (eqb mark.class class) mark.pull 0
 
 abbrev pub mass : ℕ → List Mark → ℕ
 mass class [] = 0
-mass class (mark ∷ marks) = (load_in class mark + mass class marks) % 18446744073709551616
+mass class (mark ∷ marks) = (pull_in class mark + mass class marks) % 18446744073709551616
 
 abbrev pub heft : List Mark → ℕ
 heft [] = 0
 heft (mark ∷ marks) = (mark.load + heft marks) % 18446744073709551616
 
 abbrev pub shares : List Mark → ℕ → List Float
-shares marks classes = table (λ class. div binary64 (count (mass class marks)) (count (heft marks))) classes
+shares marks classes = table (λ class. div binary64 (value (mass class marks)) (value (heft marks))) classes
 
 -- ---- Cuts
 
@@ -73,52 +73,61 @@ abbrev pub threshold_at : List Float → List ℕ → ℕ → Float
 threshold_at col places i = threshold_after col places (item (label_at i places) col)
 
 abbrev pub squares : List Mark → ℕ → List Float
-squares marks classes = table (λ class. mul binary64 (count (mass class marks)) (count (mass class marks))) classes
+squares marks classes = table (λ class. mul binary64 (value (mass class marks)) (value (mass class marks))) classes
 
-abbrev pub purity : List Mark → ℕ → Float
-purity marks classes =
-  cond (eqb (heft marks) 0) (inf true) (div binary64 (sum (squares marks classes)) (count (heft marks)))
+abbrev pub purity : List Mark → Limits → Float
+purity marks limits =
+  cond (ltb (length marks) limits.least || eqb (heft marks) 0) (inf true)
+    (div binary64 (sum (squares marks limits.classes)) (value (heft marks)))
 
-abbrev pub cut_score : List Float → (marks : List Mark) (places : List ℕ) → ℕ → Float → Float
-cut_score col marks places classes t =
-  add binary64 (purity (marks_at marks (at_most col t places)) classes)
-    (purity (marks_at marks (beyond col t places)) classes)
+abbrev pub cut_score : List Float → (marks : List Mark) (places : List ℕ) → Limits → Float → Float
+cut_score col marks places limits t =
+  add binary64 (purity (marks_at marks (at_most col t places)) limits)
+    (purity (marks_at marks (beyond col t places)) limits)
 
-abbrev pub cut_scores : List Float → (marks : List Mark) (places : List ℕ) → ℕ → List Float
-cut_scores col marks places classes =
-  table (λ i. cut_score col marks places classes (threshold_at col places i)) (length places)
+abbrev pub cut_scores : List Float → (marks : List Mark) (places : List ℕ) → Limits → List Float
+cut_scores col marks places limits =
+  table (λ i. cut_score col marks places limits (threshold_at col places i)) (length places)
 
-abbrev pub feature_scores : List (List Float) → (marks : List Mark) (places : List ℕ) → ℕ → List Float
-feature_scores cols marks places classes =
-  table (λ j. maximum (cut_scores (line j cols) marks places classes)) (length cols)
+abbrev pub feature_scores : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → List Float
+feature_scores cols marks places limits =
+  table (λ j. maximum (cut_scores (line j cols) marks places limits)) (length cols)
 
-abbrev pub is_settled : (parts scores : List Float) → Bool
-is_settled parts scores = eq (maximum parts) one || not (lt (inf true) (maximum scores))
+-- Whether all samples are of the first one's kind.
+abbrev pub all_are : ℕ → (kinds places : List ℕ) → Bool
+all_are kind kinds [] = true
+all_are kind kinds (place ∷ rest) = cond (eqb (label_at place kinds) kind) (all_are kind kinds rest) false
+
+abbrev pub is_pure : (kinds places : List ℕ) → Bool
+is_pure kinds places = all_are (label_at (label_at 0 places) kinds) kinds places
+
+abbrev pub has_cut : (scores : List Float) → Bool
+has_cut scores = lt (inf true) (maximum scores)
 
 -- The feature to split a node by, and where to cut it.
-abbrev pub best_feature : List (List Float) → (marks : List Mark) (places : List ℕ) → ℕ → ℕ
-best_feature cols marks places classes = argmax (feature_scores cols marks places classes)
+abbrev pub best_feature : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → ℕ
+best_feature cols marks places limits = argmax (feature_scores cols marks places limits)
 
-abbrev pub best_threshold : List Float → (marks : List Mark) (places : List ℕ) → ℕ → Float
-best_threshold col marks places classes = threshold_at col places (argmax (cut_scores col marks places classes))
+abbrev pub best_threshold : List Float → (marks : List Mark) (places : List ℕ) → Limits → Float
+best_threshold col marks places limits = threshold_at col places (argmax (cut_scores col marks places limits))
 
-abbrev pub split_threshold : List (List Float) → (marks : List Mark) (places : List ℕ) → ℕ → Float
-split_threshold cols marks places classes =
-  best_threshold (line (best_feature cols marks places classes) cols) marks places classes
+abbrev pub split_threshold : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → Float
+split_threshold cols marks places limits =
+  best_threshold (line (best_feature cols marks places limits) cols) marks places limits
 
 abbrev pub leaf : (marks : List Mark) (places : List ℕ) → ℕ → Tree
 leaf marks places classes = Leaf (shares (marks_at marks places) classes)
 
-abbrev pub grow : List (List Float) → List Mark → (classes depth : ℕ) → (places : List ℕ) → Tree
-grow cols marks classes none places = leaf marks places classes
-grow cols marks classes (suc depth) places =
-  cond (is_settled (shares (marks_at marks places) classes) (feature_scores cols marks places classes))
-    (leaf marks places classes)
-    (Split (best_feature cols marks places classes) (split_threshold cols marks places classes)
-      (grow cols marks classes depth
-        (at_most (line (best_feature cols marks places classes) cols) (split_threshold cols marks places classes) places))
-      (grow cols marks classes depth
-        (beyond (line (best_feature cols marks places classes) cols) (split_threshold cols marks places classes) places)))
+abbrev pub grow : List (List Float) → List Mark → (kinds : List ℕ) → Limits → (depth : ℕ) → (places : List ℕ) → Tree
+grow cols marks kinds limits none places = leaf marks places limits.classes
+grow cols marks kinds limits (suc depth) places =
+  cond (is_pure kinds places || not (has_cut (feature_scores cols marks places limits)))
+    (leaf marks places limits.classes)
+    (Split (best_feature cols marks places limits) (split_threshold cols marks places limits)
+      (grow cols marks kinds limits depth
+        (at_most (line (best_feature cols marks places limits) cols) (split_threshold cols marks places limits) places))
+      (grow cols marks kinds limits depth
+        (beyond (line (best_feature cols marks places limits) cols) (split_threshold cols marks places limits) places)))
 
 abbrev pub places : ℕ → List ℕ
 places count = table (λ i. i) count
@@ -136,24 +145,32 @@ loaded place [] = []
 loaded place (mark ∷ marks) = cond (eqb mark.load 0) (loaded (place + 1) marks) (place ∷ loaded (place + 1) marks)
 
 abbrev pub plain_marks : List ℕ → (size : ℕ) → List Mark
-plain_marks labels size = table (λ i. record { class = label_at i labels; load = 1 }) size
+plain_marks labels size = table (λ i. record { class = label_at i labels; pull = 1; load = 1 }) size
 
 abbrev pub weighed_marks : List ℕ → (weights : List Float) → (size : ℕ) → List Mark
 weighed_marks labels weights size =
-  table (λ i. record { class = label_at i labels; load = whole (item i weights) (scale_for (sum weights)) }) size
+  table (λ i. record {
+    class = label_at i labels;
+    pull = whole (item i weights) (scale_for (sum weights));
+    load = whole (item i weights) (scale_for (sum weights));
+  }) size
 
-abbrev pub fit : List (List Float) → List ℕ → (width classes depth : ℕ) → Tree
-fit rows labels width classes depth =
-  grow (tidy_columns rows width) (plain_marks labels (length rows)) classes depth (loaded 0 (plain_marks labels (length rows)))
+abbrev pub fit : List (List Float) → List ℕ → (width : ℕ) → Limits → (depth : ℕ) → Tree
+fit rows labels width limits depth =
+  grow (tidy_columns rows width) (plain_marks labels (length rows)) labels limits depth (loaded 0 (plain_marks labels (length rows)))
 
-abbrev pub fit_weighted : List (List Float) → List ℕ → (weights : List Float) → (width classes depth : ℕ) → Tree
-fit_weighted rows labels weights width classes depth =
-  grow (tidy_columns rows width) (weighed_marks labels weights (length rows)) classes depth (loaded 0 (weighed_marks labels weights (length rows)))
+abbrev pub fit_weighted : List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → Limits → (depth : ℕ) → Tree
+fit_weighted rows labels weights width limits depth =
+  grow (tidy_columns rows width) (weighed_marks labels weights (length rows)) labels limits depth
+    (loaded 0 (weighed_marks labels weights (length rows)))
 
 abbrev pub probabilities : Tree → List Float → List Float
 probabilities (Leaf parts) point = parts
 probabilities (Split feature t left right) point =
   cond (le (item feature point) t) (probabilities left point) (probabilities right point)
+
+abbrev pub number : Tree → List Float → Float
+number tree point = item 0 (probabilities tree point)
 
 abbrev pub predicted : Tree → List Float → ℕ
 predicted tree point = argmax (probabilities tree point)
@@ -165,11 +182,11 @@ masses marks classes = table (λ class. mass class marks) classes
 
 abbrev pub squares_from : Float → List ℕ → Float
 squares_from total [] = total
-squares_from total (size ∷ sizes) = squares_from (add binary64 total (mul binary64 (count size) (count size))) sizes
+squares_from total (size ∷ sizes) = squares_from (add binary64 total (mul binary64 (value size) (value size))) sizes
 
--- `purity`, from what each class weighs and what all weigh.
-abbrev pub purity_of : List ℕ → ℕ → Float
-purity_of sizes whole = cond (eqb whole 0) (inf true) (div binary64 (squares_from zero sizes) (count whole))
+-- `purity`, from the pull for each class, what all weigh, and whether they are too few.
+abbrev pub purity_of : List ℕ → ℕ → (few : Bool) → Float
+purity_of sizes whole few = cond (few || eqb whole 0) (inf true) (div binary64 (squares_from zero sizes) (value whole))
 
 -- The threshold between a value and the next one.
 abbrev pub between : (value next : Float) → Float
@@ -182,14 +199,14 @@ falls_from col bound (place ∷ rest) = cond (le (item place col) bound) (falls_
 -- What is true of each item.
 
 -- That a score is the one of the cut after a value, in whatever order the places are.
-abbrev pub Rates : List Float → List Mark → ℕ → List ℕ → (value score : Float) → Type 0
-Rates col marks classes order value score =
+abbrev pub Rates : List Float → List Mark → Limits → List ℕ → (value score : Float) → Type 0
+Rates col marks limits order value score =
   (places : List ℕ) → Permᴰ order places →
-    cut_score col marks places classes (threshold_after col places value) ≡ score
+    cut_score col marks places limits (threshold_after col places value) ≡ score
 
-abbrev pub Rated : List Float → List Mark → ℕ → List ℕ → (scores : List Float) → (seen : List ℕ) → Type 0
-Rated col marks classes order scores seen =
-  All (λ place. Rates col marks classes order (item place col) (item place scores)) seen
+abbrev pub Rated : List Float → List Mark → Limits → List ℕ → (scores : List Float) → (seen : List ℕ) → Type 0
+Rated col marks limits order scores seen =
+  All (λ place. Rates col marks limits order (item place col) (item place scores)) seen
 
 -- The same places in another order.
 abbrev pub Moved : (xs ys : List ℕ) → Type 0
@@ -213,17 +230,17 @@ Has col c [] = ⊥
 Has col c (place ∷ rest) = (item place col ≡ c) ⊎ Has col c rest
 
 abbrev pub Going :
-  List Float → List Mark → ℕ → (order : List ℕ) → (i : ℕ) → (seen rest : List ℕ) → (left right : List ℕ) →
+  List Float → List Mark → Limits → (order : List ℕ) → (i : ℕ) → (seen rest : List ℕ) → (left right : List ℕ) →
   (last score : Float) → (scores : List Float) → Type 0
-Going col marks classes order i seen rest left right last score scores =
+Going col marks limits order i seen rest left right last score scores =
   (falls_from col last rest ≡ true)
-  × (left ≡ masses (marks_at marks rest) classes)
-  × (right ≡ masses (marks_at marks seen) classes)
+  × (left ≡ masses (marks_at marks rest) limits.classes)
+  × (right ≡ masses (marks_at marks seen) limits.classes)
   × All (λ place. Above last (item place col)) seen
   × (le last last ≡ true)
   × ((inf false ≡ last) ⊎ Has col last seen)
-  × ((i ≡ 0) ⊎ Rates col marks classes order last score)
-  × Rated col marks classes order scores seen
+  × ((i ≡ 0) ⊎ Rates col marks limits order last score)
+  × Rated col marks limits order scores seen
 
 -- The second part of a pair of a key and a place.
 abbrev pub place_of : ℕ × ℕ → ℕ

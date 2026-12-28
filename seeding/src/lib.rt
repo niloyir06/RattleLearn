@@ -1,4 +1,4 @@
-//! Where k-means starts: samples that are far from each other, as `k-means++` chooses them.
+//! Where k-means starts: samples that are far from each other, as `k-means++` chooses them, or any at random.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -7,7 +7,7 @@ ghost { from RattleIeee.Float use Float };
 ghost { from std.List use map };
 
 use algebra::{copied, line};
-use math::{F, squared_distance, sum};
+use math::{F, item, squared_distance, sum};
 use neighbors::{groups, is_full, reach_four};
 use parallel::Rowwise;
 use random::Random;
@@ -141,32 +141,59 @@ pub struct Trial {
     pub total: F,
 }
 
+/// Multiplies each row's gaps by its weight. Without any weights all rows count the same, and nothing changes.
+fn weigh(gaps: &mut [(F, F, F, F)], weights: &[F])
+    ensures { gaps.new ≡ specs.weighed_fours weights.now gaps.old }
+{
+    if weights.len() == 0 {
+        return;
+    }
+    let mut i = 0;
+    while i < gaps.len() {
+        let weight = item(weights, i);
+        let (a, b, c, d) = gaps[i];
+        gaps[i] = (weight * a, weight * b, weight * c, weight * d);
+        i += 1;
+    }
+}
+
+/// The gaps of all rows from four of them, times the rows' weights.
+fn gaps_of(rows: &[Vec<F>], weights: &[F], a: usize, b: usize, c: usize, d: usize, threads: usize) -> Vec<(F, F, F, F)>
+    ensures {
+        result ≡ specs.weighed_fours weights.now (map (specs.four_gaps (specs.line a rows.now) (specs.line b rows.now) (specs.line c rows.now) (specs.line d rows.now)) rows.now)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let job = Gaps { one: line(rows, a), two: line(rows, b), three: line(rows, c), four: line(rows, d) };
+    let mut gaps = parallel::each(&job, rows, threads);
+    weigh(&mut gaps, weights);
+    gaps
+}
+
 /// Picks a sample, the more likely the farther it is from the centers so far. `all` is the sum of `near`.
-fn tried(rows: &[Vec<F>], near: &[F], all: F, random: &mut Random, threads: usize) -> Trial
-    ensures value { all ≡ specs.sum near.now → result ≡ specs.tried rows.now near.now random.old }
+fn tried(rows: &[Vec<F>], weights: &[F], near: &[F], all: F, random: &mut Random, threads: usize) -> Trial
+    ensures value { all ≡ specs.sum near.now → result ≡ specs.tried rows.now weights.now near.now random.old }
     ensures rest { random.new ≡ specs.step (specs.step random.old) }
     total_if { 2 < this-call.lock_limit }
 {
     let place = picked(near, random.uniform() * all);
-    let center = line(rows, place);
-    let gaps = parallel::each(&Gaps { one: center, two: center, three: center, four: center }, rows, threads);
+    let gaps = gaps_of(rows, weights, place, place, place, place, threads);
     let near = nearer(near, &gaps, 0);
     let total = sum(&near);
     Trial { place, near, total }
 }
 
 /// The best of four trials. This goes through the rows once, and not four times.
-fn four_tried(rows: &[Vec<F>], near: &[F], all: F, random: &mut Random, threads: usize) -> Trial
-    ensures value { all ≡ specs.sum near.now → result ≡ (specs.best_tried rows.now near.now 4 random.old).0 }
-    ensures rest { random.new ≡ (specs.best_tried rows.now near.now 4 random.old).1 }
+fn four_tried(rows: &[Vec<F>], weights: &[F], near: &[F], all: F, random: &mut Random, threads: usize) -> Trial
+    ensures value { all ≡ specs.sum near.now → result ≡ (specs.best_tried rows.now weights.now near.now 4 random.old).0 }
+    ensures rest { random.new ≡ (specs.best_tried rows.now weights.now near.now 4 random.old).1 }
     total_if { 2 < this-call.lock_limit }
 {
     let a = picked(near, random.uniform() * all);
     let b = picked(near, random.uniform() * all);
     let c = picked(near, random.uniform() * all);
     let d = picked(near, random.uniform() * all);
-    let job = Gaps { one: line(rows, a), two: line(rows, b), three: line(rows, c), four: line(rows, d) };
-    let gaps = parallel::each(&job, rows, threads);
+    let gaps = gaps_of(rows, weights, a, b, c, d, threads);
     let (p, q, r, s) = four_totals(near, &gaps);
     let (which, place, total) = (0, a, p);
     let (which, place, total) = if q < total { (1, b, q) } else { (which, place, total) };
@@ -176,18 +203,21 @@ fn four_tried(rows: &[Vec<F>], near: &[F], all: F, random: &mut Random, threads:
 }
 
 /// The best of some trials.
-fn best_tried(rows: &[Vec<F>], near: &[F], tries: usize, random: &mut Random, threads: usize) -> Trial
-    ensures value { result ≡ (specs.best_tried rows.now near.now tries random.old).0 }
-    ensures rest { random.new ≡ (specs.best_tried rows.now near.now tries random.old).1 }
+fn best_tried(rows: &[Vec<F>], weights: &[F], near: &[F], tries: usize, random: &mut Random, threads: usize) -> Trial
+    ensures value { result ≡ (specs.best_tried rows.now weights.now near.now tries random.old).0 }
+    ensures rest { random.new ≡ (specs.best_tried rows.now weights.now near.now tries random.old).1 }
     total_if { 2 < this-call.lock_limit }
 {
     let all = sum(near);
     let many = 4 <= tries;
-    let mut best =
-        if many { four_tried(rows, near, all, random, threads) } else { tried(rows, near, all, random, threads) };
+    let mut best = if many {
+        four_tried(rows, weights, near, all, random, threads)
+    } else {
+        tried(rows, weights, near, all, random, threads)
+    };
     let mut left = if many { tries - 3 } else { tries };
     while 1 < left {
-        let next = tried(rows, near, all, random, threads);
+        let next = tried(rows, weights, near, all, random, threads);
         if next.total < best.total {
             best = next;
         }
@@ -196,15 +226,33 @@ fn best_tried(rows: &[Vec<F>], near: &[F], tries: usize, random: &mut Random, th
     best
 }
 
+/// How much each of so many rows counts: its weight, or 1 if there are none.
+fn shares(weights: &[F], size: usize) -> Vec<F>
+    ensures { result ≡ specs.shares weights.now size }
+{
+    if weights.len() != 0 {
+        return copied(weights);
+    }
+    let mut out: Vec<F> = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(1.0);
+        i += 1;
+    }
+    out
+}
+
 /// With fewer rows, one pass is over before other threads have begun.
 const MANY: usize = 50_000;
 
-/// This many samples, or none if there are none to choose from.
+/// This many samples, or none if there are none to choose from. Without any weights all rows count the same.
 ///
-/// The first one is random. For each other one it picks `tries` samples and takes the one that brings all rows nearest
-/// to a center, as scikit-learn does.
-pub fn spread_starts(rows: &[Vec<F>], clusters: usize, tries: usize, seed: u32, threads: usize) -> Vec<Vec<F>>
-    ensures { result ≡ specs.spread_starts rows.now clusters tries seed }
+/// The first one is random, the more likely the more it weighs. For each other one it picks `tries` samples and takes the
+/// one that brings all rows nearest to a center, as scikit-learn does. It draws the same random numbers too, so the same
+/// seed gives the same samples, unless rounding or a tie decides.
+pub fn spread(rows: &[Vec<F>], weights: &[F], clusters: usize, tries: usize, random: &mut Random, threads: usize) -> Vec<Vec<F>>
+    ensures value { result ≡ (specs.spread rows.now weights.now clusters tries random.old).0 }
+    ensures rest { random.new ≡ (specs.spread rows.now weights.now clusters tries random.old).1 }
     total_if { 2 < this-call.lock_limit }
 {
     let mut centers = Vec::new();
@@ -212,18 +260,84 @@ pub fn spread_starts(rows: &[Vec<F>], clusters: usize, tries: usize, seed: u32, 
         return centers;
     }
     let threads = if rows.len() < MANY { 1 } else { threads };
-    let mut random = Random::new(seed);
-    let first = random.below(rows.len());
-    let center = line(rows, first);
-    let gaps = parallel::each(&Gaps { one: center, two: center, three: center, four: center }, rows, threads);
-    let mut near = firsts(&gaps);
+    let shares = shares(weights, rows.len());
+    let first = picked(&shares, random.uniform() * sum(&shares));
+    let mut near = firsts(&gaps_of(rows, weights, first, first, first, first, threads));
     centers.push(copied(line(rows, first)));
     let mut left = clusters - 1;
     while 0 < left {
-        let best = best_tried(rows, &near, tries, &mut random, threads);
+        let best = best_tried(rows, weights, &near, tries, random, threads);
         centers.push(copied(line(rows, best.place)));
         near = best.near;
         left -= 1;
     }
     centers
+}
+
+// ---- Samples that may be near each other
+
+/// Whether a place is one of these.
+fn has(places: &[usize], place: usize) -> bool
+    ensures { result ≡ specs.has place places.now }
+{
+    for &other in places {
+        if other == place {
+            return true;
+        }
+    }
+    false
+}
+
+/// Draws this many places, the more likely the more they weigh, and adds those that are new.
+fn draw(found: &mut Vec<usize>, shares: &[F], count: usize, random: &mut Random)
+    ensures { (found.new, random.new) ≡ specs.drawn shares.now count found.old random.old }
+{
+    let total = sum(shares);
+    let mut left = count;
+    while 0 < left {
+        let place = picked(shares, random.uniform() * total);
+        if !has(found, place) {
+            found.push(place);
+        }
+        left -= 1;
+    }
+}
+
+/// Nothing at some places.
+fn clear(shares: &mut [F], places: &[usize])
+    ensures { shares.new ≡ specs.cleared shares.old places.now }
+{
+    for &place in places {
+        if place < shares.len() {
+            shares[place] = 0.0;
+        }
+    }
+}
+
+/// So many different samples at random, the more likely the more they weigh. Without any weights all rows count the same.
+/// They are fewer if fewer rows weigh anything.
+///
+/// Some may be drawn twice. Then it draws as many as are missing from the other rows, and so on. So does NumPy's `choice`,
+/// with the same random numbers.
+pub fn scattered(rows: &[Vec<F>], weights: &[F], clusters: usize, random: &mut Random) -> Vec<Vec<F>>
+    ensures value { result ≡ (specs.scattered rows.now weights.now clusters random.old).0 }
+    ensures rest { random.new ≡ (specs.scattered rows.now weights.now clusters random.old).1 }
+{
+    let mut shares = shares(weights, rows.len());
+    let mut found: Vec<usize> = Vec::new();
+    let mut left = clusters;
+    'rounds: while 0 < left {
+        if (clusters <= found.len()) || !(F::new(0.0) < sum(&shares)) {
+            break;
+        }
+        let missing = clusters - found.len();
+        draw(&mut found, &shares, missing, random);
+        clear(&mut shares, &found);
+        left -= 1;
+    }
+    let mut out = Vec::with_capacity(found.len());
+    for &place in &found {
+        out.push(copied(line(rows, place)));
+    }
+    out
 }

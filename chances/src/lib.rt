@@ -7,6 +7,7 @@
 
 ghost { from RattleIeee.Float use Float };
 ghost { from std.List use map };
+ghost { from Rattle.estimators.specs use vote_shares };
 ghost { use Rattle.spot_lines.specs as of_spot_lines };
 
 use algebra::copied;
@@ -88,12 +89,16 @@ impl Chances for Softmaxed {
 impl Chances for Votes {
     type Item = F;
 
-    ghost chances = { λ it row. specs.votes_chances it row };
+    ghost chances = { vote_shares };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
         total_if { 2 < this-call.lock_limit }
     {
-        nearby::class_shares_all(&self.rows, &self.labels, self.settings.classes, self.settings.k, rows, self.settings.threads)
+        let it = self.settings;
+        if it.by_distance {
+            return closeness::class_shares_all(&self.rows, &self.labels, it.classes, it.k, rows, it.threads);
+        }
+        nearby::class_shares_all(&self.rows, &self.labels, it.classes, it.k, rows, it.threads)
     }
 }
 

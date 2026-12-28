@@ -1,0 +1,46 @@
+-- Votes that weigh the more the nearer they are.
+
+from Prim.Native.Nat use ℕ
+from Rattle.algebra.specs use line
+from Rattle.math.specs use argmax, one, squared_distance, sum, weighed_mean, zero
+from Rattle.neighbors.specs use distances, items_at, labels_at, nearest
+from Rattle.weighing.specs use totals
+from RattleIeee.Arithmetic use div, sqrt
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub gaps : (rows : List (List Float)) (point : List Float) (places : List ℕ) → List Float
+gaps rows point places = map (λ place. squared_distance point (line place rows)) places
+
+abbrev pub has_zero : List Float → Bool
+has_zero [] = false
+has_zero (gap ∷ gaps) = cond (eq gap zero) true (has_zero gaps)
+
+abbrev pub is_there : Float → Float
+is_there gap = cond (eq gap zero) one zero
+
+abbrev pub by_distance : Float → Float
+by_distance gap = div binary64 one (sqrt binary64 gap)
+
+abbrev pub closeness : List Float → List Float
+closeness gaps = cond (has_zero gaps) (map is_there gaps) (map by_distance gaps)
+
+abbrev pub shares : List ℕ → (weights : List Float) → (classes : ℕ) → List Float
+shares labels weights classes = map (λ total. div binary64 total (sum weights)) (totals labels weights classes)
+
+abbrev pub shares_at : List (List Float) → List ℕ → (classes : ℕ) → (point : List Float) → (places : List ℕ) → List Float
+shares_at rows labels classes point places = shares (labels_at labels places) (closeness (gaps rows point places)) classes
+
+abbrev pub mean_at : List (List Float) → (targets : List Float) → (point : List Float) → (places : List ℕ) → Float
+mean_at rows targets point places = weighed_mean (closeness (gaps rows point places)) (items_at targets places)
+
+abbrev pub class_shares : List (List Float) → List ℕ → (classes k : ℕ) → (point : List Float) → List Float
+class_shares rows labels classes k point = shares_at rows labels classes point (nearest k (distances rows point))
+
+abbrev pub classified : List (List Float) → List ℕ → (classes k : ℕ) → (point : List Float) → ℕ
+classified rows labels classes k point = argmax (class_shares rows labels classes k point)
+
+abbrev pub regressed : List (List Float) → (targets : List Float) → ℕ → (point : List Float) → Float
+regressed rows targets k point = mean_at rows targets point (nearest k (distances rows point))

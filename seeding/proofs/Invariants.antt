@@ -1,11 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.seeding.crate.given use best_tried-given, firsts-given, four_totals-given, impl-Rowwise-for-Gaps-answer_all-given, nearer-given, picked-given, spread_starts-given
+from Rattle.seeding.crate.given use best_tried-given, clear-given, draw-given, has-given, scattered-given, shares-given, spread-given, weigh-given, firsts-given, four_totals-given, impl-Rowwise-for-Gaps-answer_all-given, nearer-given, picked-given
 use Rattle.seeding.specs as specs
-from Rattle.math.specs use sum_from
+from Rattle.math.specs use item, one, sum_from
+from Rattle.math.specs.Tables use Filled, over, table
 from RattleIeee.Float use Float
-from RattleGenerated.Prelude use List, ℕ, drop, ◌≤◌, length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌
+from RattleGenerated.Prelude use List, ℕ, [], drop, ◌≤◌, length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌
 from std.List use map
 
 abbrev pub impl-Rowwise-for-Gaps-answer_all {𝓁} : impl-Rowwise-for-Gaps-answer_all-given {𝓁, _}
@@ -54,13 +55,51 @@ picked = record {
 abbrev pub best_tried {𝓁} : best_tried-given {𝓁, _}
 best_tried = record {
   loop-left = λ now. (now.all ≡ specs.sum now.near.now) ×
-    (specs.more_tried now.rows.now now.near.now (now.left - 1) now.best now.random.old ≡ specs.best_tried now.rows.now now.near.now now.tries now.args.random.old);
+    (specs.more_tried now.rows.now now.weights.now now.near.now (now.left - 1) now.best now.random.old
+      ≡ specs.best_tried now.rows.now now.weights.now now.near.now now.tries now.args.random.old);
   loop-left-measure = λ now. now.left;
 }
 
-abbrev pub spread_starts {𝓁} : spread_starts-given {𝓁, _}
-spread_starts = record {
+abbrev pub weigh {𝓁} : weigh-given {𝓁, _}
+weigh = record {
+  loop-i = λ now. Filled (λ i. specs.scaled (item i now.weights.now) (specs.four_at i now.args.gaps.old)) now.gaps.old now.args.gaps.old now.i;
+  loop-i-measure = λ now. length now.gaps - now.i;
+}
+
+abbrev pub shares {𝓁} : shares-given {𝓁, _}
+shares = record {
+  loop-i = λ now. now.out ++ over (λ _. one) now.i (now.size - now.i) ≡ table (λ _. one) now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub spread {𝓁} : spread-given {𝓁, _}
+spread = record {
   loop-left = λ now.
-    now.centers ++ specs.more_centers now.rows.now now.tries now.left now.near now.random ≡ specs.spread_starts now.rows.now now.clusters now.tries now.seed;
+    (now.centers ++ (specs.more_centers now.rows.now now.weights.now now.tries now.left now.near now.random.old).0
+      ≡ (specs.spread now.rows.now now.weights.now now.clusters now.tries now.args.random.old).0)
+    × ((specs.more_centers now.rows.now now.weights.now now.tries now.left now.near now.random.old).1
+      ≡ (specs.spread now.rows.now now.weights.now now.clusters now.tries now.args.random.old).1);
   loop-left-measure = λ now. now.left;
+}
+
+abbrev pub has {𝓁} : has-given {𝓁, _}
+has = record { loop-other = λ now. specs.has now.place now.other-iterator ≡ specs.has now.place now.places.now }
+
+abbrev pub draw {𝓁} : draw-given {𝓁, _}
+draw = record {
+  loop-left = λ now. (now.total ≡ specs.sum now.shares.now) ×
+    (specs.drawn now.shares.now now.left now.found.old now.random.old ≡ specs.drawn now.shares.now now.count now.args.found.old now.args.random.old);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub clear {𝓁} : clear-given {𝓁, _}
+clear = record { loop-place = λ now. specs.cleared now.shares.old now.place-iterator ≡ specs.cleared now.args.shares.old now.places.now }
+
+abbrev pub scattered {𝓁} : scattered-given {𝓁, _}
+scattered = record {
+  rounds = λ now.
+    specs.drawn_places now.clusters now.left now.shares now.found now.random.old
+      ≡ specs.drawn_places now.clusters now.clusters (specs.shares now.weights.now (length now.rows.now)) [] now.args.random.old;
+  rounds-measure = λ now. now.left;
+  loop-place = λ now. now.out ++ map (λ place. specs.line place now.rows.now) now.place-iterator ≡ map (λ place. specs.line place now.rows.now) now.found;
 }

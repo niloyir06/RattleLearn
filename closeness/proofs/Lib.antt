@@ -1,0 +1,66 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+use Rattle.closeness.specs as specs
+from Rattle.closeness.crate.needs use
+    class_shares_all-loop-i-preserved-goal, classify_all-returns-goal, regress_all-loop-i-preserved-goal
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs use argmax, weighed_mean
+from Rattle.math.specs.Reading use map_at
+from Rattle.math.specs.Tables use map_push
+from Rattle.model.specs use map_twice
+from Rattle.neighbors.specs use distances, items_at, labels_at, nearest, nearest_all
+from RattleGenerated.Prelude use Some, ◌≡◌
+from RattleIeee.Float use Float
+from native.List use get_elem?
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- The places that were found for one of the points.
+places_at : (rows points : List (List Float)) (k i : ℕ) (all some : List (List ℕ)) {point : List Float} {places : List ℕ} →
+  all ≡ nearest_all rows points k → some ≡ all → get_elem? points i ≡ Some point → get_elem? some i ≡ Some places → places ≡ nearest k (distances rows point)
+places_at rows points k i all some {point} {places} found same at_point at_places =
+  let e : Some places ≡ Some (nearest k (distances rows point)) =
+    sym at_places ∙ ap (λ l. get_elem? l i) (same ∙ found) ∙ map_at (λ point. nearest k (distances rows point)) points i at_point in
+  grind_qf only (e)
+
+pub class_shares_all-loop-i-preserved {𝓁} : class_shares_all-loop-i-preserved-goal {𝓁}
+class_shares_all-loop-i-preserved known =
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let point = known.element-points.value in
+  let found = known.nearest_all-all.ensures.value in
+  let first = known.deref-then-i-len-2.ensures.value
+    ∙ places_at rows known.args.points.now known.args.k known.loop-i.i known.nearest_all-all.result known.deref-then-i-len.result.now found known.deref-then-i-len.ensures.value known.element-points.is known.element-value.is in
+  let second = known.deref-then-i-len-5.ensures.value
+    ∙ places_at rows known.args.points.now known.args.k known.loop-i.i known.nearest_all-all.result known.deref-then-i-len-4.result.now found known.deref-then-i-len-4.ensures.value known.element-points.is known.element-value-2.is in
+  let weights = known.deref-then-i-len-7.ensures.value ∙ known.closeness-weights.ensures.value
+    ∙ ap specs.closeness (known.deref-then-i-len-3.ensures.value ∙ known.gaps.ensures.value ∙ (λ j. specs.gaps rows (known.deref.ensures.value j) (first j))) in
+  map_push (specs.class_shares rows labels known.args.classes known.args.k) known.args.points.now known.loop-i.out known.borrow-push.new _ known.loop-i.i known.i.result known.shares.result
+    known.element-points.is known.i.is known.push.ensures.value
+    (known.shares.ensures.value ∙ (λ j. specs.shares ((known.deref-then-i-len-6.ensures.value ∙ known.labels_at.ensures.value ∙ ap (labels_at labels) second) j) (weights j) known.args.classes))
+    known.loop-i.invariant
+
+pub regress_all-loop-i-preserved {𝓁} : regress_all-loop-i-preserved-goal {𝓁}
+regress_all-loop-i-preserved known =
+  let rows = known.args.rows.now in
+  let targets = known.args.targets.now in
+  let found = known.nearest_all-all.ensures.value in
+  let first = known.deref-then-i-len-2.ensures.value
+    ∙ places_at rows known.args.points.now known.args.k known.loop-i.i known.nearest_all-all.result known.deref-then-i-len.result.now found known.deref-then-i-len.ensures.value known.element-points.is known.element-value.is in
+  let second = known.deref-then-i-len-6.ensures.value
+    ∙ places_at rows known.args.points.now known.args.k known.loop-i.i known.nearest_all-all.result known.deref-then-i-len-5.result.now found known.deref-then-i-len-5.ensures.value known.element-points.is known.element-value-2.is in
+  let weights = known.deref-then-i-len-4.ensures.value ∙ known.closeness-weights.ensures.value
+    ∙ ap specs.closeness (known.deref-then-i-len-3.ensures.value ∙ known.gaps.ensures.value ∙ (λ j. specs.gaps rows (known.deref.ensures.value j) (first j))) in
+  map_push (specs.regressed rows targets known.args.k) known.args.points.now known.loop-i.out known.borrow-push.new _ known.loop-i.i known.i.result known.weighed_mean.result
+    known.element-points.is known.i.is known.push.ensures.value
+    (known.weighed_mean.ensures.value ∙ (λ j. weighed_mean (weights j) ((known.deref-then-i-len-7.ensures.value ∙ known.items_at.ensures.value ∙ ap (items_at targets) second) j)))
+    known.loop-i.invariant
+
+pub classify_all-returns {𝓁} : classify_all-returns-goal {𝓁}
+classify_all-returns known =
+  let done : known.loop-shares.out ≡ map argmax known.class_shares_all-all.result = grind (append-nil known.loop-shares.out) in
+  done ∙ ap (map argmax) known.class_shares_all-all.ensures.value ∙ map_twice (specs.class_shares known.args.rows.now known.args.labels.now known.args.classes known.args.k) argmax known.args.points.now

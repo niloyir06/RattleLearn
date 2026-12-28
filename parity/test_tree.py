@@ -13,10 +13,10 @@ from sklearn.tree import DecisionTreeClassifier
 from harness import counts, matrix, of_word, run, vector
 
 
-def request(x, labels, queries, classes, depth, weights=None):
+def request(x, labels, queries, classes, depth, weights=None, least=1):
     if weights is None:
-        return f"tree {x.shape[1]} {classes} {depth} {matrix(x)} {counts(labels)} {matrix(queries)}"
-    return f"tree-weighted {x.shape[1]} {classes} {depth} {matrix(x)} {counts(labels)} {vector(weights)} {matrix(queries)}"
+        return f"tree {x.shape[1]} {classes} {depth} {least} {matrix(x)} {counts(labels)} {matrix(queries)}"
+    return f"tree-weighted {x.shape[1]} {classes} {depth} {least} {matrix(x)} {counts(labels)} {vector(weights)} {matrix(queries)}"
 
 
 def parse(words, classes):
@@ -26,15 +26,17 @@ def parse(words, classes):
     return feature, threshold, parse(words, classes), parse(words, classes)
 
 
-def score(x, labels, weights, classes, feature, threshold):
+def score(x, labels, weights, classes, feature, threshold, least=1):
     left = x[:, feature] <= threshold
+    if min(left.sum(), (~left).sum()) < least:
+        return -np.inf
     sides = [np.bincount(labels[side], weights[side], minlength=classes) for side in (left, ~left)]
     return sum((side**2).sum() / side.sum() if side.sum() else -np.inf for side in sides)
 
 
-def best_score(x, labels, weights, classes):
+def best_score(x, labels, weights, classes, least=1):
     """The best over all cuts."""
-    return max(score(x, labels, weights, classes, j, value) for j in range(x.shape[1]) for value in np.unique(x[:, j]))
+    return max(score(x, labels, weights, classes, j, value, least) for j in range(x.shape[1]) for value in np.unique(x[:, j]))
 
 
 def subtree(tree, at):
@@ -44,7 +46,7 @@ def subtree(tree, at):
         yield from subtree(tree, tree.children_right[at])
 
 
-def compare(node, theirs, at, x, labels, weights, classes, depth, seen, close):
+def compare(node, theirs, at, x, labels, weights, classes, depth, seen, close, least=1):
     """`theirs` is None once the trees have parted. `close` is how far apart two scores may be that count as equal."""
     is_leaf = isinstance(node, np.ndarray)
     assert len(labels) > 0
@@ -58,16 +60,18 @@ def compare(node, theirs, at, x, labels, weights, classes, depth, seen, close):
         assert theirs.n_node_samples[at] == len(labels)
     if is_leaf:
         np.testing.assert_allclose(node, np.bincount(labels, weights, minlength=classes) / weights.sum(), rtol=close, atol=0)
-        assert depth == 0 or len(set(labels)) == 1 or (x == x[0]).all()
+        assert depth == 0 or len(set(labels)) == 1 or (x == x[0]).all() or best_score(x, labels, weights, classes, least) == -np.inf
+        assert len(labels) >= least or at == 0
         return
     assert depth > 0 and len(set(labels)) > 1
     feature, threshold, left, right = node
-    mine = score(x, labels, weights, classes, feature, threshold)
+    mine = score(x, labels, weights, classes, feature, threshold, least)
+    assert mine > -np.inf
     if theirs is None:
-        assert mine >= best_score(x, labels, weights, classes) * (1 - close)
+        assert mine >= best_score(x, labels, weights, classes, least) * (1 - close)
         seen["searched"] += 1
     elif (theirs.feature[at], theirs.threshold[at]) != (feature, threshold):
-        other = score(x, labels, weights, classes, theirs.feature[at], theirs.threshold[at])
+        other = score(x, labels, weights, classes, theirs.feature[at], theirs.threshold[at], least)
         assert abs(mine - other) <= close * mine
         seen["tied"] += 1
         theirs = None
@@ -75,8 +79,8 @@ def compare(node, theirs, at, x, labels, weights, classes, depth, seen, close):
         seen["same"] += 1
     goes = x[:, feature] <= threshold
     children = (theirs.children_left[at], theirs.children_right[at]) if theirs is not None else (None, None)
-    compare(left, theirs, children[0], x[goes], labels[goes], weights[goes], classes, depth - 1, seen, close)
-    compare(right, theirs, children[1], x[~goes], labels[~goes], weights[~goes], classes, depth - 1, seen, close)
+    compare(left, theirs, children[0], x[goes], labels[goes], weights[goes], classes, depth - 1, seen, close, least)
+    compare(right, theirs, children[1], x[~goes], labels[~goes], weights[~goes], classes, depth - 1, seen, close, least)
 
 
 def follow(node, point):
@@ -85,16 +89,16 @@ def follow(node, point):
     return node
 
 
-def check(x, labels, queries, classes, depth, line, seen, weights=None, close=0.0):
+def check(x, labels, queries, classes, depth, line, seen, weights=None, close=0.0, least=1):
     words = line.split()
     ours = np.array(words[: len(queries)], dtype=int)
     tree = parse(iter(words[len(queries) :]), classes)
-    theirs = DecisionTreeClassifier(max_depth=depth, random_state=0).fit(x, labels, sample_weight=weights)
+    theirs = DecisionTreeClassifier(max_depth=depth, min_samples_leaf=max(least, 1), random_state=0).fit(x, labels, sample_weight=weights)
     ties = seen["tied"]
     weights = np.ones(len(x)) if weights is None else weights
     # Rows that weigh nothing are left out, also where they would move a threshold.
     kept = weights > 0
-    compare(tree, theirs.tree_, 0, x[kept], labels[kept], weights[kept], classes, depth, seen, close)
+    compare(tree, theirs.tree_, 0, x[kept], labels[kept], weights[kept], classes, depth, seen, close, least)
     np.testing.assert_array_equal(ours, [follow(tree, point).argmax() for point in queries])
     if seen["tied"] == ties:
         np.testing.assert_array_equal(ours, theirs.predict(queries))
@@ -118,6 +122,26 @@ def test_trees(depth):
     print(depth, seen)
     # Most trees part somewhere only because of a tie, but enough of the nodes have to be the same.
     assert seen["same"] >= 30 and seen["trees"] >= 5
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("least", [0, 2, 5, 20, 60])
+def test_a_least_number_of_rows(least, weighted):
+    """Rows count, whatever they weigh. One that weighs nothing doesn't."""
+    rng, seen = np.random.default_rng([64, least]), dict(same=0, tied=0, searched=0, trees=0)
+    cases, weights = [], []
+    for _ in range(40):
+        classes, height = int(rng.integers(2, 4)), int(rng.integers(20, 110))
+        labels = np.concatenate([np.arange(classes), rng.integers(0, classes, height - classes)])
+        x = (rng.normal(size=(classes, 3))[labels] + rng.normal(size=(height, 3))).astype(np.float32)
+        own = rng.integers(0, 4, height).astype(float)
+        own[:classes] = 1
+        cases.append((x, labels, rng.normal(size=(20, 3)).astype(np.float32), classes, 6))
+        weights.append(own if weighted else None)
+    for case, own, line in zip(cases, weights, run([request(*case, own, least) for case, own in zip(cases, weights)])):
+        check(*case, line, seen, own, 1e-12, least)
+    print(least, seen)
+    assert seen["trees"] >= 5 and (least == 60 or seen["same"] >= 20)
 
 
 def test_repeated_values_and_samples():
@@ -160,7 +184,7 @@ def test_accuracy_is_like_scikit_learns():
 
 
 def test_no_samples_and_no_depth():
-    assert run(["tree 2 2 3 0 0 0"])[0].split()[0] == "leaf"
+    assert run(["tree 2 2 3 1 0 0 0"])[0].split()[0] == "leaf"
     x, labels = np.array([[1.0], [2.0]]), np.array([0, 1])
     assert run([request(x, labels, x, 2, 0)])[0].split()[2] == "leaf"
 

@@ -8,17 +8,18 @@ from Rattle.bayes.specs use all_means, all_variances, extra, priors
 from Rattle.bayes.types use Gaussian
 use Rattle.boosting.specs as of_boosting
 from Rattle.boosting.types use Plan
-from Rattle.estimators.types use Booster, Highest, Many, Multinomial, OneVsRest, Regression, Side, Softmaxed, Two
+use Rattle.closeness.specs as of_closeness
+from Rattle.estimators.types use Booster, Highest, KMeans, Many, Means, Multinomial, OneVsRest, Regression, Side, Softmaxed, Two, Votes
+use Rattle.kmeans.types as of_kmeans
 from Rattle.linear.specs use constant, front, indicators, is_logistic_optimal, is_ridge_optimal, logistic_fit, prediction, ridge_intercept, ridge_weights
 from Rattle.linear.types use Linear, Weighed
 from Rattle.math.specs use argmax, item, zero
 from Rattle.math.specs.Tables use table
 use Rattle.multinomial.specs as of_multinomial
+use Rattle.neighbors.specs as of_neighbors
 from Rattle.preprocessing.specs use deviations, means, range_offsets, range_scales
 from Rattle.preprocessing.types use MinMaxScaler, StandardScaler
-from Rattle.random.specs use seeded, shuffled
 from Rattle.sparse.specs use elastic_weights, is_elastic_optimal
-from Rattle.seeding.specs use spread_starts
 from native.Bool use eqb, leb
 from native.List use length, take
 from std.Bool use cond
@@ -103,12 +104,21 @@ gaussian classes smoothing rows labels width = record {
   variances = all_variances (columns rows width) labels (extra smoothing (columns rows width)) classes;
 }
 
--- The samples at the first places of a random order.
-abbrev pub starts : List (List Float) → (clusters seed : ℕ) → List (List Float)
-starts rows clusters seed = map (λ i. line i rows) (take clusters (shuffled (table (λ i. i) (length rows)) (seeded seed)).0)
+-- What the nearest samples say, each with one vote or with the more the nearer it is.
+abbrev pub vote_shares : Votes → List Float → List Float
+vote_shares it row =
+  cond it.settings.by_distance (of_closeness.class_shares it.rows it.labels it.settings.classes it.settings.k row)
+    (of_neighbors.class_shares it.rows it.labels it.settings.classes it.settings.k row)
 
-abbrev pub first_centers : List (List Float) → (clusters tries seed : ℕ) → List (List Float)
-first_centers rows clusters tries seed = cond (eqb tries 0) (starts rows clusters seed) (spread_starts rows clusters tries seed)
+abbrev pub voted : Votes → List Float → ℕ
+voted it row = argmax (vote_shares it row)
+
+abbrev pub averaged : Means → List Float → Float
+averaged it row =
+  cond it.settings.by_distance (of_closeness.regressed it.rows it.targets it.settings.k row) (of_neighbors.regressed it.rows it.targets it.settings.k row)
+
+abbrev pub kmeans_plan : KMeans → of_kmeans.Plan
+kmeans_plan it = record { clusters = it.clusters; rounds = it.rounds; tries = it.tries; starts = it.starts; seed = it.seed }
 
 abbrev pub standard : List (List Float) → ℕ → StandardScaler
 standard rows width = record { means = means rows width; scales = deviations rows width }

@@ -1,0 +1,306 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ◌*◌, ◌/◌
+from Rattle.algebra.specs use add_to, line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.cluster.specs use assigned
+from Rattle.cluster.specs.Gather use gather_block, gather_end, gather_next, set_past
+from Rattle.cluster.specs.Pieces use cut_none, cut_split, cut_step
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.math.specs use item, part, zero as zero_float
+from Rattle.math.specs.Parts use map_part, part_length
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use Filled, block_parts, fill_done, fill_next, fill_reads, over, table, table_done, table_push
+from Rattle.neighbors.specs.Rows use full_parts
+use Rattle.weighed_means.specs as specs
+from Rattle.weighed_means.specs.Sums use
+    lifted_at, lifted_end, marked_drop, marked_part, marked_size, marked_take, moved_is, scaled_at, scaled_past, without_weights
+from Rattle.weighed_means.crate.needs use
+    add_weighed-long-preserved-goal, add_weighed-returns-goal, add_weighed-returns-then-len-size-goal, add_weighed-short-preserved-goal,
+    fit-returns-then-same_rows-goal, gather-loop-i-preserved-goal, gather-returns-goal, moved-finish-preserved-goal, moved-returns-goal,
+    moved_center-loop-j-preserved-goal, moved_center-returns-goal, nothing-loop-j-preserved-goal, nothing-returns-goal,
+    piece-blocks-init-goal, piece-blocks-preserved-goal, piece-returns-goal, piece-start-preserved-goal,
+    pieces-loop-at-preserved-goal, pieces-returns-goal, pieces_split-returns-goal
+from RattleGenerated.Prelude use
+    Bool, List, Some, [], cond, drop, false, inl, inr, length, refl, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use drop_of_length-le, get_elem?, length-append, length-drop, length-map, length-take_of_le, set, take-append-drop, take_of_length-le
+from std.List use append-nil, append_assoc, map, map-append
+from std.Path use ap, subst, sym, ◌∙◌
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+-- ---- One row
+
+-- The next sum. `x` is what the row adds to it.
+sum_next : (sums new old : List Float) (weight : Float) (row : List Float) (i next : ℕ) {before x : Float} →
+  Filled (λ j. add binary64 (item j old) (item j (specs.lifted weight row))) sums old (suc i) → suc i < length old →
+  get_elem? sums (i + 1) ≡ Some before → x ≡ item i (map (mul binary64 weight) row) → next ≡ i + 1 → new ≡ set sums (i + 1) (add binary64 before x) →
+  Filled (λ j. add binary64 (item j old) (item j (specs.lifted weight row))) new old (suc next)
+sum_next sums new old weight row i next {before} {x} so_far inside at_i is step new_is =
+  let f : ℕ → Float = λ j. add binary64 (item j old) (item j (specs.lifted weight row)) in
+  let one : i + 1 ≡ suc i = omega in
+  let seen : before ≡ item (suc i) old = item_found old (suc i) (sym (fill_reads f sums old (suc i) so_far inside) ∙ ap (get_elem? sums) (sym one) ∙ at_i) in
+  let done = fill_next f sums old (suc i) (suc next) (add binary64 before x) so_far inside (λ k. add binary64 (seen k) (is k)) (omega only (step)) in
+  subst (λ l. Filled f l old (suc next)) (sym (new_is ∙ ap (λ n. set sums n (add binary64 before x)) one)) done
+
+pub add_weighed-short-preserved {𝓁} : add_weighed-short-preserved-goal {𝓁}
+add_weighed-short-preserved known =
+  let held = known.short.invariant in
+  let row : List Float = known.args.row.now in
+  let is : known.if-i-len.value ≡ item known.short.i (map (mul binary64 known.args.weight) row) = elim known.if-i-len.branch [
+      inl way ↦ way.value-is ∙ scaled_at known.args.weight row known.short.i way.element-row.is
+    | inr way ↦ way.value-is ∙ way.new.ensures.value ∙ scaled_past known.args.weight row known.short.i (omega only (way.if-i-len.is, known.len-then-len-size.ensures.value)) ] in
+  (sum_next known.short.sums _ known.args.sums.old known.args.weight row known.short.i known.i.result held.0
+     (omega only (held.1, known.short-test.is)) known.element-sums-2.is is known.i.is refl, held.1)
+
+pub add_weighed-long-preserved {𝓁} : add_weighed-long-preserved-goal {𝓁}
+add_weighed-long-preserved known =
+  let held = known.long.invariant in
+  (sum_next known.long.sums _ known.args.sums.old known.args.weight known.args.row.now known.long.i known.i.result held.0
+     (omega only (held.1, known.long-test.is)) known.element-sums-2.is (scaled_at known.args.weight known.args.row.now known.long.i known.element-row.is) known.i.is refl, held.1)
+
+pub add_weighed-returns-then-len-size {𝓁} : add_weighed-returns-then-len-size-goal {𝓁}
+add_weighed-returns-then-len-size known =
+  known.end-sums ∙ fill_done _ known.short.sums known.args.sums.old (suc known.short.i) known.short.invariant.0 (omega only (known.short.invariant.1, known.short-test.is))
+
+pub add_weighed-returns {𝓁} : add_weighed-returns-goal {𝓁}
+add_weighed-returns known =
+  known.end-sums ∙ fill_done _ known.long.sums known.args.sums.old (suc known.long.i) known.long.invariant.0 (omega only (known.long.invariant.1, known.long-test.is))
+
+-- ---- The loop over the rows
+
+pub gather-loop-i-preserved {𝓁} : gather-loop-i-preserved-goal {𝓁}
+gather-loop-i-preserved known =
+  let owners = known.args.owners.now in
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let owner = known.element-owners.value in
+  let sums = known.loop-i.sums in
+  let i = known.loop-i.i in
+  let row = line i rows in
+  let weight = item i weights in
+  let all : List (List Float) = specs.lifted_all weights rows in
+  let light = has_some weights i (omega only (known.if-i-len-then-i-len-2.is, known.len-then-i-len-2.ensures.value)) in
+  let some = has_some rows i (omega only (known.if-i-len.is, known.len.ensures.value)) in
+  let here : get_elem? all i ≡ Some (specs.lifted weight row) =
+    lifted_at weights rows i (light.1 ∙ ap Some (item_found weights i light.1)) (some.1 ∙ ap Some (line_found rows i some.1)) in
+  let new_sums : known.if-owner-len.sums ≡ set sums owner (add_to (line owner sums) (specs.lifted weight row)) = elim known.if-owner-len.branch [
+      inl way ↦ way.sums-is ∙ ap (set sums owner)
+        (sym way.deref_mut.ensures.after ∙ way.add_weighed.ensures.value
+          ∙ (λ k. add_to ((way.deref_mut.ensures.before ∙ line_found sums owner way.element-sums.is) k)
+              (specs.lifted (item_found weights i way.element-weights.is k) ((way.deref.ensures.value ∙ line_found rows i way.element-rows.is) k))))
+    | inr way ↦ way.sums-is ∙ sym (set_past sums owner (add_to (line owner sums) (specs.lifted weight row)) (omega only (way.if-owner-len.is, known.len-then-i-len-3.ensures.value))) ] in
+  ap (λ l. specs.gather l (drop known.i.result owners) (drop known.i.result all)) new_sums
+    ∙ gather_next sums owners all i known.i.result known.element-owners.is here known.i.is ∙ known.loop-i.invariant
+
+pub gather-returns {𝓁} : gather-returns-goal {𝓁}
+gather-returns known =
+  let owners = known.args.owners.now in
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let i = known.loop-i.i in
+  let past : (length (specs.lifted_all weights rows) ≤ i) ⊎ (length owners ≤ i) = elim known.not-then-i-len.branch [
+      inl way ↦ inl (lifted_end weights rows i (inr (omega only (way.if-i-len.is, known.len.ensures.value))))
+    | inr way ↦ elim way [
+        inl way ↦ inr (omega only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value))
+      | inr way ↦ inl (lifted_end weights rows i (inl (omega only (way.if-i-len-then-i-len-2.is, way.len-then-i-len-2.ensures.value)))) ] ] in
+  known.end-sums ∙ sym (gather_end known.loop-i.sums owners (specs.lifted_all weights rows) i past) ∙ known.loop-i.invariant
+
+pub nothing-loop-j-preserved {𝓁} : nothing-loop-j-preserved-goal {𝓁}
+nothing-loop-j-preserved known =
+  table_push (λ _. zero_float) known.loop-j.out known.borrow-push-2.new (suc known.loop-j.j) (suc known.j.result) (suc known.args.width) _
+    (omega only (known.loop-j-test.is)) (omega only (known.j.is)) known.push-2.ensures.value refl known.loop-j.invariant
+
+pub nothing-returns {𝓁} : nothing-returns-goal {𝓁}
+nothing-returns known =
+  sym (table_done (λ _. zero_float) known.loop-j.out (suc known.loop-j.j) (suc known.args.width) (omega only (known.loop-j-test.is))) ∙ known.loop-j.invariant
+
+-- ---- What is known of all rows holds for a part of them.
+
+front_full : (rows some : List (List Float)) (at width : ℕ) (full : Bool) → (full ≡ true → specs.is_full rows width ≡ true) → some ≡ take at rows → full ≡ true → specs.is_full some width ≡ true
+front_full rows some at width full held same is =
+  ap (λ l. specs.is_full l width) same ∙ (full_parts (take at rows) (drop at rows) width (ap (λ l. specs.is_full l width) (take-append-drop at rows) ∙ held is)).0
+
+rest_full : (rows some : List (List Float)) (at width : ℕ) (full : Bool) → (full ≡ true → specs.is_full rows width ≡ true) → some ≡ drop at rows → full ≡ true → specs.is_full some width ≡ true
+rest_full rows some at width full held same is =
+  ap (λ l. specs.is_full l width) same ∙ (full_parts (take at rows) (drop at rows) width (ap (λ l. specs.is_full l width) (take-append-drop at rows) ∙ held is)).1
+
+part_full : (rows some : List (List Float)) (at end width : ℕ) (full : Bool) → (full ≡ true → specs.is_full rows width ≡ true) → some ≡ part at end rows → full ≡ true → specs.is_full some width ≡ true
+part_full rows some at end width full held same = rest_full (take end rows) some at width full (front_full rows (take end rows) end width full held refl) same
+
+-- ---- One piece
+
+pub piece-start-preserved {𝓁} : piece-start-preserved-goal {𝓁}
+piece-start-preserved known =
+  table_push (λ _. specs.nothing known.args.width) known.start.sums known.borrow-push.new known.start.c known.c.result (length known.args.centers.now) _
+    (omega only (known.start-test.is, known.len-2.ensures.value)) known.c.is known.push.ensures.value known.nothing.ensures.value known.start.invariant
+
+pub piece-blocks-init {𝓁} : piece-blocks-init-goal {𝓁}
+piece-blocks-init known =
+  (omega, λ _ _.
+    sym (table_done (λ _. specs.nothing known.args.width) known.start.sums known.start.c (length known.args.centers.now) (omega only (known.start-test.is, known.len-2.ensures.value))) ∙ known.start.invariant)
+
+pub piece-blocks-preserved {𝓁} : piece-blocks-preserved-goal {𝓁}
+piece-blocks-preserved known =
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let centers = known.args.centers.now in
+  let width = known.args.width in
+  let at = known.blocks.at in
+  let end = known.if-size-lt64.end in
+  let ends : (at ≤ end) × (end ≤ known.least-size.result) = elim known.if-size-lt64.branch [
+      inl way ↦ (omega only (way.end-is, known.blocks-test.is), omega only (way.end-is))
+    | inr way ↦ (omega only (way.end-is, way.end.is), omega only (way.end-is, way.end.is, way.if-size-lt64.is)) ] in
+  let block : known.index-some.result.now ≡ part at end rows = known.index-some.ensures.value in
+  let light : known.index.result.now ≡ part at end weights = known.index.ensures.value in
+  (ends.1, λ full same.
+    let owners : known.deref.result.now ≡ part at end (specs.labels centers rows) =
+      known.deref.ensures.value ∙ known.labels_by.ensures.value (part_full rows known.index-some.result.now at end width known.args.full full block)
+        ∙ ap (specs.labels centers) block ∙ map_part _ at end rows in
+    let lifted : specs.lifted_all known.index.result.now known.index-some.result.now ≡ part at end (specs.lifted_all weights rows) =
+      (λ k. specs.lifted_all (light k) (block k)) ∙ sym (ap (map specs.lift) (marked_part at end weights rows)) ∙ map_part specs.lift at end (specs.marked weights rows) in
+    sym known.deref_mut.ensures.after ∙ known.gather.ensures.value
+      ∙ (λ k. specs.gather ((known.deref_mut.ensures.before ∙ known.blocks.invariant.1 full same) k) (owners k) (lifted k))
+      ∙ gather_block (table (λ _. specs.nothing width) (length centers)) (specs.labels centers rows) (specs.lifted_all weights rows) at end ends.0)
+
+pub piece-returns {𝓁} : piece-returns-goal {𝓁}
+piece-returns known full same =
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let centers = known.args.centers.now in
+  let size : known.least-size.result ≡ length rows =
+    known.least-size.ensures.value.2 (known.len-3.ensures.value ∙ sym same ∙ sym known.len-4.ensures.value) ∙ known.len-3.ensures.value in
+  let past : length rows ≤ known.blocks.at = omega only (known.blocks-test.is, size) in
+  let owners_all : take known.blocks.at (specs.labels centers rows) ≡ specs.owners centers (specs.marked weights rows) =
+    take_of_length-le (specs.labels centers rows) (omega only (past, length-map rows (assigned centers))) ∙ ap (specs.labels centers) (sym (without_weights weights rows same)) in
+  let rows_all : take known.blocks.at (specs.lifted_all weights rows) ≡ specs.lifted_all weights rows =
+    take_of_length-le (specs.lifted_all weights rows) (lifted_end weights rows known.blocks.at (inr past)) in
+  known.blocks.invariant.1 full same ∙ (λ k. specs.gather (table (λ _. specs.nothing known.args.width) (length centers)) (owners_all k) (rows_all k))
+
+-- ---- Pieces, and the threads that share them
+
+pub pieces-loop-at-preserved {𝓁} : pieces-loop-at-preserved-goal {𝓁}
+pieces-loop-at-preserved known =
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let centers = known.args.centers.now in
+  let width = known.args.width in
+  let all : List (List Float) = specs.marked weights rows in
+  let at = known.loop-at.at in
+  let end = known.if-size-lt1024.end in
+  let least = known.least-size.result in
+  let ends : ((least - at < 1024) × (end ≡ least)) ⊎ ((1024 ≤ least - at) × (end ≡ at + 1024)) = elim known.if-size-lt1024.branch [
+      inl way ↦ inl (way.if-size-lt1024.is, way.end-is)
+    | inr way ↦ inr (way.if-size-lt1024.is, way.end-is ∙ way.end.is) ] in
+  let last : end ≤ least = elim ends [ inl way ↦ omega only (way.1) | inr way ↦ omega only (way.0, way.1, known.loop-at-test.is) ] in
+  let block : known.index.result.now ≡ part at end rows = known.index.ensures.value in
+  let light : known.index-2.result.now ≡ part at end weights = known.index-2.ensures.value in
+  (last, λ full same.
+    let size : least ≡ length rows = known.least-size.ensures.value.2 (known.len.ensures.value ∙ sym same ∙ sym known.len-2.ensures.value) ∙ known.len.ensures.value in
+    let size_all : least ≡ length all = size ∙ sym (marked_size weights rows same) in
+    let sizes : length known.index-2.result.now ≡ length known.index.result.now =
+      ap length light ∙ part_length weights at end (omega only (last, size, same)) ∙ sym (part_length rows at end (omega only (last, size))) ∙ sym (ap length block) in
+    let cases : ((length all - at < 1024) × (end ≡ length all)) ⊎ ((1024 ≤ length all - at) × (end ≡ at + 1024)) = elim ends [
+        inl way ↦ inl (omega only (way.0, size_all), way.1 ∙ size_all)
+      | inr way ↦ inr (omega only (way.0, size_all), way.1) ] in
+    let one : known.piece.result ≡ specs.piece width centers (part at end all) =
+      known.piece.ensures.value (part_full rows known.index.result.now at end width known.args.full full block) sizes
+        ∙ ap (specs.piece width centers) ((λ k. specs.marked (light k) (block k)) ∙ sym (marked_part at end weights rows)) in
+    (λ k. (known.push.ensures.value ∙ ap (λ x. known.loop-at.out ++ [ x ]) one) k ++ specs.pieces width centers (drop end all))
+      ∙ append_assoc known.loop-at.out [ specs.piece width centers (part at end all) ] (specs.pieces width centers (drop end all))
+      ∙ ap (λ l. known.loop-at.out ++ map (specs.piece width centers) l) (sym (cut_step 1024 all at end omega (omega only (known.loop-at-test.is, size_all)) cases))
+      ∙ known.loop-at.invariant.1 full same)
+
+pub pieces-returns {𝓁} : pieces-returns-goal {𝓁}
+pieces-returns known full same =
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let all : List (List Float) = specs.marked weights rows in
+  let size : known.least-size.result ≡ length rows =
+    known.least-size.ensures.value.2 (known.len.ensures.value ∙ sym same ∙ sym known.len-2.ensures.value) ∙ known.len.ensures.value in
+  let past : length all ≤ known.loop-at.at = omega only (known.loop-at-test.is, size, marked_size weights rows same) in
+  sym (append-nil known.loop-at.out)
+    ∙ ap (λ l. known.loop-at.out ++ map (specs.piece known.args.width known.args.centers.now) l) (sym (cut_none 1024 (drop known.loop-at.at all) (ap length (drop_of_length-le all past))))
+    ∙ known.loop-at.invariant.1 full same
+
+pub pieces_split-returns {𝓁} : pieces_split-returns-goal {𝓁}
+pieces_split-returns known full same =
+  let rows = known.args.rows.now in
+  let weights = known.args.weights.now in
+  let centers = known.args.centers.now in
+  let width = known.args.width in
+  let all : List (List Float) = specs.marked weights rows in
+  let middle = known.here.result * 1024 in
+  let some = known.split_at-front.result in
+  let light = known.split_at-light.result in
+  let few : middle ≤ length rows = grind only (known.here.is, known.count.is, known.least-size.ensures.value.0, known.len.ensures.value) in
+  let front_same : length light.0.now ≡ length some.0.now =
+    ap length known.split_at-light.ensures.front ∙ length-take_of_le middle weights (omega only (few, same)) ∙ sym (length-take_of_le middle rows few) ∙ sym (ap length known.split_at-front.ensures.front) in
+  let back_same : length light.1.now ≡ length some.1.now =
+    ap length known.split_at-light.ensures.rest ∙ length-drop middle weights ∙ ap (λ n. n - middle) same ∙ sym (length-drop middle rows) ∙ sym (ap length known.split_at-front.ensures.rest) in
+  let (back, front) = known.join-last.ensures.value in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.pieces_split.ensures (front_full rows some.0.now middle width known.args.full full known.split_at-front.ensures.front) front_same
+              ∙ ap (specs.pieces width centers) ((λ k. specs.marked (known.split_at-light.ensures.front k) (known.split_at-front.ensures.front k)) ∙ sym (marked_take middle weights rows))) i
+          ++ (back.lower.self-returns ∙ back.lower.pieces.ensures (rest_full rows some.1.now middle width known.args.full full known.split_at-front.ensures.rest) back_same
+              ∙ ap (specs.pieces width centers) ((λ k. specs.marked (known.split_at-light.ensures.rest k) (known.split_at-front.ensures.rest k)) ∙ sym (marked_drop middle weights rows))) i)
+    ∙ sym (map-append (specs.piece width centers) (specs.cuts (take middle all)) (specs.cuts (drop middle all)))
+    ∙ ap (map (specs.piece width centers)) (cut_split known.here.result 1024 all omega (omega only (few, marked_size weights rows same)))
+
+-- ---- The means
+
+pub moved_center-loop-j-preserved {𝓁} : moved_center-loop-j-preserved-goal {𝓁}
+moved_center-loop-j-preserved known =
+  let sums : List Float = known.args.sums.now in
+  let old : List Float = known.args.old.now in
+  let j = known.loop-j.j in
+  let weight : known.item-weight.result ≡ item 0 sums = known.item-weight.ensures.value in
+  let test : Bool → Float = λ t. cond t (div binary64 (item (suc j) sums) (item 0 sums)) (item j old) in
+  let same : lt known.new.result known.item-weight.result ≡ lt zero_float (item 0 sums) = λ k. lt (known.new.ensures.value k) (weight k) in
+  let next : j + 1 ≡ suc j = omega in
+  let is : known.if-new-weight.value ≡ test (lt zero_float (item 0 sums)) = elim known.if-new-weight.branch [
+      inl way ↦ way.value-is ∙ (λ k. div binary64 ((way.item.ensures.value ∙ ap (λ n. item n sums) next) k) (weight k)) ∙ ap test (sym way.if-new-weight.is ∙ same)
+    | inr way ↦ way.value-is ∙ way.item-else-new-weight.ensures.value ∙ ap test (sym way.if-new-weight.is ∙ same) ] in
+  table_push (λ j. cond (lt zero_float (item 0 sums)) (div binary64 (item (suc j) sums) (item 0 sums)) (item j old)) known.loop-j.out known.borrow-push.new j known.j.result known.args.width _
+    known.loop-j-test.is known.j.is known.push.ensures.value is known.loop-j.invariant
+
+pub moved_center-returns {𝓁} : moved_center-returns-goal {𝓁}
+moved_center-returns known =
+  sym (table_done _ known.loop-j.out known.loop-j.j known.args.width (omega only (known.loop-j-test.is))) ∙ known.loop-j.invariant
+
+pub moved-finish-preserved {𝓁} : moved-finish-preserved-goal {𝓁}
+moved-finish-preserved known full same =
+  let all : List (List Float) = specs.marked known.args.weights.now known.args.rows.now in
+  let centers = known.args.centers.now in
+  let width = known.args.width in
+  let c = known.finish.c in
+  let inside : c < length centers = omega only (known.finish-test.is, known.len-2.ensures.value) in
+  let last : known.loop-some.some-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  let sums : known.loop-some.sums ≡ specs.add_sums c (specs.nothing width) (specs.pieces width centers all) =
+    sym (ap (specs.add_sums c known.loop-some.sums) last) ∙ known.loop-some.invariant ∙ ap (specs.add_sums c (specs.nothing width)) (known.pieces_split-all.ensures.value full same) in
+  let next : known.moved_center.result ≡ table (specs.moved_item centers all c) width =
+    known.moved_center.ensures.value ∙ (λ k. specs.divided width ((known.deref-2.ensures.value ∙ sums) k) (known.line-2.ensures.value k)) ∙ moved_is width centers all c inside in
+  table_push (λ c. table (specs.moved_item centers all c) width) known.finish.out known.borrow-push.new c known.c.result (length centers) _ inside known.c.is known.push.ensures.value next
+    (known.finish.invariant full same)
+
+pub moved-returns {𝓁} : moved-returns-goal {𝓁}
+moved-returns known full same =
+  sym (table_done _ known.finish.out known.finish.c (length known.args.centers.now) (omega only (known.finish-test.is, known.len-2.ensures.value))) ∙ known.finish.invariant full same
+
+-- Centers that a round leaves where they are stay there.
+stays : (width : ℕ) (all centers : List (List Float)) (left : ℕ) → specs.moved width centers all ≡ centers → specs.rounds_from width all left centers ≡ centers
+stays width all centers zero same = refl
+stays width all centers (suc left) same = ap (specs.rounds_from width all left) same ∙ stays width all centers left same
+
+pub fit-returns-then-same_rows {𝓁} : fit-returns-then-same_rows-goal {𝓁}
+fit-returns-then-same_rows known sizes =
+  let all : List (List Float) = specs.marked known.args.weights.now known.args.rows.now in
+  let width = known.args.width in
+  let centers = known.loop-round.centers in
+  let next : known.moved-next.result ≡ specs.moved width centers all =
+    known.moved-next.ensures.value (λ full. sym known.is_full-full.ensures.value ∙ full) sizes ∙ ap (λ c. specs.moved width c all) known.deref.ensures.value in
+  let same : known.moved-next.result ≡ centers = sym known.deref-2.ensures.value ∙ known.same_rows.ensures.value known.if-same_rows.is ∙ known.deref-3.ensures.value in
+  same ∙ sym (stays width all centers (known.args.rounds - known.loop-round.round) (sym next ∙ same)) ∙ known.loop-round.invariant sizes

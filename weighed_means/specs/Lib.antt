@@ -1,0 +1,89 @@
+-- Lloyd's algorithm for rows with weights.
+
+pub mod Sums
+
+from Prim.Native.Nat use suc, zero, ℕ
+pub from Rattle.algebra.specs use add_to, line
+from Rattle.algebra.specs use times, zeros
+pub from Rattle.cluster.specs use cuts, gather, labels
+use Rattle.cluster.specs as plain
+from Rattle.math.specs use chosen, column, item, sum
+use Rattle.math.specs as math
+from Rattle.math.specs.Tables use table
+pub from Rattle.neighbors.specs use is_full
+from RattleIeee.Arithmetic use div, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+
+-- A row with its weight in front.
+abbrev pub marked : (weights : List Float) (rows : List (List Float)) → List (List Float)
+marked [] _ = []
+marked (_ ∷ _) [] = []
+marked (weight ∷ weights) (row ∷ rows) = (weight ∷ row) ∷ marked weights rows
+
+abbrev pub without_weight : List Float → List Float
+without_weight [] = []
+without_weight (_ ∷ row) = row
+
+-- The weight, and then the items times the weight.
+abbrev pub lifted : (weight : Float) (row : List Float) → List Float
+lifted weight row = weight ∷ map (mul binary64 weight) row
+
+abbrev pub lift : List Float → List Float
+lift [] = []
+lift (weight ∷ row) = lifted weight row
+
+abbrev pub lifted_all : (weights : List Float) (rows : List (List Float)) → List (List Float)
+lifted_all weights rows = map lift (marked weights rows)
+
+-- ---- The means. From here on, each row has its weight in front.
+
+abbrev pub owners : (centers all : List (List Float)) → List ℕ
+owners centers all = labels centers (map without_weight all)
+
+-- What the rows of a cluster weigh together is the sum at 0, and those of the columns come after it.
+abbrev pub cluster_sum : (centers all : List (List Float)) → (cluster j : ℕ) → Float
+cluster_sum centers all cluster j = sum (chosen cluster (owners centers all) (column j (map lift all)))
+
+-- As without weights, this adds up each 1,024 rows, and then these sums.
+abbrev pub total : (centers all : List (List Float)) → (cluster j : ℕ) → Float
+total centers all cluster j = sum (map (λ some. cluster_sum centers some cluster j) (cuts all))
+
+abbrev pub moved_item : (centers all : List (List Float)) → (cluster j : ℕ) → Float
+moved_item centers all cluster j =
+  cond (lt math.zero (total centers all cluster 0)) (div binary64 (total centers all cluster (suc j)) (total centers all cluster 0))
+    (item j (line cluster centers))
+
+abbrev pub moved : ℕ → (centers all : List (List Float)) → List (List Float)
+moved width centers all = table (λ cluster. table (moved_item centers all cluster) width) (length centers)
+
+abbrev pub rounds_from : ℕ → (all : List (List Float)) → ℕ → (centers : List (List Float)) → List (List Float)
+rounds_from width all zero centers = centers
+rounds_from width all (suc rounds) centers = rounds_from width all rounds (moved width centers all)
+
+abbrev pub fit : (rows : List (List Float)) (weights : List Float) (width : ℕ) (start : List (List Float)) (rounds : ℕ) → List (List Float)
+fit rows weights width start rounds = rounds_from width (marked weights rows) rounds start
+
+abbrev pub inertia : (centers rows : List (List Float)) (weights : List Float) → Float
+inertia centers rows weights = sum (times weights (plain.gaps centers rows (labels centers rows)))
+
+-- ---- How the loops add up
+
+abbrev pub nothing : ℕ → List Float
+nothing width = zeros (suc width)
+
+abbrev pub divided : ℕ → (sums old : List Float) → List Float
+divided width sums old = table (λ j. cond (lt math.zero (item 0 sums)) (div binary64 (item (suc j) sums) (item 0 sums)) (item j old)) width
+
+abbrev pub piece : ℕ → (centers all : List (List Float)) → List (List Float)
+piece width centers all = gather (table (λ _. nothing width) (length centers)) (owners centers all) (map lift all)
+
+abbrev pub pieces : ℕ → (centers all : List (List Float)) → List (List (List Float))
+pieces width centers all = map (piece width centers) (cuts all)
+
+abbrev pub add_sums : ℕ → List Float → List (List (List Float)) → List Float
+add_sums cluster sums [] = sums
+add_sums cluster sums (some ∷ more) = add_sums cluster (add_to sums (line cluster some)) more

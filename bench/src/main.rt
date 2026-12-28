@@ -9,6 +9,7 @@ use math::F;
 use model::{Estimator, Predictor, Transform, Transformer};
 use preparing::{Fill, Filler, OneHot, Polynomial, Robust};
 use preprocessing::StandardScaler;
+use random::Random;
 use reduction::Principal;
 use std::hint::black_box;
 use std::io::{self, BufRead};
@@ -243,8 +244,10 @@ fn main() {
         "spread" => {
             let (threads, clusters) = (words.count(), words.count());
             let rows = words.matrix();
-            let starts = timed(&mut times, || seeding::spread_starts(&rows, clusters, 4, 0, threads));
-            show_counts(&mut out, &[starts.len()]);
+            let starts = timed(&mut times, || seeding::spread(&rows, &[], clusters, 4, &mut Random::new(0), threads));
+            for center in &starts {
+                show(&mut out, center);
+            }
         }
         "logistic" => {
             let width = words.count();
@@ -262,13 +265,19 @@ fn main() {
             show(&mut out, &[model.intercept]);
             show_counts(&mut out, &guess);
         }
-        "neighbors" => {
+        name @ ("neighbors" | "neighbors-close") => {
             let threads = words.count();
             let (classes, k) = (words.count(), words.count());
             let rows = words.matrix();
             let labels = words.counts();
             let points = words.matrix();
-            let guess = timed(&mut times, || nearby::classify_all(&rows, &labels, classes, k, &points, threads));
+            let guess = timed(&mut times, || {
+                if name == "neighbors" {
+                    nearby::classify_all(&rows, &labels, classes, k, &points, threads)
+                } else {
+                    closeness::classify_all(&rows, &labels, classes, k, &points, threads)
+                }
+            });
             show_counts(&mut out, &guess);
         }
         "within" => {
@@ -312,6 +321,13 @@ fn main() {
             let second = timed(&mut times, || separation::davies_bouldin_score(&rows, &labels));
             show(&mut out, &[first.unwrap(), second.unwrap()]);
         }
+        "many_kmeans" => {
+            let (threads, width) = (words.count(), words.count());
+            let plan = kmeans::Plan { clusters: words.count(), rounds: words.count(), tries: words.count(), starts: words.count(), seed: 0 };
+            let (weights, rows) = (words.floats(), words.matrix());
+            let centers = timed(&mut times, || kmeans::fit(&rows, &weights, width, &plan, threads));
+            show(&mut out, &[kmeans::inertia(&centers, &rows, &weights, threads)]);
+        }
         "kmeans" => {
             let threads = words.count();
             let (width, rounds) = (words.count(), words.count());
@@ -337,11 +353,19 @@ fn main() {
             let guess = timed(&mut times, || model.predict_all(&rows));
             show_counts(&mut out, &guess);
         }
+        "tree-numbers" => {
+            let (width, depth) = (words.count(), words.count());
+            let (rows, targets) = (words.matrix(), words.floats());
+            let ones = linear::constant(F::new(1.0), rows.len());
+            let grown = timed(&mut times, || number_tree::fit(&rows, &targets, &ones, width, 1, depth));
+            let guess = timed(&mut times, || rows.iter().map(|row| grown.number(row)).collect::<Vec<F>>());
+            show(&mut out, &guess);
+        }
         "tree" => {
             let (width, classes, depth) = (words.count(), words.count(), words.count());
             let rows = words.matrix();
             let labels = words.counts();
-            let grown = timed(&mut times, || tree::fit(&rows, &labels, width, classes, depth));
+            let grown = timed(&mut times, || tree::fit(&rows, &labels, width, tree::Limits { classes, least: 1 }, depth));
             let guess = timed(&mut times, || rows.iter().map(|row| grown.predict(row)).collect::<Vec<usize>>());
             show_counts(&mut out, &guess);
         }

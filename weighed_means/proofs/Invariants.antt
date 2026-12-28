@@ -1,0 +1,93 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌-◌, suc
+from Rattle.cluster.specs use labels
+from Rattle.math.specs use item, zero
+from Rattle.math.specs.Tables use Filled, over, table
+use Rattle.weighed_means.specs as specs
+from Rattle.weighed_means.crate.closures use pieces_split-closure-2-Value
+from Rattle.weighed_means.crate.given use
+    add_weighed-given, fit-given, gather-given, moved-given, moved_center-given, nothing-given, piece-given, pieces-given
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from RattleOwnership.References use RefValue
+from RattleGenerated.Prelude use Bool, List, cond, drop, length, take, true, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌
+
+-- The sums up to `i` are done, which is one more than the items.
+abbrev pub add_weighed {𝓁} : add_weighed-given {𝓁, _}
+add_weighed = record {
+  short = λ now.
+    Filled (λ j. add binary64 (item j now.args.sums.old) (item j (specs.lifted now.weight now.row.now))) now.sums.old now.args.sums.old (suc now.i)
+    × (now.size + 1 ≡ length now.args.sums.old);
+  short-measure = λ now. now.size - now.i;
+  long = λ now.
+    Filled (λ j. add binary64 (item j now.args.sums.old) (item j (specs.lifted now.weight now.row.now))) now.sums.old now.args.sums.old (suc now.i)
+    × (now.size + 1 ≡ length now.args.sums.old);
+  long-measure = λ now. now.size - now.i;
+}
+
+abbrev pub gather {𝓁} : gather-given {𝓁, _}
+gather = record {
+  loop-i = λ now.
+    specs.gather now.sums.old (drop now.i now.owners.now) (drop now.i (specs.lifted_all now.weights.now now.rows.now))
+      ≡ specs.gather now.args.sums.old now.owners.now (specs.lifted_all now.weights.now now.rows.now);
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub nothing {𝓁} : nothing-given {𝓁, _}
+nothing = record {
+  loop-j = λ now. now.out ++ over (λ _. zero) (suc now.j) (suc now.width - suc now.j) ≡ table (λ _. zero) (suc now.width);
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub piece {𝓁} : piece-given {𝓁, _}
+piece = record {
+  start = λ now.
+    now.sums ++ over (λ _. specs.nothing now.width) now.c (length now.centers.now - now.c) ≡ table (λ _. specs.nothing now.width) (length now.centers.now);
+  start-measure = λ now. length now.centers - now.c;
+  blocks = λ now. (now.at ≤ now.size) × ((now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) → length now.weights.now ≡ length now.rows.now →
+    now.sums ≡ specs.gather (table (λ _. specs.nothing now.width) (length now.centers.now)) (take now.at (labels now.centers.now now.rows.now))
+      (take now.at (specs.lifted_all now.weights.now now.rows.now)));
+  blocks-measure = λ now. now.size - now.at;
+}
+
+abbrev pub pieces {𝓁} : pieces-given {𝓁, _}
+pieces = record {
+  loop-at = λ now. (now.at ≤ now.size) × ((now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) → length now.weights.now ≡ length now.rows.now →
+    now.out ++ specs.pieces now.width now.centers.now (drop now.at (specs.marked now.weights.now now.rows.now))
+      ≡ specs.pieces now.width now.centers.now (specs.marked now.weights.now now.rows.now));
+  loop-at-measure = λ now. now.size - now.at;
+}
+
+abbrev pub moved_center {𝓁} : moved_center-given {𝓁, _}
+moved_center = record {
+  loop-j = λ now.
+    now.out ++ over (λ j. cond (lt zero (item 0 now.sums.now)) (div binary64 (item (suc j) now.sums.now) (item 0 now.sums.now)) (item j now.old.now)) now.j (now.width - now.j)
+      ≡ specs.divided now.width now.sums.now now.old.now;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub moved {𝓁} : moved-given {𝓁, _}
+moved = record {
+  finish = λ now. (now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) → length now.weights.now ≡ length now.rows.now →
+    now.out ++ over (λ c. table (specs.moved_item now.centers.now (specs.marked now.weights.now now.rows.now) c) now.width) now.c (length now.centers.now - now.c)
+      ≡ specs.moved now.width now.centers.now (specs.marked now.weights.now now.rows.now);
+  finish-measure = λ now. length now.centers - now.c;
+  loop-some = λ now. specs.add_sums now.c now.sums now.some-iterator ≡ specs.add_sums now.c (specs.nothing now.width) now.all;
+}
+
+abbrev pub fit {𝓁} : fit-given {𝓁, _}
+fit = record {
+  loop-round = λ now. length now.weights.now ≡ length now.rows.now →
+    specs.rounds_from now.width (specs.marked now.weights.now now.rows.now) (now.rounds - now.round) now.centers
+      ≡ specs.rounds_from now.width (specs.marked now.weights.now now.rows.now) now.rounds now.args.start;
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+abbrev pub pieces_split-size : RefValue (List (List Float)) → RefValue (List Float) → ℕ → Bool → RefValue (List (List Float)) → ℕ → ℕ
+pieces_split-size _ _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub pieces_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} → pieces_split-closure-2-Value (RefValue (List (List Float))) (RefValue (List Float)) ℕ Bool (RefValue (List (List Float))) ℕ → Unit {0} → ℕ
+pieces_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2

@@ -1,20 +1,18 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌
-from Rattle.algebra.specs use line
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
-from Rattle.estimators.crate.needs use impl-Clusterer-for-KMeans-fit-returns-goal, impl-Predictor-for-BoostedClasses-predict_all-returns-goal, impl-Predictor-for-Side-predict_all-returns-goal, starts-loop-i-preserved-goal
+from Rattle.estimators.crate.needs use impl-Predictor-for-BoostedClasses-predict_all-returns-goal, impl-Predictor-for-Side-predict_all-returns-goal,
+    impl-Clusterer-for-KMeans-fit-returns-goal, impl-WeightedClusterer-for-KMeans-fit_weighted-returns-goal
 from Rattle.linear.specs use prediction
 from Rattle.boosting.specs use answer
-use Rattle.cluster.specs as of_cluster
 use Rattle.estimators.specs as specs
+use Rattle.kmeans.specs as of_kmeans
 from Rattle.estimators.specs use side_of
 from Rattle.model.specs use map_twice
-from Rattle.seeding.specs use spread_starts
-from RattleGenerated.Prelude use Some, [], cond, eqb, false, true, inl, inr, ◌++◌, ◌∷◌, ◌≡◌
-from native.List use drop, get_elem?, take
+from RattleGenerated.Prelude use None, Some, [], cond, inl, inr, true, ◌≡◌
+use Rattle.weighing.specs as of_weighing
+from native.List use length
 from std.List use List, append-nil, append_assoc, map
 from RattleIeee.Float use Float
 from std.Path use ap, sym, ◌∙◌
@@ -37,33 +35,18 @@ impl-Predictor-for-BoostedClasses-predict_all-returns known =
     | inr way ↦ way.value-is ∙ way.classes.ensures.value ∙ ap (λ model. map (specs.boosted_class model) rows) (sym way.in-Many.is)
     ]
 
--- The step of a loop that takes the first `count` items and maps each.
-taken_next : {A B : Type 0} (f : A → B) (out new : List B) (xs : List A) (i next count : ℕ) (x : A) (y : B) → i < count →
-  next ≡ i + 1 → get_elem? xs i ≡ Some x → new ≡ out ++ [ y ] → y ≡ f x →
-  new ++ map f (take (count - next) (drop next xs)) ≡ out ++ map f (take (count - i) (drop i xs))
-taken_next f out new xs i next count x y inside step at_x pushed is =
-  (λ k. (pushed ∙ ap (λ z. out ++ [ z ]) is) k ++ map f (take (count - step k) (drop (step k) xs)))
-    ∙ append_assoc out [ f x ] (map f (take (count - (i + 1)) (drop (i + 1) xs)))
-    ∙ ap (λ n. out ++ map f (take n (x ∷ drop (i + 1) xs))) (let e : suc (count - (i + 1)) ≡ count - i = omega in e)
-    ∙ ap (λ l. out ++ map f (take (count - i) l)) (sym (drop_next xs i at_x))
-
-pub starts-loop-i-preserved {𝓁} : starts-loop-i-preserved-goal {𝓁}
-starts-loop-i-preserved known =
-  taken_next (λ i. line i known.args.rows.now) known.loop-i.out known.borrow-push.new known.order-order.result known.loop-i.i
-    known.i.result known.args.clusters known.element-value.value known.copied.result known.if-i-clusters.is known.i.is
-    (grind only (known.element-value.is, known.deref.ensures.value)) known.push.ensures.value
-    (known.copied.ensures.value ∙ known.line.ensures.value) ∙ known.loop-i.invariant
-
 pub impl-Clusterer-for-KMeans-fit-returns {𝓁} : impl-Clusterer-for-KMeans-fit-returns-goal {𝓁}
 impl-Clusterer-for-KMeans-fit-returns known =
-  let it = known.args.self.now in
+  ap (λ centers. record { centers = centers; threads = known.args.self.now.threads })
+    (known.fit.ensures.value ∙ ap (of_kmeans.fit known.args.rows.now [] known.args.width) known.plan.ensures.value)
+
+pub impl-WeightedClusterer-for-KMeans-fit_weighted-returns {𝓁} : impl-WeightedClusterer-for-KMeans-fit_weighted-returns-goal {𝓁}
+impl-WeightedClusterer-for-KMeans-fit_weighted-returns known =
   let rows : List (List Float) = known.args.rows.now in
-  let first : known.if-tries-eq0.first ≡ specs.first_centers rows it.clusters it.tries it.seed = elim known.if-tries-eq0.branch [
-      inl way ↦ way.first-is ∙ way.starts-first.ensures.value
-        ∙ sym (ap (λ t. cond t (specs.starts rows it.clusters it.seed) (spread_starts rows it.clusters it.tries it.seed)) (let t : eqb it.tries 0 ≡ true = grind only (way.if-tries-eq0.is) in t))
-    | inr way ↦ way.first-is ∙ way.spread_starts-first.ensures.value
-        ∙ sym (ap (λ t. cond t (specs.starts rows it.clusters it.seed) (spread_starts rows it.clusters it.tries it.seed)) (let t : eqb it.tries 0 ≡ false = grind only (way.if-tries-eq0.is) in t))
-    ] in
-  let centers : known.fit.result ≡ of_cluster.fit rows known.args.width (specs.first_centers rows it.clusters it.tries it.seed) it.rounds =
-    known.fit.ensures.value ∙ ap (λ from. of_cluster.fit rows known.args.width from it.rounds) first in
-  ap (λ c. record { centers = c; threads = it.threads }) centers
+  let weights : List Float = known.args.weights.now in
+  let it = known.args.self.now in
+  let fine : of_weighing.usable weights (length rows) ≡ true =
+    sym (ap (of_weighing.usable weights) known.len.ensures.value) ∙ sym known.usable.ensures.value ∙ known.if-not-usable.is in
+  ap (λ centers. Some (record { centers = centers; threads = it.threads }))
+      (known.fit.ensures.value ∙ ap (of_kmeans.fit rows weights known.args.width) known.plan.ensures.value)
+    ∙ sym (ap (λ test. cond test (Some (record { centers = of_kmeans.fit rows weights known.args.width (specs.kmeans_plan it); threads = it.threads })) None) fine)

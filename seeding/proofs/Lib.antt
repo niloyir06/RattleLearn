@@ -6,7 +6,9 @@ from Rattle.algebra.specs use line
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Rattle.math.specs use squared_distance
-from Rattle.random.specs use below, seeded, uniform as uniform_of
+from Rattle.math.specs use zero as zero_float
+from Rattle.math.specs.Tables use fill_done, fill_next, fill_reads, over, table, table_same
+from Rattle.random.specs use uniform as uniform_of
 from Rattle.math.specs use forget_nan_bits, item, sum_from
 from Rattle.neighbors.specs use AllLong, ArePacked, all_reaches, is_full, parts
 from Rattle.math.specs.Reading use item_found
@@ -15,12 +17,13 @@ from Rattle.neighbors.specs.Packing use packed_long, reaches_are
 from Rattle.seeding.crate.invariants use Adding
 from Rattle.seeding.crate.needs use
     best_tried-loop-left-init-goal, four_totals-loop-i-preserved-goal, four_tried-returns-goal, impl-Rowwise-for-Gaps-answer_all-fours-preserved-goal, impl-Rowwise-for-Gaps-answer_all-ones-preserved-goal,
-    nearer-loop-i-preserved-goal, nearer-returns-goal, spread_starts-loop-left-init-goal, spread_starts-loop-left-preserved-goal, tried-returns-goal
+    clear-loop-place-preserved-goal, nearer-loop-i-preserved-goal, nearer-returns-goal, spread-loop-left-init-goal, spread-loop-left-preserved-goal, tried-returns-goal,
+    weigh-loop-i-preserved-goal, weigh-returns-goal, weigh-returns-then-len-eq0-goal
 from Rattle.seeding.types use Trial
 from RattleIeee.Arithmetic use add, mul
 from RattleIeee.Float use binary64
-from native.List use take
-from std.Logic use ◌⊎◌
+from native.List use length-map, set, take
+from std.Logic use ◌⊎◌, ◌≢◌
 from std.Path use subst
 use Rattle.seeding.specs as specs
 from RattleGenerated.Prelude use Bool, Some, [], cond, drop, eqb, false, inl, inr, length, refl, true, ◌++◌, ◌∷◌, ◌||◌, ◌≡◌
@@ -231,49 +234,133 @@ part_gaps : (which : ℕ) (a b c d : List Float) (rows : List (List Float)) →
 part_gaps which a b c d [] = refl
 part_gaps which a b c d (row ∷ rows) = ap (λ l. specs.part which (specs.four_gaps a b c d row) ∷ l) (part_gaps which a b c d rows)
 
-trial_is : (rows : List (List Float)) (near : List Float) (place : ℕ) (new : List Float) (total : Float) → new ≡ specs.near_with rows near place → total ≡ specs.sum new →
-  ◌≡◌ {A = Trial} (record { place = place; near = new; total = total }) (specs.trial_at rows near place)
-trial_is rows near place new total new_is total_is = λ k. record { place = place; near = new_is k; total = (total_is ∙ ap specs.sum new_is) k }
+-- ---- Weights
+
+map_over : {A B : Type 0} (f : A → B) (g : ℕ → A) (start count : ℕ) → map f (over g start count) ≡ over (λ i. f (g i)) start count
+map_over f g start zero = refl
+map_over f g start (suc count) = ap (λ l. f (g start) ∷ l) (map_over f g (start + 1) count)
+
+last_part : (which : ℕ) (four : specs.Four) → specs.part (suc (suc (suc which))) four ≡ four.3
+last_part which four =
+  let zeroth : eqb (suc (suc (suc which))) 0 ≡ false = grind in
+  let first : eqb (suc (suc (suc which))) 1 ≡ false = grind in
+  let second : eqb (suc (suc (suc which))) 2 ≡ false = grind in
+  λ k. cond (zeroth k) four.0 (cond (first k) four.1 (cond (second k) four.2 four.3))
+
+part_scaled : (which : ℕ) (weight : Float) (four : specs.Four) → specs.part which (specs.scaled weight four) ≡ mul binary64 weight (specs.part which four)
+part_scaled zero weight four = refl
+part_scaled (suc zero) weight four = refl
+part_scaled (suc (suc zero)) weight four = refl
+part_scaled (suc (suc (suc which))) weight four = last_part which (specs.scaled weight four) ∙ ap (mul binary64 weight) (sym (last_part which four))
+
+part_at : (which i : ℕ) (gaps : List specs.Four) → specs.part which (specs.four_at i gaps) ≡ item i (map (specs.part which) gaps)
+part_at zero i [] = refl
+part_at (suc zero) i [] = refl
+part_at (suc (suc zero)) i [] = refl
+part_at (suc (suc (suc which))) i [] = last_part which (specs.four_at i [])
+part_at which zero (_ ∷ _) = refl
+part_at which (suc i) (_ ∷ gaps) = part_at which i gaps
+
+part_weighed : (which : ℕ) (weights : List Float) (gaps : List specs.Four) →
+  map (specs.part which) (specs.weighed_fours weights gaps) ≡ specs.weighed weights (map (specs.part which) gaps)
+part_weighed which [] gaps = refl
+part_weighed which (weight ∷ weights) gaps =
+  map_over (specs.part which) (λ i. specs.scaled (item i (weight ∷ weights)) (specs.four_at i gaps)) 0 (length gaps)
+    ∙ table_same _ (λ i. mul binary64 (item i (weight ∷ weights)) (item i (map (specs.part which) gaps))) (length gaps)
+        (λ i _. part_scaled which (item i (weight ∷ weights)) (specs.four_at i gaps) ∙ ap (mul binary64 (item i (weight ∷ weights))) (part_at which i gaps))
+    ∙ ap (table (λ i. mul binary64 (item i (weight ∷ weights)) (item i (map (specs.part which) gaps)))) (sym (length-map gaps (specs.part which)))
+
+four_found : (gaps : List specs.Four) (i : ℕ) {four : specs.Four} → get_elem? gaps i ≡ Some four → specs.four_at i gaps ≡ four
+four_found [] i at = absurd grind_qf
+four_found (_ ∷ _) zero at = grind_qf only (at)
+four_found (_ ∷ gaps) (suc i) at = four_found gaps i at
+
+pub weigh-loop-i-preserved {𝓁} : weigh-loop-i-preserved-goal {𝓁}
+weigh-loop-i-preserved known =
+  let old : List specs.Four = known.args.gaps.old in
+  let weights : List Float = known.args.weights.now in
+  let i = known.loop-i.i in
+  let f : ℕ → specs.Four = λ i. specs.scaled (item i weights) (specs.four_at i old) in
+  let inside : i < length old = omega only (known.loop-i-test.is, known.len-2.ensures.value, known.loop-i.gaps-keeps_length) in
+  let four : specs.four_at i old ≡ known.element-gaps.value =
+    four_found old i (sym (fill_reads f known.loop-i.gaps old i known.loop-i.invariant inside) ∙ known.element-gaps.is) in
+  fill_next f known.loop-i.gaps old i known.i.result _ known.loop-i.invariant inside
+    (λ k. specs.scaled (known.item-weight.ensures.value k) (sym four k)) known.i.is
+
+weighed_none : (weights : List Float) (gaps : List specs.Four) → length weights ≡ 0 → gaps ≡ specs.weighed_fours weights gaps
+weighed_none [] gaps none = refl
+weighed_none (_ ∷ _) gaps none = absurd omega
+
+weighed_some : (weights : List Float) (gaps : List specs.Four) → length weights ≢ 0 →
+  table (λ i. specs.scaled (item i weights) (specs.four_at i gaps)) (length gaps) ≡ specs.weighed_fours weights gaps
+weighed_some [] gaps some = absurd (some refl)
+weighed_some (_ ∷ _) gaps some = refl
+
+pub weigh-returns-then-len-eq0 {𝓁} : weigh-returns-then-len-eq0-goal {𝓁}
+weigh-returns-then-len-eq0 known =
+  known.end-gaps ∙ weighed_none known.args.weights.now known.args.gaps.old (omega only (known.if-len-eq0.is, known.len.ensures.value))
+
+pub weigh-returns {𝓁} : weigh-returns-goal {𝓁}
+weigh-returns known =
+  let old : List specs.Four = known.args.gaps.old in
+  let weights : List Float = known.args.weights.now in
+  known.end-gaps
+    ∙ fill_done (λ i. specs.scaled (item i weights) (specs.four_at i old)) known.loop-i.gaps old known.loop-i.i known.loop-i.invariant
+        (omega only (known.loop-i-test.is, known.len-2.ensures.value, known.loop-i.gaps-keeps_length))
+    ∙ weighed_some weights old (λ none. known.if-len-eq0.is (known.len.ensures.value ∙ none))
+
+trial_is : (rows : List (List Float)) (weights near : List Float) (place : ℕ) (new : List Float) (total : Float) → new ≡ specs.near_with rows weights near place → total ≡ specs.sum new →
+  ◌≡◌ {A = Trial} (record { place = place; near = new; total = total }) (specs.trial_at rows weights near place)
+trial_is rows weights near place new total new_is total_is = λ k. record { place = place; near = new_is k; total = (total_is ∙ ap specs.sum new_is) k }
+
+-- One of the four gaps of all rows.
+gaps_are : (which place : ℕ) (rows : List (List Float)) (weights : List Float) (a b c d : List Float) (gaps : List specs.Four) →
+  gaps ≡ specs.weighed_fours weights (map (specs.four_gaps a b c d) rows) →
+  map (λ row. specs.part which (specs.four_gaps a b c d row)) rows ≡ map (specs.gap (line place rows)) rows →
+  map (specs.part which) gaps ≡ specs.weighed weights (map (specs.gap (line place rows)) rows)
+gaps_are which place rows weights a b c d gaps is one =
+  ap (map (specs.part which)) is ∙ part_weighed which weights (map (specs.four_gaps a b c d) rows)
+    ∙ ap (specs.weighed weights) (part_gaps which a b c d rows ∙ one)
 
 pub tried-returns {𝓁} : tried-returns-goal {𝓁}
 tried-returns known all_is =
   let rows : List (List Float) = known.args.rows.now in
+  let weights : List Float = known.args.weights.now in
   let near : List Float = known.args.near.now in
   let place : ℕ = known.picked-place.result in
-  let center : List Float = known.line-center.result.now in
-  let gaps : map (specs.part 0) known.deref.result.now ≡ map (specs.gap (line place rows)) rows =
-    ap (map (specs.part 0)) (known.deref.ensures.value ∙ known.each-gaps.ensures.value) ∙ part_gaps 0 center center center center rows
-      ∙ ap (λ c. map (specs.gap c) rows) known.line-center.ensures.value in
-  trial_is rows near place known.nearer-near.result known.sum-total.result
+  let center : List Float = line place rows in
+  let gaps = gaps_are 0 place rows weights center center center center known.deref.result.now (known.deref.ensures.value ∙ known.gaps_of-gaps.ensures.value) refl in
+  trial_is rows weights near place known.nearer-near.result known.sum-total.result
       (known.nearer-near.ensures.value ∙ ap (specs.lesser_all near) gaps) (known.sum-total.ensures.value ∙ ap specs.sum known.deref-2.ensures.value)
-    ∙ ap (specs.trial_at rows near) (known.picked-place.ensures.value ∙ (λ k. specs.picked (mul binary64 (known.uniform.ensures.value k) (all_is k)) near))
+    ∙ ap (specs.trial_at rows weights near) (known.picked-place.ensures.value ∙ (λ k. specs.picked (mul binary64 (known.uniform.ensures.value k) (all_is k)) near))
 
 -- That these three stand for this trial.
-abbrev Held : (rows : List (List Float)) (near : List Float) (gaps : List specs.Four) (which place : ℕ) (total : Float) → Trial → Type 0
-Held rows near gaps which place total trial =
-  (total ≡ trial.total) × (trial ≡ specs.trial_at rows near place) × (map (specs.part which) gaps ≡ map (specs.gap (line place rows)) rows)
+abbrev Held : (rows : List (List Float)) (weights near : List Float) (gaps : List specs.Four) (which place : ℕ) (total : Float) → Trial → Type 0
+Held rows weights near gaps which place total trial =
+  (total ≡ trial.total) × (trial ≡ specs.trial_at rows weights near place) × (map (specs.part which) gaps ≡ specs.weighed weights (map (specs.gap (line place rows)) rows))
 
-held_as : (rows : List (List Float)) (near : List Float) (gaps : List specs.Four) (w which p place : ℕ) (t total : Float) (trial : Trial) →
-  w ≡ which → p ≡ place → t ≡ total → Held rows near gaps which place total trial → Held rows near gaps w p t trial
-held_as rows near gaps w which p place t total trial w_is p_is t_is held =
-  (t_is ∙ held.0, held.1 ∙ ap (specs.trial_at rows near) (sym p_is),
-   ap (λ w. map (specs.part w) gaps) w_is ∙ held.2 ∙ ap (λ p. map (specs.gap (line p rows)) rows) (sym p_is))
+held_as : (rows : List (List Float)) (weights near : List Float) (gaps : List specs.Four) (w which p place : ℕ) (t total : Float) (trial : Trial) →
+  w ≡ which → p ≡ place → t ≡ total → Held rows weights near gaps which place total trial → Held rows weights near gaps w p t trial
+held_as rows weights near gaps w which p place t total trial w_is p_is t_is held =
+  (t_is ∙ held.0, held.1 ∙ ap (specs.trial_at rows weights near) (sym p_is),
+   ap (λ w. map (specs.part w) gaps) w_is ∙ held.2 ∙ ap (λ p. specs.weighed weights (map (specs.gap (line p rows)) rows)) (sym p_is))
 
 -- The better one of two trials.
-better_held : (rows : List (List Float)) (near : List Float) (gaps : List specs.Four) (which place next_which next_place w p : ℕ) (total next_total t : Float) (trial next : Trial) →
-  Held rows near gaps which place total trial → Held rows near gaps next_which next_place next_total next →
+better_held : (rows : List (List Float)) (weights near : List Float) (gaps : List specs.Four) (which place next_which next_place w p : ℕ) (total next_total t : Float) (trial next : Trial) →
+  Held rows weights near gaps which place total trial → Held rows weights near gaps next_which next_place next_total next →
   ((lt next_total total ≡ true) × (w ≡ next_which) × (p ≡ next_place) × (t ≡ next_total)) ⊎ ((lt next_total total ≡ false) × (w ≡ which) × (p ≡ place) × (t ≡ total)) →
-  Held rows near gaps w p t (specs.better trial next)
-better_held rows near gaps which place next_which next_place w p total next_total t trial next held other (inl case) =
+  Held rows weights near gaps w p t (specs.better trial next)
+better_held rows weights near gaps which place next_which next_place w p total next_total t trial next held other (inl case) =
   let test : lt next.total trial.total ≡ true = (λ k. lt (sym other.0 k) (sym held.0 k)) ∙ case.0 in
-  subst (Held rows near gaps w p t) (sym (ap (λ c. cond c next trial) test)) (held_as rows near gaps w next_which p next_place t next_total next case.1 case.2 case.3 other)
-better_held rows near gaps which place next_which next_place w p total next_total t trial next held other (inr case) =
+  subst (Held rows weights near gaps w p t) (sym (ap (λ c. cond c next trial) test)) (held_as rows weights near gaps w next_which p next_place t next_total next case.1 case.2 case.3 other)
+better_held rows weights near gaps which place next_which next_place w p total next_total t trial next held other (inr case) =
   let test : lt next.total trial.total ≡ false = (λ k. lt (sym other.0 k) (sym held.0 k)) ∙ case.0 in
-  subst (Held rows near gaps w p t) (sym (ap (λ c. cond c next trial) test)) (held_as rows near gaps w which p place t total trial case.1 case.2 case.3 held)
+  subst (Held rows weights near gaps w p t) (sym (ap (λ c. cond c next trial) test)) (held_as rows weights near gaps w which p place t total trial case.1 case.2 case.3 held)
 
 pub four_tried-returns {𝓁} : four_tried-returns-goal {𝓁}
 four_tried-returns known all_is =
   let rows : List (List Float) = known.args.rows.now in
+  let weights : List Float = known.args.weights.now in
   let near : List Float = known.args.near.now in
   let gaps : List specs.Four = known.deref.result.now in
   let r0 : specs.Random = known.args.random.old in
@@ -283,35 +370,34 @@ four_tried-returns known all_is =
   let at_1 : known.borrow-uniform.new ≡ r1 = known.uniform.ensures.rest in
   let at_2 : known.borrow-uniform-2.new ≡ r2 = known.uniform-2.ensures.rest ∙ ap (λ r. specs.step (specs.step r)) at_1 in
   let at_3 : known.borrow-uniform-3.new ≡ r3 = known.uniform-3.ensures.rest ∙ ap (λ r. specs.step (specs.step r)) at_2 in
-  let a : List Float = known.line.result.now in
-  let b : List Float = known.line-2.result.now in
-  let c : List Float = known.line-3.result.now in
-  let d : List Float = known.line-4.result.now in
-  let gaps_are : gaps ≡ map (specs.four_gaps a b c d) rows = known.deref.ensures.value ∙ known.each-gaps.ensures.value in
+  let a : List Float = line known.picked-a.result rows in
+  let b : List Float = line known.picked-b.result rows in
+  let c : List Float = line known.picked-c.result rows in
+  let d : List Float = line known.picked-d.result rows in
+  let made : gaps ≡ specs.weighed_fours weights (map (specs.four_gaps a b c d) rows) = known.deref.ensures.value ∙ known.gaps_of-gaps.ensures.value in
   let four = known.four_totals-p in
-  let held : (which place : ℕ) (total : Float) (random old : specs.Random) (uniform : Float) (center : List Float) →
+  let held : (which place : ℕ) (total : Float) (random old : specs.Random) (uniform : Float) →
       total ≡ specs.sum (specs.lesser_all near (map (specs.part which) gaps)) →
       place ≡ specs.picked (mul binary64 uniform known.args.all) near → uniform ≡ uniform_of old → old ≡ random →
-      center ≡ line place rows → map (λ row. specs.part which (specs.four_gaps a b c d row)) rows ≡ map (specs.gap center) rows →
-      Held rows near gaps which place total (specs.tried rows near random) =
-    λ which place total random old uniform center total_is place_is uniform_is old_is center_is part_is.
-      let gap : map (specs.part which) gaps ≡ map (specs.gap (line place rows)) rows =
-        ap (map (specs.part which)) gaps_are ∙ part_gaps which a b c d rows ∙ part_is ∙ ap (λ c. map (specs.gap c) rows) center_is in
-      let same : specs.tried rows near random ≡ specs.trial_at rows near place =
-        sym (ap (specs.trial_at rows near) (place_is ∙ (λ k. specs.picked (mul binary64 ((uniform_is ∙ ap uniform_of old_is) k) (all_is k)) near))) in
+      map (λ row. specs.part which (specs.four_gaps a b c d row)) rows ≡ map (specs.gap (line place rows)) rows →
+      Held rows weights near gaps which place total (specs.tried rows weights near random) =
+    λ which place total random old uniform total_is place_is uniform_is old_is part_is.
+      let gap = gaps_are which place rows weights a b c d gaps made part_is in
+      let same : specs.tried rows weights near random ≡ specs.trial_at rows weights near place =
+        sym (ap (specs.trial_at rows weights near) (place_is ∙ (λ k. specs.picked (mul binary64 ((uniform_is ∙ ap uniform_of old_is) k) (all_is k)) near))) in
       (total_is ∙ ap (λ g. specs.sum (specs.lesser_all near g)) gap ∙ sym (ap (λ t. t.total) same), same, gap) in
-  let zeroth = held 0 known.picked-a.result four.result.0 r0 r0 known.uniform.result a four.ensures.first known.picked-a.ensures.value known.uniform.ensures.value refl known.line.ensures.value refl in
-  let first = held 1 known.picked-b.result four.result.1 r1 known.borrow-uniform.new known.uniform-2.result b four.ensures.second known.picked-b.ensures.value known.uniform-2.ensures.value at_1 known.line-2.ensures.value refl in
-  let second = held 2 known.picked-c.result four.result.2 r2 known.borrow-uniform-2.new known.uniform-3.result c four.ensures.third known.picked-c.ensures.value known.uniform-3.ensures.value at_2 known.line-3.ensures.value refl in
-  let third = held 3 known.picked-d.result four.result.3 r3 known.borrow-uniform-3.new known.uniform-4.result d four.ensures.fourth known.picked-d.ensures.value known.uniform-4.ensures.value at_3 known.line-4.ensures.value refl in
+  let zeroth = held 0 known.picked-a.result four.result.0 r0 r0 known.uniform.result four.ensures.first known.picked-a.ensures.value known.uniform.ensures.value refl refl in
+  let first = held 1 known.picked-b.result four.result.1 r1 known.borrow-uniform.new known.uniform-2.result four.ensures.second known.picked-b.ensures.value known.uniform-2.ensures.value at_1 refl in
+  let second = held 2 known.picked-c.result four.result.2 r2 known.borrow-uniform-2.new known.uniform-3.result four.ensures.third known.picked-c.ensures.value known.uniform-3.ensures.value at_2 refl in
+  let third = held 3 known.picked-d.result four.result.3 r3 known.borrow-uniform-3.new known.uniform-4.result four.ensures.fourth known.picked-d.ensures.value known.uniform-4.ensures.value at_3 refl in
   let q = known.if-q-total in
   let r = known.if-r-total in
   let s = known.if-s-total in
-  let two = better_held rows near gaps 0 known.picked-a.result 1 known.picked-b.result q.value-field-0 q.value-field-1 four.result.0 four.result.1 q.value-field-2 _ _ zeroth first
+  let two = better_held rows weights near gaps 0 known.picked-a.result 1 known.picked-b.result q.value-field-0 q.value-field-1 four.result.0 four.result.1 q.value-field-2 _ _ zeroth first
     (elim q.branch [ inl way ↦ inl (way.if-q-total.is, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) | inr way ↦ inr (way.if-q-total.is, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) ]) in
-  let three = better_held rows near gaps q.value-field-0 q.value-field-1 2 known.picked-c.result r.value-field-0 r.value-field-1 q.value-field-2 four.result.2 r.value-field-2 _ _ two second
+  let three = better_held rows weights near gaps q.value-field-0 q.value-field-1 2 known.picked-c.result r.value-field-0 r.value-field-1 q.value-field-2 four.result.2 r.value-field-2 _ _ two second
     (elim r.branch [ inl way ↦ inl (way.if-r-total.is, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) | inr way ↦ inr (way.if-r-total.is, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) ]) in
-  let last = better_held rows near gaps r.value-field-0 r.value-field-1 3 known.picked-d.result s.value-field-0 s.value-field-1 r.value-field-2 four.result.3 s.value-field-2 _ _ three third
+  let last = better_held rows weights near gaps r.value-field-0 r.value-field-1 3 known.picked-d.result s.value-field-0 s.value-field-1 r.value-field-2 four.result.3 s.value-field-2 _ _ three third
     (elim s.branch [ inl way ↦ inl (way.if-s-total.is, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) | inr way ↦ inr (way.if-s-total.is, way.value-field-0-is, way.value-field-1-is, way.value-field-2-is) ]) in
   (λ k. record {
      place = s.value-field-1;
@@ -322,6 +408,7 @@ four_tried-returns known all_is =
 pub best_tried-loop-left-init {𝓁} : best_tried-loop-left-init-goal {𝓁}
 best_tried-loop-left-init known =
   let rows : List (List Float) = known.args.rows.now in
+  let weights : List Float = known.args.weights.now in
   let near : List Float = known.args.near.now in
   let tries : ℕ = known.args.tries in
   let random : specs.Random = known.args.random.old in
@@ -331,57 +418,87 @@ best_tried-loop-left-init known =
        inl way ↦
          let many : 4 ≤ tries = grind only (known.many.is, way.if-many.is) in
          let left : known.if-many-2.left ≡ tries - 3 = elim known.if-many-2.branch [ inl go ↦ go.left-is ∙ go.left.is | inr go ↦ absurd (grind_qf only (go.if-many-2.is, way.if-many.is)) ] in
-         (λ k. specs.more_tried rows near (left k - 1) ((way.best-is ∙ way.four_tried-best.ensures.value all_is) k) ((way.random-is ∙ way.four_tried-best.ensures.rest) k))
-           ∙ ap (λ n. specs.more_tried rows near n (specs.tried rows near random) (specs.step (specs.step random)))
+         (λ k. specs.more_tried rows weights near (left k - 1) ((way.best-is ∙ way.four_tried-best.ensures.value all_is) k) ((way.random-is ∙ way.four_tried-best.ensures.rest) k))
+           ∙ ap (λ n. specs.more_tried rows weights near n (specs.tried rows weights near random) (specs.step (specs.step random)))
                (let e : suc (suc (suc (tries - 3 - 1))) ≡ tries - 1 = omega only (many) in e)
      | inr way ↦
          let left : known.if-many-2.left ≡ tries = elim known.if-many-2.branch [ inl go ↦ absurd (grind_qf only (go.if-many-2.is, way.if-many.is)) | inr go ↦ go.left-is ] in
-         λ k. specs.more_tried rows near (left k - 1) ((way.best-is ∙ way.tried-best.ensures.value all_is) k) ((way.random-is ∙ way.tried-best.ensures.rest) k)
+         λ k. specs.more_tried rows weights near (left k - 1) ((way.best-is ∙ way.tried-best.ensures.value all_is) k) ((way.random-is ∙ way.tried-best.ensures.rest) k)
      ])
 
-pub spread_starts-loop-left-init {𝓁} : spread_starts-loop-left-init-goal {𝓁}
-spread_starts-loop-left-init known =
+pub spread-loop-left-init {𝓁} : spread-loop-left-init-goal {𝓁}
+spread-loop-left-init known =
   let rows : List (List Float) = known.args.rows.now in
-  let from : ℕ × List ℕ = below (length rows) (seeded known.args.seed) in
-  let drew : below known.len-3.result known.new-random.result ≡ from = λ k. below (known.len-3.ensures.value k) (known.new-random.ensures.value k) in
-  let first : known.below-first.result ≡ from.0 = known.below-first.ensures.value ∙ ap (λ p. p.0) drew in
-  let rest : known.borrow-below.new ≡ from.1 = known.below-first.ensures.rest ∙ ap (λ p. p.1) drew in
-  let center : List Float = known.line-center.result.now in
-  let near : known.firsts-near.result ≡ map (specs.gap (line from.0 rows)) rows =
-    known.firsts-near.ensures.value ∙ ap (map (specs.part 0)) (known.deref.ensures.value ∙ known.each-gaps.ensures.value)
-      ∙ part_gaps 0 center center center center rows ∙ (λ k. map (specs.gap ((known.line-center.ensures.value ∙ ap (λ i. line i rows) first) k)) rows) in
-  let one : known.borrow-push.new ≡ [ line from.0 rows ] =
+  let weights : List Float = known.args.weights.now in
+  let tries : ℕ = known.args.tries in
+  let random : specs.Random = known.args.random.old in
+  let shares : List Float = specs.shares weights (length rows) in
+  let from : ℕ = specs.any_of shares random in
+  let shares_are : known.shares-shares.result ≡ shares = known.shares-shares.ensures.value ∙ ap (specs.shares weights) known.len-3.ensures.value in
+  let first : known.picked-first.result ≡ from =
+    known.picked-first.ensures.value
+      ∙ (λ k. specs.picked (mul binary64 (known.uniform.ensures.value k) ((known.sum.ensures.value ∙ ap specs.sum (known.deref-2.ensures.value ∙ shares_are)) k)) ((known.deref.ensures.value ∙ shares_are) k)) in
+  let rest : known.borrow-uniform.new ≡ specs.step (specs.step random) = known.uniform.ensures.rest in
+  let center : List Float = line known.picked-first.result rows in
+  let near : known.firsts-near.result ≡ specs.weighed weights (map (specs.gap (line from rows)) rows) =
+    known.firsts-near.ensures.value
+      ∙ gaps_are 0 known.picked-first.result rows weights center center center center known.deref-3.result.now (known.deref-3.ensures.value ∙ known.gaps_of.ensures.value) refl
+      ∙ ap (λ i. specs.weighed weights (map (specs.gap (line i rows)) rows)) first in
+  let one : known.borrow-push.new ≡ [ line from rows ] =
     known.push.ensures.value ∙ ap (λ l. l ++ [ known.copied.result ]) known.new-centers.ensures.value
       ∙ ap (λ row. [ row ]) (known.copied.ensures.value ∙ known.line.ensures.value ∙ ap (λ i. line i rows) first) in
   let some : (eqb (length rows) 0 || eqb known.args.clusters 0) ≡ false = sym (ap (λ n. eqb n 0 || eqb known.args.clusters 0) known.len.ensures.value) ∙ known.if-len-clusters.is in
-  (λ k. one k ++ specs.more_centers rows known.args.tries (known.left.is k) (near k) (rest k))
-    ∙ sym (ap (λ t. cond t [] (specs.starts_from rows known.args.tries (known.args.clusters - 1) from.0 from.1)) some)
+  let is : specs.spread rows weights known.args.clusters tries random ≡ specs.spread_from rows weights tries (known.args.clusters - 1) from (specs.step (specs.step random)) =
+    ap (λ t. cond t ([], random) (specs.spread_from rows weights tries (known.args.clusters - 1) from (specs.step (specs.step random)))) some in
+  ((λ k. one k ++ (specs.more_centers rows weights tries (known.left.is k) (near k) (rest k)).0) ∙ sym (ap (λ p. p.0) is),
+   (λ k. (specs.more_centers rows weights tries (known.left.is k) (near k) (rest k)).1) ∙ sym (ap (λ p. p.1) is))
 
-centers_next : (rows : List (List Float)) (tries : ℕ) (left : ℕ) (near : List Float) (random : specs.Random) → 0 < left →
-  specs.more_centers rows tries left near random
-    ≡ line (specs.best_tried rows near tries random).0.place rows
-      ∷ specs.more_centers rows tries (left - 1) (specs.best_tried rows near tries random).0.near (specs.best_tried rows near tries random).1
-centers_next rows tries zero near random some = absurd omega
-centers_next rows tries (suc left) near random some =
-  ap (λ n. line (specs.best_tried rows near tries random).0.place rows
-      ∷ specs.more_centers rows tries n (specs.best_tried rows near tries random).0.near (specs.best_tried rows near tries random).1)
+centers_next : (rows : List (List Float)) (weights : List Float) (tries left : ℕ) (near : List Float) (random : specs.Random) → 0 < left →
+  specs.more_centers rows weights tries left near random
+    ≡ (line (specs.best_tried rows weights near tries random).0.place rows
+        ∷ (specs.more_centers rows weights tries (left - 1) (specs.best_tried rows weights near tries random).0.near (specs.best_tried rows weights near tries random).1).0,
+       (specs.more_centers rows weights tries (left - 1) (specs.best_tried rows weights near tries random).0.near (specs.best_tried rows weights near tries random).1).1)
+centers_next rows weights tries zero near random some = absurd omega
+centers_next rows weights tries (suc left) near random some =
+  ap (λ n. (line (specs.best_tried rows weights near tries random).0.place rows
+        ∷ (specs.more_centers rows weights tries n (specs.best_tried rows weights near tries random).0.near (specs.best_tried rows weights near tries random).1).0,
+       (specs.more_centers rows weights tries n (specs.best_tried rows weights near tries random).0.near (specs.best_tried rows weights near tries random).1).1))
     (let e : left ≡ suc left - 1 = omega in e)
 
-pub spread_starts-loop-left-preserved {𝓁} : spread_starts-loop-left-preserved-goal {𝓁}
-spread_starts-loop-left-preserved known =
+pub spread-loop-left-preserved {𝓁} : spread-loop-left-preserved-goal {𝓁}
+spread-loop-left-preserved known =
   let rows : List (List Float) = known.args.rows.now in
+  let weights : List Float = known.args.weights.now in
   let tries : ℕ = known.args.tries in
   let near : List Float = known.loop-left.near in
   let random : specs.Random = known.loop-left.random in
-  let seen : known.deref-2.result.now ≡ near = grind_qf only (known.deref-2.ensures.value) in
-  let best : known.best_tried-best.result ≡ (specs.best_tried rows near tries random).0 =
-    known.best_tried-best.ensures.value ∙ ap (λ l. (specs.best_tried rows l tries random).0) seen in
-  let rest : known.borrow-best_tried.new ≡ (specs.best_tried rows near tries random).1 =
-    known.best_tried-best.ensures.rest ∙ ap (λ l. (specs.best_tried rows l tries random).1) seen in
-  let row : known.copied-2.result ≡ line (specs.best_tried rows near tries random).0.place rows =
+  let found = specs.best_tried rows weights near tries random in
+  let seen : known.deref-4.result.now ≡ near = grind_qf only (known.deref-4.ensures.value) in
+  let best : known.best_tried-best.result ≡ found.0 =
+    known.best_tried-best.ensures.value ∙ ap (λ l. (specs.best_tried rows weights l tries random).0) seen in
+  let rest : known.borrow-best_tried.new ≡ found.1 =
+    known.best_tried-best.ensures.rest ∙ ap (λ l. (specs.best_tried rows weights l tries random).1) seen in
+  let row : known.copied-2.result ≡ line found.0.place rows =
     known.copied-2.ensures.value ∙ known.line-2.ensures.value ∙ ap (λ t. line t.place rows) best in
-  (λ k. (known.push-2.ensures.value ∙ ap (λ r. known.loop-left.centers ++ [ r ]) row) k ++ specs.more_centers rows tries (known.left-2.is k) (best k).near (rest k))
-    ∙ append_assoc known.loop-left.centers [ line (specs.best_tried rows near tries random).0.place rows ]
-        (specs.more_centers rows tries (known.loop-left.left - 1) (specs.best_tried rows near tries random).0.near (specs.best_tried rows near tries random).1)
-    ∙ sym (ap (λ l. known.loop-left.centers ++ l) (centers_next rows tries known.loop-left.left near random known.loop-left-test.is)) ∙ known.loop-left.invariant
+  let next = centers_next rows weights tries known.loop-left.left near random known.loop-left-test.is in
+  let after = specs.more_centers rows weights tries (known.loop-left.left - 1) found.0.near found.1 in
+  ((λ k. (known.push-2.ensures.value ∙ ap (λ r. known.loop-left.centers ++ [ r ]) row) k ++ (specs.more_centers rows weights tries (known.left-2.is k) (best k).near (rest k)).0)
+     ∙ append_assoc known.loop-left.centers [ line found.0.place rows ] after.0
+     ∙ sym (ap (λ p. known.loop-left.centers ++ p.0) next) ∙ known.loop-left.invariant.0,
+   (λ k. (specs.more_centers rows weights tries (known.left-2.is k) (best k).near (rest k)).1) ∙ sym (ap (λ p. p.1) next) ∙ known.loop-left.invariant.1)
 
+-- ---- Samples that may be near each other
+
+set_past : (xs : List Float) (i : ℕ) (x : Float) → length xs ≤ i → set xs i x ≡ xs
+set_past [] i x _ = refl
+set_past (_ ∷ xs) zero x past = absurd omega
+set_past (y ∷ xs) (suc i) x past = ap (λ l. y ∷ l) (set_past xs i x omega)
+
+pub clear-loop-place-preserved {𝓁} : clear-loop-place-preserved-goal {𝓁}
+clear-loop-place-preserved known =
+  let place = known.in-Some.field-0.now in
+  let head : known.loop-place.place-iterator ≡ place ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let now : known.if-place-len.shares ≡ set known.loop-place.shares place zero_float = elim known.if-place-len.branch [
+      inl way ↦ way.shares-is
+    | inr way ↦ way.shares-is ∙ sym (set_past known.loop-place.shares place zero_float (omega only (way.if-place-len.is, known.len.ensures.value))) ] in
+  ap (λ l. specs.cleared l known.borrow-next.new) now ∙ sym (ap (specs.cleared known.loop-place.shares) head) ∙ known.loop-place.invariant

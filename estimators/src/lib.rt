@@ -12,9 +12,10 @@ ghost { use Rattle.bayes.specs as of_bayes };
 ghost { use Rattle.boosting.specs as of_boosting };
 ghost { use Rattle.cluster.specs as of_cluster };
 ghost { use Rattle.forest.specs as of_forest };
+ghost { use Rattle.kmeans.specs as of_kmeans };
 ghost { use Rattle.linear.specs as of_linear };
-ghost { use Rattle.neighbors.specs as of_neighbors };
 ghost { use Rattle.preprocessing.specs as of_preprocessing };
+ghost { use Rattle.number_tree.specs as of_number_tree };
 ghost { use Rattle.tree.specs as of_tree };
 ghost { use Rattle.weighing.specs as of_weighing };
 ghost { from native.List use length };
@@ -25,11 +26,10 @@ use boosting::{Boosted, ManyBoosted};
 use forest::Forest;
 use linear::{Linear, Weighed};
 use math::{F, argmax};
-use model::{Clusterer, Estimator, Predictor, Transform, Transformer, Weighted};
+use model::{Clusterer, Estimator, Predictor, Transform, Transformer, Weighted, WeightedClusterer};
 use parallel::{Job, Rowwise};
 use preprocessing::{MinMaxScaler, StandardScaler};
-use random::Random;
-use tree::Tree;
+use tree::{Limits, Tree};
 use weighing::usable;
 
 /// A copy of some rows.
@@ -478,10 +478,12 @@ impl Weighted for Multinomial {
 pub struct KNeighborsClassifier {
     pub classes: usize,
     pub k: usize,
+    /// Whether a nearer neighbour counts more, as with `weights="distance"`.
+    pub by_distance: bool,
     pub threads: usize,
 }
 
-/// Keeps the samples, and answers with the most common class of the nearest ones.
+/// Keeps the samples, and answers with the class that has the most weight among the nearest ones.
 #[derive(Drop)]
 pub struct Votes {
     pub settings: KNeighborsClassifier,
@@ -493,12 +495,16 @@ impl Predictor for Votes {
     type Item = F;
     type Answer = usize;
 
-    ghost answer = { λ it row. of_neighbors.classified it.rows it.labels it.settings.classes it.settings.k row };
+    ghost answer = { specs.voted };
 
     fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
         total_if { 2 < this-call.lock_limit }
     {
-        nearby::classify_all(&self.rows, &self.labels, self.settings.classes, self.settings.k, rows, self.settings.threads)
+        let it = self.settings;
+        if it.by_distance {
+            return closeness::classify_all(&self.rows, &self.labels, it.classes, it.k, rows, it.threads);
+        }
+        nearby::classify_all(&self.rows, &self.labels, it.classes, it.k, rows, it.threads)
     }
 }
 
@@ -518,6 +524,8 @@ impl Estimator for KNeighborsClassifier {
 #[derive(Clone, Copy)]
 pub struct KNeighborsRegressor {
     pub k: usize,
+    /// Whether a nearer neighbour counts more, as with `weights="distance"`.
+    pub by_distance: bool,
     pub threads: usize,
 }
 
@@ -533,12 +541,16 @@ impl Predictor for Means {
     type Item = F;
     type Answer = F;
 
-    ghost answer = { λ it row. of_neighbors.regressed it.rows it.targets it.settings.k row };
+    ghost answer = { specs.averaged };
 
     fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
         total_if { 2 < this-call.lock_limit }
     {
-        nearby::regress_all(&self.rows, &self.targets, self.settings.k, rows, self.settings.threads)
+        let it = self.settings;
+        if it.by_distance {
+            return closeness::regress_all(&self.rows, &self.targets, it.k, rows, it.threads);
+        }
+        nearby::regress_all(&self.rows, &self.targets, it.k, rows, it.threads)
     }
 }
 
@@ -605,11 +617,13 @@ impl Weighted for GaussianNB {
     }
 }
 
-/// `DecisionTreeClassifier`, with its `max_depth`.
+/// `DecisionTreeClassifier`, with its `max_depth` and `min_samples_leaf`.
 #[derive(Clone, Copy)]
 pub struct DecisionTree {
     pub classes: usize,
     pub depth: usize,
+    /// How many samples each leaf has at least. 0 is the same as 1.
+    pub least: usize,
 }
 
 /// Answers with the most common class of the leaf.
@@ -638,23 +652,81 @@ impl Estimator for DecisionTree {
     type Target = usize;
     type Model = Grown;
 
-    ghost learned = { λ it rows targets width. Some (record { tree = of_tree.fit rows targets width it.classes it.depth }) };
+    ghost learned = { λ it rows targets width. Some (record { tree = of_tree.fit rows targets width (record { classes = it.classes; least = it.least }) it.depth }) };
 
     fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Grown> {
-        Some(Grown { tree: tree::fit(rows, targets, width, self.classes, self.depth) })
+        Some(Grown { tree: tree::fit(rows, targets, width, Limits { classes: self.classes, least: self.least }, self.depth) })
     }
 }
 
 impl Weighted for DecisionTree {
     ghost learned_weighted = {
-        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_tree.fit_weighted rows targets weights width it.classes it.depth })) None
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_tree.fit_weighted rows targets weights width (record { classes = it.classes; least = it.least }) it.depth })) None
     };
 
     fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Grown> {
         if !usable(weights, targets.len()) {
             return None;
         }
-        Some(Grown { tree: tree::fit_weighted(rows, targets, weights, width, self.classes, self.depth) })
+        let limits = Limits { classes: self.classes, least: self.least };
+        Some(Grown { tree: tree::fit_weighted(rows, targets, weights, width, limits, self.depth) })
+    }
+}
+
+/// `DecisionTreeRegressor`, with its `max_depth` and `min_samples_leaf`.
+#[derive(Clone, Copy)]
+pub struct DecisionTreeRegressor {
+    pub depth: usize,
+    /// How many samples each leaf has at least. 0 is the same as 1.
+    pub least: usize,
+}
+
+/// Answers with the mean of the leaf.
+#[derive(Drop)]
+pub struct NumberTree {
+    pub tree: Tree,
+}
+
+impl Predictor for NumberTree {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. of_tree.number it.tree row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.tree.number(row));
+        }
+        out
+    }
+}
+
+impl Estimator for DecisionTreeRegressor {
+    type Item = F;
+    type Target = F;
+    type Model = NumberTree;
+
+    ghost learned = {
+        λ it rows targets width. Some (record { tree = of_number_tree.fit rows targets (of_linear.constant of_linear.one (length targets)) width it.least it.depth })
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<NumberTree> {
+        let ones = linear::constant(1.0, targets.len());
+        Some(NumberTree { tree: number_tree::fit(rows, targets, &ones, width, self.least, self.depth) })
+    }
+}
+
+impl Weighted for DecisionTreeRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_number_tree.fit rows targets weights width it.least it.depth })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<NumberTree> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        Some(NumberTree { tree: number_tree::fit(rows, targets, weights, width, self.least, self.depth) })
     }
 }
 
@@ -923,16 +995,20 @@ impl Weighted for BoostingClassifier {
 
 // ---- K-means
 
-/// `KMeans`. With 0 `tries` the first centers are samples that are chosen at random, as with `init="random"`. Otherwise it
-/// chooses them far from each other, as `k-means++` does, each from so many samples. scikit-learn tries 2 plus the
-/// natural logarithm of `clusters`.
+/// `KMeans`. It runs `starts` times, each time from other first centers, and keeps the centers with the least inertia, as
+/// `n_init` says in scikit-learn. A run ends after `rounds` rounds, or once a round moves no center, as with `tol=0`.
 ///
-/// `RandomState` chooses others for the same seed. If there are fewer samples than clusters, each sample is a center.
+/// With 0 `tries` the first centers are samples that are chosen at random, as with `init="random"`. Otherwise they are
+/// far from each other, as `k-means++` chooses them, each from so many samples. scikit-learn tries 2 plus the natural
+/// logarithm of `clusters`. The same seed gives the same first centers as `RandomState` does there.
+///
+/// A cluster that loses all its rows keeps its center, while scikit-learn moves it to a row that is far from its own.
 #[derive(Clone, Copy)]
 pub struct KMeans {
     pub clusters: usize,
     pub rounds: usize,
     pub tries: usize,
+    pub starts: usize,
     pub seed: u32,
     pub threads: usize,
 }
@@ -942,20 +1018,6 @@ pub struct KMeans {
 pub struct Centers {
     pub centers: Vec<Vec<F>>,
     pub threads: usize,
-}
-
-/// Some samples, each at most once.
-pub fn starts(rows: &[Vec<F>], clusters: usize, seed: u32) -> Vec<Vec<F>>
-    ensures { result ≡ specs.starts rows.now clusters seed }
-{
-    let order = Random::new(seed).order(rows.len());
-    let mut out = Vec::new();
-    let mut i = 0;
-    while (i < clusters) && (i < order.len()) {
-        out.push(copied(line(rows, order[i])));
-        i += 1;
-    }
-    out
 }
 
 impl Predictor for Centers {
@@ -971,23 +1033,41 @@ impl Predictor for Centers {
     }
 }
 
+impl KMeans {
+    /// The settings that say which centers it finds.
+    pub fn plan(&self) -> kmeans::Plan
+        ensures { result ≡ specs.kmeans_plan self.now }
+    {
+        kmeans::Plan { clusters: self.clusters, rounds: self.rounds, tries: self.tries, starts: self.starts, seed: self.seed }
+    }
+}
+
 impl Clusterer for KMeans {
     type Model = Centers;
 
-    ghost grouped = {
-        λ it rows width.
-          record { centers = of_cluster.fit rows width (specs.first_centers rows it.clusters it.tries it.seed) it.rounds; threads = it.threads }
-    };
+    ghost grouped = { λ it rows width. record { centers = of_kmeans.fit rows [] width (specs.kmeans_plan it); threads = it.threads } };
 
     fn fit(&self, rows: &[Vec<F>], width: usize) -> Centers
         total_if { 2 < this-call.lock_limit }
     {
-        let first = if self.tries == 0 {
-            starts(rows, self.clusters, self.seed)
-        } else {
-            seeding::spread_starts(rows, self.clusters, self.tries, self.seed, self.threads)
-        };
-        Centers { centers: cluster::fit(rows, width, first, self.rounds, self.threads), threads: self.threads }
+        Centers { centers: kmeans::fit(rows, &[], width, &self.plan(), self.threads), threads: self.threads }
+    }
+}
+
+impl WeightedClusterer for KMeans {
+    ghost grouped_weighted = {
+        λ it rows weights width.
+          cond (of_weighing.usable weights (length rows))
+            (Some (record { centers = of_kmeans.fit rows weights width (specs.kmeans_plan it); threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], weights: &[F], width: usize) -> Option<Centers>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, rows.len()) {
+            return None;
+        }
+        Some(Centers { centers: kmeans::fit(rows, weights, width, &self.plan(), self.threads), threads: self.threads })
     }
 }
 

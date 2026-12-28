@@ -45,6 +45,7 @@ MODELS = [
     ("wine", "piped", "multinomial", [3], [0.5, 1e-9], lambda: LogisticRegression(C=0.5, solver="newton-cholesky", tol=1e-11, max_iter=5000), 1e-6),
     ("cancer", "piped", "neighbors", [9], [], lambda: KNeighborsClassifier(9), 1e-12),
     ("digits", "plain", "neighbors", [5], [], lambda: KNeighborsClassifier(5), 1e-12),
+    ("wine", "plain", "neighbors-close", [6], [], lambda: KNeighborsClassifier(6, weights="distance"), 1e-9),
     ("iris", "plain", "bayes", [], [1e-9], GaussianNB, 1e-7),
     ("cancer", "piped", "bayes", [], [1e-9], GaussianNB, 1e-7),
     ("wine", "piped", "tree", [2], [], lambda: DecisionTreeClassifier(max_depth=2, random_state=0), None),
@@ -54,7 +55,7 @@ MODELS = [
 @pytest.mark.parametrize("data,before,name,whole,others,model,near", MODELS, ids=[f"{one[0]}-{one[2]}" for one in MODELS])
 def test_chances_with_one_answer(data, before, name, whole, others, model, near):
     rows, labels, folds = classes(data, holes=0.1 if before == "piped" else 0.0)
-    if name == "neighbors":
+    if name.startswith("neighbors"):
         # Whole numbers lead to samples that are equally far, and of these scikit-learn takes any. This leaves none.
         rows = rows + 1e-3 * np.random.default_rng(5).random(rows.shape)
     areas, losses, ours = chances(before, name, whole, others, rows, folds, labels)

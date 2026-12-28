@@ -33,7 +33,7 @@ from sklearn.multiclass import OneVsRestClassifier
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures, RobustScaler, StandardScaler
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from threadpoolctl import threadpool_limits
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "parity"))
@@ -173,17 +173,17 @@ def logistic(d, program):
     return ["LogisticRegression fit", "LogisticRegression predict"], theirs, mine
 
 
-def neighbors(d, program, x=None, points=None):
+def neighbors(d, program, x=None, points=None, weights="uniform"):
     x, points = (d.x, d.points) if x is None else (x, points)
 
     def theirs():
-        spent, guess = timed(lambda: KNeighborsClassifier(5).fit(x, d.classes).predict(points))
+        spent, guess = timed(lambda: KNeighborsClassifier(5, weights=weights).fit(x, d.classes).predict(points))
         return [spent], guess
 
     def mine(guess, threads):
-        times, words = ours(program, "neighbors", threads, CLASSES, 5, matrix(x), counts(d.classes), matrix(points))
+        times, words = ours(program, "neighbors" if weights == "uniform" else "neighbors-close", threads, CLASSES, 5, matrix(x), counts(d.classes), matrix(points))
         return times, agreement(ints(words), guess, 1)
-    return [f"KNeighborsClassifier, {x.shape[1]} columns, {len(points)} points"], theirs, mine
+    return [f"KNeighborsClassifier{'' if weights == 'uniform' else ' by distance'}, {x.shape[1]} columns, {len(points)} points"], theirs, mine
 
 
 def neighbors_few(d, program):
@@ -194,6 +194,11 @@ def neighbors_few(d, program):
 def neighbors_many(d, program):
     rng = np.random.default_rng(d.n)
     return neighbors(d, program, rng.normal(size=(d.n, 3)), rng.normal(size=(min(d.n, 10_000), 3)))
+
+
+def neighbors_close(d, program):
+    rng = np.random.default_rng(d.n)
+    return neighbors(d, program, rng.normal(size=(d.n, 3)), rng.normal(size=(min(d.n, 10_000), 3)), "distance")
 
 
 def density(d, program, width=3):
@@ -272,6 +277,28 @@ def kmeans(d, program):
     return ["KMeans fit"], theirs, mine
 
 
+def several(d, program, weights):
+    """Ten starts of 8 clusters, with 4 tries for each center as scikit-learn has them, from the same random numbers."""
+    def theirs():
+        make = lambda: KMeans(8, n_init=10, max_iter=30, tol=0, algorithm="lloyd", random_state=0)
+        spent, model = timed(lambda: make().fit(d.blobs, sample_weight=weights))
+        return [spent], model
+
+    def mine(model, threads):
+        times, words = ours(program, "many_kmeans", threads, WIDTH, 8, 30, 4, 10, vector([] if weights is None else weights), matrix(d.blobs))
+        close(floats(words[:1]), model.inertia_, 1e-6)
+        return times, "same inertia"
+    return ["KMeans, 10 starts" + ("" if weights is None else ", weights")], theirs, mine
+
+
+def kmeans_starts(d, program):
+    return several(d, program, None)
+
+
+def kmeans_weighted(d, program):
+    return several(d, program, 0.5 + np.arange(len(d.blobs)) % 7)
+
+
 def bayes(d, program):
     def theirs():
         fit, model = timed(lambda: GaussianNB().fit(d.x, d.classes))
@@ -294,6 +321,18 @@ def tree(d, program):
         times, words = ours(program, "tree", WIDTH, CLASSES, 5, matrix(d.x), counts(d.classes))
         return times, agreement(ints(words), guess, 0.9)
     return ["DecisionTreeClassifier fit", "DecisionTreeClassifier predict"], theirs, mine
+
+
+def tree_numbers(d, program):
+    def theirs():
+        fit, model = timed(lambda: DecisionTreeRegressor(max_depth=5, random_state=0).fit(d.x, d.y))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "tree-numbers", WIDTH, 5, matrix(d.x), vector(d.y))
+        return times, np.mean(np.abs(floats(words) - guess) <= 1e-9 * np.abs(guess).max()) > 0.9
+    return ["DecisionTreeRegressor fit", "DecisionTreeRegressor predict"], theirs, mine
 
 
 def about_as_good(mine, theirs, slack=0.02):
@@ -556,19 +595,20 @@ def separation(d, program):
 
 def spread(d, program):
     def theirs():
-        spent, _ = timed(lambda: kmeans_plusplus(d.blobs, 8, n_local_trials=4, random_state=0))
-        return [spent], None
+        spent, (centers, _) = timed(lambda: kmeans_plusplus(d.blobs, 8, n_local_trials=4, random_state=0))
+        return [spent], centers
 
     def mine(result, threads):
         times, words = ours(program, "spread", threads, 8, matrix(d.blobs))
-        return times, "random"
+        return times, close(floats(words), result.ravel(), 0)
     return ["k-means++ starts (8)"], theirs, mine
 
 
 # The most rows to try. A tree's time grows with the square of them.
 OPERATIONS = {
     scaler: 100_000, classification: 100_000, regression: 100_000, squares: 100_000, ridge: 100_000,
-    logistic: 100_000, neighbors: 100_000, neighbors_few: 100_000, neighbors_many: 100_000, kmeans: 100_000, bayes: 100_000, tree: 100_000,
+    logistic: 100_000, neighbors: 100_000, neighbors_few: 100_000, neighbors_many: 100_000, neighbors_close: 100_000, kmeans: 100_000,
+    kmeans_starts: 100_000, kmeans_weighted: 100_000, bayes: 100_000, tree: 100_000, tree_numbers: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
     texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
@@ -578,7 +618,7 @@ OPERATIONS = {
     joining_grid: 10_000, joining_coarse: 10_000,
 }
 THREADED = {
-    squares, ridge, neighbors, neighbors_few, neighbors_many, kmeans, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
+    squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
     principal, exact_principal, lasso, one_vs_rest, multinomial, spread, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }

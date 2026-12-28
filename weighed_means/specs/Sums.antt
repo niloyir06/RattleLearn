@@ -1,0 +1,114 @@
+-- Why the sums that are added up piece by piece are those of each cluster's rows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use add_to, line, zeros
+from Rattle.algebra.specs.Sums use item_table, line_table
+from Rattle.cluster.specs use cuts
+from Rattle.cluster.specs.Gather use gathered
+from Rattle.math.specs use chosen, column, item, part, sum_from
+use Rattle.math.specs as math
+from Rattle.math.specs.Tables use length-over, table, table_same
+from Rattle.weighed_means.specs use
+    add_sums, cluster_sum, divided, lift, lifted, marked, moved_item, nothing, owners, piece, pieces, total, without_weight
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use drop, get_elem?, length, take
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some as found
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Rows and their weights
+
+pub without_weights : (weights : List Float) (rows : List (List Float)) → length weights ≡ length rows → map without_weight (marked weights rows) ≡ rows
+without_weights [] [] same = refl
+without_weights [] (_ ∷ _) same = absurd omega
+without_weights (_ ∷ _) [] same = absurd omega
+without_weights (_ ∷ weights) (row ∷ rows) same = ap (λ l. row ∷ l) (without_weights weights rows omega)
+
+pub marked_size : (weights : List Float) (rows : List (List Float)) → length weights ≡ length rows → length (marked weights rows) ≡ length rows
+marked_size [] [] same = refl
+marked_size [] (_ ∷ _) same = absurd omega
+marked_size (_ ∷ _) [] same = absurd omega
+marked_size (_ ∷ weights) (_ ∷ rows) same = ap suc (marked_size weights rows omega)
+
+pub marked_take : (n : ℕ) (weights : List Float) (rows : List (List Float)) → take n (marked weights rows) ≡ marked (take n weights) (take n rows)
+marked_take zero weights rows = refl
+marked_take (suc n) [] rows = refl
+marked_take (suc n) (_ ∷ _) [] = refl
+marked_take (suc n) (weight ∷ weights) (row ∷ rows) = ap (λ l. (weight ∷ row) ∷ l) (marked_take n weights rows)
+
+pub marked_drop : (n : ℕ) (weights : List Float) (rows : List (List Float)) → drop n (marked weights rows) ≡ marked (drop n weights) (drop n rows)
+marked_drop zero weights rows = refl
+marked_drop (suc n) [] rows = refl
+marked_drop (suc n) (_ ∷ weights) [] = none (drop n weights)
+  where
+    none : (weights : List Float) → [] ≡ marked weights []
+    none [] = refl
+    none (_ ∷ _) = refl
+marked_drop (suc n) (_ ∷ weights) (_ ∷ rows) = marked_drop n weights rows
+
+pub marked_part : (at end : ℕ) (weights : List Float) (rows : List (List Float)) →
+  part at end (marked weights rows) ≡ marked (part at end weights) (part at end rows)
+marked_part at end weights rows = ap (drop at) (marked_take end weights rows) ∙ marked_drop at (take end weights) (take end rows)
+
+pub lifted_at : (weights : List Float) (rows : List (List Float)) (i : ℕ) {weight : Float} {row : List Float} →
+  get_elem? weights i ≡ found weight → get_elem? rows i ≡ found row → get_elem? (map lift (marked weights rows)) i ≡ found (lifted weight row)
+lifted_at [] rows i one other = absurd grind_qf
+lifted_at (_ ∷ _) [] i one other = absurd grind_qf
+lifted_at (_ ∷ _) (_ ∷ _) zero one other = grind_qf only (one, other)
+lifted_at (_ ∷ weights) (_ ∷ rows) (suc i) one other = lifted_at weights rows i one other
+
+pub lifted_end : (weights : List Float) (rows : List (List Float)) (i : ℕ) → (length weights ≤ i) ⊎ (length rows ≤ i) → length (map lift (marked weights rows)) ≤ i
+lifted_end [] rows i past = omega
+lifted_end (_ ∷ _) [] i past = omega
+lifted_end (_ ∷ weights) (_ ∷ rows) zero past = elim past [ inl a ↦ absurd (omega only (a)) | inr b ↦ absurd (omega only (b)) ]
+lifted_end (_ ∷ weights) (_ ∷ rows) (suc i) past =
+  omega only (lifted_end weights rows i (elim past [ inl a ↦ inl (omega only (a)) | inr b ↦ inr (omega only (b)) ]))
+
+pub scaled_at : (weight : Float) (row : List Float) (i : ℕ) {x : Float} → get_elem? row i ≡ found x → mul binary64 weight x ≡ item i (map (mul binary64 weight) row)
+scaled_at weight [] i one = absurd grind_qf
+scaled_at weight (_ ∷ _) zero one = ap (mul binary64 weight) (let e : found _ ≡ found _ = sym one in grind_qf only (e))
+scaled_at weight (_ ∷ row) (suc i) one = scaled_at weight row i one
+
+pub scaled_past : (weight : Float) (row : List Float) (i : ℕ) → length row ≤ i → math.zero ≡ item i (map (mul binary64 weight) row)
+scaled_past weight [] i past = refl
+scaled_past weight (_ ∷ _) zero past = absurd omega
+scaled_past weight (_ ∷ row) (suc i) past = scaled_past weight row i omega
+
+-- ---- One cluster
+
+pub piece_sum : (width : ℕ) (centers all : List (List Float)) (cluster j : ℕ) → cluster < length centers → j < suc width →
+  item j (line cluster (piece width centers all)) ≡ cluster_sum centers all cluster j
+piece_sum width centers all cluster j inside below =
+  let start = table (λ _. nothing width) (length centers) in
+  let first : line cluster start ≡ nothing width = line_table (λ _. nothing width) (length centers) cluster inside in
+  let sums = gathered start (map lift all) (owners centers all) cluster (suc width)
+      (omega only (inside, length-over (λ _. nothing width) 0 (length centers))) (ap length first ∙ length-over _ 0 (suc width)) in
+  sums.1 j below
+    ∙ ap (λ x. sum_from x (chosen cluster (owners centers all) (column j (map lift all)))) (ap (item j) first ∙ item_table (λ _. math.zero) (suc width) j below)
+
+all_sums : (width : ℕ) (centers : List (List Float)) (cluster : ℕ) (sums : List Float) (parts : List (List (List Float))) →
+  cluster < length centers → length sums ≡ suc width →
+  (length (add_sums cluster sums (map (piece width centers) parts)) ≡ suc width)
+  × ((j : ℕ) → j < suc width → item j (add_sums cluster sums (map (piece width centers) parts)) ≡ sum_from (item j sums) (map (λ some. cluster_sum centers some cluster j) parts))
+all_sums width centers cluster sums [] inside size = (size, λ j _. refl)
+all_sums width centers cluster sums (some ∷ parts) inside size =
+  let next = add_to sums (line cluster (piece width centers some)) in
+  let rest = all_sums width centers cluster next parts inside (length-over _ 0 (length sums) ∙ size) in
+  (rest.0, λ j below.
+    rest.1 j below ∙ ap (λ x. sum_from x (map (λ some. cluster_sum centers some cluster j) parts))
+      (item_table (λ j. add binary64 (item j sums) (item j (line cluster (piece width centers some)))) (length sums) j (omega only (below, size))
+        ∙ ap (add binary64 (item j sums)) (piece_sum width centers some cluster j inside below)))
+
+pub moved_is : (width : ℕ) (centers all : List (List Float)) (cluster : ℕ) → cluster < length centers →
+  divided width (add_sums cluster (nothing width) (pieces width centers all)) (line cluster centers) ≡ table (moved_item centers all cluster) width
+moved_is width centers all cluster inside =
+  let sums = all_sums width centers cluster (nothing width) (cuts all) inside (length-over _ 0 (suc width)) in
+  let is : (j : ℕ) → j < suc width → item j (add_sums cluster (nothing width) (pieces width centers all)) ≡ total centers all cluster j = λ j below.
+      sums.1 j below ∙ ap (λ x. sum_from x (map (λ some. cluster_sum centers some cluster j) (cuts all))) (item_table (λ _. math.zero) (suc width) j below) in
+  let weight = is 0 omega in
+  table_same _ _ width (λ j below. λ k.
+    cond (lt math.zero (weight k)) (div binary64 (is (suc j) omega k) (weight k)) (item j (line cluster centers)))

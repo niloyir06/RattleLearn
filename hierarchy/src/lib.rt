@@ -7,16 +7,20 @@
 #![total]
 
 ghost { from Rattle.algebra.specs use line };
+ghost { from Rattle.hierarchy.specs.Nearest use Dist, between };
+ghost { from Rattle.hierarchy.specs.Runs use Placed, State };
+ghost { from Rattle.hierarchy.specs.Search use Among, Busy, Cuts, Extent, First, Flag, Into, Joined, Labelled, Marked, Sides, Sound, StateNext, Tied, Within, falses, is_not_of, is_of, span };
 ghost { from RattleIeee.Float use Float };
 ghost { from native.List use set };
 ghost { from std.List use map };
 
 use algebra::line;
 use boxes::reach_one;
-use math::{F, argmin, fused, item, squared_distance};
+use math::{F, argmin, fused, item, plain, squared_distance};
 use model::Grouper;
 use neighbors::{groups, is_full};
 use parallel::{Job, run};
+use visits::walk;
 
 /// How far apart two clusters are.
 #[derive(Clone, Copy)]
@@ -312,12 +316,425 @@ fn join_all(linkage: Linkage, all: &mut [Near], sizes: &mut [F]) -> Vec<Join>
     out
 }
 
+// ---- Single linkage
+
+// With single linkage, two clusters are as far apart as their two nearest rows. So all joins can be told from an order in
+// which each row is the nearest to those before it: rows that are near each other stand together there. It needs no memory
+// for the distances. Clusters that are equally near are the only difficulty, as their numbers say which come first.
+
+fn falses(size: usize) -> Vec<bool>
+    ensures { result ≡ falses size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(false);
+        i += 1;
+    }
+    out
+}
+
+fn span(start: usize, end: usize) -> Vec<usize>
+    ensures { result ≡ span start end }
+{
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end {
+        out.push(i);
+        i += 1;
+    }
+    out
+}
+
+/// The places that are of the cluster `b`, and the others.
+fn split(owner: &[usize], places: &[usize], b: usize) -> (Vec<usize>, Vec<usize>)
+    requires { Within (length owner.now) places.now }
+    ensures of { result.0 ≡ specs.kept (is_of b owner.now) places.now }
+    ensures others { result.1 ≡ specs.kept (is_not_of b owner.now) places.now }
+{
+    let (mut of, mut others) = (Vec::new(), Vec::new());
+    for &p in places {
+        if owner[p] == b {
+            of.push(p);
+        } else {
+            others.push(p);
+        }
+    }
+    (of, others)
+}
+
+/// From where to where no step is over `w`.
+fn extent(steps: &[F], at: usize, w: F) -> (usize, usize)
+    requires { at < length steps.now }
+    ensures { Extent steps.now w at result.0 result.1 }
+{
+    let mut start = at;
+    while (0 < start) && (steps[start] <= w) {
+        start -= 1;
+    }
+    let mut end = at + 1;
+    while (end < steps.len()) && (steps[end] <= w) {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// Whether all these places are of the cluster `b`.
+fn all_of(owner: &[usize], places: &[usize], b: usize) -> bool
+    requires { Within (length owner.now) places.now }
+    ensures { result ≡ true → specs.All (λ y. specs.label_at y owner.now ≡ b) places.now }
+{
+    for &p in places {
+        if owner[p] != b {
+            return false;
+        }
+    }
+    true
+}
+
+/// Marks the clusters of `others` that have a row at most `w` from the one at `x`.
+fn mark_from(rows: &[Vec<F>], order: &[usize], owner: &[usize], x: usize, others: &[usize], w: F, near: &mut Vec<bool>)
+    requires here { (x < length order.now) × (specs.label_at x order.now < length rows.now) }
+    requires others { Sound rows.now order.now owner.now (length near.old) others.now }
+    ensures { Marked rows.now order.now owner.now w [ x ] others.now near.old near.new }
+{
+    let point = &rows[order[x]];
+    for &y in others {
+        let cluster = owner[y];
+        if !near[cluster] {
+            if squared_distance(point, &rows[order[y]]) <= w {
+                near[cluster] = true;
+            }
+        }
+    }
+}
+
+/// Marks the clusters of `others` that have a row at most `w` from one of `fresh`.
+fn mark(rows: &[Vec<F>], order: &[usize], owner: &[usize], fresh: &[usize], others: &[usize], w: F, near: &mut Vec<bool>)
+    requires fresh { Sound rows.now order.now owner.now (length near.old) fresh.now }
+    requires others { Sound rows.now order.now owner.now (length near.old) others.now }
+    ensures { Marked rows.now order.now owner.now w fresh.now others.now near.old near.new }
+{
+    for &x in fresh {
+        mark_from(rows, order, owner, x, others, w, near);
+    }
+}
+
+/// The least cluster of `others` that is marked.
+fn least_marked(owner: &[usize], others: &[usize], near: &[bool]) -> Option<usize>
+    requires { Labelled owner.now (length near.now) others.now }
+    ensures found { (b : ℕ) → result ≡ Some b → First owner.now others.now near.now b }
+    ensures missing { result ≡ None → (y : ℕ) → Among y others.now → Flag (specs.label_at y owner.now) near.now → ⊥ }
+{
+    let mut best = None;
+    for &y in others {
+        let cluster = owner[y];
+        if near[cluster] {
+            let is_less = match best {
+                None => true,
+                Some(b) => cluster < b,
+            };
+            if is_less {
+                best = Some(cluster);
+            }
+        }
+    }
+    best
+}
+
+/// Joins the cluster `a` with all that it touches, first the one with the least number. This gives up if there would be more
+/// joins than there can be.
+fn absorb(
+    rows: &[Vec<F>],
+    order: &[usize],
+    steps: &[F],
+    place: &[usize],
+    w: F,
+    a: usize,
+    at: usize,
+    owner: &mut Vec<usize>,
+    out: &mut Vec<Join>,
+) -> bool
+    requires state { State rows.now order.now steps.now place.now w a out.old owner.old }
+    requires here { (at < length rows.now) × (specs.label_at at owner.old ≡ a) }
+    ensures state { result ≡ true → StateNext rows.now order.now steps.now place.now w a out.new owner.new }
+    ensures into { result ≡ true → Into (length rows.now) a owner.old owner.new }
+    ensures joined { result ≡ true → Joined (length rows.now) owner.old owner.new }
+{
+    let (start, end) = extent(steps, at, w);
+    let all = span(start, end);
+    let (mut fresh, mut others) = split(owner, &all, a);
+    if others.len() == 0 {
+        return true;
+    }
+    let mut near = falses(rows.len());
+    let mut left = rows.len();
+    while 0 < left {
+        if others.len() == 0 {
+            return true;
+        }
+        if rows.len() <= out.len() + 1 {
+            return false;
+        }
+        let mut b = owner[others[0]];
+        if !all_of(owner, &others, b) {
+            mark(rows, order, owner, &fresh, &others, w, &mut near);
+            fresh = Vec::new();
+            match least_marked(owner, &others, &near) {
+                None => return true,
+                Some(first) => b = first,
+            }
+        }
+        out.push(Join { into: a, from: b, gap: w.sqrt() });
+        let (new, rest) = split(owner, &others, b);
+        fresh = new;
+        others = rest;
+        rename(owner, b, a);
+        left -= 1;
+    }
+    false
+}
+
+/// The clusters on the two sides of the steps from `k` to before `m`.
+fn busy_of(cuts: &[usize], k: usize, m: usize, owner: &[usize]) -> Vec<bool>
+    requires inside { m ≤ length cuts.now }
+    requires cuts { (j : ℕ) → j < length cuts.now → (0 < specs.label_at j cuts.now) × (specs.label_at j cuts.now < length owner.now) }
+    requires owners { (p : ℕ) → p < length owner.now → specs.label_at p owner.now < length owner.now }
+    ensures long { length result ≡ length owner.now }
+    ensures sides { Sides cuts.now k m owner.now result }
+{
+    let mut busy = falses(owner.len());
+    let mut j = k;
+    while j < m {
+        let c = cuts[j];
+        busy[owner[c - 1]] = true;
+        busy[owner[c]] = true;
+        j += 1;
+    }
+    busy
+}
+
+/// All joins of clusters that are `w` apart.
+fn join_level(
+    rows: &[Vec<F>],
+    order: &[usize],
+    steps: &[F],
+    place: &[usize],
+    w: F,
+    busy: &[bool],
+    owner: &mut Vec<usize>,
+    out: &mut Vec<Join>,
+) -> bool
+    requires state { State rows.now order.now steps.now place.now w 0 out.old owner.old }
+    requires long { length busy.now ≡ length rows.now }
+    requires busy { Busy (length rows.now) steps.now owner.old w busy.now }
+    ensures state { result ≡ true → State rows.now order.now steps.now place.now w (length rows.now) out.new owner.new }
+    ensures joined { result ≡ true → Joined (length rows.now) owner.old owner.new }
+{
+    let mut a = 0;
+    while a < rows.len() {
+        if busy[a] {
+            let at = place[a];
+            if owner[at] == a {
+                if !absorb(rows, order, steps, place, w, a, at, owner, out) {
+                    return false;
+                }
+            }
+        }
+        a += 1;
+    }
+    true
+}
+
+/// The end of the steps from `k` on that are at most `w`.
+fn tied(steps: &[F], cuts: &[usize], k: usize, w: F) -> usize
+    requires here { k < length cuts.now }
+    requires cuts { (j : ℕ) → j < length cuts.now → specs.label_at j cuts.now < length steps.now }
+    ensures { Tied steps.now cuts.now w k result }
+{
+    let mut m = k + 1;
+    while (m < cuts.len()) && (steps[cuts[m]] <= w) {
+        m += 1;
+    }
+    m
+}
+
+/// When each row is visited, if the order has each row once.
+fn places_of(order: &[usize]) -> Option<Vec<usize>>
+    requires { (p : ℕ) → p < length order.now → specs.label_at p order.now < length order.now }
+    ensures { (place : List ℕ) → result ≡ Some place → Placed (length order.now) order.now place }
+{
+    let n = order.len();
+    let mut place = span(0, n);
+    let mut p = 0;
+    while p < n {
+        place[order[p]] = p;
+        p += 1;
+    }
+    let mut r = 0;
+    while r < n {
+        let at = place[r];
+        if n <= at {
+            return None;
+        }
+        if order[at] != r {
+            return None;
+        }
+        r += 1;
+    }
+    let mut q = 0;
+    while q < n {
+        if place[order[q]] != q {
+            return None;
+        }
+        q += 1;
+    }
+    Some(place)
+}
+
+/// The places of all steps but the first, from the least step on.
+fn by_size(steps: &[F]) -> Vec<usize> {
+    let mut keyed: Vec<(u64, usize)> = Vec::with_capacity(steps.len());
+    let mut c = 1;
+    while c < steps.len() {
+        keyed.push((plain(steps[c]).to_bits(), c));
+        c += 1;
+    }
+    keyed.sort_unstable();
+    let mut out = Vec::with_capacity(keyed.len());
+    for &(_, c) in &keyed {
+        out.push(c);
+    }
+    out
+}
+
+/// The same, once it is checked that they are right.
+fn cuts_of(steps: &[F]) -> Option<Vec<usize>>
+    ensures { (cuts : List ℕ) → result ≡ Some cuts → Cuts (length steps.now) steps.now cuts }
+{
+    let n = steps.len();
+    let cuts = by_size(steps);
+    let mut seat = span(0, n);
+    let mut j = 0;
+    while j < cuts.len() {
+        let c = cuts[j];
+        if (c == 0) || (n <= c) {
+            return None;
+        }
+        seat[c] = j;
+        j += 1;
+    }
+    let mut c = 1;
+    while c < n {
+        let at = seat[c];
+        if cuts.len() <= at {
+            return None;
+        }
+        if cuts[at] != c {
+            return None;
+        }
+        c += 1;
+    }
+    let mut i = 0;
+    while i < cuts.len() {
+        let step = steps[cuts[i]];
+        if !(step <= step) {
+            return None;
+        }
+        if (i + 1 < cuts.len()) && !(step <= steps[cuts[i + 1]]) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(cuts)
+}
+
+/// All joins with single linkage, from a walk through the rows.
+fn join_along(rows: &[Vec<F>], order: &[usize], steps: &[F]) -> Option<Vec<Join>>
+    requires dist { Dist (between rows.now) (length rows.now) }
+    requires walked { specs.Walked rows.now order.now steps.now }
+    ensures {
+        (joins : List types.Join) → result ≡ Some joins →
+          joins ≡ specs.joins types.Single (length rows.now - 1) (specs.start types.Single rows.now) (specs.ones (length rows.now))
+    }
+{
+    let place = match places_of(order) {
+        None => return None,
+        Some(place) => place,
+    };
+    let cuts = match cuts_of(steps) {
+        None => return None,
+        Some(cuts) => cuts,
+    };
+    let mut owner = Vec::with_capacity(rows.len());
+    for &row in order {
+        owner.push(row);
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    let mut k = 0;
+    while k < cuts.len() {
+        let c = cuts[k];
+        let w = steps[c];
+        let m = tied(steps, &cuts, k, w);
+        if m == k + 1 {
+            let (x, y) = (owner[c - 1], owner[c]);
+            if x != y {
+                if rows.len() <= out.len() + 1 {
+                    return None;
+                }
+                let (a, b) = if x < y { (x, y) } else { (y, x) };
+                out.push(Join { into: a, from: b, gap: w.sqrt() });
+                rename(&mut owner, b, a);
+            }
+        } else {
+            let busy = busy_of(&cuts, k, m, &owner);
+            if !join_level(rows, order, steps, &place, w, &busy, &mut owner, &mut out) {
+                return None;
+            }
+        }
+        k = m;
+    }
+    if out.len() + 1 != rows.len() {
+        return None;
+    }
+    Some(out)
+}
+
+/// All joins with single linkage, from a walk that each time visits the row nearest to those visited before.
+///
+/// It gives `None` if the rows aren't equally long, if an item isn't finite, or if a squared distance is too large.
+pub fn join_single(rows: &[Vec<F>]) -> Option<Vec<Join>>
+    ensures {
+        (joins : List types.Join) → result ≡ Some joins →
+          joins ≡ specs.joins types.Single (length rows.now - 1) (specs.start types.Single rows.now) (specs.ones (length rows.now))
+    }
+{
+    match walk(rows) {
+        None => None,
+        Some((order, steps)) => join_along(rows, &order, &steps),
+    }
+}
+
+fn is_single(linkage: Linkage) -> bool
+    ensures { result ≡ true → linkage ≡ types.Single }
+{
+    match linkage {
+        Linkage::Single => true,
+        _ => false,
+    }
+}
+
 impl Hierarchy {
-    /// All joins of the rows. It needs memory for the distance between any two of them.
+    /// All joins of the rows. It needs memory for the distance between any two of them, except with single linkage.
     pub fn fit(&self, rows: &[Vec<F>]) -> Joins
         ensures { result ≡ specs.hierarchy self.now.linkage rows.now }
         total_if { 2 < this-call.lock_limit }
     {
+        if is_single(self.linkage) {
+            if let Some(joins) = join_single(rows) {
+                return Joins { joins, size: rows.len() };
+            }
+        }
         let mut all = all_near(self.linkage, rows, self.threads);
         let mut sizes = ones(rows.len());
         let joins = join_all(self.linkage, &mut all, &mut sizes);

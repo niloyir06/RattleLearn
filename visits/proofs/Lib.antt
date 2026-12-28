@@ -1,0 +1,251 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.visits.crate.needs use
+    all_good-loop-r-preserved-goal, approach-loop-g-init-goal, approach-loop-g-preserved-goal, approach-returns-clause-low-goal, closer-returns-goal,
+    far-loop-g-preserved-goal, far-loop-t-init-goal, far-loop-t-preserved-goal, least_lane-loop-t-preserved-goal, walk-in_bounds-value-3-goal,
+    walk-in_bounds-value-goal, walk-loop-k-init-goal, walk-loop-k-preserved-goal
+use Rattle.visits.specs as specs
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.algebra.specs.Sums use item_table
+from Rattle.math.specs use forget_nan_bits, item, squared_distance
+from Rattle.math.specs.Order use le_of_lt, le_self, le_trans, lt_le_trans, not_above
+from Rattle.math.specs.Reading use item_found
+from Rattle.neighbors.specs use ArePacked, group_reaches
+from Rattle.neighbors.specs.Packing use item_set
+from Rattle.visits.specs.Walking use
+    Above, Near, Ready, Walking, at_least, distance_at, group_at, group_found, groups_long, inside_of, item_repeated, left_out, near_at, near_early, near_last,
+    near_other, near_same, pick, pick_cases, pick_first, pick_under, picked_lane, put_there, under_top, walking_first, walking_next
+from RattleGenerated.Prelude use Some, Bool, List, [], cond, eqb, false, inl, inr, length, refl, true, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌∷◌
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, inf
+from native.List use get_elem?, length-append, length-replicate, length-set, set
+from RattleOwnership.Slice.Masks use select_lanes
+from std.List use zip_with
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub all_good-loop-r-preserved {𝓁} : all_good-loop-r-preserved-goal {𝓁}
+all_good-loop-r-preserved known r before =
+  let rows : List (List Float) = known.args.rows.now in
+  let at = known.loop-r.r in
+  let good = known.is_good.ensures.value known.if-not-is_good.is in
+  let is : known.deref.result.now ≡ specs.line at rows = known.deref.ensures.value ∙ line_found rows at known.element-rows.is in
+  let cases : (at ≡ r) ⊎ (r < at) = omega only (before, known.r.is) in
+  elim cases [ inl now ↦ subst (λ r. specs.Good known.args.width (specs.line r rows)) now (subst (specs.Good known.args.width) is good) | inr early ↦ known.loop-r.invariant r early ]
+
+pub closer-returns {𝓁} : closer-returns-goal {𝓁}
+closer-returns known t inside =
+  let a : List Float = known.args.a.now in
+  let b : List Float = known.args.b.now in
+  let a_long : length a ≡ 8 = sym (ap length known.from_array-first.ensures.value) ∙ known.from_array-first.range-length in
+  let b_long : length b ≡ 8 = sym (ap length known.from_array-second.ensures.value) ∙ known.from_array-second.range-length in
+  ap (λ l. forget_nan_bits (item t l))
+      (known.to_array.ensures.value ∙ known.select.ensures.value ∙ ap (λ m. select_lanes m known.from_array-first.result known.from_array-second.result) known.simd_lt.ensures.value
+        ∙ (λ k. select_lanes (zip_with lt (known.from_array-first.ensures.value k) (known.from_array-second.ensures.value k)) (known.from_array-first.ensures.value k) (known.from_array-second.ensures.value k)))
+    ∙ picked_lane a b t (a_long ∙ sym b_long) (omega only (inside, a_long))
+
+pub least_lane-loop-t-preserved {𝓁} : least_lane-loop-t-preserved-goal {𝓁}
+least_lane-loop-t-preserved known =
+  let lanes : List Float = known.args.lanes.now in
+  let at = known.loop-t.t in
+  let least = known.loop-t.least in
+  let next = known.new-next.result in
+  let was = known.loop-t.invariant in
+  let next_is : next ≡ forget_nan_bits (item at lanes) = known.new-next.ensures.value ∙ ap forget_nan_bits (item_found lanes at known.element-lanes-2.is) in
+  let number : le next next ≡ true = (λ k. le (next_is k) (next_is k)) ∙ known.requires at known.loop-t-test.is in
+  let low : le least (forget_nan_bits (item 0 lanes)) ≡ true = was.1 0 was.0 omega in
+  (omega only (known.t.is),
+   λ t before inside.
+     let cases : (at ≡ t) ⊎ (t < at) = omega only (before, known.t.is) in
+     elim known.if-next-least.branch [
+         inl way ↦ elim cases [
+             inl now ↦ (λ k. le (way.least-is k) (sym (next_is ∙ ap (λ t. forget_nan_bits (item t lanes)) now) k)) ∙ number
+           | inr early ↦ ap (λ l. le l (forget_nan_bits (item t lanes))) way.least-is
+               ∙ le_of_lt next (forget_nan_bits (item t lanes)) (lt_le_trans next least (forget_nan_bits (item t lanes)) way.if-next-least.is (was.1 t early inside)) ]
+       | inr way ↦ elim cases [
+             inl now ↦ (λ k. le (way.least-is k) (sym (next_is ∙ ap (λ t. forget_nan_bits (item t lanes)) now) k))
+               ∙ at_least next least number (le_self least (forget_nan_bits (item 0 lanes)) low) way.if-next-least.is
+           | inr early ↦ ap (λ l. le l (forget_nan_bits (item t lanes))) way.least-is ∙ was.1 t early inside ] ])
+
+pub far-loop-t-init {𝓁} : far-loop-t-init-goal {𝓁}
+far-loop-t-init known = (length-replicate 8 _, λ t inside. ap (λ x. lt (forget_nan_bits x) (inf false)) (item_repeated _ 8 t inside))
+
+pub far-loop-t-preserved {𝓁} : far-loop-t-preserved-goal {𝓁}
+far-loop-t-preserved known =
+  let lanes = known.loop-t.lanes in
+  let at = known.loop-t.t in
+  let was = known.loop-t.invariant in
+  elim known.if-left-t.branch [
+      inl way ↦
+        (ap length way.lanes-is ∙ length-set lanes at _ ∙ was.0,
+         λ t inside.
+           let is : item t known.if-left-t.lanes ≡ cond (eqb t at) _ (item t lanes) = ap (item t) way.lanes-is ∙ item_set lanes at t _ (omega only (was.0, known.loop-t-test.is)) in
+           ap (λ x. lt (forget_nan_bits x) (inf false)) is ∙ either (eqb t at) _ (item t lanes) refl (was.1 t inside))
+    | inr way ↦ (ap length way.lanes-is ∙ was.0, λ t inside. ap (λ l. lt (forget_nan_bits (item t l)) (inf false)) way.lanes-is ∙ was.1 t inside) ]
+  where
+    either : (test : Bool) (v x : Float) → lt (forget_nan_bits v) (inf false) ≡ false → lt (forget_nan_bits x) (inf false) ≡ false → lt (forget_nan_bits (cond test v x)) (inf false) ≡ false
+    either true v x is _ = is
+    either false v x _ is = is
+
+pub far-loop-g-preserved {𝓁} : far-loop-g-preserved-goal {𝓁}
+far-loop-g-preserved known =
+  let out = known.loop-g.out in
+  let lanes = known.loop-t.lanes in
+  let was = known.loop-g.invariant in
+  (ap length known.push.ensures.value ∙ length-append out [ lanes ] ∙ omega only (was.0, known.g.is), omega only (known.g.is, known.loop-g-test.is),
+   λ r inside.
+     let cases : (r / 8 < known.loop-g.g) ⊎ (r / 8 ≡ known.loop-g.g) = omega only (inside, known.g.is) in
+     elim cases [
+         inl early ↦ ap (λ x. lt x (inf false)) (near_early out known.borrow-push.new r lanes known.push.ensures.value (omega only (early, was.0))) ∙ was.2 r (omega only (early))
+       | inr last ↦ ap (λ x. lt x (inf false)) (near_last out known.borrow-push.new r lanes known.push.ensures.value (omega only (last, was.0))) ∙ known.loop-t.invariant.1 (r % 8) omega ])
+
+pub approach-loop-g-init {𝓁} : approach-loop-g-init-goal {𝓁}
+approach-loop-g-init known =
+  (refl, omega, λ r never. absurd (omega only (never)), λ r _. refl, λ t inside. ap (λ x. le (forget_nan_bits x) (forget_nan_bits x)) (item_repeated _ 8 t inside), λ r never. absurd (omega only (never)))
+
+pub approach-loop-g-preserved {𝓁} : approach-loop-g-preserved-goal {𝓁}
+approach-loop-g-preserved known =
+  let point : List Float = known.args.point.now in
+  let packed : List (List (List Float)) = known.args.packed.now in
+  let old : List (List Float) = known.args.near.old in
+  let near = known.loop-g.near in
+  let near' = known.borrow-deref_mut.new in
+  let g = known.loop-g.g in
+  let least = known.loop-g.least in
+  let new = known.closer-new.result in
+  let was = known.loop-g.invariant in
+  let is : near' ≡ set near g new = sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l g new) known.deref_mut.ensures.before in
+  let lane : get_elem? near g ≡ Some known.element-value.value = sym (ap (λ l. get_elem? l g) known.deref-2.ensures.value) ∙ known.element-value.is in
+  let g_in : g < length near = inside_of near g lane in
+  let lanes_are : known.element-value.value ≡ specs.line g near = line_found near g lane in
+  -- The new distances of this group.
+  let made : (r : ℕ) → r / 8 ≡ g → near_at r near' ≡ pick (item (r % 8) (group_reaches (group_at (r / 8) packed) point)) (near_at r old) = λ r here.
+    let t = r % 8 in
+    near_same near near' g r new is g_in here
+      ∙ known.closer-new.ensures.value t omega
+      ∙ (λ k. pick
+           ((sym (item_table (λ i. forget_nan_bits (item i known.reach_one.result)) 8 t omega) ∙ ap (item t) known.reach_one.ensures.value
+              ∙ ap (λ s. item t (group_reaches s point)) (known.deref.ensures.value ∙ group_found packed g known.element-packed.is ∙ ap (λ g. group_at g packed) (sym here))) k)
+           ((ap (λ l. forget_nan_bits (item t l)) (lanes_are ∙ ap (λ g. specs.line g near) (sym here)) ∙ was.3 r (omega only (here))) k)) in
+  let low : (t : ℕ) → t < 8 → forget_nan_bits (item t known.closer-least.result) ≡ pick (forget_nan_bits (item t new)) (forget_nan_bits (item t least)) = λ t inside. known.closer-least.ensures.value t inside in
+  (ap length is ∙ length-set near g new ∙ was.0, omega only (known.g.is, known.loop-g-test.is, known.len.ensures.value),
+   λ r before.
+     let cases : (r / 8 ≡ g) ⊎ (r / 8 < g) = omega only (before, known.g.is) in
+     elim cases [ inl here ↦ made r here | inr early ↦ near_other near near' g r new is g_in (inl early) ∙ was.2 r early ],
+   λ r after. near_other near near' g r new is g_in (inr (omega only (after, known.g.is))) ∙ was.3 r (omega only (after, known.g.is)),
+   λ t inside.
+     let x = forget_nan_bits (item t new) in
+     let y = forget_nan_bits (item t least) in
+     (λ k. le (low t inside k) (low t inside k)) ∙ (elim (pick_cases x y) [
+         inl (is, less) ↦ (λ k. le (is k) (is k)) ∙ le_self x y (le_of_lt x y less)
+       | inr (is, _) ↦ (λ k. le (is k) (is k)) ∙ was.4 t inside ]),
+   λ r before number.
+     let t = r % 8 in
+     let x = forget_nan_bits (item t new) in
+     let y = forget_nan_bits (item t least) in
+     let y_number : le y y ≡ true = was.4 t omega in
+     let cases : (r / 8 ≡ g) ⊎ (r / 8 < g) = omega only (before, known.g.is) in
+     elim cases [
+         inl here ↦
+           (let same : near_at r near' ≡ x = near_same near near' g r new is g_in here in
+            let x_number : le x x ≡ true = sym (ap (λ x. le x x) same) ∙ number in
+            let both : le (pick x y) (pick x y) ≡ true = elim (pick_cases x y) [
+                inl (is, _) ↦ (λ k. le (is k) (is k)) ∙ x_number
+              | inr (is, _) ↦ (λ k. le (is k) (is k)) ∙ y_number ] in
+            (λ k. le (low t omega k) (same k)) ∙ pick_first x y x_number both)
+       | inr early ↦
+           (let same : near_at r near' ≡ near_at r near = near_other near near' g r new is g_in (inl early) in
+            (λ k. le (low t omega k) (same k)) ∙ pick_under x y (near_at r near) (was.5 r early (sym (ap (λ x. le x x) same) ∙ number))) ])
+
+pub approach-returns-clause-low {𝓁} : approach-returns-clause-low-goal {𝓁}
+approach-returns-clause-low known r inside number =
+  let near = known.loop-g.near in
+  let same : near_at r known.args.near.new ≡ near_at r near = ap (near_at r) known.end-near in
+  let early : r / 8 < known.loop-g.g = omega only (inside, known.loop-g-test.is, known.len.ensures.value) in
+  ap (le known.least_lane.result) same
+    ∙ le_trans known.least_lane.result (forget_nan_bits (item (r % 8) known.loop-g.least)) (near_at r near) (known.least_lane.ensures.value (r % 8) omega)
+        (known.loop-g.invariant.5 r early (sym (ap (λ x. le x x) same) ∙ number))
+
+-- ---- The walk
+
+pub walk-loop-k-init {𝓁} : walk-loop-k-init-goal {𝓁}
+walk-loop-k-init known =
+  let rows : List (List Float) = known.args.rows.now in
+  let many = groups_long known.len-width.result rows known.groups-packed.result known.groups-packed.ensures.value in
+  let cases : (known.len-n.result ≤ 0) ⊎ (0 < known.len-n.result) = omega in
+  (known.far-near.ensures.long ∙ known.len.ensures.value, ap length known.with_capacity-order.ensures.value, omega,
+   walking_first rows known.with_capacity-order.result known.with_capacity-steps.result known.far-near.result known.with_capacity-order.ensures.value known.with_capacity-steps.ensures.value
+     (λ r inside. known.far-near.ensures.far r (omega only (inside, many, known.len.ensures.value))),
+   elim cases [ inl nothing ↦ inl nothing | inr some ↦ inr (some, inl refl) ])
+
+pub walk-in_bounds-value {𝓁} : walk-in_bounds-value-goal {𝓁}
+walk-in_bounds-value known =
+  let rows : List (List Float) = known.args.rows.now in
+  let many = groups_long known.len-width.result rows known.groups-packed.result known.groups-packed.ensures.value in
+  let at_in : known.loop-k.at < known.len-n.result = elim known.loop-k.invariant.4 [ inl never ↦ absurd (omega only (never, known.loop-k-test.is)) | inr held ↦ held.0 ] in
+  omega only (many, at_in, known.len-n.ensures.value, known.loop-k.invariant.0, ap length known.deref_mut.ensures.before)
+
+pub walk-in_bounds-value-3 {𝓁} : walk-in_bounds-value-3-goal {𝓁}
+walk-in_bounds-value-3 known =
+  let rows : List (List Float) = known.args.rows.now in
+  let many = groups_long known.len-width.result rows known.groups-packed.result known.groups-packed.ensures.value in
+  let long : length known.borrow-deref_mut.new ≡ length known.loop-k.near =
+    sym (ap length known.deref_mut.ensures.after) ∙ known.deref_mut.range-last_length ∙ ap length known.deref_mut.ensures.before in
+  omega only (many, known.find.ensures.value known.in-Some.field-0 known.in-Some.is, known.len-n.ensures.value, known.loop-k.invariant.0, long, known.approach-bound.ensures.long,
+              ap length known.deref-then-k-n-2.ensures.value)
+
+pub walk-loop-k-preserved {𝓁} : walk-loop-k-preserved-goal {𝓁}
+walk-loop-k-preserved known =
+  let rows : List (List Float) = known.args.rows.now in
+  let width = known.len-width.result in
+  let packed = known.groups-packed.result in
+  let n = known.len-n.result in
+  let near = known.loop-k.near in
+  let mid = known.borrow-deref_mut.new in
+  let near' = known.borrow-approach.new in
+  let at = known.loop-k.at in
+  let step = known.loop-k.step in
+  let bound = known.approach-bound.result in
+  let was = known.loop-k.invariant in
+  let good = known.all_good.ensures.value known.if-not-all_good.is in
+  let many = groups_long width rows packed known.groups-packed.ensures.value in
+  let held : (at < n) × ((known.loop-k.k ≡ 0) ⊎ Ready n near at step) = elim was.4 [ inl never ↦ absurd (omega only (never, known.loop-k-test.is)) | inr held ↦ held ] in
+  let at_in : at < length rows = omega only (held.0, known.len-n.ensures.value) in
+  let lane : get_elem? near (at / 8) ≡ Some known.element-value.value = sym (ap (λ l. get_elem? l (at / 8)) known.deref_mut.ensures.before) ∙ known.element-value.is in
+  let long : length near' ≡ length packed =
+    known.approach-bound.ensures.long ∙ sym (ap length known.deref_mut.ensures.after) ∙ known.deref_mut.range-last_length ∙ ap length known.deref_mut.ensures.before ∙ was.0 in
+  let packed_is : length known.deref-2.result.now ≡ length packed = ap length known.deref-2.ensures.value in
+  let point_is : known.deref.result.now ≡ specs.line at rows = known.deref.ensures.value ∙ line_found rows at known.element-rows.is in
+  let near_is : (r : ℕ) → r < length rows → (y : Float) × (near_at r near' ≡ pick (squared_distance (specs.line at rows) (specs.line r rows)) y) × ((y ≡ near_at r near) ⊎ (le y y ≡ true → ⊥)) =
+    λ r inside.
+      (near_at r mid,
+       known.approach-bound.ensures.near r (omega only (inside, many, packed_is))
+         ∙ ap (λ d. pick d (near_at r mid))
+             ((λ k. item (r % 8) (group_reaches (group_at (r / 8) (known.deref-2.ensures.value k)) (point_is k)))
+               ∙ distance_at width rows packed (specs.line at rows) r known.groups-packed.ensures.value good (good at at_in).0 inside),
+       left_out near mid at r known.element-value.value _ lane (inside_of known.element-value.value (at % 8) known.element-value-2.is)
+         (put_there known.end-value known.deref_mut.ensures.before known.deref_mut.ensures.after) refl) in
+  let walking = walking_next width at step known.borrow-push.new known.borrow-push-2.new near' good was.3
+    (elim held.1 [ inl first ↦ inl (was.1 ∙ first) | inr ready ↦ inr (subst (λ n. Ready n near at step) known.len-n.ensures.value ready) ])
+    at_in known.push.ensures.value known.push-2.ensures.value near_is in
+  (long, ap length known.push.ensures.value ∙ length-append known.loop-k.order [ at ] ∙ omega only (was.1, known.k.is), omega only (known.k.is, known.loop-k-test.is), walking,
+   elim known.if-k-n.branch [
+       inr way ↦ inl way.if-k-n.is
+     | inl way ↦
+         (let next = way.in-Some.field-0 in
+          let next_in : next < n = way.find.ensures.value next way.in-Some.is in
+          let lane' : get_elem? near' (next / 8) ≡ Some way.element-value-3.value = sym (ap (λ l. get_elem? l (next / 8)) way.deref-then-k-n-2.ensures.value) ∙ way.element-value-3.is in
+          let there : near_at next near' ≡ known.if-k-n.step =
+            sym (way.step-is ∙ way.new-step-then-k-n.ensures.value
+              ∙ ap forget_nan_bits (item_found way.element-value-3.value (next % 8) way.element-value-4.is ∙ ap (item (next % 8)) (line_found near' (next / 8) lane'))) in
+          let low : le known.if-k-n.step bound ≡ true = ap (λ x. le x bound) way.step-is ∙ way.if-not-step-bound.is in
+          let bound_real : lt bound (inf false) ≡ true = sym (ap (lt bound) way.new.ensures.value) ∙ way.if-not-bound-new.is in
+          inr (subst (λ at. at < n) (sym way.at-is) next_in,
+               inr (record {
+                 is = ap (λ at. near_at at near') way.at-is ∙ there;
+                 real = under_top known.if-k-n.step bound low bound_real;
+                 least = λ r inside number. le_trans known.if-k-n.step bound (near_at r near') low (known.approach-bound.ensures.low r (omega only (inside, known.len-n.ensures.value, many, packed_is)) number);
+               }))) ])

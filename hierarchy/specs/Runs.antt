@@ -1,0 +1,298 @@
+-- Joining along a walk.
+--
+-- A walk visits the rows one by one, and its `c`-th step is the least distance from the rows before `c` to those from `c`
+-- on. Between two rows that are at most `w` apart, no step is over `w`. So the rows that are joined below some distance
+-- always stand next to each other in the walk, and a step whose two sides are in different clusters is where they meet.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.hierarchy.specs use top
+from Rattle.hierarchy.specs.Least use truth, not_both
+from Rattle.hierarchy.specs.Nearest use Dist, Next, Owned, Told, Touch, between, merged, same_or_not, told_next
+from Rattle.hierarchy.types use Join
+from Rattle.math.specs use item
+from Rattle.math.specs.Order use le_trans
+from Rattle.neighbors.specs use label_at
+from Rattle.visits.specs use Walked, apart_at
+from Rattle.visits.specs.Distances use Plus, same_float
+from RattleIeee.Arithmetic use sqrt
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use get_elem?, length, length-map
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What is known
+
+-- That `place` says when each row is visited.
+pub record Placed (n : ℕ) (order place : List ℕ) : Type 0 where
+  pub long : length place ≡ n
+  pub seat : (r : ℕ) → r < n → (label_at r place < n) × (label_at (label_at r place) order ≡ r)
+  pub back : (p : ℕ) → p < n → label_at (label_at p order) place ≡ p
+
+pub record Ground (rows : List (List Float)) (order : List ℕ) (steps : List Float) (place : List ℕ) : Type 0 where
+  pub dist : Dist (between rows) (length rows)
+  pub walked : Walked rows order steps
+  pub placed : Placed (length rows) order place
+
+-- That `out` are the first joins, and `owner` has the cluster of each row, in the order of the walk.
+pub record Kept (rows : List (List Float)) (order : List ℕ) (out : List Join) (owner : List ℕ) : Type 0 where
+  pub own : ℕ → ℕ
+  pub told : Told rows out own
+  pub long : length owner ≡ length rows
+  pub is : (p : ℕ) → p < length rows → label_at p owner ≡ own (label_at p order)
+
+-- That no step between the two is over `w`.
+abbrev pub Linked : List Float → Float → (p q : ℕ) → Type 0
+Linked steps w p q = (c : ℕ) → ((p < c) × (c ≤ q)) ⊎ ((q < c) × (c ≤ p)) → le (item c steps) w ≡ true
+
+abbrev pub Close : ℕ → List Float → List ℕ → Float → Type 0
+Close n steps owner w = (p q : ℕ) → p < n → q < n → label_at p owner ≡ label_at q owner → Linked steps w p q
+
+abbrev pub Open : ℕ → List Float → List ℕ → Float → Type 0
+Open n steps owner w = (c : ℕ) → suc c < n → label_at c owner ≢ label_at (suc c) owner → le w (item (suc c) steps) ≡ true
+
+-- That clusters before `a` are more than `w` from all others.
+abbrev pub Past : List (List Float) → List ℕ → List ℕ → Float → ℕ → Type 0
+Past rows order owner w a =
+  (p q : ℕ) → p < length rows → q < length rows → label_at p owner ≢ label_at q owner → le (apart_at rows order p q) w ≡ true → a ≤ label_at p owner
+
+abbrev pub Size : Float → Type 0
+Size w = Plus w × (lt w top ≡ true)
+
+pub record State (rows : List (List Float)) (order : List ℕ) (steps : List Float) (place : List ℕ) (w : Float) (a : ℕ) (out : List Join) (owner : List ℕ) : Type 0 where
+  pub ground : Ground rows order steps place
+  pub size : Size w
+  pub kept : Kept rows order out owner
+  pub close : Close (length rows) steps owner w
+  pub opened : Open (length rows) steps owner w
+  pub past : Past rows order owner w a
+
+-- That `a` and `b` touch, and `b` is the first of those that touch `a`.
+pub record Choice (rows : List (List Float)) (order : List ℕ) (w : Float) (owner : List ℕ) (a b : ℕ) : Type 0 where
+  pub touch : (i : ℕ) × (j : ℕ) × (i < length rows) × (j < length rows) × (label_at i owner ≡ a) × (label_at j owner ≡ b) × (le (apart_at rows order i j) w ≡ true)
+  pub first : a < b
+  pub nearest : (p q : ℕ) → p < length rows → q < length rows → label_at p owner ≡ a → label_at q owner ≢ a → le (apart_at rows order p q) w ≡ true → b ≤ label_at q owner
+
+abbrev pub renamed_to : (b a : ℕ) → List ℕ → List ℕ
+renamed_to b a owner = map (λ o. cond (eqb o b) a o) owner
+
+-- ---- Steps between two rows
+
+pub linked_back : (steps : List Float) (w : Float) (p q : ℕ) → Linked steps w p q → Linked steps w q p
+linked_back steps w p q linked c (inl one) = linked c (inr one)
+linked_back steps w p q linked c (inr one) = linked c (inl one)
+
+pub linked_on : (steps : List Float) (w : Float) (p q r : ℕ) → Linked steps w p q → Linked steps w q r → Linked steps w p r
+linked_on steps w p q r one other c (inl (after, before)) =
+  let cases : (c ≤ q) ⊎ (q < c) = omega in
+  elim cases [ inl low ↦ one c (inl (after, low)) | inr high ↦ other c (inl (high, before)) ]
+linked_on steps w p q r one other c (inr (after, before)) =
+  let cases : (c ≤ q) ⊎ (q < c) = omega in
+  elim cases [ inl low ↦ other c (inr (after, low)) | inr high ↦ one c (inr (high, before)) ]
+
+pub linked_self : (steps : List Float) (w : Float) (p : ℕ) → Linked steps w p p
+linked_self steps w p c (inl two) = absurd (omega only (two))
+linked_self steps w p c (inr two) = absurd (omega only (two))
+
+pub flip : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} → Ground rows order steps place →
+  (p q : ℕ) → p < length rows → q < length rows → apart_at rows order p q ≡ apart_at rows order q p
+flip {order} ground p q p_in q_in = ground.dist.1 (label_at p order) (label_at q order) (ground.walked.inside p p_in) (ground.walked.inside q q_in)
+
+pub near_linked : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} → Ground rows order steps place →
+  (w : Float) (p q : ℕ) → p < length rows → q < length rows → le (apart_at rows order p q) w ≡ true → Linked steps w p q
+near_linked {rows} {order} {steps} ground w p q p_in q_in small c (inl (after, before)) =
+  le_trans (item c steps) (apart_at rows order p q) w (ground.walked.under p c q after before q_in) small
+near_linked {rows} {order} {steps} ground w p q p_in q_in small c (inr (after, before)) =
+  le_trans (item c steps) (apart_at rows order q p) w (ground.walked.under q c p after before p_in) (subst (λ x. le x w ≡ true) (flip ground p q p_in q_in) small)
+
+-- Where a function leaves the value `a`, and where it comes to it.
+pub leaves : (f : ℕ → ℕ) (a p q : ℕ) → p ≤ q → f p ≡ a → f q ≢ a → (c : ℕ) × (p ≤ c) × (suc c ≤ q) × (f c ≡ a) × (f (suc c) ≢ a)
+leaves f a p none order here there = absurd (there (ap f (let e : 0 ≡ p = omega only (order) in e) ∙ here))
+leaves f a p (suc q) order here there =
+  let cases : (p ≡ suc q) ⊎ (p ≤ q) = omega in
+  elim cases [
+      inl same ↦ absurd (there (ap f (sym same) ∙ here))
+    | inr before ↦ elim (same_or_not (f q) a) [
+          inl is ↦ (q, before, omega, is, there)
+        | inr far ↦ (let (c, low, high, one, other) = leaves f a p q before here far in (c, low, omega only (high), one, other)) ] ]
+
+pub enters : (f : ℕ → ℕ) (a p q : ℕ) → p ≤ q → f p ≢ a → f q ≡ a → (c : ℕ) × (p ≤ c) × (suc c ≤ q) × (f c ≢ a) × (f (suc c) ≡ a)
+enters f a p none order here there = absurd (here (ap f (let e : p ≡ 0 = omega only (order) in e) ∙ there))
+enters f a p (suc q) order here there =
+  let cases : (p ≡ suc q) ⊎ (p ≤ q) = omega in
+  elim cases [
+      inl same ↦ absurd (here (ap f same ∙ there))
+    | inr before ↦ elim (same_or_not (f q) a) [
+          inl is ↦ (let (c, low, high, one, other) = enters f a p q before here is in (c, low, omega only (high), one, other))
+        | inr far ↦ (q, before, omega, far, there) ] ]
+
+-- Rows of different clusters are at least `w` apart.
+pub floor : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} → Ground rows order steps place →
+  (owner : List ℕ) (w : Float) → Open (length rows) steps owner w → (p q : ℕ) → p < length rows → q < length rows → label_at p owner ≢ label_at q owner →
+  le w (apart_at rows order p q) ≡ true
+floor {rows} {order} {steps} ground owner w opened p q p_in q_in apart =
+  let cases : (p < q) ⊎ (p ≡ q) ⊎ (q < p) = omega in
+  elim cases [
+      inl under ↦ up p q under q_in apart
+    | inr more ↦ elim more [
+          inl same ↦ absurd (apart (ap (λ p. label_at p owner) same))
+        | inr over ↦ subst (λ x. le w x ≡ true) (flip ground q p q_in p_in) (up q p over p_in (λ is. apart (sym is))) ] ]
+  where
+    up : (p q : ℕ) → p < q → q < length rows → label_at p owner ≢ label_at q owner → le w (apart_at rows order p q) ≡ true
+    up p q order_is q_in apart =
+      let (c, low, high, one, other) = leaves (λ p. label_at p owner) (label_at p owner) p q (omega only (order_is)) refl (λ is. apart (sym is)) in
+      le_trans w (item (suc c) steps) (apart_at rows order p q) (opened c (omega only (high, q_in)) (λ is. other (sym is ∙ one)))
+        (ground.walked.under p (suc c) q (omega only (low)) high q_in)
+
+-- Where no step between two rows is over `w`, rows of different clusters touch somewhere between them.
+pub find : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} → Ground rows order steps place →
+  (owner : List ℕ) (w : Float) (m p q : ℕ) → p < m → q < m → m ≤ length rows → Linked steps w p q → label_at p owner ≢ label_at q owner →
+  (i : ℕ) × (j : ℕ) × (i < length rows) × (j < length rows) × (label_at i owner ≢ label_at j owner) × (le (apart_at rows order i j) w ≡ true) × Linked steps w p i × Linked steps w p j
+find ground owner w none p q p_in q_in some_in linked apart = absurd omega
+find {rows} {order} {steps} ground owner w (suc m) p q p_in q_in some_in linked apart =
+  let cases : (p < q) ⊎ (p ≡ q) ⊎ (q < p) = omega in
+  elim cases [
+      inl under ↦
+        (let (i, before, is) = ground.walked.touch q (omega only (under)) (omega only (q_in, some_in)) in
+         let small : le (apart_at rows order i q) w ≡ true = subst (λ x. le x w ≡ true) (sym is) (linked q (inl (under, omega))) in
+         let i_in : i < length rows = omega only (before, q_in, some_in) in
+         let to_i : Linked steps w p i = linked_on steps w p q i linked (linked_back steps w i q (near_linked ground w i q i_in (omega only (q_in, some_in)) small)) in
+         elim (same_or_not (label_at i owner) (label_at q owner)) [
+             inr far ↦ (i, q, i_in, omega only (q_in, some_in), far, small, to_i, linked)
+           | inl same ↦ find ground owner w m p i (omega only (under, q_in)) (omega only (before, q_in)) (omega only (some_in)) to_i (λ is. apart (is ∙ same)) ])
+    | inr more ↦ elim more [
+          inl same ↦ absurd (apart (ap (λ p. label_at p owner) same))
+        | inr over ↦
+            (let (i, before, is) = ground.walked.touch p (omega only (over)) (omega only (p_in, some_in)) in
+             let small : le (apart_at rows order i p) w ≡ true = subst (λ x. le x w ≡ true) (sym is) (linked p (inr (over, omega))) in
+             let i_in : i < length rows = omega only (before, p_in, some_in) in
+             let to_i : Linked steps w p i = linked_back steps w i p (near_linked ground w i p i_in (omega only (p_in, some_in)) small) in
+             elim (same_or_not (label_at i owner) (label_at p owner)) [
+                 inr far ↦ (i, p, i_in, omega only (p_in, some_in), far, small, to_i, linked_self steps w p)
+               | inl same ↦
+                   (let (k, l, k_in, l_in, differ, near, to_k, to_l) =
+                      find ground owner w m i q (omega only (before, p_in)) (omega only (over, p_in)) (omega only (some_in))
+                        (linked_on steps w i p q (linked_back steps w p i to_i) linked) (λ is. apart (sym same ∙ is)) in
+                    (k, l, k_in, l_in, differ, near, linked_on steps w p i k to_i to_k, linked_on steps w p i l to_i to_l)) ]) ] ]
+
+pub size_at : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} → Ground rows order steps place →
+  (c : ℕ) → 0 < c → c < length rows → Size (item c steps)
+size_at {order} ground c some_c c_in =
+  let (p, before, is) = ground.walked.touch c some_c c_in in
+  (subst Plus is (ground.dist.0 (label_at p order) (label_at c order) (ground.walked.inside p (omega only (before, c_in))) (ground.walked.inside c c_in)),
+   ground.walked.real c some_c c_in)
+
+-- ---- One join
+
+pub label_map : (f : ℕ → ℕ) (owner : List ℕ) (p : ℕ) → p < length owner → label_at p (map f owner) ≡ f (label_at p owner)
+label_map f [] p inside = absurd omega
+label_map f (_ ∷ _) none _ = refl
+label_map f (_ ∷ owner) (suc p) inside = label_map f owner p omega
+
+pub now_at : (a b : ℕ) (owner new : List ℕ) → new ≡ renamed_to b a owner → (p : ℕ) → p < length owner →
+  ((label_at p owner ≡ b) × (label_at p new ≡ a)) ⊎ ((label_at p owner ≢ b) × (label_at p new ≡ label_at p owner))
+now_at a b owner new is p p_in =
+  let now : label_at p new ≡ cond (eqb (label_at p owner) b) a (label_at p owner) = ap (label_at p) is ∙ label_map (λ o. cond (eqb o b) a o) owner p p_in in
+  elim (same_or_not (label_at p owner) b) [
+      inl same ↦ inl (same, now ∙ ap (λ t. cond t a (label_at p owner)) (let t : eqb (label_at p owner) b ≡ true = grind only (same) in t))
+    | inr apart ↦ inr (apart, now ∙ ap (λ t. cond t a (label_at p owner)) (let t : eqb (label_at p owner) b ≡ false = grind only (apart) in t)) ]
+
+-- Rows of one cluster stay together.
+pub together : (a b : ℕ) (owner new : List ℕ) → new ≡ renamed_to b a owner → (p q : ℕ) → p < length owner → q < length owner →
+  label_at p owner ≡ label_at q owner → label_at p new ≡ label_at q new
+together a b owner new is p q p_in q_in same =
+  ap (label_at p) is ∙ label_map (λ o. cond (eqb o b) a o) owner p p_in ∙ ap (λ o. cond (eqb o b) a o) same
+    ∙ sym (ap (label_at q) is ∙ label_map (λ o. cond (eqb o b) a o) owner q q_in)
+
+pub join_step : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} (w : Float) (a b : ℕ) (out new : List Join) (owner owner' : List ℕ) (gap : Float) →
+  State rows order steps place w a out owner → Choice rows order w owner a b → length out + 1 < length rows → gap ≡ sqrt binary64 w →
+  new ≡ out ++ [ record { into = a; from = b; gap = gap } ] → owner' ≡ renamed_to b a owner → State rows order steps place w a new owner'
+join_step {rows} {order} {steps} {place} w a b out new owner owner' gap state choice room gap_is new_is owner_is = record {
+    ground = ground;
+    size = state.size;
+    kept = record {
+      own = merged a b own;
+      told = told_next rows out new own a b w gap ground.dist room next gap_is new_is state.kept.told;
+      long = ap length owner_is ∙ length-map owner (λ o. cond (eqb o b) a o) ∙ long;
+      is = λ p p_in. ap (label_at p) owner_is ∙ label_map (λ o. cond (eqb o b) a o) owner p (in_owner p p_in) ∙ ap (λ o. cond (eqb o b) a o) (state.kept.is p p_in);
+    };
+    close = close;
+    opened = λ c c_in apart. state.opened c c_in (λ same. apart (together a b owner owner' owner_is c (suc c) (in_owner c (omega only (c_in))) (in_owner (suc c) c_in) same));
+    past = λ p q p_in q_in apart small.
+      let before = state.past p q p_in q_in (λ same. apart (together a b owner owner' owner_is p q (in_owner p p_in) (in_owner q q_in) same)) small in
+      elim (now_at a b owner owner' owner_is p (in_owner p p_in)) [ inl (_, is) ↦ omega only (is) | inr (_, is) ↦ omega only (is, before) ];
+  }
+  where
+    ground : Ground rows order steps place
+    ground = state.ground
+    own : ℕ → ℕ
+    own = state.kept.own
+    long : length owner ≡ length rows
+    long = state.kept.long
+    in_owner : (p : ℕ) → p < length rows → p < length owner
+    in_owner p p_in = omega only (p_in, long)
+    owned : Owned (length rows) own
+    owned = state.kept.told.2.0
+    -- Each cluster's number is its own.
+    itself : (p c : ℕ) → p < length rows → label_at p owner ≡ c → (c < length rows) × (own c ≡ c)
+    itself p c p_in is =
+      let held = owned (label_at p order) (ground.walked.inside p p_in) in
+      let own_is : own (label_at p order) ≡ c = sym (state.kept.is p p_in) ∙ is in
+      (omega only (held.0, own_is), sym (ap own own_is) ∙ held.1 ∙ own_is)
+    at : (r : ℕ) → r < length rows → (p : ℕ) × (p < length rows) × (label_at p order ≡ r) × (label_at p owner ≡ own r)
+    at r r_in =
+      let (p_in, there) = ground.placed.seat r r_in in
+      (label_at r place, p_in, there, state.kept.is (label_at r place) p_in ∙ ap own there)
+    next : Next (between rows) (length rows) own a b w
+    next =
+      let (i, j, i_in, j_in, i_a, j_b, small) = choice.touch in
+      let first = choice.first in
+      let apart : label_at i owner ≢ label_at j owner = λ same. absurd (omega only (same, i_a, j_b, first)) in
+      let O : (ℕ → ℕ) = λ p. label_at p order in
+      (first, (itself j b j_in j_b).0, (itself i a i_in i_a).1, (itself j b j_in j_b).1, state.size.1,
+       (O i, O j, ground.walked.inside i i_in, ground.walked.inside j j_in, sym (state.kept.is i i_in) ∙ i_a, sym (state.kept.is j j_in) ∙ j_b,
+        same_float (apart_at rows order i j) w (ground.dist.0 (O i) (O j) (ground.walked.inside i i_in) (ground.walked.inside j j_in)) state.size.0 small
+          (floor ground owner w state.opened i j i_in j_in apart)),
+       (λ r s r_in s_in differ.
+          let (p, p_in, p_r, p_own) = at r r_in in
+          let (q, q_in, q_s, q_own) = at s s_in in
+          subst (λ x. le w x ≡ true) (λ k. between rows (p_r k) (q_s k)) (floor ground owner w state.opened p q p_in q_in (λ same. differ (sym p_own ∙ same ∙ q_own)))),
+       (λ r s r_in s_in under small.
+          let (p, p_in, p_r, p_own) = at r r_in in
+          let (q, q_in, q_s, q_own) = at s s_in in
+          let small' : le (apart_at rows order p q) w ≡ true = subst (λ x. le x w ≡ true) (λ k. between rows (sym p_r k) (sym q_s k)) small in
+          let from = state.past p q p_in q_in (λ same. absurd (omega only (same, p_own, q_own, under))) small' in
+          let cases : (a < own r) ⊎ (a ≡ own r) = omega only (from, p_own) in
+          elim cases [
+              inl later ↦ inl later
+            | inr here ↦ inr (here, (let e = choice.nearest p q p_in q_in (p_own ∙ sym here) (λ is. absurd (omega only (is, q_own, here, under))) small' in omega only (e, q_own))) ]))
+    to_i : (p : ℕ) → p < length rows → label_at p owner' ≡ a → Linked steps w p choice.touch.0
+    to_i p p_in is =
+      let (i, j, i_in, j_in, i_a, j_b, small) = choice.touch in
+      elim (now_at a b owner owner' owner_is p (in_owner p p_in)) [
+          inl (p_b, _) ↦ linked_on steps w p j i (state.close p j p_in j_in (p_b ∙ sym j_b)) (linked_back steps w i j (near_linked ground w i j i_in j_in small))
+        | inr (_, stays) ↦ state.close p i p_in i_in (sym stays ∙ is ∙ sym i_a) ]
+    close : Close (length rows) steps owner' w
+    close p q p_in q_in same =
+      let i = choice.touch.0 in
+      let by_a : label_at p owner' ≡ a → Linked steps w p q = λ p_a.
+        linked_on steps w p i q (to_i p p_in p_a) (linked_back steps w q i (to_i q q_in (sym same ∙ p_a))) in
+      elim (now_at a b owner owner' owner_is p (in_owner p p_in)) [
+          inl (_, p_a) ↦ by_a p_a
+        | inr (_, p_is) ↦ elim (now_at a b owner owner' owner_is q (in_owner q q_in)) [
+              inl (_, q_a) ↦ by_a (same ∙ q_a)
+            | inr (_, q_is) ↦ state.close p q p_in q_in (sym p_is ∙ same ∙ q_is) ] ]
+
+-- ---- After all joins of a cluster
+
+pub past_next : {rows : List (List Float)} {order : List ℕ} (owner : List ℕ) (w : Float) (a : ℕ) → Past rows order owner w a →
+  ((p q : ℕ) → p < length rows → q < length rows → label_at p owner ≡ a → label_at q owner ≢ a → le (apart_at rows order p q) w ≡ true → ⊥) →
+  Past rows order owner w (suc a)
+past_next owner w a past never p q p_in q_in apart small =
+  let from = past p q p_in q_in apart small in
+  let cases : (label_at p owner ≡ a) ⊎ (suc a ≤ label_at p owner) = omega in
+  elim cases [ inl is ↦ absurd (never p q p_in q_in is (λ q_a. apart (is ∙ sym q_a)) small) | inr later ↦ later ]

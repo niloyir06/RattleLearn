@@ -1,0 +1,230 @@
+-- What the loops of the search keep, step by step.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.boxes.specs use kept
+from Rattle.hierarchy.specs.Least use not_both, truth
+from Rattle.hierarchy.specs.Nearest use same_or_not
+from Rattle.hierarchy.specs.Runs use Ground, Placed, State
+from Rattle.hierarchy.specs.Search use
+    Among, Busy, Cuts, Extent, First, Flag, Into, Joined, Labelled, Leading, Marked, Marking, MarkingRows, Search, Sides, Sound, StateNext, Tied, Within,
+    among_all, among_first, among_none, busy_next, falses, over_from, sorted_from, span
+from Rattle.hierarchy.types use Join
+from Rattle.math.specs use item
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Tables use length-over, over
+from Rattle.neighbors.specs use label_at
+from Rattle.visits.specs use Walked, apart_at
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float
+from native.List use get_elem?, length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none as nothing, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub moved : {A : Type 0} {B : Type 0} (P : A → B → Type 0) {a a' : A} {b b' : B} → a ≡ a' → b ≡ b' → P a b → P a' b'
+moved P {b = b} a_is b_is held = subst (P _) b_is (subst (λ a. P a b) a_is held)
+
+pub inside_of : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x → i < length xs
+inside_of [] i found = absurd (grind_qf only (found))
+inside_of (_ ∷ xs) none found = omega
+inside_of (_ ∷ xs) (suc i) found = let e = inside_of xs i found in omega only (e)
+
+pub found_at : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x → label_at i xs ≡ x
+found_at [] i found = absurd (grind_qf only (found))
+found_at (_ ∷ _) none found = grind_qf only (found)
+found_at (_ ∷ xs) (suc i) found = found_at xs i found
+
+pub there_at : (xs : List ℕ) (i : ℕ) → i < length xs → get_elem? xs i ≡ some (label_at i xs)
+there_at [] i inside = absurd omega
+there_at (_ ∷ _) none _ = refl
+there_at (_ ∷ xs) (suc i) inside = there_at xs i omega
+
+-- ---- Lists
+
+pub kept_in : (test : ℕ → Bool) (out new xs rest : List ℕ) (p : ℕ) → xs ≡ p ∷ rest → test p ≡ true → new ≡ out ++ [ p ] → new ++ kept test rest ≡ out ++ kept test xs
+kept_in test out new xs rest p split passes is =
+  ap (λ l. l ++ kept test rest) is ∙ append_assoc out [ p ] (kept test rest)
+    ∙ ap (λ l. out ++ l) (sym (ap (kept test) split ∙ ap (λ t. cond t (p ∷ kept test rest) (kept test rest)) passes))
+
+pub kept_out : (test : ℕ → Bool) (out new xs rest : List ℕ) (p : ℕ) → xs ≡ p ∷ rest → test p ≡ false → new ≡ out → new ++ kept test rest ≡ out ++ kept test xs
+kept_out test out new xs rest p split fails is =
+  ap (λ l. l ++ kept test rest) is ∙ ap (λ l. out ++ l) (sym (ap (kept test) split ∙ ap (λ t. cond t (p ∷ kept test rest) (kept test rest)) fails))
+
+-- ---- Flags
+
+pub flag_same : (flags : List Bool) (r : ℕ) → r < length flags → Flag r (set flags r true)
+flag_same [] r inside = absurd omega
+flag_same (_ ∷ _) none _ = refl
+flag_same (_ ∷ flags) (suc r) inside = flag_same flags r omega
+
+pub flag_stays : (flags : List Bool) (i r : ℕ) → Flag r flags → Flag r (set flags i true)
+flag_stays [] i r flag = absurd (grind_qf only (flag))
+flag_stays (_ ∷ _) none none _ = refl
+flag_stays (_ ∷ _) none (suc r) flag = flag
+flag_stays (_ ∷ _) (suc i) none flag = flag
+flag_stays (_ ∷ flags) (suc i) (suc r) flag = flag_stays flags i r flag
+
+pub flag_before : (flags : List Bool) (i r : ℕ) → Flag r (set flags i true) → Flag r flags ⊎ (r ≡ i)
+flag_before [] i r flag = absurd (grind_qf only (flag))
+flag_before (_ ∷ _) none none _ = inr refl
+flag_before (_ ∷ _) none (suc r) flag = inl flag
+flag_before (_ ∷ _) (suc i) none flag = inl flag
+flag_before (_ ∷ flags) (suc i) (suc r) flag = elim (flag_before flags i r flag) [ inl was ↦ inl was | inr is ↦ inr (ap suc is) ]
+
+pub no_flag : (size r : ℕ) → Flag r (falses size) → ⊥
+no_flag size r flag = go 0 size r flag
+  where
+    from_false : some false ≡ some true → ⊥
+    from_false is = grind_qf only (is)
+    go : (start size r : ℕ) → Flag r (over (λ _. false) start size) → ⊥
+    go start none r flag = grind_qf only (flag)
+    go start (suc size) none flag = from_false flag
+    go start (suc size) (suc r) flag = go (start + 1) size r flag
+
+-- ---- Marking
+
+pub marking_step : {rows : List (List Float)} {order owner : List ℕ} {w : Float} {others left : List ℕ} {near now : List Bool} (x y : ℕ) (rest : List ℕ) (new : List Bool) →
+  Marking rows order owner w [ x ] others left near now → left ≡ y ∷ rest → length new ≡ length now → ((r : ℕ) → Flag r now → Flag r new) →
+  (le (apart_at rows order x y) w ≡ true → Flag (label_at y owner) new) →
+  ((r : ℕ) → Flag r new → Flag r now ⊎ ((label_at y owner ≡ r) × (le (apart_at rows order x y) w ≡ true))) → Marking rows order owner w [ x ] others rest near new
+marking_step {rows} {order} {owner} {w} x y rest new marking split long stays marks only_these = record {
+  long = long ∙ marking.long;
+  stays = λ r flag. stays r (marking.stays r flag);
+  within = λ z there. marking.within z (subst (Among z) (sym split) (suc there.0, there.1));
+  all = λ z t z_from t_other small. elim (marking.all z t z_from t_other small) [
+      inl flag ↦ inl (stays (label_at t owner) flag)
+    | inr left ↦ elim (among_first t y rest (subst (Among t) split left)) [
+          inl t_y ↦
+            (let z_x : z ≡ x = elim (among_first z x [] z_from) [ inl is ↦ is | inr never ↦ absurd (among_none never) ] in
+             inl (subst (λ t. Flag (label_at t owner) new) (sym t_y) (marks (subst (λ p. le p w ≡ true) (λ k. apart_at rows order (z_x k) (t_y k)) small))))
+        | inr later ↦ inr later ] ];
+  only_near = λ r flag. elim (only_these r flag) [
+      inl before ↦ marking.only_near r before
+    | inr (is, small) ↦ inr (x, y, (none, refl), marking.within y (subst (Among y) (sym split) (none, refl)), is, small) ];
+}
+
+pub rows_step : {rows : List (List Float)} {order owner : List ℕ} {w : Float} {from others left : List ℕ} {near now : List Bool} (x : ℕ) (rest : List ℕ) (new : List Bool) →
+  MarkingRows rows order owner w from others left near now → left ≡ x ∷ rest → Marked rows order owner w [ x ] others now new → MarkingRows rows order owner w from others rest near new
+rows_step {owner = owner} x rest new marking split marked = record {
+  long = marked.long ∙ marking.long;
+  stays = λ r flag. marked.stays r (marking.stays r flag);
+  within = λ z there. marking.within z (subst (Among z) (sym split) (suc there.0, there.1));
+  all = λ z t z_from t_other small. elim (marking.all z t z_from t_other small) [
+      inl flag ↦ inl (marked.stays (label_at t owner) flag)
+    | inr left ↦ elim (among_first z x rest (subst (Among z) split left)) [
+          inl z_x ↦ inl (marked.all z t (none, ap some (sym z_x)) t_other small)
+        | inr later ↦ inr later ] ];
+  only_near = λ r flag. elim (marked.only_near r flag) [
+      inl before ↦ marking.only_near r before
+    | inr (z, t, z_x, t_other, is, small) ↦
+        (let is_x : z ≡ x = elim (among_first z x [] z_x) [ inl is ↦ is | inr never ↦ absurd (among_none never) ] in
+         inr (z, t, marking.within z (subst (Among z) (sym split) (none, ap some (sym is_x))), t_other, is, small)) ];
+}
+
+-- ---- The least one marked
+
+-- The next one isn't marked.
+pub leading_skip : {owner others left : List ℕ} {near : List Bool} {best : Option ℕ} (y : ℕ) (rest : List ℕ) (best' : Option ℕ) → Leading owner others near left best → left ≡ y ∷ rest →
+  best' ≡ best → (Flag (label_at y owner) near → (b : ℕ) × (best ≡ some b) × (b ≤ label_at y owner)) → Leading owner others near rest best'
+leading_skip {owner} {near = near} y rest best' leading split same beaten = record {
+  within = λ z there. leading.within z (subst (Among z) (sym split) (suc there.0, there.1));
+  real = λ b is. leading.real b (sym same ∙ is);
+  least = λ z there flag. elim (leading.least z there flag) [
+      inl left ↦ elim (among_first z y rest (subst (Among z) split left)) [
+          inl is ↦ (let (b, b_is, low) = beaten (subst (λ z. Flag (label_at z owner) near) is flag) in inr (b, same ∙ b_is, subst (λ z. b ≤ label_at z owner) (sym is) low))
+        | inr later ↦ inl later ]
+    | inr (b, b_is, low) ↦ inr (b, same ∙ b_is, low) ];
+}
+
+-- The next one is marked, and before the best one.
+pub leading_take : {owner others left : List ℕ} {near : List Bool} {best : Option ℕ} (y : ℕ) (rest : List ℕ) (best' : Option ℕ) → Leading owner others near left best → left ≡ y ∷ rest →
+  best' ≡ some (label_at y owner) → Flag (label_at y owner) near → ((b : ℕ) → best ≡ some b → label_at y owner ≤ b) → Leading owner others near rest best'
+leading_take {owner} {near = near} y rest best' leading split now flag before = record {
+  within = λ z there. leading.within z (subst (Among z) (sym split) (suc there.0, there.1));
+  real = λ b is.
+    let b_is : label_at y owner ≡ b = grind_qf only (now, is) in
+    (y, leading.within y (subst (Among y) (sym split) (none, refl)), b_is, subst (λ r. Flag r near) b_is flag);
+  least = λ z there marked. elim (leading.least z there marked) [
+      inl left ↦ elim (among_first z y rest (subst (Among z) split left)) [
+          inl is ↦ inr (label_at y owner, now, (let e = ap (λ z. label_at z owner) is in omega only (e)))
+        | inr later ↦ inl later ]
+    | inr (b, b_is, low) ↦ inr (label_at y owner, now, (let e = before b b_is in omega only (e, low))) ];
+}
+
+-- ---- Places that are inside
+
+pub owner_in : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a : ℕ} {out : List Join} {owner : List ℕ} →
+  State rows order steps place w a out owner → (p : ℕ) → p < length rows → label_at p owner < length rows
+owner_in {order = order} state p p_in =
+  let held = state.kept.told.2.0 (label_at p order) (state.ground.walked.inside p p_in) in
+  omega only (held.0, state.kept.is p p_in)
+
+pub sound_all : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a : ℕ} {out : List Join} {owner : List ℕ} (n : ℕ) (places : List ℕ) →
+  State rows order steps place w a out owner → n ≡ length rows → ((y : ℕ) → Among y places → y < length rows) → Sound rows order owner n places
+sound_all {rows} {order} {owner = owner} n places state n_is inside =
+  among_all (λ p. (p < length order) × (label_at p order < length rows) × (p < length owner) × (label_at p owner < n)) places
+    (λ y there. let y_in = inside y there in let o_in = owner_in state y y_in in
+      (omega only (y_in, state.ground.walked.order_long), state.ground.walked.inside y y_in, omega only (y_in, state.kept.long), omega only (o_in, n_is)))
+
+pub labelled_all : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a : ℕ} {out : List Join} {owner : List ℕ} (n : ℕ) (places : List ℕ) →
+  State rows order steps place w a out owner → n ≡ length rows → ((y : ℕ) → Among y places → y < length rows) → Labelled owner n places
+labelled_all {rows} {owner = owner} n places state n_is inside =
+  among_all (λ p. (p < length owner) × (label_at p owner < n)) places
+    (λ y there. let y_in = inside y there in let o_in = owner_in state y y_in in (omega only (y_in, state.kept.long), omega only (o_in, n_is)))
+
+pub within_all : (n m : ℕ) (places : List ℕ) → n ≡ m → ((y : ℕ) → Among y places → y < m) → Within n places
+within_all n m places is inside = among_all (λ p. p < n) places (λ y there. let e = inside y there in omega only (e, is))
+
+pub others_inside : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near : List Bool} → Search rows order steps place w a at s e out owner fresh others near → (y : ℕ) → Among y others → y < length rows
+others_inside search y there = omega only ((search.others_in y there).1, search.extent.inside, search.state.ground.walked.steps_long)
+
+pub span_inside : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ} {out : List Join} {owner : List ℕ} →
+  State rows order steps place w a out owner → Extent steps w at s e → (y : ℕ) → Among y (span s e) → y < length rows
+span_inside {s = s} {e = e} state extent y there =
+  let held = over_from s (e - s) y there in omega only (held, extent.low, extent.high, extent.inside, state.ground.walked.steps_long)
+
+-- ---- Numbers and steps
+
+pub sides_step : (cuts : List ℕ) (k j c : ℕ) (owner : List ℕ) (busy new : List Bool) → Sides cuts k j owner busy → label_at j cuts ≡ c → 0 < c →
+  label_at (c - 1) owner < length busy → label_at c owner < length busy →
+  new ≡ set (set busy (label_at (c - 1) owner) true) (label_at c owner) true → Sides cuts k (j + 1) owner new
+sides_step cuts k j c owner busy new before is some_c one other new_is i d low high i_is =
+  let first = set busy (label_at (c - 1) owner) true in
+  let cases : (i < j) ⊎ (i ≡ j) = omega in
+  elim cases [
+      inl early ↦
+        (let flags = before i d low early i_is in
+         let keep : (r : ℕ) → Flag r busy → Flag r new = λ r flag. subst (Flag r) (sym new_is) (flag_stays first (label_at c owner) r (flag_stays busy (label_at (c - 1) owner) r flag)) in
+         (keep (label_at d owner) flags.0, keep (label_at (suc d) owner) flags.1))
+    | inr now ↦
+        (let c_is : c ≡ suc d = sym is ∙ ap (λ i. label_at i cuts) (sym now) ∙ i_is in
+         let d_is : c - 1 ≡ d = omega only (c_is) in
+         (subst (λ r. Flag r new) (ap (λ p. label_at p owner) d_is) (subst (Flag (label_at (c - 1) owner)) (sym new_is) (flag_stays first (label_at c owner) (label_at (c - 1) owner) (flag_same busy (label_at (c - 1) owner) one))),
+          subst (λ r. Flag r new) (ap (λ p. label_at p owner) c_is) (subst (Flag (label_at c owner)) (sym new_is)
+            (flag_same first (label_at c owner) (let e = length-set busy (label_at (c - 1) owner) true in omega only (other, e)))))) ]
+
+pub mark_same : {rows : List (List Float)} {order owner : List ℕ} {w : Float} {others left : List ℕ} {near now : List Bool} (x y : ℕ) (rest : List ℕ) (new : List Bool) →
+  Marking rows order owner w [ x ] others left near now → left ≡ y ∷ rest → new ≡ now → (le (apart_at rows order x y) w ≡ true → Flag (label_at y owner) now) →
+  Marking rows order owner w [ x ] others rest near new
+mark_same {owner = owner} x y rest new marking split same marks =
+  marking_step x y rest new marking split (ap length same) (λ r flag. subst (Flag r) (sym same) flag) (λ small. subst (Flag (label_at y owner)) (sym same) (marks small))
+    (λ r flag. inl (subst (Flag r) same flag))
+
+pub mark_put : {rows : List (List Float)} {order owner : List ℕ} {w : Float} {others left : List ℕ} {near now : List Bool} (x y : ℕ) (rest : List ℕ) (new : List Bool) →
+  Marking rows order owner w [ x ] others left near now → left ≡ y ∷ rest → new ≡ set now (label_at y owner) true → label_at y owner < length now →
+  le (apart_at rows order x y) w ≡ true → Marking rows order owner w [ x ] others rest near new
+mark_put {owner = owner} {now = now} x y rest new marking split is inside small =
+  let c = label_at y owner in
+  marking_step x y rest new marking split (ap length is ∙ length-set now c true) (λ r flag. subst (Flag r) (sym is) (flag_stays now c r flag))
+    (λ _. subst (Flag c) (sym is) (flag_same now c inside))
+    (λ r flag. elim (flag_before now c r (subst (Flag r) is flag)) [ inl was ↦ inl was | inr r_c ↦ inr (sym r_c, small) ])
+
+pub all_step : (P : ℕ → Type 0) {Q : Type 0} (xs rest : List ℕ) (p : ℕ) → xs ≡ p ∷ rest → P p → (All P xs → Q) → All P rest → Q
+all_step P xs rest p split here before later = before (subst (All P) (sym split) (here, later))
+
+pub none_left : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
+none_left [] _ = refl
+none_left (_ ∷ _) long = absurd (omega only (long))

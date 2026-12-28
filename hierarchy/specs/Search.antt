@@ -1,0 +1,713 @@
+-- How one cluster takes in all that it touches, first the one with the least number, and how the steps are gone through.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.boxes.specs use kept
+from Rattle.hierarchy.specs use ones, start, joins, top
+from Rattle.hierarchy.specs.Least use fails, not_both, truth
+from Rattle.hierarchy.specs.Nearest use between, dist_rows, same_or_not, told_start
+from Rattle.hierarchy.specs.Runs use
+    Choice, Close, Ground, Kept, Linked, Open, Past, Placed, Size, State, enters, find, flip, floor, join_step, leaves, linked_back, linked_on, linked_self,
+    near_linked, now_at, past_next, renamed_to, size_at, together
+from Rattle.hierarchy.types use Join, Single
+from Rattle.math.specs use item
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Order use le_trans
+from Rattle.math.specs.Tables use over
+from Rattle.neighbors.specs use label_at
+from Rattle.visits.specs use Walked, apart_at
+from Rattle.visits.specs.Distances use plus_number
+from RattleIeee.Arithmetic use sqrt
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none as nothing, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Members of a list
+
+abbrev pub Among : ℕ → List ℕ → Type 0
+Among p xs = (i : ℕ) × (get_elem? xs i ≡ some p)
+
+abbrev pub Flag : ℕ → List Bool → Type 0
+Flag r flags = get_elem? flags r ≡ some true
+
+pub among_first : (x y : ℕ) (xs : List ℕ) → Among x (y ∷ xs) → (x ≡ y) ⊎ Among x xs
+among_first x y xs (none, is) = inl (grind_qf only (is))
+among_first x y xs (suc i, is) = inr (i, is)
+
+pub among_none : {x : ℕ} → Among x [] → ⊥
+among_none (i, is) = grind_qf only (is)
+
+pub all_among : (P : ℕ → Type 0) (xs : List ℕ) (x : ℕ) → All P xs → Among x xs → P x
+all_among P [] x _ there = absurd (among_none there)
+all_among P (y ∷ xs) x all there = elim (among_first x y xs there) [
+    inl is ↦ subst P (sym is) all.0
+  | inr later ↦ all_among P xs x all.1 later ]
+
+pub among_all : (P : ℕ → Type 0) (xs : List ℕ) → ((x : ℕ) → Among x xs → P x) → All P xs
+among_all P [] _ = tt
+among_all P (y ∷ xs) each = (each y (none, refl), among_all P xs (λ x there. each x (suc there.0, there.1)))
+
+pub kept_from : (test : ℕ → Bool) (xs : List ℕ) (x : ℕ) → Among x (kept test xs) → Among x xs × (test x ≡ true)
+kept_from test [] x there = absurd (among_none there)
+kept_from test (y ∷ xs) x there = elim (truth (test y)) [
+    inl holds ↦ elim (among_first x y (kept test xs) (subst (Among x) (ap (λ t. cond t (y ∷ kept test xs) (kept test xs)) holds) there)) [
+        inl is ↦ ((none, ap some (sym is)), ap test is ∙ holds)
+      | inr later ↦ (let (at, passes) = kept_from test xs x later in ((suc at.0, at.1), passes)) ]
+  | inr fails ↦
+      (let (at, passes) = kept_from test xs x (subst (Among x) (ap (λ t. cond t (y ∷ kept test xs) (kept test xs)) fails) there) in
+       ((suc at.0, at.1), passes)) ]
+
+pub kept_there : (test : ℕ → Bool) (xs : List ℕ) (x : ℕ) → Among x xs → test x ≡ true → Among x (kept test xs)
+kept_there test [] x there _ = absurd (among_none there)
+kept_there test (y ∷ xs) x there passes = elim (truth (test y)) [
+    inl holds ↦ subst (Among x) (sym (ap (λ t. cond t (y ∷ kept test xs) (kept test xs)) holds)) (elim (among_first x y xs there) [
+        inl is ↦ (none, ap some (sym is))
+      | inr later ↦ (let at = kept_there test xs x later passes in (suc at.0, at.1)) ])
+  | inr fails ↦ subst (Among x) (sym (ap (λ t. cond t (y ∷ kept test xs) (kept test xs)) fails)) (elim (among_first x y xs there) [
+        inl is ↦ absurd (not_both passes (ap test is ∙ fails))
+      | inr later ↦ kept_there test xs x later passes ]) ]
+
+pub over_from : (s k p : ℕ) → Among p (over (λ i. i) s k) → (s ≤ p) × (p < s + k)
+over_from s none p there = absurd (among_none there)
+over_from s (suc k) p there = elim (among_first p s (over (λ i. i) (s + 1) k) there) [
+    inl is ↦ (omega only (is), omega only (is))
+  | inr later ↦ (let held = over_from (s + 1) k p later in (omega only (held.0), omega only (held.1))) ]
+
+pub over_there : (s k p : ℕ) → s ≤ p → p < s + k → Among p (over (λ i. i) s k)
+over_there s none p low high = absurd omega
+over_there s (suc k) p low high =
+  let cases : (s ≡ p) ⊎ (s + 1 ≤ p) = omega in
+  elim cases [ inl is ↦ (none, ap some is) | inr later ↦ (let at = over_there (s + 1) k p later (omega only (high)) in (suc at.0, at.1)) ]
+
+abbrev pub falses : ℕ → List Bool
+falses size = over (λ _. false) 0 size
+
+abbrev pub span : (start end : ℕ) → List ℕ
+span start end = over (λ i. i) start (end - start)
+
+-- That these are places in a list.
+abbrev pub Within : ℕ → List ℕ → Type 0
+Within n places = All (λ p. p < n) places
+
+abbrev pub Labelled : List ℕ → ℕ → List ℕ → Type 0
+Labelled owner n places = All (λ p. (p < length owner) × (label_at p owner < n)) places
+
+-- That these are places of rows, whose clusters are under `n`.
+abbrev pub Sound : List (List Float) → (order owner : List ℕ) → ℕ → List ℕ → Type 0
+Sound rows order owner n places = All (λ p. (p < length order) × (label_at p order < length rows) × (p < length owner) × (label_at p owner < n)) places
+
+-- ---- The rows that a cluster can touch
+
+abbrev pub is_of : ℕ → List ℕ → ℕ → Bool
+is_of b owner p = eqb (label_at p owner) b
+
+abbrev pub is_not_of : ℕ → List ℕ → ℕ → Bool
+is_not_of b owner p = not (eqb (label_at p owner) b)
+
+-- All rows that are linked to `at`, from `s` to before `e`.
+pub record Extent (steps : List Float) (w : Float) (at s e : ℕ) : Type 0 where
+  pub low : s ≤ at
+  pub high : at < e
+  pub inside : e ≤ length steps
+  pub small : (c : ℕ) → s < c → c < e → le (item c steps) w ≡ true
+  pub first : (s ≡ 0) ⊎ (le (item s steps) w ≡ false)
+  pub last : (e ≡ length steps) ⊎ (le (item e steps) w ≡ false)
+
+extent_in : (steps : List Float) (w : Float) (at s e : ℕ) → Extent steps w at s e → (q : ℕ) → q < length steps → Linked steps w at q → (s ≤ q) × (q < e)
+extent_in steps w at s e extent q q_in linked =
+  let low = extent.low in
+  let high = extent.high in
+  let sides : ((s ≤ q) × (q < e)) ⊎ (q < s) ⊎ (e ≤ q) = omega in
+  elim sides [
+      inl fine ↦ fine
+    | inr out ↦ elim out [
+          inl under ↦ elim extent.first [
+              inl is ↦ absurd (omega only (is, under))
+            | inr large ↦ absurd (not_both (linked s (inr (under, low))) large) ]
+        | inr over ↦ elim extent.last [
+              inl is ↦ absurd (omega only (is, over, q_in))
+            | inr large ↦ absurd (not_both (linked e (inl (high, over))) large) ] ] ]
+
+extent_linked : (steps : List Float) (w : Float) (at s e : ℕ) → Extent steps w at s e → (p q : ℕ) → s ≤ p → p < e → s ≤ q → q < e → Linked steps w p q
+extent_linked steps w at s e extent p q p_low p_high q_low q_high c (inl two) = extent.small c (omega only (two, p_low)) (omega only (two, q_high))
+extent_linked steps w at s e extent p q p_low p_high q_low q_high c (inr two) = extent.small c (omega only (two, q_low)) (omega only (two, p_high))
+
+-- The state of the search from the cluster `a`. `others` are the rows near it that it doesn't have, and `near` says for
+-- each cluster whether it is known to touch `a`. Only for the rows `fresh` this isn't known.
+pub record Search (rows : List (List Float)) (order : List ℕ) (steps : List Float) (place : List ℕ) (w : Float) (a at s e : ℕ)
+  (out : List Join) (owner fresh others : List ℕ) (near : List Bool) : Type 0 where
+  pub state : State rows order steps place w a out owner
+  pub extent : Extent steps w at s e
+  pub at_in : at < length rows
+  pub at_a : label_at at owner ≡ a
+  pub others_in : (y : ℕ) → Among y others → (s ≤ y) × (y < e) × (label_at y owner ≢ a)
+  pub others_all : (y : ℕ) → s ≤ y → y < e → label_at y owner ≢ a → Among y others
+  pub fresh_in : (x : ℕ) → Among x fresh → (x < length rows) × (label_at x owner ≡ a)
+  pub near_long : length near ≡ length rows
+  pub touched : (y : ℕ) → y < length rows → label_at y owner ≢ a → Flag (label_at y owner) near →
+    (i : ℕ) × (j : ℕ) × (i < length rows) × (j < length rows) × (label_at i owner ≡ a) × (label_at j owner ≡ label_at y owner) × (le (apart_at rows order i j) w ≡ true)
+  pub seen : (x y : ℕ) → x < length rows → y < length rows → label_at x owner ≡ a → label_at y owner ≢ a → le (apart_at rows order x y) w ≡ true →
+    Flag (label_at y owner) near ⊎ Among x fresh
+
+-- What touches the cluster is one of the others.
+pub reached : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near : List Bool} → Search rows order steps place w a at s e out owner fresh others near →
+  (x y : ℕ) → x < length rows → y < length rows → label_at x owner ≡ a → label_at y owner ≢ a → le (apart_at rows order x y) w ≡ true → Among y others
+reached {rows} {order} {steps} {place} {w} {a} {at} {s} {e} search x y x_in y_in x_a y_not small =
+  let state = search.state in
+  let inside = extent_in steps w at s e search.extent y (omega only (y_in, state.ground.walked.steps_long))
+    (linked_on steps w at x y (state.close at x search.at_in x_in (search.at_a ∙ sym x_a)) (near_linked state.ground w x y x_in y_in small)) in
+  search.others_all y inside.0 inside.1 y_not
+
+pub search_first : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner : List ℕ} (all fresh others : List ℕ) (near : List Bool) → State rows order steps place w a out owner → Extent steps w at s e → at < length rows → label_at at owner ≡ a →
+  all ≡ over (λ p. p) s (e - s) → fresh ≡ kept (is_of a owner) all → others ≡ kept (is_not_of a owner) all → length near ≡ length rows → ((r : ℕ) → Flag r near → ⊥) →
+  Search rows order steps place w a at s e out owner fresh others near
+search_first {rows} {order} {steps} {place} {w} {a} {at} {s} {e} {out} {owner} all fresh others near state extent at_in at_a all_is fresh_is others_is near_long never = record {
+    state = state;
+    extent = extent;
+    at_in = at_in;
+    at_a = at_a;
+    others_in = λ y there.
+      let (inside, apart) = kept_from (is_not_of a owner) all y (subst (Among y) others_is there) in
+      let sides = in_span y inside in
+      (sides.0, sides.1, λ is. absurd (grind only (apart, is)));
+    others_all = λ y low high apart.
+      subst (Among y) (sym others_is) (kept_there (is_not_of a owner) all y (spans y low high) (let t : not (eqb (label_at y owner) a) ≡ true = grind only (apart) in t));
+    fresh_in = λ x there.
+      let (inside, is) = kept_from (is_of a owner) all x (subst (Among x) fresh_is there) in
+      (omega only ((in_span x inside).1, extent.inside, state.ground.walked.steps_long), (let t : label_at x owner ≡ a = grind only (is) in t));
+    near_long = near_long;
+    touched = λ y _ _ flag. absurd (never (label_at y owner) flag);
+    seen = λ x y x_in y_in x_a _ _.
+      let inside = extent_in steps w at s e extent x (omega only (x_in, state.ground.walked.steps_long)) (state.close at x at_in x_in (at_a ∙ sym x_a)) in
+      inr (subst (Among x) (sym fresh_is) (kept_there (is_of a owner) all x (spans x inside.0 inside.1) (let t : eqb (label_at x owner) a ≡ true = grind only (x_a) in t)));
+  }
+  where
+    in_span : (y : ℕ) → Among y all → (s ≤ y) × (y < e)
+    in_span y there =
+      let held = over_from s (e - s) y (subst (Among y) all_is there) in
+      (held.0, omega only (held, extent.low, extent.high))
+    spans : (y : ℕ) → s ≤ y → y < e → Among y all
+    spans y low high = subst (Among y) (sym all_is) (over_there s (e - s) y low (omega only (low, high)))
+
+-- What marking from some rows does.
+pub record Marked (rows : List (List Float)) (order owner : List ℕ) (w : Float) (from others : List ℕ) (near near' : List Bool) : Type 0 where
+  pub long : length near' ≡ length near
+  pub stays : (r : ℕ) → Flag r near → Flag r near'
+  pub all : (x y : ℕ) → Among x from → Among y others → le (apart_at rows order x y) w ≡ true → Flag (label_at y owner) near'
+  pub only_near : (r : ℕ) → Flag r near' → Flag r near ⊎ ((x : ℕ) × (y : ℕ) × Among x from × Among y others × (label_at y owner ≡ r) × (le (apart_at rows order x y) w ≡ true))
+
+-- The same while `left` of the others are still to come, and for several rows while `left` of them are.
+pub record Marking (rows : List (List Float)) (order owner : List ℕ) (w : Float) (from others left : List ℕ) (near near' : List Bool) : Type 0 where
+  pub long : length near' ≡ length near
+  pub stays : (r : ℕ) → Flag r near → Flag r near'
+  pub within : (y : ℕ) → Among y left → Among y others
+  pub all : (x y : ℕ) → Among x from → Among y others → le (apart_at rows order x y) w ≡ true → Flag (label_at y owner) near' ⊎ Among y left
+  pub only_near : (r : ℕ) → Flag r near' → Flag r near ⊎ ((x : ℕ) × (y : ℕ) × Among x from × Among y others × (label_at y owner ≡ r) × (le (apart_at rows order x y) w ≡ true))
+
+pub record MarkingRows (rows : List (List Float)) (order owner : List ℕ) (w : Float) (from others left : List ℕ) (near near' : List Bool) : Type 0 where
+  pub long : length near' ≡ length near
+  pub stays : (r : ℕ) → Flag r near → Flag r near'
+  pub within : (x : ℕ) → Among x left → Among x from
+  pub all : (x y : ℕ) → Among x from → Among y others → le (apart_at rows order x y) w ≡ true → Flag (label_at y owner) near' ⊎ Among x left
+  pub only_near : (r : ℕ) → Flag r near' → Flag r near ⊎ ((x : ℕ) × (y : ℕ) × Among x from × Among y others × (label_at y owner ≡ r) × (le (apart_at rows order x y) w ≡ true))
+
+pub search_marked : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near near' : List Bool} → Search rows order steps place w a at s e out owner fresh others near →
+  Marked rows order owner w fresh others near near' → Search rows order steps place w a at s e out owner [] others near'
+search_marked {rows} {order} {steps} {place} {w} {a} {at} {s} {e} {out} {owner} {fresh} {others} {near} {near'} search marked = record {
+  state = search.state;
+  extent = search.extent;
+  at_in = search.at_in;
+  at_a = search.at_a;
+  others_in = search.others_in;
+  others_all = search.others_all;
+  fresh_in = λ x there. absurd (among_none there);
+  near_long = marked.long ∙ search.near_long;
+  touched = λ y y_in y_not flag. elim (marked.only_near (label_at y owner) flag) [
+      inl before ↦ search.touched y y_in y_not before
+    | inr (i, j, i_from, j_other, j_is, small) ↦
+        (let (i_in, i_a) = search.fresh_in i i_from in
+         let sides = search.others_in j j_other in
+         (i, j, i_in, omega only (sides.1, search.extent.inside, search.state.ground.walked.steps_long), i_a, j_is, small)) ];
+  seen = λ x y x_in y_in x_a y_not small. elim (search.seen x y x_in y_in x_a y_not small) [
+      inl flag ↦ inl (marked.stays (label_at y owner) flag)
+    | inr from ↦ inl (marked.all x y from (reached search x y x_in y_in x_a y_not small) small) ];
+}
+
+-- The least of the clusters that are marked.
+pub record First (owner others : List ℕ) (near : List Bool) (b : ℕ) : Type 0 where
+  pub one : (y : ℕ) × Among y others × (label_at y owner ≡ b) × Flag b near
+  pub least : (y : ℕ) → Among y others → Flag (label_at y owner) near → b ≤ label_at y owner
+
+-- The least of those that are gone through, while `left` are still to come.
+pub record Leading (owner others : List ℕ) (near : List Bool) (left : List ℕ) (best : Option ℕ) : Type 0 where
+  pub within : (y : ℕ) → Among y left → Among y others
+  pub real : (b : ℕ) → best ≡ some b → (y : ℕ) × Among y others × (label_at y owner ≡ b) × Flag b near
+  pub least : (y : ℕ) → Among y others → Flag (label_at y owner) near → Among y left ⊎ ((b : ℕ) × (best ≡ some b) × (b ≤ label_at y owner))
+
+in_rows : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near : List Bool} → Search rows order steps place w a at s e out owner fresh others near → (y : ℕ) → Among y others → y < length rows
+in_rows search y there = omega only ((search.others_in y there).1, search.extent.inside, search.state.ground.walked.steps_long)
+
+-- Two rows that touch, one of them in `a`: the other cluster is after `a`.
+after : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a : ℕ} {out : List Join} {owner : List ℕ} →
+  State rows order steps place w a out owner → (i j : ℕ) → i < length rows → j < length rows → label_at i owner ≡ a → label_at j owner ≢ a →
+  le (apart_at rows order i j) w ≡ true → a < label_at j owner
+after {w = w} {a = a} {owner = owner} state i j i_in j_in i_a j_not small =
+  let from = state.past j i j_in i_in (λ same. j_not (same ∙ i_a)) (subst (λ x. le x w ≡ true) (flip state.ground i j i_in j_in) small) in
+  let cases : (label_at j owner ≡ a) ⊎ (a < label_at j owner) = omega only (from) in
+  elim cases [ inl is ↦ absurd (j_not is) | inr is ↦ is ]
+
+pub choice_marked : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner others : List ℕ} {near : List Bool} (b : ℕ) → Search rows order steps place w a at s e out owner [] others near →
+  First owner others near b → Choice rows order w owner a b
+choice_marked {rows} {order} {w = w} {a} {owner = owner} {near = near} b search first =
+  let (y, y_there, y_b, flag) = first.one in
+  let y_not = (search.others_in y y_there).2 in
+  let (i, j, i_in, j_in, i_a, j_is, small) = search.touched y (in_rows search y y_there) y_not (subst (λ r. Flag r near) (sym y_b) flag) in
+  record {
+    touch = (i, j, i_in, j_in, i_a, j_is ∙ y_b, small);
+    first = subst (λ x. a < x) (j_is ∙ y_b) (after search.state i j i_in j_in i_a (λ is. y_not (sym j_is ∙ is)) small);
+    nearest = λ p q p_in q_in p_a q_not close. elim (search.seen p q p_in q_in p_a q_not close) [
+        inl marked ↦ first.least q (reached search p q p_in q_in p_a q_not close) marked
+      | inr never ↦ absurd (among_none never) ];
+  }
+
+pub choice_alone : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near : List Bool} (b y : ℕ) → Search rows order steps place w a at s e out owner fresh others near →
+  Among y others → All (λ y. label_at y owner ≡ b) others → Choice rows order w owner a b
+choice_alone {rows} {order} {steps} {place} {w} {a} {at} {s} {e} {out} {owner} {fresh} {others} b y search there all =
+  elim (same_or_not (label_at i owner) a) [
+      inl i_a ↦ (let j_not : label_at j owner ≢ a = λ is. apart (i_a ∙ sym is) in made i j i_in j_in i_a j_not small)
+    | inr i_not ↦ elim (same_or_not (label_at j owner) a) [
+          inl j_a ↦ made j i j_in i_in j_a i_not (subst (λ x. le x w ≡ true) (flip ground i j i_in j_in) small)
+        | inr j_not ↦ absurd (apart (of i i_in to_i i_not ∙ sym (of j j_in to_j j_not))) ] ]
+  where
+    ground : Ground rows order steps place
+    ground = search.state.ground
+    sides : (s ≤ y) × (y < e) × (label_at y owner ≢ a)
+    sides = search.others_in y there
+    met : (i : ℕ) × (j : ℕ) × (i < length rows) × (j < length rows) × (label_at i owner ≢ label_at j owner) × (le (apart_at rows order i j) w ≡ true) × Linked steps w at i × Linked steps w at j
+    met = find ground owner w (length rows) at y search.at_in (in_rows search y there) omega
+      (extent_linked steps w at s e search.extent at y search.extent.low search.extent.high sides.0 sides.1) (λ same. sides.2 (sym same ∙ search.at_a))
+    i : ℕ
+    i = met.0
+    j : ℕ
+    j = met.1
+    i_in : i < length rows
+    i_in = met.2
+    j_in : j < length rows
+    j_in = met.3
+    apart : label_at i owner ≢ label_at j owner
+    apart = met.4
+    small : le (apart_at rows order i j) w ≡ true
+    small = met.5
+    to_i : Linked steps w at i
+    to_i = met.6
+    to_j : Linked steps w at j
+    to_j = met.7
+    of : (q : ℕ) → q < length rows → Linked steps w at q → label_at q owner ≢ a → label_at q owner ≡ b
+    of q q_in linked q_not =
+      let inside = extent_in steps w at s e search.extent q (omega only (q_in, ground.walked.steps_long)) linked in
+      all_among (λ y. label_at y owner ≡ b) others q all (search.others_all q inside.0 inside.1 q_not)
+    made : (i j : ℕ) → i < length rows → j < length rows → label_at i owner ≡ a → label_at j owner ≢ a → le (apart_at rows order i j) w ≡ true → Choice rows order w owner a b
+    made i j i_in j_in i_a j_not small =
+      let touches : (q : ℕ) → q < length rows → (p : ℕ) → p < length rows → label_at p owner ≡ a → label_at q owner ≢ a → le (apart_at rows order p q) w ≡ true → label_at q owner ≡ b =
+        λ q q_in p p_in p_a q_not close. all_among (λ y. label_at y owner ≡ b) others q all (reached search p q p_in q_in p_a q_not close) in
+      let j_b = touches j j_in i i_in i_a j_not small in
+      record {
+        touch = (i, j, i_in, j_in, i_a, j_b, small);
+        first = subst (λ x. a < x) j_b (after search.state i j i_in j_in i_a j_not small);
+        nearest = λ p q p_in q_in p_a q_not close. let is = touches q q_in p p_in p_a q_not close in omega only (is);
+      }
+
+pub search_next : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near : List Bool} (b : ℕ) (gap : Float) (new : List Join) (owner' fresh' others' : List ℕ) →
+  Search rows order steps place w a at s e out owner fresh others near → Choice rows order w owner a b → (fresh ≡ []) ⊎ All (λ y. label_at y owner ≡ b) others →
+  length out + 1 < length rows → gap ≡ sqrt binary64 w → new ≡ out ++ [ record { into = a; from = b; gap = gap } ] → owner' ≡ renamed_to b a owner →
+  fresh' ≡ kept (is_of b owner) others → others' ≡ kept (is_not_of b owner) others → Search rows order steps place w a at s e new owner' fresh' others' near
+search_next {rows} {order} {steps} {place} {w} {a} {at} {s} {e} {out} {owner} {fresh} {others} {near} b gap new owner' fresh' others' search choice which room gap_is new_is owner_is fresh_is others_is =
+  record {
+    state = state;
+    extent = search.extent;
+    at_in = search.at_in;
+    at_a = at_a;
+    others_in = λ y there.
+      let (inside, apart) = kept_from (is_not_of b owner) others y (subst (Among y) others_is there) in
+      let sides = search.others_in y inside in
+      (sides.0, sides.1, elim (now y (in_rows search y inside)) [ inl (is, _) ↦ absurd (grind only (apart, is)) | inr (_, is) ↦ λ y_a. sides.2 (sym is ∙ y_a) ]);
+    others_all = rest_all;
+    fresh_in = λ x there.
+      let (inside, is) = kept_from (is_of b owner) others x (subst (Among x) fresh_is there) in
+      let x_b : label_at x owner ≡ b = grind only (is) in
+      let x_in = in_rows search x inside in
+      (x_in, elim (now x x_in) [ inl (_, x_a) ↦ x_a | inr (apart, _) ↦ absurd (apart x_b) ]);
+    near_long = search.near_long;
+    touched = λ y y_in y_not flag.
+      let (y_a, y_b, y_is) = other y y_in y_not in
+      let (i, j, i_in, j_in, i_a, j_is, small) = search.touched y y_in y_a (subst (λ r. Flag r near) y_is flag) in
+      (i, j, i_in, j_in, still_a i i_in i_a, together a b owner owner' owner_is j y (in_owner j j_in) (in_owner y y_in) j_is, small);
+    seen = λ x y x_in y_in x_a y_not small.
+      let (y_old, y_b, y_is) = other y y_in y_not in
+      elim which [
+          inr all ↦
+            (let x_to = near_linked state.ground w x y x_in y_in small in
+             let inside = extent_in steps w at s e search.extent y (omega only (y_in, state.ground.walked.steps_long))
+               (linked_on steps w at x y (state.close at x search.at_in x_in (at_a ∙ sym x_a)) x_to) in
+             absurd (y_b (all_among (λ y. label_at y owner ≡ b) others y all (search.others_all y inside.0 inside.1 y_old))))
+        | inl none_left ↦ elim (now x x_in) [
+              inl (x_b, _) ↦
+                (let inside = extent_in steps w at s e search.extent x (omega only (x_in, state.ground.walked.steps_long)) (state.close at x search.at_in x_in (at_a ∙ sym x_a)) in
+                 let x_not : label_at x owner ≢ a = λ is. absurd (omega only (is, x_b, choice.first)) in
+                 inr (subst (Among x) (sym fresh_is) (kept_there (is_of b owner) others x (search.others_all x inside.0 inside.1 x_not)
+                   (let t : eqb (label_at x owner) b ≡ true = grind only (x_b) in t))))
+            | inr (_, x_is) ↦ elim (search.seen x y x_in y_in (sym x_is ∙ x_a) y_old small) [
+                  inl flag ↦ inl (subst (λ r. Flag r near) (sym y_is) flag)
+                | inr left ↦ absurd (among_none (subst (Among x) none_left left)) ] ] ];
+  }
+  where
+    state : State rows order steps place w a new owner'
+    state = join_step w a b out new owner owner' gap search.state choice room gap_is new_is owner_is
+    in_owner : (p : ℕ) → p < length rows → p < length owner
+    in_owner p p_in = omega only (p_in, search.state.kept.long)
+    now : (p : ℕ) → p < length rows → ((label_at p owner ≡ b) × (label_at p owner' ≡ a)) ⊎ ((label_at p owner ≢ b) × (label_at p owner' ≡ label_at p owner))
+    now p p_in = now_at a b owner owner' owner_is p (in_owner p p_in)
+    still_a : (p : ℕ) → p < length rows → label_at p owner ≡ a → label_at p owner' ≡ a
+    still_a p p_in p_a = elim (now p p_in) [ inl (_, is) ↦ is | inr (_, is) ↦ is ∙ p_a ]
+    at_a : label_at at owner' ≡ a
+    at_a = still_a at search.at_in search.at_a
+    other : (y : ℕ) → y < length rows → label_at y owner' ≢ a → (label_at y owner ≢ a) × (label_at y owner ≢ b) × (label_at y owner' ≡ label_at y owner)
+    other y y_in y_not = elim (now y y_in) [
+        inl (_, is) ↦ absurd (y_not is)
+      | inr (apart, is) ↦ (λ y_a. y_not (is ∙ y_a), apart, is) ]
+    rest_all : (y : ℕ) → s ≤ y → y < e → label_at y owner' ≢ a → Among y others'
+    rest_all y low high y_not =
+      let y_in : y < length rows = omega only (high, search.extent.inside, search.state.ground.walked.steps_long) in
+      let (y_a, y_b, _) = other y y_in y_not in
+      subst (Among y) (sym others_is) (kept_there (is_not_of b owner) others y (search.others_all y low high y_a) (let t : not (eqb (label_at y owner) b) ≡ true = grind only (y_b) in t))
+
+-- At the end nothing touches `a`, because nothing is left, or because nothing that is left is marked.
+pub search_last : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a at s e : ℕ}
+  {out : List Join} {owner fresh others : List ℕ} {near : List Bool} → Search rows order steps place w a at s e out owner fresh others near →
+  (others ≡ []) ⊎ ((fresh ≡ []) × ((y : ℕ) → Among y others → Flag (label_at y owner) near → ⊥)) → State rows order steps place w (suc a) out owner
+search_last {rows} {order} {steps} {place} {w} {a} {out = out} {owner} {fresh} {others} search why = record {
+  ground = search.state.ground;
+  size = search.state.size;
+  kept = search.state.kept;
+  close = search.state.close;
+  opened = search.state.opened;
+  past = past_next {order = order} owner w a search.state.past (λ p q p_in q_in p_a q_not small.
+    let there = reached search p q p_in q_in p_a q_not small in
+    elim why [
+        inl empty ↦ among_none (subst (Among q) empty there)
+      | inr (seen_all, unmarked) ↦ elim (search.seen p q p_in q_in p_a q_not small) [
+            inl flag ↦ unmarked q there flag
+          | inr left ↦ among_none (subst (Among p) seen_all left) ] ]);
+}
+
+-- ---- All clusters that touch at one distance
+
+-- Each cluster beside a step of at most `w` is marked.
+abbrev pub Busy : ℕ → List Float → List ℕ → Float → List Bool → Type 0
+Busy n steps owner w busy =
+  (c : ℕ) → suc c < n → le (item (suc c) steps) w ≡ true → label_at c owner ≢ label_at (suc c) owner → Flag (label_at c owner) busy × Flag (label_at (suc c) owner) busy
+
+abbrev pub Joined : ℕ → List ℕ → List ℕ → Type 0
+Joined n owner owner' = (p q : ℕ) → p < n → q < n → label_at p owner ≡ label_at q owner → label_at p owner' ≡ label_at q owner'
+
+-- Only `a` has new rows.
+abbrev pub Into : ℕ → ℕ → List ℕ → List ℕ → Type 0
+Into n a owner owner' = (p : ℕ) → p < n → (label_at p owner' ≡ label_at p owner) ⊎ (label_at p owner' ≡ a)
+
+pub into_next : (n a b : ℕ) (first owner owner' : List ℕ) → length owner ≡ n → owner' ≡ renamed_to b a owner → Into n a first owner → Into n a first owner'
+into_next n a b first owner owner' long is before p p_in = elim (now_at a b owner owner' is p (omega only (p_in, long))) [
+    inl (_, now) ↦ inr now
+  | inr (_, now) ↦ elim (before p p_in) [ inl same ↦ inl (now ∙ same) | inr in_a ↦ inr (now ∙ in_a) ] ]
+
+pub joined_next : (n a b : ℕ) (first owner owner' : List ℕ) → length owner ≡ n → owner' ≡ renamed_to b a owner → Joined n first owner → Joined n first owner'
+joined_next n a b first owner owner' long is before p q p_in q_in same =
+  together a b owner owner' is p q (omega only (p_in, long)) (omega only (q_in, long)) (before p q p_in q_in same)
+
+pub busy_next : (n : ℕ) (steps : List Float) (w : Float) (busy : List Bool) (a : ℕ) (owner owner' : List ℕ) → Flag a busy → Into n a owner owner' → Joined n owner owner' →
+  Busy n steps owner w busy → Busy n steps owner' w busy
+busy_next n steps w busy a owner owner' a_busy into joined before c c_in small apart =
+  let held = before c c_in small (λ same. apart (joined c (suc c) (omega only (c_in)) c_in same)) in
+  (elim (into c (omega only (c_in))) [ inl is ↦ subst (λ r. Flag r busy) (sym is) held.0 | inr is ↦ subst (λ r. Flag r busy) (sym is) a_busy ],
+   elim (into (suc c) c_in) [ inl is ↦ subst (λ r. Flag r busy) (sym is) held.1 | inr is ↦ subst (λ r. Flag r busy) (sym is) a_busy ])
+
+-- A number that isn't marked, or that no cluster has, can be passed over.
+pub skip : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place : List ℕ} {w : Float} {a : ℕ} {out : List Join} {owner : List ℕ} (busy : List Bool) →
+  State rows order steps place w a out owner → Busy (length rows) steps owner w busy → (Flag a busy → ⊥) ⊎ (label_at (label_at a place) owner ≢ a) → State rows order steps place w (suc a) out owner
+skip {rows} {order} {steps} {place} {w} {a} {out} {owner} busy state marks why = record {
+    ground = state.ground;
+    size = state.size;
+    kept = state.kept;
+    close = state.close;
+    opened = state.opened;
+    past = past_next {order = order} owner w a state.past (elim why [ inl unmarked ↦ by_mark unmarked | inr gone ↦ λ p q p_in _ p_a _ _. gone (alive p p_in p_a) ]);
+  }
+  where
+    alive : (p : ℕ) → p < length rows → label_at p owner ≡ a → label_at (label_at a place) owner ≡ a
+    alive p p_in p_a =
+      let own = state.kept.own in
+      let held = state.kept.told.2.0 (label_at p order) (state.ground.walked.inside p p_in) in
+      let own_is : own (label_at p order) ≡ a = sym (state.kept.is p p_in) ∙ p_a in
+      let (seat_in, there) = state.ground.placed.seat a (omega only (held.0, own_is)) in
+      state.kept.is (label_at a place) seat_in ∙ ap own there ∙ sym (ap own own_is) ∙ held.1 ∙ own_is
+    by_mark : (Flag a busy → ⊥) → (p q : ℕ) → p < length rows → q < length rows → label_at p owner ≡ a → label_at q owner ≢ a → le (apart_at rows order p q) w ≡ true → ⊥
+    by_mark unmarked p q p_in q_in p_a q_not small =
+      let linked = near_linked state.ground w p q p_in q_in small in
+      let cases : (p ≤ q) ⊎ (q < p) = omega in
+      elim cases [
+          inl under ↦
+            (let (c, low, high, one, other) = leaves (λ p. label_at p owner) a p q under p_a q_not in
+             unmarked (subst (λ r. Flag r busy) one (marks c (omega only (high, q_in)) (linked (suc c) (inl (omega only (low), high))) (λ same. other (sym same ∙ one))).0))
+        | inr over ↦
+            (let (c, low, high, one, other) = enters (λ p. label_at p owner) a q p (omega only (over)) q_not p_a in
+             unmarked (subst (λ r. Flag r busy) other (marks c (omega only (high, p_in)) (linked (suc c) (inr (omega only (low), high))) (λ same. one (same ∙ other))).1)) ]
+
+abbrev pub StateNext : List (List Float) → List ℕ → List Float → List ℕ → Float → ℕ → List Join → List ℕ → Type 0
+StateNext rows order steps place w a out owner = State rows order steps place w (suc a) out owner
+
+-- That the clusters on the two sides of these steps are marked.
+abbrev pub Sides : List ℕ → (k m : ℕ) → List ℕ → List Bool → Type 0
+Sides cuts k m owner busy = (j c : ℕ) → k ≤ j → j < m → label_at j cuts ≡ suc c → Flag (label_at c owner) busy × Flag (label_at (suc c) owner) busy
+
+-- ---- All steps, from the least on
+
+-- That `cuts` has all steps but the first, from the least on.
+pub record Cuts (n : ℕ) (steps : List Float) (cuts : List ℕ) : Type 0 where
+  pub inside : (j : ℕ) → j < length cuts → (0 < label_at j cuts) × (label_at j cuts < n)
+  pub all : (c : ℕ) → 0 < c → c < n → (j : ℕ) × (j < length cuts) × (label_at j cuts ≡ c)
+  pub sorted : (i j : ℕ) → i ≤ j → j < length cuts → le (item (label_at i cuts) steps) (item (label_at j cuts) steps) ≡ true
+
+pub sorted_from : (steps : List Float) (cuts : List ℕ) → ((j : ℕ) → j < length cuts → le (item (label_at j cuts) steps) (item (label_at j cuts) steps) ≡ true) →
+  ((j : ℕ) → suc j < length cuts → le (item (label_at j cuts) steps) (item (label_at (suc j) cuts) steps) ≡ true) →
+  (i j : ℕ) → i ≤ j → j < length cuts → le (item (label_at i cuts) steps) (item (label_at j cuts) steps) ≡ true
+sorted_from steps cuts number each i none low inside = subst (λ i. le (item (label_at i cuts) steps) (item (label_at 0 cuts) steps) ≡ true) (let e : 0 ≡ i = omega only (low) in e) (number 0 inside)
+sorted_from steps cuts number each i (suc j) low inside =
+  let cases : (i ≡ suc j) ⊎ (i ≤ j) = omega in
+  elim cases [
+      inl is ↦ subst (λ i. le (item (label_at i cuts) steps) (item (label_at (suc j) cuts) steps) ≡ true) (sym is) (number (suc j) inside)
+    | inr under ↦
+        le_trans (item (label_at i cuts) steps) (item (label_at j cuts) steps) (item (label_at (suc j) cuts) steps)
+          (sorted_from steps cuts number each i j under (omega only (inside))) (each j inside) ]
+
+pub record Going (rows : List (List Float)) (order : List ℕ) (steps : List Float) (place cuts : List ℕ) (k : ℕ) (out : List Join) (owner : List ℕ) : Type 0 where
+  pub ground : Ground rows order steps place
+  pub cuts_are : Cuts (length rows) steps cuts
+  pub kept : Kept rows order out owner
+  pub close : (p q : ℕ) → p < length rows → q < length rows → label_at p owner ≡ label_at q owner → (j : ℕ) → k ≤ j → j < length cuts → Linked steps (item (label_at j cuts) steps) p q
+  pub left : (c : ℕ) → suc c < length rows → label_at c owner ≢ label_at (suc c) owner → (j : ℕ) × (k ≤ j) × (j < length cuts) × (label_at j cuts ≡ suc c)
+
+pub going_first : (rows : List (List Float)) (order : List ℕ) (steps : List Float) (place cuts : List ℕ) (owner : List ℕ) → Ground rows order steps place → Cuts (length rows) steps cuts →
+  owner ≡ order → Going rows order steps place cuts 0 [] owner
+going_first rows order steps place cuts owner ground cuts_are owner_is = record {
+  ground = ground;
+  cuts_are = cuts_are;
+  kept = record { own = λ i. i; told = told_start rows ground.dist; long = ap length owner_is ∙ ground.walked.order_long; is = λ p _. ap (label_at p) owner_is };
+  close = λ p q p_in q_in same j _ _.
+    let is : p ≡ q =
+      sym (ground.placed.back p p_in) ∙ ap (λ r. label_at r place) (sym (ap (label_at p) owner_is) ∙ same ∙ ap (label_at q) owner_is) ∙ ground.placed.back q q_in in
+    subst (Linked steps (item (label_at j cuts) steps) p) is (linked_self steps (item (label_at j cuts) steps) p);
+  left = λ c c_in _. let (j, j_in, is) = cuts_are.all (suc c) omega c_in in (j, omega, j_in, is);
+}
+
+pub going_state : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k : ℕ} {out : List Join} {owner : List ℕ} (w : Float) →
+  Going rows order steps place cuts k out owner → k < length cuts → w ≡ item (label_at k cuts) steps → State rows order steps place w 0 out owner
+going_state {rows} {order} {steps} {place} {cuts} {k} {out} {owner} w going k_in w_is =
+  let ground = going.ground in
+  let at = going.cuts_are.inside k k_in in
+  subst (λ w. State rows order steps place w 0 out owner) (sym w_is) (record {
+    ground = ground;
+    size = size_at ground (label_at k cuts) at.0 at.1;
+    kept = going.kept;
+    close = λ p q p_in q_in same. going.close p q p_in q_in same k omega k_in;
+    opened = λ c c_in apart.
+      let (j, after_k, j_in, is) = going.left c c_in apart in
+      subst (λ c. le (item (label_at k cuts) steps) (item c steps) ≡ true) is (going.cuts_are.sorted k j after_k j_in);
+    past = λ p q _ _ _ _. omega;
+  })
+
+-- The steps from `k` to before `m` are at most `w`, and the next one isn't.
+pub record Tied (steps : List Float) (cuts : List ℕ) (w : Float) (k m : ℕ) : Type 0 where
+  pub more : k < m
+  pub inside : m ≤ length cuts
+  pub small : (j : ℕ) → k < j → j < m → le (item (label_at j cuts) steps) w ≡ true
+  pub last : (m ≡ length cuts) ⊎ (le (item (label_at m cuts) steps) w ≡ false)
+
+-- A step of at most `w` between two clusters is one of these.
+pub among_tied : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k m : ℕ} {out : List Join} {owner : List ℕ} (w : Float) →
+  Going rows order steps place cuts k out owner → Tied steps cuts w k m → (c : ℕ) → suc c < length rows → le (item (suc c) steps) w ≡ true → label_at c owner ≢ label_at (suc c) owner →
+  (j : ℕ) × (k ≤ j) × (j < m) × (label_at j cuts ≡ suc c)
+among_tied {steps = steps} {cuts = cuts} {m = m} w going tied c c_in small apart =
+  let (j, after_k, j_in, is) = going.left c c_in apart in
+  let cases : (j < m) ⊎ (m ≤ j) = omega in
+  elim cases [
+      inl before ↦ (j, after_k, before, is)
+    | inr past ↦ elim tied.last [
+          inl end ↦ absurd (omega only (end, past, j_in))
+        | inr large ↦ absurd (not_both (le_trans (item (label_at m cuts) steps) (item (label_at j cuts) steps) w (going.cuts_are.sorted m j past j_in)
+            (subst (λ c. le (item c steps) w ≡ true) (sym is) small)) large) ] ]
+
+pub going_busy : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k m : ℕ} {out : List Join} {owner : List ℕ} (w : Float) (busy : List Bool) →
+  Going rows order steps place cuts k out owner → Tied steps cuts w k m →
+  Sides cuts k m owner busy → Busy (length rows) steps owner w busy
+going_busy w busy going tied marks c c_in small apart =
+  let (j, after_k, before, is) = among_tied w going tied c c_in small apart in
+  marks j c after_k before is
+
+-- What is after some joins, if they leave none of these steps between two clusters.
+going_after : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k m a : ℕ} {out new : List Join} {owner owner' : List ℕ} (w : Float) →
+  Going rows order steps place cuts k out owner → k < length cuts → w ≡ item (label_at k cuts) steps → Tied steps cuts w k m → State rows order steps place w a new owner' → Joined (length rows) owner owner' →
+  ((c : ℕ) → suc c < length rows → le (item (suc c) steps) w ≡ true → label_at c owner' ≢ label_at (suc c) owner' → ⊥) → Going rows order steps place cuts m new owner'
+going_after {rows} {order} {steps} {place} {cuts} {k} {m} w going k_in w_is tied state joined never = record {
+  ground = going.ground;
+  cuts_are = going.cuts_are;
+  kept = state.kept;
+  close = λ p q p_in q_in same j after_m j_in c which.
+    le_trans (item c steps) w (item (label_at j cuts) steps) (state.close p q p_in q_in same c which)
+      (subst (λ x. le x (item (label_at j cuts) steps) ≡ true) (sym w_is) (going.cuts_are.sorted k j (omega only (after_m, tied.more)) j_in));
+  left = λ c c_in apart.
+    let (j, after_k, j_in, is) = going.left c c_in (λ same. apart (joined c (suc c) (omega only (c_in)) c_in same)) in
+    let cases : (m ≤ j) ⊎ (j ≡ k) ⊎ ((k < j) × (j < m)) = omega in
+    let small : le (item (label_at j cuts) steps) w ≡ true → ⊥ = λ small. never c c_in (subst (λ c. le (item c steps) w ≡ true) is small) apart in
+    elim cases [
+        inl past ↦ (j, past, j_in, is)
+      | inr more ↦ elim more [
+            inl here ↦ absurd (small (ap (λ j. le (item (label_at j cuts) steps) w) here ∙ ap (le (item (label_at k cuts) steps)) w_is ∙ going.cuts_are.sorted k k omega k_in))
+          | inr (after_k, before) ↦ absurd (small (tied.small j after_k before)) ] ];
+}
+
+pub going_level : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k m : ℕ} {out new : List Join} {owner owner' : List ℕ} (w : Float) →
+  Going rows order steps place cuts k out owner → k < length cuts → w ≡ item (label_at k cuts) steps → Tied steps cuts w k m → State rows order steps place w (length rows) new owner' →
+  Joined (length rows) owner owner' → Going rows order steps place cuts m new owner'
+going_level {rows} {order} {steps} {owner' = owner'} w going k_in w_is tied state joined = going_after w going k_in w_is tied state joined
+  (λ c c_in small apart.
+     let linked : Linked steps w c (suc c) = λ d which. elim which [
+         inl two ↦ subst (λ d. le (item d steps) w ≡ true) (let e : suc c ≡ d = omega only (two) in e) small
+       | inr two ↦ absurd (omega only (two)) ] in
+     let (i, j, i_in, j_in, differ, near, _, _) = find state.ground owner' w (length rows) c (suc c) (omega only (c_in)) c_in omega linked apart in
+     let from = state.past i j i_in j_in differ near in
+     let held = state.kept.told.2.0 (label_at i order) (state.ground.walked.inside i i_in) in
+     omega only (from, held.0, state.kept.is i i_in))
+
+-- A step that is alone at its distance: its two sides are the only clusters that touch.
+pub going_single : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k : ℕ} {out new : List Join} {owner owner' : List ℕ} (w gap : Float) (c a b : ℕ) →
+  Going rows order steps place cuts k out owner → k < length cuts → w ≡ item (label_at k cuts) steps → Tied steps cuts w k (k + 1) → label_at k cuts ≡ suc c →
+  ((label_at c owner ≡ a) × (label_at (suc c) owner ≡ b)) ⊎ ((label_at c owner ≡ b) × (label_at (suc c) owner ≡ a)) → a < b →
+  length out + 1 < length rows → gap ≡ sqrt binary64 w → new ≡ out ++ [ record { into = a; from = b; gap = gap } ] → owner' ≡ renamed_to b a owner → Going rows order steps place cuts (k + 1) new owner'
+going_single {rows} {order} {steps} {place} {cuts} {k} {out} {new} {owner} {owner'} w gap c a b going k_in w_is tied c_is sides order_is room gap_is new_is owner_is =
+  going_after w going k_in w_is tied after_join (λ p q p_in q_in same. together a b owner owner' owner_is p q (in_owner p p_in) (in_owner q q_in) same) closed
+  where
+    ground : Ground rows order steps place
+    ground = going.ground
+    n : ℕ
+    n = length rows
+    c_in : suc c < n
+    c_in = omega only ((going.cuts_are.inside k k_in).1, c_is)
+    state : State rows order steps place w 0 out owner
+    state = going_state w going k_in w_is
+    in_owner : (p : ℕ) → p < n → p < length owner
+    in_owner p p_in = omega only (p_in, going.kept.long)
+    -- The only step between two clusters.
+    only_c : (d : ℕ) → suc d < n → le (item (suc d) steps) w ≡ true → label_at d owner ≢ label_at (suc d) owner → d ≡ c
+    only_c d d_in small apart =
+      let (j, after_k, before, is) = among_tied w going tied d d_in small apart in
+      let j_k : j ≡ k = omega only (after_k, before) in
+      let both : suc d ≡ suc c = sym is ∙ ap (λ j. label_at j cuts) j_k ∙ c_is in
+      omega only (both)
+    -- Clusters don't change on the way, but at `c`.
+    flat : (p q : ℕ) → p ≤ q → q < n → Linked steps w p q → (suc c ≤ p) ⊎ (q ≤ c) → label_at p owner ≡ label_at q owner
+    flat p q low q_in linked beside = elim (same_or_not (label_at q owner) (label_at p owner)) [
+        inl is ↦ sym is
+      | inr apart ↦
+          (let (d, from, to, one, other) = leaves (λ p. label_at p owner) (label_at p owner) p q low refl apart in
+           let d_c = only_c d (omega only (to, q_in)) (linked (suc d) (inl (omega only (from), to))) (λ same. other (sym same ∙ one)) in
+           absurd (elim beside [ inl past ↦ omega only (d_c, from, past) | inr before ↦ omega only (d_c, to, before) ])) ]
+    part : (p q r : ℕ) → p ≤ q → q ≤ r → Linked steps w p r → Linked steps w p q × Linked steps w q r
+    part p q r low high linked =
+      (λ d which. elim which [ inl two ↦ linked d (inl (two.0, omega only (two, high))) | inr two ↦ absurd (omega only (two, low)) ],
+       λ d which. elim which [ inl two ↦ linked d (inl (omega only (two, low), two.1)) | inr two ↦ absurd (omega only (two, high)) ])
+    -- Rows that touch are on the two sides.
+    beside : (p q : ℕ) → p < q → q < n → le (apart_at rows order p q) w ≡ true → label_at p owner ≢ label_at q owner → (label_at p owner ≡ label_at c owner) × (label_at q owner ≡ label_at (suc c) owner)
+    beside p q under q_in small apart =
+      let linked = near_linked ground w p q (omega only (under, q_in)) q_in small in
+      let (d, from, to, one, other) = leaves (λ p. label_at p owner) (label_at p owner) p q (omega only (under)) refl (λ is. apart (sym is)) in
+      let d_c = only_c d (omega only (to, q_in)) (linked (suc d) (inl (omega only (from), to))) (λ same. other (sym same ∙ one)) in
+      let low : p ≤ c = omega only (d_c, from) in
+      let high : suc c ≤ q = omega only (d_c, to) in
+      (flat p c low (omega only (c_in)) (part p c q low (omega only (high)) linked).0 (inr omega),
+       sym (flat (suc c) q high q_in (part p (suc c) q (omega only (low)) high linked).1 (inl omega)))
+    differ : label_at c owner ≢ label_at (suc c) owner
+    differ same = elim sides [ inl two ↦ omega only (two, same, order_is) | inr two ↦ omega only (two, same, order_is) ]
+    pairs : (p q : ℕ) → p < n → q < n → le (apart_at rows order p q) w ≡ true → label_at p owner ≢ label_at q owner →
+      ((label_at p owner ≡ a) × (label_at q owner ≡ b)) ⊎ ((label_at p owner ≡ b) × (label_at q owner ≡ a))
+    pairs p q p_in q_in small apart =
+      let cases : (p < q) ⊎ (p ≡ q) ⊎ (q < p) = omega in
+      elim cases [
+          inl under ↦ (let (p_is, q_is) = beside p q under q_in small apart in elim sides [ inl two ↦ inl (p_is ∙ two.0, q_is ∙ two.1) | inr two ↦ inr (p_is ∙ two.0, q_is ∙ two.1) ])
+        | inr more ↦ elim more [
+              inl same ↦ absurd (apart (ap (λ p. label_at p owner) same))
+            | inr over ↦
+                (let (q_is, p_is) = beside q p over p_in (subst (λ x. le x w ≡ true) (flip ground p q p_in q_in) small) (λ same. apart (sym same)) in
+                 elim sides [ inl two ↦ inr (p_is ∙ two.1, q_is ∙ two.0) | inr two ↦ inl (p_is ∙ two.1, q_is ∙ two.0) ]) ] ]
+    met : (i : ℕ) × (j : ℕ) × (i < n) × (j < n) × (label_at i owner ≡ a) × (label_at j owner ≡ b) × (le (apart_at rows order i j) w ≡ true)
+    met =
+      let (i, before, is) = ground.walked.touch (suc c) omega c_in in
+      let i_in : i < n = omega only (before, c_in) in
+      let w_c : w ≡ item (suc c) steps = w_is ∙ ap (λ c. item c steps) c_is in
+      let small : le (apart_at rows order i (suc c)) w ≡ true = subst (λ x. le x w ≡ true) (w_c ∙ sym is) (plus_number w state.size.0) in
+      let i_is : label_at i owner ≡ label_at c owner =
+        flat i c (omega only (before)) (omega only (c_in)) (part i c (suc c) (omega only (before)) omega (near_linked ground w i (suc c) i_in c_in small)).0 (inr omega) in
+      elim sides [
+          inl two ↦ (i, suc c, i_in, c_in, i_is ∙ two.0, two.1, small)
+        | inr two ↦ (suc c, i, c_in, i_in, two.1, i_is ∙ two.0, subst (λ x. le x w ≡ true) (flip ground i (suc c) i_in c_in) small) ]
+    from_a : State rows order steps place w a out owner
+    from_a = record {
+      ground = ground;
+      size = state.size;
+      kept = state.kept;
+      close = state.close;
+      opened = state.opened;
+      past = λ p q p_in q_in apart small. elim (pairs p q p_in q_in small apart) [ inl two ↦ omega only (two) | inr two ↦ omega only (two, order_is) ];
+    }
+    choice : Choice rows order w owner a b
+    choice = record {
+      touch = met;
+      first = order_is;
+      nearest = λ p q p_in q_in p_a q_not small. elim (pairs p q p_in q_in small (λ same. q_not (sym same ∙ p_a))) [
+          inl two ↦ omega only (two)
+        | inr two ↦ absurd (q_not two.1) ];
+    }
+    after_join : State rows order steps place w a new owner'
+    after_join = join_step w a b out new owner owner' gap from_a choice room gap_is new_is owner_is
+    now_a : (p : ℕ) → p < n → (label_at p owner ≡ a) ⊎ (label_at p owner ≡ b) → label_at p owner' ≡ a
+    now_a p p_in which = elim (now_at a b owner owner' owner_is p (in_owner p p_in)) [
+        inl (_, is) ↦ is
+      | inr (apart, is) ↦ elim which [ inl p_a ↦ is ∙ p_a | inr p_b ↦ absurd (apart p_b) ] ]
+    closed : (d : ℕ) → suc d < n → le (item (suc d) steps) w ≡ true → label_at d owner' ≢ label_at (suc d) owner' → ⊥
+    closed d d_in small apart =
+      let d_c = only_c d d_in small (λ same. apart (together a b owner owner' owner_is d (suc d) (in_owner d (omega only (d_in))) (in_owner (suc d) d_in) same)) in
+      let both : label_at c owner' ≡ label_at (suc c) owner' =
+        now_a c (omega only (c_in)) (elim sides [ inl two ↦ inl two.0 | inr two ↦ inr two.0 ]) ∙ sym (now_a (suc c) c_in (elim sides [ inl two ↦ inr two.1 | inr two ↦ inl two.1 ])) in
+      apart (ap (λ d. label_at d owner') d_c ∙ both ∙ sym (ap (λ d. label_at (suc d) owner') d_c))
+
+-- A step whose two sides are together already.
+pub going_same : {rows : List (List Float)} {order : List ℕ} {steps : List Float} {place cuts : List ℕ} {k : ℕ} {out : List Join} {owner : List ℕ} (w : Float) (c : ℕ) →
+  Going rows order steps place cuts k out owner → k < length cuts → w ≡ item (label_at k cuts) steps → Tied steps cuts w k (k + 1) → label_at k cuts ≡ suc c →
+  label_at c owner ≡ label_at (suc c) owner → Going rows order steps place cuts (k + 1) out owner
+going_same {cuts = cuts} {k} {owner = owner} w c going k_in w_is tied c_is same = going_after w going k_in w_is tied (going_state w going k_in w_is) (λ p q _ _ is. is)
+  (λ d d_in small apart.
+     let (j, after_k, before, is) = among_tied w going tied d d_in small apart in
+     let j_k : j ≡ k = omega only (after_k, before) in
+     let both : suc d ≡ suc c = sym is ∙ ap (λ j. label_at j cuts) j_k ∙ c_is in
+     let d_c : d ≡ c = omega only (both) in
+     apart (ap (λ d. label_at d owner) d_c ∙ same ∙ sym (ap (λ d. label_at (suc d) owner) d_c)))

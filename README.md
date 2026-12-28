@@ -59,8 +59,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 850 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 553 bugs, one at a time, and checks that the build refuses each of them.
+- 854 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 596 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 
@@ -71,7 +71,6 @@ slower at these:
 - polynomial features of tables with 50 or 100 columns, from 1,000 rows on: about 1.8 times as long
 - at 100,000 rows of 20 columns, about 1.1 times as long: fitting a one-hot encoder, fitting boosting with 4 threads, and
   the PCA transform and one-vs-rest predictions with one thread
-- hierarchical clustering with single linkage: about 1.6 times as long at 1,000 rows, and 4 to 5 times at 10,000
 - exact PCA of tables with few rows and many columns: 3 to 4 times as long for 100 rows of 100 columns
 - text: TF-IDF weights took 1.2 times as long to fit, and some predictions for 10,000 sparse rows up to 1.5 times with one
   thread

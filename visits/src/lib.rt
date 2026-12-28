@@ -1,0 +1,173 @@
+//! Visits rows, each time the one that is nearest to those visited before.
+//!
+//! These are the steps of Prim's algorithm for a spanning tree. Clustering with single linkage needs no more than them: its
+//! clusters at any distance are runs of the rows in this order.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float, inf };
+ghost { from RattleIeee.Compare use le, lt };
+ghost { from Rattle.visits.specs.Walking use Above, Near, group_at, near_at, pick };
+
+use algebra::line;
+use boxes::{is_good, reach_one};
+use math::{F, plain};
+use neighbors::groups;
+use std::simd::cmp::{SimdPartialEq, SimdPartialOrd};
+use std::simd::{Select, Simd};
+
+/// Whether all rows have this many items, all of them finite.
+pub fn all_good(rows: &[Vec<F>], width: usize) -> bool
+    ensures { result ≡ true → (r : ℕ) → r < length rows.now → specs.Good width (specs.line r rows.now) }
+{
+    let mut r = 0;
+    while r < rows.len() {
+        if !is_good(&rows[r], width) {
+            return false;
+        }
+        r += 1;
+    }
+    true
+}
+
+/// The lesser of two distances in each lane. It is the second one if either isn't a number.
+#[inline]
+fn closer(a: &[f64; 8], b: &[f64; 8]) -> [f64; 8]
+    ensures {
+        (t : ℕ) → t < 8 →
+          specs.forget_nan_bits (specs.item t result) ≡ pick (specs.forget_nan_bits (specs.item t a.now)) (specs.forget_nan_bits (specs.item t b.now))
+    }
+{
+    let first: Simd<f64, 8> = Simd::from_array(*a);
+    let second: Simd<f64, 8> = Simd::from_array(*b);
+    first.simd_lt(second).select(first, second).to_array()
+}
+
+/// The least of 8 distances that are numbers.
+#[inline]
+fn least_lane(lanes: &[f64; 8]) -> F
+    requires { (t : ℕ) → t < 8 → le (specs.forget_nan_bits (specs.item t lanes.now)) (specs.forget_nan_bits (specs.item t lanes.now)) ≡ true }
+    ensures { (t : ℕ) → t < 8 → le result (specs.forget_nan_bits (specs.item t lanes.now)) ≡ true }
+{
+    let mut least = F::new(lanes[0]);
+    let mut t = 1;
+    while t < 8 {
+        let next = F::new(lanes[t]);
+        if next < least {
+            least = next;
+        }
+        t += 1;
+    }
+    least
+}
+
+/// Nothing is near yet. The lanes past the last row aren't numbers, so that they are never chosen.
+fn far(size: usize, count: usize) -> Vec<[f64; 8]>
+    ensures long { length result ≡ count }
+    ensures far { (r : ℕ) → r < 8 * count → lt (near_at r result) (inf false) ≡ false }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut left = size;
+    let mut g = 0;
+    while g < count {
+        let mut lanes = [f64::INFINITY; 8];
+        let mut t = 0;
+        while t < 8 {
+            if left <= t {
+                lanes[t] = f64::NAN;
+            }
+            t += 1;
+        }
+        out.push(lanes);
+        left = if left < 8 { 0 } else { left - 8 };
+        g += 1;
+    }
+    out
+}
+
+/// Keeps how near each row is, now that this point is visited too. It gives a bound that no row is under.
+fn approach(point: &[F], packed: &[Vec<[f64; 8]>], near: &mut Vec<[f64; 8]>) -> F
+    requires { length near.old ≡ length packed.now }
+    ensures long { length near.new ≡ length near.old }
+    ensures near { (r : ℕ) → r < 8 * length packed.now → near_at r near.new ≡ pick (specs.item (r % 8) (specs.group_reaches (group_at (r / 8) packed.now) point.now)) (near_at r near.old) }
+    ensures low { (r : ℕ) → r < 8 * length packed.now → Above result (near_at r near.new) }
+{
+    let mut least = [f64::INFINITY; 8];
+    let mut g = 0;
+    while g < packed.len() {
+        let new = closer(&reach_one(point, &packed[g]), &near[g]);
+        near[g] = new;
+        least = closer(&new, &least);
+        g += 1;
+    }
+    least_lane(&least)
+}
+
+/// A row that is so near. The caller checks that it is.
+fn find(near: &[[f64; 8]], size: usize, step: f64) -> Option<usize>
+    ensures { (at : ℕ) → result ≡ Some at → at < size }
+{
+    let wanted: Simd<f64, 8> = Simd::splat(step);
+    let mut g = 0;
+    while g < near.len() {
+        let lanes: Simd<f64, 8> = Simd::from_array(near[g]);
+        if lanes.simd_eq(wanted).any() {
+            let mut t = 0;
+            while t < 8 {
+                if near[g][t] == step {
+                    if (size / 8 < g) || (size - g * 8 <= t) {
+                        return None;
+                    }
+                    return Some(g * 8 + t);
+                }
+                t += 1;
+            }
+        }
+        g += 1;
+    }
+    None
+}
+
+/// Visits all rows, each time the one that is nearest to those before, and gives the squared distance of each step. The
+/// first step is 0.
+///
+/// It gives `None` if the rows aren't equally long, if an item isn't finite, or if a squared distance is too large.
+pub fn walk(rows: &[Vec<F>]) -> Option<(Vec<usize>, Vec<F>)>
+    ensures good { (seen : List ℕ × List Float) → result ≡ Some seen → (r : ℕ) → r < length rows.now → specs.Good (length (specs.line 0 rows.now)) (specs.line r rows.now) }
+    ensures walked { (seen : List ℕ × List Float) → result ≡ Some seen → specs.Walked rows.now seen.0 seen.1 }
+{
+    let n = rows.len();
+    let width = line(rows, 0).len();
+    if !all_good(rows, width) {
+        return None;
+    }
+    let packed = groups(rows, width);
+    let mut near = far(n, packed.len());
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut steps: Vec<F> = Vec::with_capacity(n);
+    let mut at = 0;
+    let mut step = F::new(0.0);
+    let mut k = 0;
+    while k < n {
+        order.push(at);
+        steps.push(step);
+        near[at / 8][at % 8] = f64::NAN;
+        let bound = approach(&rows[at], &packed, &mut near);
+        k += 1;
+        if k < n {
+            if !(bound < F::new(f64::INFINITY)) {
+                return None;
+            }
+            at = match find(&near, n, plain(bound)) {
+                None => return None,
+                Some(at) => at,
+            };
+            step = F::new(near[at / 8][at % 8]);
+            if !(step <= bound) {
+                return None;
+            }
+        }
+    }
+    Some((order, steps))
+}

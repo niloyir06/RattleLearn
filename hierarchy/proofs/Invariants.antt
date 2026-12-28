@@ -4,13 +4,21 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 from Rattle.algebra.specs use line
 from Rattle.hierarchy.crate.given use
     all_near-given, change_all-given, impl-Grouper-for-Agglomerative-groups-given, first_gaps-given, impl-Joins-labels_within-given, join_all-given, leasts-given, new_gaps-given, numbered-given,
+    absorb-given, all_of-given, busy_of-given, by_size-given, cuts_of-given, extent-given, falses-given, join_along-given, join_level-given, least_marked-given,
+    mark-given, mark_from-given, places_of-given, span-given, split-given, tied-given,
     ones-given, owners-given, push_gaps-given, quick_gaps-given, ranks-given, rename-given
 use Rattle.hierarchy.specs as specs
+from Rattle.hierarchy.specs use All, kept, label_at
+from Rattle.hierarchy.specs.Runs use State
+from Rattle.hierarchy.specs.Search use
+    Busy, Going, Into, Joined, Labelled, Leading, Marking, MarkingRows, Search, Sides, Sound, Within, is_not_of, is_of, falses as falses_of, span as span_of
 from Rattle.math.specs use forget_nan_bits, item, squared_distance
 from Rattle.math.specs.Tables use Filled, over
 from Rattle.neighbors.specs use all_reaches
-from RattleGenerated.Prelude use List, [], cond, drop, eqb, length, take, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌||◌
+from RattleGenerated.Prelude use ⊤, true, false, List, [], cond, drop, eqb, length, take, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌||◌, ◌∷◌
 from RattleIeee.Float use Float
+from Prim.Native.Nat use suc
+from RattleIeee.Compare use le
 from std.Option use some
 from std.List use map
 
@@ -81,6 +89,125 @@ join_all = record {
       (here : List (List Float)) × (now.all.old ≡ map specs.near here)
       × (now.out ++ specs.joins now.linkage now.left here now.sizes.old ≡ specs.joins now.linkage (length now.args.sizes.old - 1) gaps now.args.sizes.old);
   loop-left-measure = λ now. now.left;
+}
+
+abbrev pub falses {𝓁} : falses-given {𝓁, _}
+falses = record {
+  loop-i = λ now. now.out ++ over (λ _. false) now.i (now.size - now.i) ≡ falses_of now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub span {𝓁} : span-given {𝓁, _}
+span = record {
+  loop-i = λ now. (now.start ≤ now.i) × (now.out ++ over (λ i. i) now.i (now.end - now.i) ≡ span_of now.start now.end);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub split {𝓁} : split-given {𝓁, _}
+split = record {
+  loop-p = λ now.
+    Within (length now.owner.now) now.p-iterator
+    × (now.of ++ kept (is_of now.b now.owner.now) now.p-iterator ≡ kept (is_of now.b now.owner.now) now.places.now)
+    × (now.others ++ kept (is_not_of now.b now.owner.now) now.p-iterator ≡ kept (is_not_of now.b now.owner.now) now.places.now);
+}
+
+abbrev pub extent {𝓁} : extent-given {𝓁, _}
+extent = record {
+  loop-start = λ now. (now.start ≤ now.at) × ((c : ℕ) → now.start < c → c ≤ now.at → le (item c now.steps.now) now.w ≡ true);
+  loop-start-measure = λ now. now.start;
+  loop-end = λ now. (now.at < now.end) × (now.end ≤ length now.steps.now) × ((c : ℕ) → now.at < c → c < now.end → le (item c now.steps.now) now.w ≡ true);
+  loop-end-measure = λ now. length now.steps - now.end;
+}
+
+abbrev pub all_of {𝓁} : all_of-given {𝓁, _}
+all_of = record {
+  loop-p = λ now.
+    Within (length now.owner.now) now.p-iterator
+    × (All (λ y. label_at y now.owner.now ≡ now.b) now.p-iterator → All (λ y. label_at y now.owner.now ≡ now.b) now.places.now);
+}
+
+abbrev pub mark_from {𝓁} : mark_from-given {𝓁, _}
+mark_from = record {
+  loop-y = λ now.
+    Sound now.rows.now now.order.now now.owner.now (length now.args.near.old) now.y-iterator
+    × Marking now.rows.now now.order.now now.owner.now now.w [ now.x ] now.others.now now.y-iterator now.args.near.old now.near.old;
+}
+
+abbrev pub mark {𝓁} : mark-given {𝓁, _}
+mark = record {
+  loop-x = λ now.
+    Sound now.rows.now now.order.now now.owner.now (length now.args.near.old) now.x-iterator
+    × MarkingRows now.rows.now now.order.now now.owner.now now.w now.fresh.now now.others.now now.x-iterator now.args.near.old now.near.old;
+}
+
+abbrev pub least_marked {𝓁} : least_marked-given {𝓁, _}
+least_marked = record {
+  loop-y = λ now. Labelled now.owner.now (length now.near.now) now.y-iterator × Leading now.owner.now now.others.now now.near.now now.y-iterator now.best;
+}
+
+abbrev pub absorb {𝓁} : absorb-given {𝓁, _}
+absorb = record {
+  loop-left = λ now.
+    Search now.rows.now now.order.now now.steps.now now.place.now now.w now.a now.at now.start now.end now.out.old now.owner.old now.fresh now.others now.near
+    × Into (length now.rows.now) now.a now.args.owner.old now.owner.old × Joined (length now.rows.now) now.args.owner.old now.owner.old;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub busy_of {𝓁} : busy_of-given {𝓁, _}
+busy_of = record {
+  loop-j = λ now. (now.k ≤ now.j) × (length now.busy ≡ length now.owner.now) × Sides now.cuts.now now.k now.j now.owner.now now.busy;
+  loop-j-measure = λ now. now.m - now.j;
+}
+
+abbrev pub join_level {𝓁} : join_level-given {𝓁, _}
+join_level = record {
+  loop-a = λ now.
+    State now.rows.now now.order.now now.steps.now now.place.now now.w now.a now.out.old now.owner.old
+    × (now.a ≤ length now.rows.now) × Busy (length now.rows.now) now.steps.now now.owner.old now.w now.busy.now
+    × Joined (length now.rows.now) now.args.owner.old now.owner.old;
+  loop-a-measure = λ now. length now.rows - now.a;
+}
+
+abbrev pub tied {𝓁} : tied-given {𝓁, _}
+tied = record {
+  loop-m = λ now. (now.k < now.m) × (now.m ≤ length now.cuts.now) × ((j : ℕ) → now.k < j → j < now.m → le (item (label_at j now.cuts.now) now.steps.now) now.w ≡ true);
+  loop-m-measure = λ now. length now.cuts - now.m;
+}
+
+abbrev pub places_of {𝓁} : places_of-given {𝓁, _}
+places_of = record {
+  loop-p = λ now. length now.place ≡ now.n;
+  loop-p-measure = λ now. now.n - now.p;
+  loop-r = λ now. (r : ℕ) → r < now.r → (label_at r now.place < now.n) × (label_at (label_at r now.place) now.order.now ≡ r);
+  loop-r-measure = λ now. now.n - now.r;
+  loop-q = λ now. (q : ℕ) → q < now.q → label_at (label_at q now.order.now) now.place ≡ q;
+  loop-q-measure = λ now. now.n - now.q;
+}
+
+abbrev pub by_size {𝓁} : by_size-given {𝓁, _}
+by_size = record {
+  loop-c = λ now. ⊤;
+  loop-c-measure = λ now. length now.steps - now.c;
+  loop-c-2 = λ now. ⊤;
+}
+
+abbrev pub cuts_of {𝓁} : cuts_of-given {𝓁, _}
+cuts_of = record {
+  loop-j = λ now. (length now.seat ≡ now.n) × ((j : ℕ) → j < now.j → (0 < label_at j now.cuts) × (label_at j now.cuts < now.n));
+  loop-j-measure = λ now. length now.cuts - now.j;
+  loop-c = λ now. (0 < now.c) × ((c : ℕ) → 0 < c → c < now.c → (j : ℕ) × (j < length now.cuts) × (label_at j now.cuts ≡ c));
+  loop-c-measure = λ now. now.n - now.c;
+  loop-i = λ now.
+    ((j : ℕ) → j < now.i → le (item (label_at j now.cuts) now.steps.now) (item (label_at j now.cuts) now.steps.now) ≡ true)
+    × ((j : ℕ) → j < now.i → suc j < length now.cuts → le (item (label_at j now.cuts) now.steps.now) (item (label_at (suc j) now.cuts) now.steps.now) ≡ true);
+  loop-i-measure = λ now. length now.cuts - now.i;
+}
+
+abbrev pub join_along {𝓁} : join_along-given {𝓁, _}
+join_along = record {
+  loop-row = λ now. now.owner ++ now.row-iterator ≡ now.order.now;
+  loop-k = λ now. Going now.rows.now now.order.now now.steps.now now.place now.cuts now.k now.out now.owner;
+  loop-k-measure = λ now. length now.cuts - now.k;
 }
 
 abbrev pub owners {𝓁} : owners-given {𝓁, _}

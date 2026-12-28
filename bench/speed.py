@@ -223,8 +223,8 @@ def in_order(labels):
     return np.argsort(np.argsort(first))[back]
 
 
-def joining(d, program, linkage="ward"):
-    rows = d.x[:, :8]
+def joining(d, program, linkage="ward", rows=None):
+    ties, rows = rows is not None, d.x[:, :8] if rows is None else rows
     name = ["ward", "average", "complete", "single"].index(linkage)
 
     def theirs():
@@ -233,8 +233,9 @@ def joining(d, program, linkage="ward"):
 
     def mine(result, threads):
         times, words = ours(program, "hierarchy", threads, name, 8, matrix(rows))
-        return times, agreement(ints(words), result, 1)
-    return [f"AgglomerativeClustering, {linkage}"], theirs, mine
+        # With ties there is more than one right answer.
+        return times, "not compared" if ties else agreement(ints(words), result, 1)
+    return [f"AgglomerativeClustering, {linkage}{', ties' if ties else ''}"], theirs, mine
 
 
 def joining_average(d, program):
@@ -247,6 +248,15 @@ def joining_complete(d, program):
 
 def joining_single(d, program):
     return joining(d, program, "single")
+
+
+def joining_grid(d, program):
+    """Points on a grid, so that most joins are one of many that are equally good."""
+    return joining(d, program, "single", np.round(d.x[:, :2] * 25))
+
+
+def joining_coarse(d, program):
+    return joining(d, program, "single", np.round(d.x[:, :8]))
 
 
 def kmeans(d, program):
@@ -565,11 +575,12 @@ OPERATIONS = {
     density: 100_000, density_wide: 100_000,
     groups: 100_000, many_groups: 100_000, silhouettes: 10_000, separation: 100_000,
     joining: 10_000, joining_average: 10_000, joining_complete: 10_000, joining_single: 10_000,
+    joining_grid: 10_000, joining_coarse: 10_000,
 }
 THREADED = {
     squares, ridge, neighbors, neighbors_few, neighbors_many, kmeans, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
     principal, exact_principal, lasso, one_vs_rest, multinomial, spread, texts, text_classes, text_pairs,
-    density, density_wide, joining, joining_average, joining_complete, joining_single, silhouettes,
+    density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }
 JOBS = {forest_classes, forest_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
 

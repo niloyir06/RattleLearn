@@ -1,0 +1,395 @@
+-- What the walk keeps: how near each row is to those visited so far.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.boxes.specs use Good, plains
+from Rattle.math.specs use forget_nan_bits, item, squared_distance, zero
+from Rattle.math.specs.Lanes use clean_lt
+from Rattle.math.specs.Order use below_top, le_of_lt, le_self, le_trans, lt_le_trans, lt_of_not_le, not_above
+from Rattle.math.specs.Reading use item_over
+from Rattle.math.specs.Tables use length-over
+from Rattle.neighbors.specs use ArePacked, all_reaches, group_reaches, is_full, label_at, reach
+from Rattle.neighbors.specs.Packing use item_set, line_push, reaches_are
+from Rattle.visits.specs use Walked, apart_at
+from Rattle.visits.specs.Distances use plus_distance, plus_number
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, inf
+from RattleOwnership.Slice.Masks use select_lanes
+from native.Bool use eqb
+from native.List use drop, get_elem?, length, length-append, length-drop, replicate, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The lesser one, or the second one if either isn't a number.
+abbrev pub pick : Float → Float → Float
+pick x y = cond (lt x y) x y
+
+-- How near the `r`-th row is. The rows are in lanes of 8.
+abbrev pub near_at : ℕ → List (List Float) → Float
+near_at r near = forget_nan_bits (item (r % 8) (line (r / 8) near))
+
+abbrev pub group_at : ℕ → List (List (List Float)) → List (List Float)
+group_at _ [] = []
+group_at none (group ∷ _) = group
+group_at (suc g) (_ ∷ groups) = group_at g groups
+
+-- That a distance isn't under `a`, if it is a number.
+abbrev pub Above : Float → Float → Type 0
+Above a x = le x x ≡ true → le a x ≡ true
+
+abbrev pub Near : ℕ → List (List Float) → Type 0
+Near r near = le (near_at r near) (near_at r near) ≡ true
+
+-- ---- Lists that grow
+
+pub label_early : (xs : List ℕ) (p x : ℕ) → p < length xs → label_at p (xs ++ [ x ]) ≡ label_at p xs
+label_early [] p x inside = absurd omega
+label_early (_ ∷ _) none x _ = refl
+label_early (_ ∷ xs) (suc p) x inside = label_early xs p x omega
+
+pub label_last : (xs : List ℕ) (p x : ℕ) → p ≡ length xs → label_at p (xs ++ [ x ]) ≡ x
+label_last [] none x _ = refl
+label_last [] (suc p) x is = absurd omega
+label_last (_ ∷ xs) none x is = absurd omega
+label_last (_ ∷ xs) (suc p) x is = label_last xs p x omega
+
+pub item_early : (xs : List Float) (p : ℕ) (x : Float) → p < length xs → item p (xs ++ [ x ]) ≡ item p xs
+item_early [] p x inside = absurd omega
+item_early (_ ∷ _) none x _ = refl
+item_early (_ ∷ xs) (suc p) x inside = item_early xs p x omega
+
+pub item_last : (xs : List Float) (p : ℕ) (x : Float) → p ≡ length xs → item p (xs ++ [ x ]) ≡ x
+item_last [] none x _ = refl
+item_last [] (suc p) x is = absurd omega
+item_last (_ ∷ xs) none x is = absurd omega
+item_last (_ ∷ xs) (suc p) x is = item_last xs p x omega
+
+-- ---- The lesser of two
+
+-- A distance that is picked is one of the two, and both are numbers only if they are compared.
+pub pick_cases : (x y : Float) → ((pick x y ≡ x) × (lt x y ≡ true)) ⊎ ((pick x y ≡ y) × (lt x y ≡ false))
+pick_cases x y = go (lt x y) refl
+  where
+    go : (test : Bool) → lt x y ≡ test → ((pick x y ≡ x) × (lt x y ≡ true)) ⊎ ((pick x y ≡ y) × (lt x y ≡ false))
+    go true is = inl (ap (λ t. cond t x y) is, is)
+    go false is = inr (ap (λ t. cond t x y) is, is)
+
+pub at_least : (x y : Float) → le x x ≡ true → le y y ≡ true → lt x y ≡ false → le y x ≡ true
+at_least x y x_number y_number not_less = go (le y x) refl
+  where
+    go : (test : Bool) → le y x ≡ test → le y x ≡ true
+    go true is = is
+    go false is = absurd (grind_qf only (lt_of_not_le y x y_number x_number is, not_less))
+
+-- If the lesser one of a number and `y` is a number, so is `y`.
+pub pick_second : (x y : Float) → le (pick x y) (pick x y) ≡ true → le y y ≡ true
+pick_second x y number = elim (pick_cases x y) [
+    inl (_, less) ↦ over_number x y less
+  | inr (is, _) ↦ subst (λ p. le p p ≡ true) is number ]
+  where
+    over_number : (x y : Float) → lt x y ≡ true → le y y ≡ true
+    over_number x y less = let e = le_of_lt x y less in grind_qf only (e)
+
+pub pick_first : (x y : Float) → le x x ≡ true → le (pick x y) (pick x y) ≡ true → le (pick x y) x ≡ true
+pick_first x y x_number number = elim (pick_cases x y) [
+    inl (is, _) ↦ ap (λ p. le p x) is ∙ x_number
+  | inr (is, not_less) ↦ ap (λ p. le p x) is ∙ at_least x y x_number (pick_second x y number) not_less ]
+
+pub pick_under : (x y z : Float) → le y z ≡ true → le (pick x y) z ≡ true
+pick_under x y z low = elim (pick_cases x y) [
+    inl (is, less) ↦ ap (λ p. le p z) is ∙ le_of_lt x z (lt_le_trans x y z less low)
+  | inr (is, _) ↦ ap (λ p. le p z) is ∙ low ]
+
+-- ---- Rows in groups of 8
+
+pub group_place : (r g : ℕ) → r ≡ 8 + g → (r / 8 ≡ suc (g / 8)) × (r % 8 ≡ g % 8)
+group_place r g is = (omega, omega)
+
+-- The distances from a group's rows, place by place.
+pub reach_at : (groups : List (List (List Float))) (x : List Float) (r : ℕ) → r < 8 * length groups → item (r % 8) (group_reaches (group_at (r / 8) groups) x) ≡ item r (all_reaches groups x)
+reach_at [] x r inside = absurd omega
+reach_at (group ∷ groups) x r inside =
+  let cases : (r < 8) ⊎ (8 ≤ r) = omega in
+  elim cases [
+      inl first ↦
+        (λ k. item ((let e : r % 8 ≡ r = omega in e) k) (group_reaches (group_at ((let e : r / 8 ≡ 0 = omega in e) k) (group ∷ groups)) x))
+          ∙ sym (item_front (group_reaches group x) (all_reaches groups x) r (omega only (first, length-over (reach zero x group) 0 8)))
+    | inr later ↦
+        (let split : r ≡ 8 + (r - 8) = omega only (later) in
+         let place = group_place r (r - 8) split in
+         (λ k. item (place.1 k) (group_reaches (group_at (place.0 k) (group ∷ groups)) x))
+           ∙ reach_at groups x (r - 8) omega
+           ∙ sym (item_back (group_reaches group x) (all_reaches groups x) 8 (r - 8) (length-over (reach zero x group) 0 8))
+           ∙ ap (λ r. item r (all_reaches (group ∷ groups) x)) (sym split)) ]
+  where
+    item_front : (xs ys : List Float) (i : ℕ) → i < length xs → item i (xs ++ ys) ≡ item i xs
+    item_front [] ys i inside = absurd omega
+    item_front (_ ∷ _) ys none _ = refl
+    item_front (_ ∷ xs) ys (suc i) inside = item_front xs ys i omega
+    item_back : (xs ys : List Float) (n i : ℕ) → length xs ≡ n → item (n + i) (xs ++ ys) ≡ item i ys
+    item_back [] ys n i long = ap (λ n. item n ys) (let e : n + i ≡ i = omega only (long) in e)
+    item_back (_ ∷ xs) ys none i long = absurd omega
+    item_back (x ∷ xs) ys (suc n) i long = ap (λ m. item m (x ∷ xs ++ ys)) (let e : suc n + i ≡ suc (n + i) = omega in e) ∙ item_back xs ys n i omega
+
+pub full_from : (rows : List (List Float)) (width : ℕ) → ((r : ℕ) → r < length rows → length (line r rows) ≡ width) → is_full rows width ≡ true
+full_from [] width _ = refl
+full_from (row ∷ rows) width long =
+  let first : eqb (length row) width ≡ true = let e = long 0 omega in grind only (e) in
+  ap (λ t. cond t (is_full rows width) false) first ∙ full_from rows width (λ r inside. long (suc r) omega)
+
+pub groups_long : (width : ℕ) (rows : List (List Float)) (groups : List (List (List Float))) → ArePacked width rows groups → length rows ≤ 8 * length groups
+groups_long width rows [] packed = omega only (packed)
+groups_long width rows (_ ∷ groups) packed = let e = groups_long width (drop 8 rows) groups packed.1 in omega only (e, length-drop 8 rows)
+
+pub item_take : (xs : List Float) (n i : ℕ) → i < n → item i (take n xs) ≡ item i xs
+item_take xs none i inside = absurd omega
+item_take [] (suc n) i _ = refl
+item_take (_ ∷ _) (suc n) none _ = refl
+item_take (_ ∷ xs) (suc n) (suc i) inside = item_take xs n i omega
+
+pub item_map : (f : List Float → Float) (rows : List (List Float)) (r : ℕ) → r < length rows → item r (map f rows) ≡ f (line r rows)
+item_map f [] r inside = absurd omega
+item_map f (_ ∷ _) none _ = refl
+item_map f (_ ∷ rows) (suc r) inside = item_map f rows r omega
+
+-- What `reach_one` gives for the `r`-th row is its distance.
+pub distance_at : (width : ℕ) (rows : List (List Float)) (groups : List (List (List Float))) (x : List Float) (r : ℕ) → ArePacked width rows groups →
+  ((r : ℕ) → r < length rows → Good width (line r rows)) → length x ≡ width → r < length rows →
+  item (r % 8) (group_reaches (group_at (r / 8) groups) x) ≡ squared_distance x (line r rows)
+distance_at width rows groups x r packed good long inside =
+  let many = groups_long width rows groups packed in
+  reach_at groups x r (omega only (inside, many))
+    ∙ sym (item_take (all_reaches groups x) (length rows) r inside)
+    ∙ ap (item r) (reaches_are rows groups x (subst (λ w. ArePacked w rows groups) (sym long) packed) (full_from rows (length x) (λ r inside. (good r inside).0 ∙ sym long)))
+    ∙ item_map (squared_distance x) rows r inside
+
+-- ---- The walk
+
+-- After some steps. A row that is visited is no longer near: its distance isn't a number.
+pub record Walking (rows : List (List Float)) (order : List ℕ) (steps : List Float) (near : List (List Float)) : Type 0 where
+  pub same_long : length steps ≡ length order
+  pub inside : (p : ℕ) → p < length order → label_at p order < length rows
+  pub under : (p c q : ℕ) → p < c → c ≤ q → q < length order → le (item c steps) (apart_at rows order p q) ≡ true
+  pub touch : (c : ℕ) → 0 < c → c < length order → (p : ℕ) × (p < c) × (apart_at rows order p c ≡ item c steps)
+  pub real : (c : ℕ) → 0 < c → c < length order → lt (item c steps) (inf false) ≡ true
+  -- No step was longer than a way from the rows before it to one that is still near.
+  pub past : (c i r : ℕ) → i < c → c < length order → r < length rows → Near r near → le (item c steps) (squared_distance (line (label_at i order) rows) (line r rows)) ≡ true
+  pub low : (i r : ℕ) → i < length order → r < length rows → Near r near → le (near_at r near) (squared_distance (line (label_at i order) rows) (line r rows)) ≡ true
+  pub met : (r : ℕ) → r < length rows → lt (near_at r near) (inf false) ≡ true → (i : ℕ) × (i < length order) × (squared_distance (line (label_at i order) rows) (line r rows) ≡ near_at r near)
+
+-- The row to visit next is the one that is nearest.
+pub record Ready (n : ℕ) (near : List (List Float)) (at : ℕ) (step : Float) : Type 0 where
+  pub is : near_at at near ≡ step
+  pub real : lt step (inf false) ≡ true
+  pub least : (r : ℕ) → r < n → Near r near → le step (near_at r near) ≡ true
+
+pub walking_first : (rows : List (List Float)) (order : List ℕ) (steps : List Float) (near : List (List Float)) → order ≡ [] → steps ≡ [] →
+  ((r : ℕ) → r < length rows → lt (near_at r near) (inf false) ≡ false) → Walking rows order steps near
+walking_first rows order steps near order_is steps_is far =
+  let none_yet : (p : ℕ) → p < length order → ⊥ = λ p inside. omega only (inside, ap length order_is) in
+  record {
+    same_long = ap length steps_is ∙ sym (ap length order_is);
+    inside = λ p inside. absurd (none_yet p inside);
+    under = λ p c q _ _ inside. absurd (none_yet q inside);
+    touch = λ c _ inside. absurd (none_yet c inside);
+    real = λ c _ inside. absurd (none_yet c inside);
+    past = λ c i r _ inside _ _. absurd (none_yet c inside);
+    low = λ i r inside _ _. absurd (none_yet i inside);
+    met = λ r inside close. absurd (grind_qf only (close, far r inside));
+  }
+
+pub walking_next : (width : ℕ) {rows : List (List Float)} {order : List ℕ} {steps : List Float} {near : List (List Float)} (at : ℕ) (step : Float) (order' : List ℕ) (steps' : List Float) (near' : List (List Float)) →
+  ((r : ℕ) → r < length rows → Good width (line r rows)) → Walking rows order steps near → (length order ≡ 0) ⊎ Ready (length rows) near at step → at < length rows →
+  order' ≡ order ++ [ at ] → steps' ≡ steps ++ [ step ] →
+  ((r : ℕ) → r < length rows → (y : Float) × (near_at r near' ≡ pick (squared_distance (line at rows) (line r rows)) y) × ((y ≡ near_at r near) ⊎ (le y y ≡ true → ⊥))) →
+  Walking rows order' steps' near'
+walking_next width {rows} {order} {steps} {near} at step order' steps' near' good walking ready at_in order_is steps_is near_is = record {
+    same_long = omega only (order_long, steps_long, walking.same_long);
+    inside = λ p p_in. elim (split p p_in) [
+        inl early ↦ subst (λ l. l < n) (sym (old p early)) (walking.inside p early)
+      | inr last ↦ subst (λ l. l < n) (sym (new p last)) at_in ];
+    under = λ p c q p_c c_q q_in.
+      let p_early : p < k = omega only (p_c, c_q, q_in, order_long) in
+      elim (split q q_in) [
+          inl early ↦
+            (let c_early : c < k = omega only (c_q, early) in
+             (λ i. le (old_step c c_early i) (squared_distance (line (old p p_early i) rows) (line (old q early i) rows))) ∙ walking.under p c q p_c c_q early)
+        | inr last ↦
+            (let r = ready_now (omega only (p_early)) in
+             let near_number : Near at near = ap (λ x. le x x) r.is ∙ le_self_lt step r.real in
+             elim (split c (omega only (c_q, q_in))) [
+                 inl c_early ↦
+                   (λ i. le (old_step c c_early i) (squared_distance (line (old p p_early i) rows) (line (new q last i) rows))) ∙ walking.past c p at p_c c_early at_in near_number
+               | inr c_last ↦
+                   (λ i. le (new_step c c_last i) (squared_distance (line (old p p_early i) rows) (line (new q last i) rows)))
+                     ∙ ap (λ x. le x (squared_distance (line (label_at p order) rows) (line at rows))) (sym r.is) ∙ walking.low p at p_early at_in near_number ]) ];
+    touch = λ c c_from c_in. elim (split c c_in) [
+        inl early ↦
+          (let (p, p_c, is) = walking.touch c c_from early in
+           (p, p_c, (λ i. squared_distance (line (old p (omega only (p_c, early)) i) rows) (line (old c early i) rows)) ∙ is ∙ sym (old_step c early)))
+      | inr last ↦
+          (let r = ready_now (omega only (c_from, last)) in
+           let (p, p_in, is) = walking.met at at_in (ap (λ x. lt x (inf false)) r.is ∙ r.real) in
+           (p, omega only (p_in, last), (λ i. squared_distance (line (old p p_in i) rows) (line (new c last i) rows)) ∙ is ∙ r.is ∙ sym (new_step c last))) ];
+    real = λ c c_from c_in. elim (split c c_in) [
+        inl early ↦ ap (λ x. lt x (inf false)) (old_step c early) ∙ walking.real c c_from early
+      | inr last ↦ ap (λ x. lt x (inf false)) (new_step c last) ∙ (ready_now (omega only (c_from, last))).real ];
+    past = λ c i r i_c c_in r_in near_r.
+      let was = was_near r r_in near_r in
+      let i_early : i < k = omega only (i_c, c_in, order_long) in
+      elim (split c c_in) [
+          inl early ↦ (λ j. le (old_step c early j) (squared_distance (line (old i i_early j) rows) (line r rows))) ∙ walking.past c i r i_c early r_in was
+        | inr last ↦
+            (λ j. le (new_step c last j) (squared_distance (line (old i i_early j) rows) (line r rows)))
+              ∙ le_trans step (near_at r near) (squared_distance (line (label_at i order) rows) (line r rows)) ((ready_now (omega only (i_early))).least r r_in was) (walking.low i r i_early r_in was) ];
+    low = λ i r i_in r_in near_r.
+      let (y, is, from) = near_is r r_in in
+      let d = squared_distance (line at rows) (line r rows) in
+      let number : le (pick d y) (pick d y) ≡ true = ap (λ x. le x x) (sym is) ∙ near_r in
+      elim (split i i_in) [
+          inl early ↦
+            (let to = squared_distance (line (label_at i order) rows) (line r rows) in
+             let y_low : le y to ≡ true = elim from [
+                 inl same ↦ ap (λ y. le y to) same ∙ walking.low i r early r_in (was_near r r_in near_r)
+               | inr never ↦ absurd (never (pick_second d y number)) ] in
+             (λ j. le (is j) (squared_distance (line (old i early j) rows) (line r rows))) ∙ pick_under d y to y_low)
+        | inr last ↦ (λ j. le (is j) (squared_distance (line (new i last j) rows) (line r rows))) ∙ pick_first d y (distance_number at r at_in r_in) number ];
+    met = λ r r_in close.
+      let (y, is, from) = near_is r r_in in
+      let d = squared_distance (line at rows) (line r rows) in
+      elim (pick_cases d y) [
+          inl (picked, _) ↦ (k, omega only (order_long), ap (λ l. squared_distance (line l rows) (line r rows)) (new k refl) ∙ sym (is ∙ picked))
+        | inr (kept, _) ↦ elim from [
+              inl same ↦
+                (let whole : near_at r near' ≡ near_at r near = is ∙ kept ∙ same in
+                 let (i, i_in, there) = walking.met r r_in (ap (λ x. lt x (inf false)) (sym whole) ∙ close) in
+                 (i, omega only (i_in, order_long), ap (λ l. squared_distance (line l rows) (line r rows)) (old i i_in) ∙ there ∙ sym whole))
+            | inr never ↦ absurd (never (le_self_lt y (ap (λ x. lt x (inf false)) (sym (is ∙ kept)) ∙ close))) ] ];
+  }
+  where
+    n : ℕ
+    n = length rows
+    k : ℕ
+    k = length order
+    le_self_lt : (x : Float) → lt x (inf false) ≡ true → le x x ≡ true
+    le_self_lt x less = le_self x (inf false) (le_of_lt x (inf false) less)
+    order_long : length order' ≡ k + 1
+    order_long = ap length order_is ∙ length-append order [ at ]
+    steps_long : length steps' ≡ length steps + 1
+    steps_long = ap length steps_is ∙ length-append steps [ step ]
+    split : (p : ℕ) → p < length order' → (p < k) ⊎ (p ≡ k)
+    split p p_in = omega only (p_in, order_long)
+    old : (p : ℕ) → p < k → label_at p order' ≡ label_at p order
+    old p early = ap (label_at p) order_is ∙ label_early order p at early
+    new : (p : ℕ) → p ≡ k → label_at p order' ≡ at
+    new p last = ap (label_at p) order_is ∙ label_last order p at last
+    old_step : (c : ℕ) → c < k → item c steps' ≡ item c steps
+    old_step c early = ap (item c) steps_is ∙ item_early steps c step (omega only (early, walking.same_long))
+    new_step : (c : ℕ) → c ≡ k → item c steps' ≡ step
+    new_step c last = ap (item c) steps_is ∙ item_last steps c step (omega only (last, walking.same_long))
+    ready_now : 0 < k → Ready n near at step
+    ready_now later = elim ready [ inl never ↦ absurd (omega only (later, never)) | inr is ↦ is ]
+    distance_number : (p r : ℕ) → p < n → r < n → le (squared_distance (line p rows) (line r rows)) (squared_distance (line p rows) (line r rows)) ≡ true
+    distance_number p r p_in r_in = plus_number _ (plus_distance width (line p rows) (line r rows) (good p p_in) (good r r_in))
+    was_near : (r : ℕ) → r < n → Near r near' → Near r near
+    was_near r r_in near_r =
+      let (y, is, from) = near_is r r_in in
+      let y_number = pick_second (squared_distance (line at rows) (line r rows)) y (ap (λ x. le x x) (sym is) ∙ near_r) in
+      elim from [ inl same ↦ ap (λ x. le x x) (sym same) ∙ y_number | inr never ↦ absurd (never y_number) ]
+
+-- ---- Lanes
+
+pub item_repeated : (x : Float) (n t : ℕ) → t < n → item t (replicate n x) ≡ x
+unfolding replicate
+item_repeated x none t inside = absurd omega
+item_repeated x (suc n) none _ = refl
+item_repeated x (suc n) (suc t) inside = item_repeated x n t omega
+
+pub inside_of : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x → i < length xs
+inside_of [] i found = absurd (grind_qf only (found))
+inside_of (_ ∷ xs) none found = omega
+inside_of (_ ∷ xs) (suc i) found = let e = inside_of xs i found in omega only (e)
+
+pub group_found : (groups : List (List (List Float))) (g : ℕ) {some_group : List (List Float)} → get_elem? groups g ≡ some some_group → some_group ≡ group_at g groups
+group_found [] g found = absurd (grind_qf only (found))
+group_found (_ ∷ _) none found = grind_qf only (found)
+group_found (_ ∷ groups) (suc g) found = group_found groups g found
+
+-- What a vector's lanes are after the lesser ones are selected.
+pub picked_lane : (a b : List Float) (t : ℕ) → length a ≡ length b → t < length a →
+  forget_nan_bits (item t (select_lanes (zip_with lt a b) a b)) ≡ pick (forget_nan_bits (item t a)) (forget_nan_bits (item t b))
+unfolding select_lanes zip_with
+picked_lane [] b t _ inside = absurd omega
+picked_lane (_ ∷ _) [] t long _ = absurd omega
+picked_lane (x ∷ a) (y ∷ b) t long inside = go (lt x y) refl (λ t inside. picked_lane a b t omega inside) t inside
+  where
+    lanes : Bool → ℕ → Float
+    lanes test t = forget_nan_bits (item t (select_lanes (test ∷ zip_with lt a b) (x ∷ a) (y ∷ b)))
+    go : (test : Bool) → lt x y ≡ test → ((t : ℕ) → t < length a → forget_nan_bits (item t (select_lanes (zip_with lt a b) a b)) ≡ pick (forget_nan_bits (item t a)) (forget_nan_bits (item t b))) →
+      (t : ℕ) → t < length (x ∷ a) → lanes (lt x y) t ≡ pick (forget_nan_bits (item t (x ∷ a))) (forget_nan_bits (item t (y ∷ b)))
+    go true is later none _ = ap (λ m. lanes m 0) is ∙ sym (ap (λ m. cond m (forget_nan_bits x) (forget_nan_bits y)) (clean_lt x y ∙ is))
+    go false is later none _ = ap (λ m. lanes m 0) is ∙ sym (ap (λ m. cond m (forget_nan_bits x) (forget_nan_bits y)) (clean_lt x y ∙ is))
+    go true is later (suc t) inside = ap (λ m. lanes m (suc t)) is ∙ later t omega
+    go false is later (suc t) inside = ap (λ m. lanes m (suc t)) is ∙ later t omega
+
+pub line_put : (rows : List (List Float)) (i j : ℕ) (row : List Float) → i < length rows → line j (set rows i row) ≡ cond (eqb j i) row (line j rows)
+line_put [] i j row inside = absurd omega
+line_put (x ∷ rows) none none row _ = refl
+line_put (x ∷ rows) none (suc j) row _ = sym (ap (λ test. cond test row (line j rows)) (let e : eqb (suc j) none ≡ false = grind in e))
+line_put (x ∷ rows) (suc i) none row _ = sym (ap (λ test. cond test row x) (let e : eqb none (suc i) ≡ false = grind in e))
+line_put (x ∷ rows) (suc i) (suc j) row inside = line_put rows i j row omega ∙ ap (λ test. cond test row (line j rows)) (let e : eqb j i ≡ eqb (suc j) (suc i) = grind in e)
+
+is_equal : (j i : ℕ) → j ≡ i → eqb j i ≡ true
+is_equal j i is = grind
+
+not_equal : (j i : ℕ) → (j < i) ⊎ (i < j) → eqb j i ≡ false
+not_equal j i apart = grind
+
+pub near_same : (near near' : List (List Float)) (g r : ℕ) (lanes : List Float) → near' ≡ set near g lanes → g < length near → r / 8 ≡ g → near_at r near' ≡ forget_nan_bits (item (r % 8) lanes)
+near_same near near' g r lanes is inside here =
+  ap (λ row. forget_nan_bits (item (r % 8) row)) (ap (line (r / 8)) is ∙ line_put near g (r / 8) lanes inside ∙ ap (λ test. cond test lanes (line (r / 8) near)) (is_equal (r / 8) g here))
+
+pub near_other : (near near' : List (List Float)) (g r : ℕ) (lanes : List Float) → near' ≡ set near g lanes → g < length near → (r / 8 < g) ⊎ (g < r / 8) → near_at r near' ≡ near_at r near
+near_other near near' g r lanes is inside apart =
+  ap (λ row. forget_nan_bits (item (r % 8) row)) (ap (line (r / 8)) is ∙ line_put near g (r / 8) lanes inside ∙ ap (λ test. cond test lanes (line (r / 8) near)) (not_equal (r / 8) g apart))
+
+pub near_early : (near near' : List (List Float)) (r : ℕ) (lanes : List Float) → near' ≡ near ++ [ lanes ] → r / 8 < length near → near_at r near' ≡ near_at r near
+near_early near near' r lanes is early =
+  ap (λ row. forget_nan_bits (item (r % 8) row)) (ap (line (r / 8)) is ∙ line_push near lanes (r / 8) ∙ ap (λ test. cond test lanes (line (r / 8) near)) (not_equal (r / 8) (length near) (inl early)))
+
+pub near_last : (near near' : List (List Float)) (r : ℕ) (lanes : List Float) → near' ≡ near ++ [ lanes ] → r / 8 ≡ length near → near_at r near' ≡ forget_nan_bits (item (r % 8) lanes)
+near_last near near' r lanes is last =
+  ap (λ row. forget_nan_bits (item (r % 8) row)) (ap (line (r / 8)) is ∙ line_push near lanes (r / 8) ∙ ap (λ test. cond test lanes (line (r / 8) near)) (is_equal (r / 8) (length near) last))
+
+-- After one row's lane is set to no number, each row is as near as before, or it isn't near.
+pub left_out : (near near' : List (List Float)) (at r : ℕ) (lanes : List Float) (x : Float) → get_elem? near (at / 8) ≡ some lanes → at % 8 < length lanes →
+  near' ≡ set near (at / 8) (set lanes (at % 8) x) → le (forget_nan_bits x) (forget_nan_bits x) ≡ false → (near_at r near' ≡ near_at r near) ⊎ (Near r near' → ⊥)
+left_out near near' at r lanes x found inside is never =
+  let g = at / 8 in
+  let t = at % 8 in
+  let g_in = inside_of near g found in
+  let groups : (r / 8 ≡ g) ⊎ ((r / 8 < g) ⊎ (g < r / 8)) = omega in
+  elim groups [
+      inr apart ↦ inl (near_other near near' g r (set lanes t x) is g_in apart)
+    | inl here ↦
+        (let now = near_same near near' g r (set lanes t x) is g_in here in
+         let spots : (r % 8 ≡ t) ⊎ ((r % 8 < t) ⊎ (t < r % 8)) = omega in
+         elim spots [
+             inl same ↦
+               (let out : near_at r near' ≡ forget_nan_bits x =
+                  now ∙ ap forget_nan_bits (item_set lanes t (r % 8) x inside ∙ ap (λ test. cond test x (item (r % 8) lanes)) (is_equal (r % 8) t same)) in
+                inr (λ number. absurd (grind_qf only (ap (λ y. le y y) out, number, never))))
+           | inr apart ↦ inl (now ∙ ap forget_nan_bits (item_set lanes t (r % 8) x inside ∙ ap (λ test. cond test x (item (r % 8) lanes)) (not_equal (r % 8) t apart)
+               ∙ ap (item (r % 8)) (line_found near g found ∙ ap (λ g. line g near) (sym here)))) ]) ]
+
+pub under_top : (x bound : Float) → le x bound ≡ true → lt bound (inf false) ≡ true → lt x (inf false) ≡ true
+under_top x bound low real = elim (below_top x (le_self x bound low)) [
+    inr is ↦ is
+  | inl top ↦ absurd (grind_qf only (not_above x bound low, real, ap (lt bound) top)) ]
+
+pub put_there : {A : Type 0} {old old' new new' : List A} {i : ℕ} {x : A} → new ≡ set old i x → old ≡ old' → new ≡ new' → new' ≡ set old' i x
+put_there {i = i} {x = x} is old_is new_is = sym new_is ∙ is ∙ ap (λ l. set l i x) old_is

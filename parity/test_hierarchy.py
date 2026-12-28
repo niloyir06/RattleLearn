@@ -171,6 +171,112 @@ def test_a_larger_table_by_definition(name):
         assert labels == labels_after(len(rows), expected[: len(rows) - 7])
 
 
+def joined(line):
+    """The joins from a walk, or None if there was none."""
+    if line == "-":
+        return None
+    words = line.split()
+    assert len(words) == 1 + 3 * int(words[0])
+    return [(int(words[i]), int(words[i + 1]), of_word(words[i + 2])) for i in range(1, len(words), 3)]
+
+
+def single_by_table(rows):
+    """The definition with whole tables. It is exact if the items are small whole numbers."""
+    rows = np.asarray(rows, dtype=float)
+    gaps = ((rows[:, None, :] - rows[None, :, :]) ** 2).sum(axis=2)
+    np.fill_diagonal(gaps, math.inf)
+    joins = []
+    for _ in range(len(rows) - 1):
+        p, q = divmod(int(np.argmin(gaps)), len(rows))
+        a, b = min(p, q), max(p, q)
+        joins.append((a, b, math.sqrt(gaps[p, q])))
+        new = np.minimum(gaps[a], gaps[b])
+        new[[a, b]] = math.inf
+        gaps[a], gaps[:, a], gaps[b], gaps[:, b] = new, new, math.inf, math.inf
+    return joins
+
+
+def test_single_linkage_by_a_walk():
+    """Whenever all distances are finite, the joins come from a walk, and they are those of the definition."""
+    rng = np.random.default_rng(840)
+    cases = []
+    for case in range(200):
+        width, height, kind = int(rng.integers(1, 6)), int(rng.integers(1, 30)), case % 5
+        shape = (height, width)
+        if kind == 0:
+            rows = rng.normal(size=shape)
+        elif kind == 1:
+            rows = rng.integers(0, 3, shape).astype(float)
+        elif kind == 2:
+            rows = rng.normal(size=shape) * 10.0 ** rng.integers(-170, 150, size=shape)
+        elif kind == 3:
+            rows = np.repeat(rng.normal(size=(1 + height // 3, width)), 3, axis=0)
+        else:
+            rows = rng.choice([0.0, -0.0, 5e-324, 1e-200, 1.0], size=shape)
+        cases.append(rows)
+    lines = run([f"joined {matrix(rows)}" for rows in cases] + [hierarchy(rows, "single") for rows in cases])
+    for rows, line, whole in zip(cases, lines, lines[len(cases) :]):
+        expected, joins = by_definition(rows, "single"), joined(line)
+        assert len(expected) == len(rows) - 1
+        assert [join[:2] for join in joins] == [join[:2] for join in expected]
+        same_bits([join[2] for join in joins], [join[2] for join in expected])
+        assert answer(whole)[0] == joins
+
+
+def test_single_linkage_with_many_ties():
+    """Grids, equal rows and few values, where the order of the rows decides which clusters are joined."""
+    rng = np.random.default_rng(841)
+    grid = np.array([(x, y) for x in range(17) for y in range(16)], dtype=float)
+    tables = [
+        grid,
+        grid[rng.permutation(len(grid))],
+        np.array([(x, y, z) for x in range(6) for y in range(7) for z in range(6)], dtype=float)[rng.permutation(252)],
+        np.zeros((250, 3)),
+        np.arange(260.0)[rng.permutation(260)][:, None],
+        rng.integers(0, 2, (240, 12)).astype(float),
+        rng.integers(0, 4, (240, 4)).astype(float),
+        rng.integers(0, 40, (250, 2)).astype(float),
+        np.repeat(rng.integers(0, 9, (60, 2)), 4, axis=0).astype(float),
+        np.concatenate([grid[:100], grid[:100] + 100, grid[:60] * 3 + 500]),
+    ]
+    for height in (7, 8, 9, 15, 16, 17, 64, 65):
+        tables.append(rng.integers(0, 6, (height, 2)).astype(float))
+    for rows, line in zip(tables, run([f"joined {matrix(rows)}" for rows in tables])):
+        assert joined(line) == single_by_table(rows)
+
+
+def test_single_linkage_without_a_walk():
+    """What the walk leaves to the comparison of all pairs."""
+    near = [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]]
+    none = [
+        [],
+        [[0.0, math.inf], *near],
+        [*near, [math.nan, 0.0]],
+        [*near, [1.0]],
+        [*near, [1.0, 2.0, 3.0]],
+        [*near, [1e200, 0.0]],
+    ]
+    some = [[[]], [[], [], []], [[1.0]], [[1e200, 0.0]], [[1e153], [-1e153], [0.0]]]
+    lines = run([f"joined {matrix(rows)}" for rows in none + some])
+    assert [joined(line) for line in lines[: len(none)]] == [None] * len(none)
+    for rows, line in zip(some, lines[len(none) :]):
+        assert joined(line) == by_definition(rows, "single")
+    for rows, line in zip(none, run([hierarchy(rows, "single") for rows in none])):
+        with np.errstate(all="ignore"):
+            assert answer(line)[0] == by_definition(rows, "single")
+
+
+def test_single_linkage_of_many_rows():
+    rng = np.random.default_rng(842)
+    tables = [rng.normal(size=(3000, 3)), datasets.make_moons(4000, noise=0.03, random_state=5)[0], rng.normal(size=(1500, 30))]
+    for rows, line in zip(tables, run([f"joined {matrix(rows)}" for rows in tables])):
+        joins = joined(line)
+        close([join[2] for join in joins], joined_by_scipy(rows, "single")[:, 2], rtol=1e-9)
+        for count in (2, 7, 100):
+            theirs = AgglomerativeClustering(count, linkage="single").fit(rows).labels_
+            assert labels_after(len(rows), joins[: len(rows) - count]) == in_order(theirs)
+
+
 def test_the_ends():
     rows = np.array([[0.0], [1.0], [5.0], [5.5]])
     lines = run([hierarchy(rows, "single", count, limit) for count, limit in [(0, 0.0), (1, 0.5), (2, 0.6), (3, 1.5), (4, 9.0), (9, math.nan)]])

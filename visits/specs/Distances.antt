@@ -1,0 +1,218 @@
+-- What holds for computed distances: they are the same in both directions, and two that are as great are the same float.
+
+from Prim.Native.Nat use min, suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.boxes.specs use Finite, Good
+from Rattle.boxes.specs.Bounds use finite_is, fused_from, fused_number, made_mono, sub_number, to_T, val_zero
+from Rattle.math.specs use distance_from, fused, one, squared_distance, zero
+from Rattle.math.specs.Every use All
+from RattleFloats.Ieee use fits, is_sign_negative, low, round
+from RattleFloats.Proofs.Shapes use Shape, Shape-round, Shape-same, in_units, neg-round, weight
+from RattleFloats.Support.Scale use overflow
+from RattleFloats.Proofs.FloatOps use Made, add_made
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Value use IsFinite, val
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, down, fin, inf, is_nan, nan, neg, up
+from RattleIntegers.Integer use ℤ
+from reals.Rational.Rat use ◌+◌ as ◌+ℚ◌
+from RattleSep.Proofs.Ieee.Class use NotNan
+from RattleSep.Proofs.Ieee.Fits use down_pos
+from RattleTriples.Tests use T
+from native.Bool use eqb, ltb
+from native.List use length
+use native.Nat as Nat
+from std.Bool use Bool, beq, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Both directions
+
+other_way : (x y : Float) → IsFinite x → IsFinite y → (sub binary64 y x ≡ neg (sub binary64 x y)) ⊎ (sub binary64 y x ≡ sub binary64 x y)
+other_way (fin s m e) (fin t n d) _ _ = go s t
+  where
+    A : ℕ
+    A = m * up e * down d
+    B : ℕ
+    B = n * up d * down e
+    bottom : down d * down e ≡ down e * down d
+    bottom = omega
+    less : A < B → (ltb A B ≡ true) × (ltb B A ≡ false)
+    less order = (grind only (order), grind only (order))
+    more : B < A → (ltb A B ≡ false) × (ltb B A ≡ true)
+    more order = (grind only (order), grind only (order))
+    level : A ≡ B → (ltb A B ≡ false) × (ltb B A ≡ false)
+    level same = (grind only (same), grind only (same))
+    Goal : Bool → Bool → Type 0
+    Goal s t =
+      let there : Float = sub binary64 (fin t n d) (fin s m e) in
+      let here : Float = sub binary64 (fin s m e) (fin t n d) in
+      (there ≡ neg here) ⊎ (there ≡ here)
+    apart : (s : Bool) → Goal s (not s)
+    apart false = inl ((λ i. round binary64 true ((let e : B + A ≡ A + B = omega in e) i) (bottom i)) ∙ sym (neg-round binary64 false (A + B) (down e * down d)))
+    apart true = inl ((λ i. round binary64 false ((let e : B + A ≡ A + B = omega in e) i) (bottom i)) ∙ sym (neg-round binary64 true (A + B) (down e * down d)))
+    alike : (s : Bool) → Goal s s
+    alike s = alike_by s (let cases : (A < B) ⊎ (B < A) ⊎ (A ≡ B) = omega in cases)
+      where
+        -- The two sums after their signs.
+        one : (s : Bool) (p q : Bool) → ltb A B ≡ p → ltb B A ≡ q →
+          sub binary64 (fin s m e) (fin s n d) ≡ cond p (round binary64 (not s) (B - A) (down e * down d)) (round binary64 (s && q) (A - B) (down e * down d))
+        one false p q p_is q_is = λ i. cond (p_is i) (round binary64 true (B - A) (down e * down d)) (round binary64 (false && q_is i) (A - B) (down e * down d))
+        one true p q p_is q_is = λ i. cond (p_is i) (round binary64 false (B - A) (down e * down d)) (round binary64 (true && q_is i) (A - B) (down e * down d))
+        two : (s : Bool) (p q : Bool) → ltb A B ≡ p → ltb B A ≡ q →
+          sub binary64 (fin s n d) (fin s m e) ≡ cond q (round binary64 (not s) (A - B) (down e * down d)) (round binary64 (s && p) (B - A) (down e * down d))
+        two false p q p_is q_is = λ i. cond (q_is i) (round binary64 true (A - B) (bottom i)) (round binary64 (false && p_is i) (B - A) (bottom i))
+        two true p q p_is q_is = λ i. cond (q_is i) (round binary64 false (A - B) (bottom i)) (round binary64 (true && p_is i) (B - A) (bottom i))
+        alike_by : (s : Bool) → (A < B) ⊎ (B < A) ⊎ (A ≡ B) → Goal s s
+        alike_by false (inl order) = inl (two false true false (less order).0 (less order).1 ∙ sym (ap neg (one false true false (less order).0 (less order).1) ∙ neg-round binary64 true (B - A) (down e * down d)))
+        alike_by true (inl order) = inl (two true true false (less order).0 (less order).1 ∙ sym (ap neg (one true true false (less order).0 (less order).1) ∙ neg-round binary64 false (B - A) (down e * down d)))
+        alike_by false (inr (inl order)) = inl (two false false true (more order).0 (more order).1 ∙ sym (ap neg (one false false true (more order).0 (more order).1) ∙ neg-round binary64 false (A - B) (down e * down d)))
+        alike_by true (inr (inl order)) = inl (two true false true (more order).0 (more order).1 ∙ sym (ap neg (one true false true (more order).0 (more order).1) ∙ neg-round binary64 true (A - B) (down e * down d)))
+        alike_by false (inr (inr same)) = inr (two false false false (level same).0 (level same).1 ∙ ap (λ n. round binary64 false n (down e * down d)) (let e : B - A ≡ A - B = omega only (same) in e) ∙ sym (one false false false (level same).0 (level same).1))
+        alike_by true (inr (inr same)) = inr (two true false false (level same).0 (level same).1 ∙ ap (λ n. round binary64 false n (down e * down d)) (let e : B - A ≡ A - B = omega only (same) in e) ∙ sym (one true false false (level same).0 (level same).1))
+    go : (s t : Bool) → Goal s t
+    go false false = alike false
+    go false true = apart false
+    go true false = apart true
+    go true true = alike true
+other_way (fin _ _ _) (inf _) _ never = absurd never
+other_way (fin _ _ _) (nan _ _ _) _ never = absurd never
+other_way (inf _) _ never _ = absurd never
+other_way (nan _ _ _) _ never _ = absurd never
+
+signless : (g t : Float) → fused (neg g) (neg g) t ≡ fused g g t
+signless (fin false m e) (fin _ _ _) = refl
+signless (fin true m e) (fin _ _ _) = refl
+signless (fin _ m e) (inf _) = refl
+signless (fin _ m e) (nan _ _ _) = refl
+signless (inf false) _ = refl
+signless (inf true) _ = refl
+signless (nan _ _ _) _ = refl
+
+both_ways : (x y t : Float) → IsFinite x → IsFinite y → fused (sub binary64 x y) (sub binary64 x y) t ≡ fused (sub binary64 y x) (sub binary64 y x) t
+both_ways x y t x_near y_near = elim (other_way x y x_near y_near) [
+    inl turned ↦ sym (ap (λ g. fused g g t) turned ∙ signless (sub binary64 x y) t)
+  | inr same ↦ sym (ap (λ g. fused g g t) same) ]
+
+turned_from : (xs ys : List Float) (t : Float) → All Finite xs → All Finite ys → distance_from t xs ys ≡ distance_from t ys xs
+turned_from [] [] t _ _ = refl
+turned_from [] (_ ∷ _) t _ _ = refl
+turned_from (_ ∷ _) [] t _ _ = refl
+turned_from (x ∷ xs) (y ∷ ys) t x_held y_held =
+  turned_from xs ys _ x_held.1 y_held.1 ∙ ap (λ t. distance_from t ys xs) (both_ways x y t (finite_is x x_held.0) (finite_is y y_held.0))
+
+pub turned : (width : ℕ) (xs ys : List Float) → Good width xs → Good width ys → squared_distance xs ys ≡ squared_distance ys xs
+turned width xs ys x_good y_good = turned_from xs ys zero x_good.1 y_good.1
+
+-- ---- One float for one number
+
+-- That a float isn't below 0 or a NaN, and is no negative zero.
+pub Plus : Float → Type 0
+Plus x = T (fits binary64 x) × (is_nan x ≡ false) × (is_sign_negative x ≡ false)
+
+shaped : (x : Float) (g : ℕ) → Shape binary64 x false g → Plus x
+unfolding Plus
+shaped x g shape = (shape.held, number x shape.number, shape.sign)
+  where
+    number : (x : Float) → NotNan x → is_nan x ≡ false
+    number (fin _ _ _) _ = refl
+    number (inf _) _ = refl
+    number (nan _ _ _) never = absurd never
+
+plus_top : Plus (inf false)
+unfolding Plus fits
+plus_top = (tt, refl, refl)
+
+plus_fused : (g t : Float) → is_nan g ≡ false → Plus t → Plus (fused g g t)
+plus_fused (fin false m e) (fin false k h) _ _ = shaped _ _ (Shape-round binary64 false (m * up e * (m * up e) * down h + k * up h * (down e * down e)) (down e * down e * down h))
+plus_fused (fin true m e) (fin false k h) _ _ = shaped _ _ (Shape-round binary64 false (m * up e * (m * up e) * down h + k * up h * (down e * down e)) (down e * down e * down h))
+plus_fused (fin _ m e) (fin true k h) _ plus = unfold Plus in absurd (grind_qf only (plus.2))
+plus_fused (fin _ m e) (inf false) _ _ = plus_top
+plus_fused (inf false) (fin false k h) _ _ = plus_top
+plus_fused (inf true) (fin false k h) _ _ = plus_top
+plus_fused (inf _) (fin true k h) _ plus = unfold Plus in absurd (grind_qf only (plus.2))
+plus_fused (inf false) (inf false) _ _ = plus_top
+plus_fused (inf true) (inf false) _ _ = plus_top
+plus_fused _ (inf true) _ plus = unfold Plus in absurd (grind_qf only (plus.2))
+plus_fused _ (nan _ _ _) _ plus = unfold Plus in absurd (grind_qf only (plus.1))
+plus_fused (nan _ _ _) _ number _ = absurd (grind_qf only (number))
+
+plus_from : (xs ys : List Float) (t : Float) → Plus t → All Finite xs → All Finite ys → Plus (distance_from t xs ys)
+plus_from [] _ t plus _ _ = plus
+plus_from (_ ∷ _) [] t plus _ _ = plus
+plus_from (x ∷ xs) (y ∷ ys) t plus x_held y_held =
+  plus_from xs ys _ (plus_fused _ t (sub_number x y (finite_is x x_held.0) (finite_is y y_held.0)) plus) x_held.1 y_held.1
+
+nought_plus : Plus zero
+unfolding Plus fits
+nought_plus = (tt, refl, refl)
+
+pub plus_distance : (width : ℕ) (xs ys : List Float) → Good width xs → Good width ys → Plus (squared_distance xs ys)
+plus_distance width xs ys x_good y_good = plus_from xs ys zero (nought_plus) x_good.1 y_good.1
+
+pub plus_number : (x : Float) → Plus x → le x x ≡ true
+unfolding Plus
+plus_number (fin _ _ _) _ = grind_qf
+plus_number (inf false) _ = refl
+plus_number (inf true) _ = refl
+plus_number (nan _ _ _) plus = absurd (grind_qf only (plus.1))
+
+shape_of : (m : ℕ) (e : ℤ) → T (fits binary64 (fin false m e)) → (g : ℕ) × (m * up e * 2 ^ low binary64 ≡ g * down e) × Shape binary64 (fin false m e) false g
+unfolding weight
+shape_of m e held =
+  let (j, _, value, bounded) = in_units binary64 false m e held in
+  (m * 2 ^ j, value, record {
+    held = held;
+    number = tt;
+    sign = refl;
+    weighs = Nat.div-eq_of_eq-mul_left (down_pos e) value ∙ sym (let e : min (m * 2 ^ j) (overflow binary64) ≡ m * 2 ^ j = omega only (bounded) in e);
+  })
+
+cancel : (p g h : ℕ) → 0 < p → g * p ≡ h * p → g ≡ h
+cancel p g h some same = sym (Nat.mul-div_cancel g some) ∙ ap (λ n. n / p) same ∙ Nat.mul-div_cancel h some
+
+pub same_float : (x y : Float) → Plus x → Plus y → le x y ≡ true → le y x ≡ true → x ≡ y
+unfolding Plus
+same_float (fin false m e) (fin false n d) x_plus y_plus one other =
+  let level : m * up e * down d ≡ n * up d * down e = grind only (one, other) in
+  let (g, g_is, x_shape) = shape_of m e x_plus.0 in
+  let (h, h_is, y_shape) = shape_of n d y_plus.0 in
+  let U = 2 ^ low binary64 in
+  let left : g * (down e * down d) ≡ m * up e * down d * U = omega only (ap (λ n. n * down d) g_is) in
+  let right : h * (down e * down d) ≡ n * up d * down e * U = omega only (ap (λ n. n * down e) h_is) in
+  let positive : 0 < down e * down d = Nat.mul-pos (down_pos e) (down_pos d) in
+  Shape-same x_shape y_shape (cancel (down e * down d) g h positive (left ∙ ap (λ n. n * U) level ∙ sym right))
+same_float (fin true _ _) _ x_plus _ _ _ = absurd (grind_qf only (x_plus.2))
+same_float _ (fin true _ _) _ y_plus _ _ = absurd (grind_qf only (y_plus.2))
+same_float (inf false) (inf false) _ _ _ _ = refl
+same_float (inf false) (fin false _ _) _ _ one _ = absurd (grind_qf only (one))
+same_float (fin false _ _) (inf false) _ _ _ other = absurd (grind_qf only (other))
+same_float (inf true) _ x_plus _ _ _ = absurd (grind_qf only (x_plus.2))
+same_float _ (inf true) _ y_plus _ _ = absurd (grind_qf only (y_plus.2))
+same_float (nan _ _ _) _ x_plus _ _ _ = absurd (grind_qf only (x_plus.1))
+same_float _ (nan _ _ _) _ y_plus _ _ = absurd (grind_qf only (y_plus.1))
+
+-- ---- Sizes
+
+one_made : Made binary64 one (val one)
+unfolding val
+one_made = (false, 1, 1, omega, refl, refl)
+
+pub sum_from_one : (x y : Float) → le one x ≡ true → le one y ≡ true → le one (add binary64 x y) ≡ true
+sum_from_one (fin s m e) (fin t n d) x_from y_from =
+  let x = fin s m e in
+  let y = fin t n d in
+  let a = (le_iff one x tt tt).0 (to_T x_from) in
+  let b = (le_iff one y tt tt).0 (to_T y_from) in
+  let c = (le_iff zero one tt tt).0 tt in
+  made_mono one (val one) (add binary64 x y) (val x +ℚ val y) one_made (add_made binary64 x y tt tt)
+    (lin (a & b & c & val_zero) (reify atom) unfold follows in tt)
+sum_from_one (fin s m e) (inf false) _ _ = refl
+sum_from_one (inf false) (fin t n d) _ _ = refl
+sum_from_one (inf false) (inf false) _ _ = refl
+sum_from_one (inf true) _ never _ = absurd (grind_qf only (never))
+sum_from_one _ (inf true) _ never = absurd (grind_qf only (never))
+sum_from_one (nan _ _ _) _ never _ = absurd (grind_qf only (never))
+sum_from_one _ (nan _ _ _) _ never = absurd (grind_qf only (never))

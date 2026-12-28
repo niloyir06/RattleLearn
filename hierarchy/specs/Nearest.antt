@@ -1,0 +1,427 @@
+-- What the next join is with single linkage, told by the distances between rows alone.
+--
+-- `own` gives the cluster of each row. The gap of two clusters is the least distance between their rows, since the
+-- least of two numbers isn't rounded. So the definition always joins the first two clusters whose rows are nearest.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Sums use item_table, line_table
+from Rattle.boxes.specs use Good
+from Rattle.hierarchy.specs use
+    changed, first_gaps, from_of, gone, into_of, joins, least, least_at, leasts, nearest_first, nearest_gap, nearest_other, new_gaps, next_gaps,
+    next_row, next_sizes, nothing, one, ones, start, top
+from Rattle.hierarchy.specs.Going use least_is, next_a, next_b, next_c
+from Rattle.hierarchy.specs.Least use
+    Least, Number, changed_a, changed_b, changed_long, changed_other, fails, item_other, item_put, least_there, least_unique, not_both, place, top_above, truth
+from Rattle.hierarchy.types use Join, Single
+from Rattle.math.specs use argmin, item, squared_distance, zero
+from Rattle.math.specs.Order use le_of_lt, le_self, le_trans, lt_of_not_le, not_above, not_le
+from Rattle.math.specs.Tables use length-over
+from Rattle.visits.specs.Distances use Plus, plus_distance, plus_number, same_float, sum_from_one, turned
+from RattleIeee.Arithmetic use add, sqrt
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin, inf, nan
+from native.Bool use eqb, ltb
+from native.List use length, length-append, length-map, length-set, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- What the gaps are
+
+abbrev pub Dist : (ℕ → ℕ → Float) → ℕ → Type 0
+Dist D n = ((i j : ℕ) → i < n → j < n → Plus (D i j)) × ((i j : ℕ) → i < n → j < n → D i j ≡ D j i)
+
+abbrev pub Owned : ℕ → (ℕ → ℕ) → Type 0
+Owned n own = (i : ℕ) → i < n → (own i < n) × (own (own i) ≡ own i)
+
+-- That two rows of the clusters `a` and `b` are `g` apart.
+abbrev pub Touch : (ℕ → ℕ → Float) → ℕ → (ℕ → ℕ) → (a b : ℕ) → Float → Type 0
+Touch D n own a b g = (i : ℕ) × (j : ℕ) × (i < n) × (j < n) × (own i ≡ a) × (own j ≡ b) × (D i j ≡ g)
+
+abbrev pub Gap : (ℕ → ℕ → Float) → ℕ → (ℕ → ℕ) → (a b : ℕ) → Float → Type 0
+Gap D n own a b g = Touch D n own a b g × ((i j : ℕ) → i < n → j < n → own i ≡ a → own j ≡ b → le g (D i j) ≡ true)
+
+abbrev pub Row : (ℕ → ℕ → Float) → ℕ → (ℕ → ℕ) → ℕ → List Float → Type 0
+Row D n own a row =
+  (length row ≡ n) × ((k : ℕ) → k < n → (k ≡ a) ⊎ (own k ≢ k) → item k row ≡ top)
+  × ((b : ℕ) → b < n → own b ≡ b → b ≢ a → Gap D n own a b (item b row))
+
+abbrev pub Stands : (ℕ → ℕ → Float) → ℕ → (ℕ → ℕ) → List (List Float) → List Float → Type 0
+Stands D n own gaps sizes =
+  Owned n own × (length gaps ≡ n) × (length sizes ≡ n)
+  × ((a : ℕ) → a < n → own a ≡ a → (le one (item a sizes) ≡ true) × Row D n own a (line a gaps))
+  × ((k : ℕ) → k < n → own k ≢ k → (gone k sizes ≡ true) × (least (line k gaps) ≡ top))
+
+-- That `a` and `b` are the first two clusters whose rows are nearest, and `w` is their distance.
+abbrev pub Next : (ℕ → ℕ → Float) → ℕ → (ℕ → ℕ) → (a b : ℕ) → Float → Type 0
+Next D n own a b w =
+  (a < b) × (b < n) × (own a ≡ a) × (own b ≡ b) × (lt w top ≡ true) × Touch D n own a b w
+  × ((i j : ℕ) → i < n → j < n → own i ≢ own j → le w (D i j) ≡ true)
+  × ((i j : ℕ) → i < n → j < n → own i < own j → le (D i j) w ≡ true → (a < own i) ⊎ ((a ≡ own i) × (b ≤ own j)))
+
+abbrev pub merged : (a b : ℕ) → (ℕ → ℕ) → ℕ → ℕ
+merged a b own i = cond (eqb (own i) b) a (own i)
+
+-- ---- The nearest two
+
+pub same_or_not : (x y : ℕ) → (x ≡ y) ⊎ (x ≢ y)
+same_or_not x y =
+  let cases : (x ≡ y) ⊎ (x < y) ⊎ (y < x) = omega in
+  elim cases [ inl same ↦ inl same | inr apart ↦ inr (λ same. absurd (omega only (apart, same))) ]
+
+item_least : (gaps : List (List Float)) (p : ℕ) → p < length gaps → item p (leasts gaps) ≡ least (line p gaps)
+item_least [] p inside = absurd omega
+item_least (_ ∷ _) none _ = refl
+item_least (_ ∷ gaps) (suc p) inside = item_least gaps p omega
+
+pub nearest : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (gaps : List (List Float)) (sizes : List Float) (a b : ℕ) (w : Float) →
+  Dist D n → Stands D n own gaps sizes → Next D n own a b w → (nearest_first gaps ≡ a) × (nearest_other gaps ≡ b) × (nearest_gap gaps ≡ w)
+unfolding Least Number
+nearest D n own gaps sizes a b w (plus, flip) (owned, gaps_long, sizes_long, alive, dead) (order, inside, a_own, b_own, real, touch, floor, first) =
+  let at : least_at gaps (nearest_first gaps) ≡ (b, w) =
+    ap (least_at gaps) first_is ∙ sym (least_is gaps a (omega only (a_in, gaps_long))) ∙ (λ i. (other_is i, (ap (λ m. item m (line a gaps)) other_is ∙ w_is) i)) in
+  (first_is, ap (λ e. e.0) at, ap (λ e. e.1) at)
+  where
+    a_in : a < n
+    a_in = omega only (order, inside)
+    row : (p : ℕ) → p < n → own p ≡ p → Row D n own p (line p gaps)
+    row p p_in p_own = (alive p p_in p_own).1
+    -- What stands in the row of a cluster.
+    entry : (p k : ℕ) → p < n → own p ≡ p → k < n → (item k (line p gaps) ≡ top) ⊎ ((own k ≡ k) × (k ≢ p) × Gap D n own p k (item k (line p gaps)))
+    entry p k p_in p_own k_in = elim (same_or_not k p) [
+        inl itself ↦ inl ((row p p_in p_own).1 k k_in (inl itself))
+      | inr apart ↦ elim (same_or_not (own k) k) [
+            inl k_own ↦ inr (k_own, apart, (row p p_in p_own).2 k k_in k_own apart)
+          | inr gone_k ↦ inl ((row p p_in p_own).1 k k_in (inr gone_k)) ] ]
+    entry_plus : (p k : ℕ) → p < n → own p ≡ p → k < n → le (item k (line p gaps)) (item k (line p gaps)) ≡ true
+    entry_plus p k p_in p_own k_in = elim (entry p k p_in p_own k_in) [
+        inl is ↦ subst (λ x. le x x ≡ true) (sym is) refl
+      | inr (_, _, ((i, j, i_in, j_in, _, _, is), _)) ↦ subst (λ x. le x x ≡ true) is (plus_number (D i j) (plus i j i_in j_in)) ]
+    -- No entry is under `w`.
+    above : (p k : ℕ) → p < n → own p ≡ p → k < n → lt (item k (line p gaps)) w ≡ false
+    above p k p_in p_own k_in = elim (entry p k p_in p_own k_in) [
+        inl is ↦ ap (λ x. lt x w) is ∙ top_above w
+      | inr (k_own, apart, ((i, j, i_in, j_in, i_own, j_own, is), _)) ↦
+          not_above w (item k (line p gaps)) (subst (λ x. le w x ≡ true) is (floor i j i_in j_in (λ same. apart (sym j_own ∙ sym same ∙ i_own)))) ]
+    -- Those that are as small as `w` come at or after `a` and `b`.
+    close : (p k : ℕ) → p < n → own p ≡ p → k < n → le (item k (line p gaps)) w ≡ true → (a < p) ⊎ ((a ≡ p) × (b ≤ k))
+    close p k p_in p_own k_in small = elim (entry p k p_in p_own k_in) [
+        inl is ↦ absurd (not_both (subst (λ x. le x w ≡ true) is small) (not_le top w real))
+      | inr (k_own, apart, ((i, j, i_in, j_in, i_own, j_own, is), _)) ↦
+          (let cases : (p < k) ⊎ (k < p) = (let three : (p < k) ⊎ (k ≡ p) ⊎ (k < p) = omega in
+              elim three [ inl under ↦ inl under | inr more ↦ elim more [ inl same ↦ absurd (apart same) | inr over ↦ inr over ] ]) in
+           elim cases [
+               inl under ↦
+                 (let found = first i j i_in j_in (omega only (under, i_own, j_own)) (subst (λ x. le x w ≡ true) (sym is) small) in
+                  elim found [ inl later ↦ inl (omega only (later, i_own)) | inr here ↦ inr (here.0 ∙ i_own, omega only (here.1, j_own)) ])
+             | inr over ↦
+                 (let found = first j i j_in i_in (omega only (over, i_own, j_own)) (subst (λ x. le x w ≡ true) (sym is ∙ flip i j i_in j_in) small) in
+                  elim found [ inl later ↦ inl (omega only (later, j_own, over)) | inr here ↦ inl (omega only (here.0, j_own, over)) ]) ]) ]
+    not_close : (p k : ℕ) → p < n → own p ≡ p → k < n → ((a < p) ⊎ ((a ≡ p) × (b ≤ k)) → ⊥) → le (item k (line p gaps)) w ≡ false
+    not_close p k p_in p_own k_in never = fails (λ small. never (close p k p_in p_own k_in small))
+    w_plus : Plus w
+    w_plus = let (i, j, i_in, j_in, _, _, is) = touch in subst Plus is (plus i j i_in j_in)
+    w_is : item b (line a gaps) ≡ w
+    w_is =
+      let held : Gap D n own a b (item b (line a gaps)) = (row a a_in a_own).2 b inside b_own (λ same. absurd (omega only (same, order))) in
+      let (i, j, i_in, j_in, i_own, j_own, is) = held.0 in
+      let (k, l, k_in, l_in, k_own, l_own, w_at) = touch in
+      same_float (item b (line a gaps)) w (subst Plus is (plus i j i_in j_in)) w_plus
+        (subst (λ x. le (item b (line a gaps)) x ≡ true) w_at (held.1 k l k_in l_in k_own l_own))
+        (subst (λ x. le w x ≡ true) is (floor i j i_in j_in (λ same. absurd (omega only (same, i_own, j_own, order)))))
+    row_long : length (line a gaps) ≡ n
+    row_long = (row a a_in a_own).0
+    some_in : 0 < n
+    some_in = omega only (inside)
+    least_b : Least (line a gaps) b
+    least_b =
+      (omega only (inside, row_long), entry_plus a b a_in a_own inside, entry_plus a 0 a_in a_own some_in,
+       λ j before. ap (le (item j (line a gaps))) w_is ∙ not_close a j a_in a_own (omega only (before, inside)) (λ is. elim is [
+           inl later ↦ omega only (later)
+         | inr here ↦ omega only (here.1, before) ]),
+       λ j past within. ap (lt (item j (line a gaps))) w_is ∙ above a j a_in a_own (omega only (within, row_long)))
+    other_is : argmin (line a gaps) ≡ b
+    other_is = least_unique (line a gaps) (argmin (line a gaps)) b (least_there (line a gaps) (omega only (some_in, row_long)) (entry_plus a 0 a_in a_own some_in)) least_b
+    -- The least gaps of all rows.
+    value : (p : ℕ) → p < n → (own p ≡ p) ⊎ (item p (leasts gaps) ≡ top)
+    value p p_in = elim (same_or_not (own p) p) [
+        inl p_own ↦ inl p_own
+      | inr gone_p ↦ inr (item_least gaps p (omega only (p_in, gaps_long)) ∙ (dead p p_in gone_p).1) ]
+    where_least : (p : ℕ) → p < n → own p ≡ p → argmin (line p gaps) < n
+    where_least p p_in p_own =
+      let long = (row p p_in p_own).0 in
+      let held = least_there (line p gaps) (omega only (some_in, long)) (entry_plus p 0 p_in p_own some_in) in
+      omega only (held.0, long)
+    leasts_long : length (leasts gaps) ≡ n
+    leasts_long = length-map gaps least ∙ gaps_long
+    value_number : (p : ℕ) → p < n → le (item p (leasts gaps)) (item p (leasts gaps)) ≡ true
+    value_number p p_in = elim (value p p_in) [
+        inl p_own ↦ subst (λ x. le x x ≡ true) (sym (item_least gaps p (omega only (p_in, gaps_long)))) (entry_plus p (argmin (line p gaps)) p_in p_own (where_least p p_in p_own))
+      | inr is ↦ subst (λ x. le x x ≡ true) (sym is) refl ]
+    a_value : item a (leasts gaps) ≡ w
+    a_value = item_least gaps a (omega only (a_in, gaps_long)) ∙ ap (λ m. item m (line a gaps)) other_is ∙ w_is
+    least_a : Least (leasts gaps) a
+    least_a =
+      (omega only (a_in, leasts_long), value_number a a_in, value_number 0 some_in,
+       λ p before.
+         let p_in : p < n = omega only (before, a_in) in
+         ap (le (item p (leasts gaps))) a_value ∙ elim (value p p_in) [
+             inl p_own ↦ ap (λ x. le x w) (item_least gaps p (omega only (p_in, gaps_long)))
+               ∙ not_close p (argmin (line p gaps)) p_in p_own (where_least p p_in p_own) (λ is. elim is [
+                     inl later ↦ omega only (later, before)
+                   | inr here ↦ omega only (here.0, before) ])
+           | inr is ↦ ap (λ x. le x w) is ∙ not_le top w real ],
+       λ p past within.
+         let p_in : p < n = omega only (within, leasts_long) in
+         ap (lt (item p (leasts gaps))) a_value ∙ elim (value p p_in) [
+             inl p_own ↦ ap (λ x. lt x w) (item_least gaps p (omega only (p_in, gaps_long))) ∙ above p (argmin (line p gaps)) p_in p_own (where_least p p_in p_own)
+           | inr is ↦ ap (λ x. lt x w) is ∙ top_above w ])
+    first_is : nearest_first gaps ≡ a
+    first_is = least_unique (leasts gaps) (argmin (leasts gaps)) a (least_there (leasts gaps) (omega only (some_in, leasts_long)) (value_number 0 some_in)) least_a
+
+-- ---- After a join
+
+abbrev pub next_all : (a b : ℕ) → List (List Float) → List Float → List (List Float)
+next_all a b gaps sizes = next_gaps gaps (new_gaps Single (line a gaps) (line b gaps) sizes a b) sizes a b
+
+pub join_first : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (gaps : List (List Float)) (sizes : List Float) (a b : ℕ) (w : Float) (left : ℕ) →
+  Dist D n → Stands D n own gaps sizes → Next D n own a b w →
+  joins Single (suc left) gaps sizes ≡ record { into = a; from = b; gap = sqrt binary64 w } ∷ joins Single left (next_all a b gaps sizes) (next_sizes sizes a b)
+join_first D n own gaps sizes a b w left dist stands next =
+  let (first_is, other_is, gap_is) = nearest D n own gaps sizes a b w dist stands next in
+  let order : ltb a b ≡ true = grind only (next.0) in
+  let into_is : into_of gaps ≡ a = (λ i. cond (ltb (first_is i) (other_is i)) (first_is i) (other_is i)) ∙ ap (λ t. cond t a b) order in
+  let from_is : from_of gaps ≡ b = (λ i. cond (ltb (first_is i) (other_is i)) (other_is i) (first_is i)) ∙ ap (λ t. cond t b a) order in
+  let rest : ℕ → ℕ → Float → List Join = λ a b w. record { into = a; from = b; gap = sqrt binary64 w } ∷ joins Single left (next_all a b gaps sizes) (next_sizes sizes a b) in
+  (λ i. cond (ltb (into_is i) (from_is i)) (cond (lt (gap_is i) top) (rest (into_is i) (from_is i) (gap_is i)) []) [])
+    ∙ (λ i. cond (order i) (cond (next.4 i) (rest a b w) []) [])
+
+-- Which cluster a row is in after a join.
+owner_cases : (a b : ℕ) (own : ℕ → ℕ) (i : ℕ) → ((own i ≡ b) × (merged a b own i ≡ a)) ⊎ ((own i ≢ b) × (merged a b own i ≡ own i))
+owner_cases a b own i = elim (same_or_not (own i) b) [
+    inl is ↦ inl (is, ap (λ t. cond t a (own i)) (let t : eqb (own i) b ≡ true = grind only (is) in t))
+  | inr apart ↦ inr (apart, ap (λ t. cond t a (own i)) (let t : eqb (own i) b ≡ false = grind only (apart) in t)) ]
+
+pub merged_owned : (n : ℕ) (own : ℕ → ℕ) (a b : ℕ) → a < b → b < n → own a ≡ a → own b ≡ b → Owned n own → Owned n (merged a b own)
+merged_owned n own a b order inside a_own b_own owned i i_in = elim (owner_cases a b own i) [
+    inl (is, now) ↦ (omega only (now, order, inside), ap (merged a b own) now ∙ stays a (λ same. absurd (omega only (same, a_own, order))) ∙ a_own ∙ sym now)
+  | inr (apart, now) ↦
+      (omega only (now, (owned i i_in).0),
+       ap (merged a b own) now ∙ stays (own i) (λ same. apart (sym (owned i i_in).1 ∙ same)) ∙ (owned i i_in).1 ∙ sym now) ]
+  where
+    stays : (k : ℕ) → own k ≢ b → merged a b own k ≡ own k
+    stays k apart = elim (owner_cases a b own k) [ inl (is, _) ↦ absurd (apart is) | inr (_, now) ↦ now ]
+
+lesser_of : Float → Float → Float
+lesser_of x y = cond (lt y x) y x
+
+lesser_under : (x y : Float) → le x x ≡ true → le y y ≡ true → (le (lesser_of x y) x ≡ true) × (le (lesser_of x y) y ≡ true)
+unfolding lesser_of
+lesser_under x y x_number y_number = elim (truth (lt y x)) [
+    inl under ↦ (ap (λ t. le (cond t y x) x) under ∙ le_of_lt y x under, ap (λ t. le (cond t y x) y) under ∙ y_number)
+  | inr over ↦ (ap (λ t. le (cond t y x) x) over ∙ x_number,
+      ap (λ t. le (cond t y x) y) over ∙ elim (truth (le x y)) [ inl is ↦ is | inr fails ↦ absurd (not_both (lt_of_not_le x y x_number y_number fails) over) ]) ]
+
+gap_number : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (a b : ℕ) (g : Float) → Dist D n → Gap D n own a b g → le g g ≡ true
+gap_number D n own a b g (plus, _) ((i, j, i_in, j_in, _, _, is), _) = subst (λ x. le x x ≡ true) is (plus_number (D i j) (plus i j i_in j_in))
+
+gap_join : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (a b c : ℕ) (x y : Float) → Dist D n → own a ≡ a → c ≢ a → c ≢ b →
+  Gap D n own a c x → Gap D n own b c y → Gap D n (merged a b own) a c (lesser_of x y)
+unfolding lesser_of
+gap_join D n own a b c x y dist a_own not_a not_b from_a from_b =
+  (elim (truth (lt y x)) [
+       inl under ↦
+         (let (i, j, i_in, j_in, i_own, j_own, is) = from_b.0 in
+          (i, j, i_in, j_in, to_a i (inr i_own), to_c j j_own, is ∙ ap (λ t. cond t y x) (sym under)))
+     | inr over ↦
+         (let (i, j, i_in, j_in, i_own, j_own, is) = from_a.0 in
+          (i, j, i_in, j_in, to_a i (inl i_own), to_c j j_own, is ∙ ap (λ t. cond t y x) (sym over))) ],
+   λ i j i_in j_in i_now j_now.
+     let j_own : own j ≡ c = elim (owner_cases a b own j) [ inl (_, now) ↦ absurd (not_a (sym j_now ∙ now)) | inr (_, now) ↦ sym now ∙ j_now ] in
+     elim (owner_cases a b own i) [
+         inl (is, _) ↦ le_trans (lesser_of x y) y (D i j) under.1 (from_b.1 i j i_in j_in is j_own)
+       | inr (_, now) ↦ le_trans (lesser_of x y) x (D i j) under.0 (from_a.1 i j i_in j_in (sym now ∙ i_now) j_own) ])
+  where
+    under : (le (lesser_of x y) x ≡ true) × (le (lesser_of x y) y ≡ true)
+    under = lesser_under x y (gap_number D n own a c x dist from_a) (gap_number D n own b c y dist from_b)
+    to_a : (i : ℕ) → (own i ≡ a) ⊎ (own i ≡ b) → merged a b own i ≡ a
+    to_a i which = elim (owner_cases a b own i) [
+        inl (_, now) ↦ now
+      | inr (apart, now) ↦ elim which [ inl is ↦ now ∙ is | inr is ↦ absurd (apart is) ] ]
+    to_c : (j : ℕ) → own j ≡ c → merged a b own j ≡ c
+    to_c j is = elim (owner_cases a b own j) [ inl (is_b, _) ↦ absurd (not_b (sym is ∙ is_b)) | inr (_, now) ↦ now ∙ is ]
+
+gap_flip : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (a b : ℕ) (g : Float) → Dist D n → Gap D n own a b g → Gap D n own b a g
+gap_flip D n own a b g (_, flip) ((i, j, i_in, j_in, i_own, j_own, is), all) =
+  ((j, i, j_in, i_in, j_own, i_own, flip j i j_in i_in ∙ is),
+   λ k l k_in l_in k_own l_own. subst (λ x. le g x ≡ true) (flip l k l_in k_in) (all l k l_in k_in l_own k_own))
+
+gap_stays : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (a b c d : ℕ) (g : Float) → c ≢ a → c ≢ b → d ≢ a → d ≢ b → Gap D n own c d g →
+  Gap D n (merged a b own) c d g
+gap_stays D n own a b c d g c_a c_b d_a d_b ((i, j, i_in, j_in, i_own, j_own, is), all) =
+  ((i, j, i_in, j_in, on i c c_b i_own, on j d d_b j_own, is),
+   λ k l k_in l_in k_now l_now. all k l k_in l_in (back k c c_a k_now) (back l d d_a l_now))
+  where
+    on : (i c : ℕ) → c ≢ b → own i ≡ c → merged a b own i ≡ c
+    on i c apart is = elim (owner_cases a b own i) [ inl (is_b, _) ↦ absurd (apart (sym is ∙ is_b)) | inr (_, now) ↦ now ∙ is ]
+    back : (i c : ℕ) → c ≢ a → merged a b own i ≡ c → own i ≡ c
+    back i c apart now_c = elim (owner_cases a b own i) [ inl (_, now) ↦ absurd (apart (sym now_c ∙ now)) | inr (_, now) ↦ sym now ∙ now_c ]
+
+pub stands_next : (D : ℕ → ℕ → Float) (n : ℕ) (own : ℕ → ℕ) (gaps : List (List Float)) (sizes : List Float) (a b : ℕ) → Dist D n →
+  Stands D n own gaps sizes → a < b → b < n → own a ≡ a → own b ≡ b → Stands D n (merged a b own) (next_all a b gaps sizes) (next_sizes sizes a b)
+stands_next D n own gaps sizes a b dist (owned, gaps_long, sizes_long, alive, dead) order inside a_own b_own =
+  (merged_owned n own a b order inside a_own b_own owned, length-over (next_row gaps new sizes a b) 0 (length gaps) ∙ gaps_long,
+   length-set (set sizes a (add binary64 (item a sizes) (item b sizes))) b zero ∙ length-set sizes a (add binary64 (item a sizes) (item b sizes)) ∙ sizes_long, live, gone_now)
+  where
+    now : ℕ → ℕ
+    now = merged a b own
+    new : List Float
+    new = new_gaps Single (line a gaps) (line b gaps) sizes a b
+    a_in : a < n
+    a_in = omega only (order, inside)
+    line_is : (k : ℕ) → k < n → line k (next_all a b gaps sizes) ≡ next_row gaps new sizes a b k
+    line_is k k_in = line_table (next_row gaps new sizes a b) (length gaps) k (omega only (k_in, gaps_long))
+    row : (p : ℕ) → p < n → own p ≡ p → Row D n own p (line p gaps)
+    row p p_in p_own = (alive p p_in p_own).1
+    here : (k : ℕ) → k < n → own k ≡ k → gone k sizes ≡ false
+    here k k_in k_own = fails (λ is. not_both (le_trans one (item k sizes) zero (alive k k_in k_own).0 is) refl)
+    size_a : item a (next_sizes sizes a b) ≡ add binary64 (item a sizes) (item b sizes)
+    size_a = item_other (set sizes a (add binary64 (item a sizes) (item b sizes))) b a zero (inr order) ∙ item_put sizes a _ (omega only (a_in, sizes_long))
+    apart_of : (k c : ℕ) → k ≢ c → (c < k) ⊎ (k < c)
+    apart_of k c apart = let three : (k ≡ c) ⊎ (c < k) ⊎ (k < c) = omega in elim three [ inl same ↦ absurd (apart same) | inr is ↦ is ]
+    size_other : (k : ℕ) → k ≢ a → k ≢ b → item k (next_sizes sizes a b) ≡ item k sizes
+    size_other k not_a not_b =
+      item_other (set sizes a (add binary64 (item a sizes) (item b sizes))) b k zero (apart_of k b not_b) ∙ item_other sizes a k _ (apart_of k a not_a)
+    -- A cluster now was one before, and isn't `b`.
+    was : (k : ℕ) → now k ≡ k → (own k ≡ k) × (k ≢ b)
+    was k is = elim (owner_cases a b own k) [
+        inl (k_b, k_a) ↦ absurd (omega only (ap own (sym is ∙ k_a), k_b, a_own, order))
+      | inr (apart, same) ↦ (sym same ∙ is, λ k_b. apart (sym same ∙ is ∙ k_b)) ]
+    was_gone : (k : ℕ) → now k ≢ k → (k ≡ b) ⊎ ((own k ≢ k) × (k ≢ a) × (k ≢ b))
+    was_gone k never = elim (same_or_not k b) [
+        inl is ↦ inl is
+      | inr not_b ↦
+          (let gone_k : own k ≢ k = λ k_own. elim (owner_cases a b own k) [
+                 inl (k_b, _) ↦ not_b (sym k_own ∙ k_b)
+               | inr (_, same) ↦ never (same ∙ k_own) ] in
+           inr (gone_k, λ k_a. gone_k (ap own k_a ∙ a_own ∙ sym k_a), not_b)) ]
+    new_item : (k : ℕ) → k < n → item k new ≡ cond ((eqb k a || eqb k b) || gone k sizes) top (lesser_of (item k (line a gaps)) (item k (line b gaps)))
+    new_item k k_in = unfold lesser_of in item_table _ (length sizes) k (omega only (k_in, sizes_long))
+    new_top : (k : ℕ) → k < n → (k ≡ a) ⊎ (now k ≢ k) → item k new ≡ top
+    new_top k k_in which = new_item k k_in ∙ ap (λ t. cond t top (lesser_of (item k (line a gaps)) (item k (line b gaps)))) (elim which [
+        inl is ↦ (let t : eqb k a ≡ true = grind only (is) in ap (λ t. (t || eqb k b) || gone k sizes) t)
+      | inr never ↦ elim (was_gone k never) [
+            inl is ↦ (let t : eqb k b ≡ true = grind only (is) in ap (λ t. (eqb k a || t) || gone k sizes) t ∙ any (eqb k a) (gone k sizes))
+          | inr (gone_k, _, _) ↦ ap (λ t. (eqb k a || eqb k b) || t) (dead k k_in gone_k).0 ∙ last (eqb k a || eqb k b) ] ])
+      where
+        any : (p q : Bool) → (p || true) || q ≡ true
+        any true q = refl
+        any false q = refl
+        last : (p : Bool) → p || true ≡ true
+        last true = refl
+        last false = refl
+    new_gap : (c : ℕ) → c < n → own c ≡ c → c ≢ a → c ≢ b → Gap D n now a c (item c new)
+    new_gap c c_in c_own not_a not_b =
+      let s : eqb c a ≡ false = grind only (not_a) in
+      let t : eqb c b ≡ false = grind only (not_b) in
+      subst (Gap D n now a c) (sym (new_item c c_in ∙ (λ i. cond ((s i || t i) || here c c_in c_own i) top (lesser_of (item c (line a gaps)) (item c (line b gaps))))))
+        (gap_join D n own a b c (item c (line a gaps)) (item c (line b gaps)) dist a_own not_a not_b
+          ((row a a_in a_own).2 c c_in c_own not_a) ((row b inside b_own).2 c c_in c_own not_b))
+    live : (k : ℕ) → k < n → now k ≡ k → (le one (item k (next_sizes sizes a b)) ≡ true) × Row D n now k (line k (next_all a b gaps sizes))
+    live k k_in k_now = elim (same_or_not k a) [
+        inl k_a ↦
+          (ap (λ k. le one (item k (next_sizes sizes a b))) k_a ∙ ap (le one) size_a ∙ sum_from_one (item a sizes) (item b sizes) (alive a a_in a_own).0 (alive b inside b_own).0,
+           subst (Row D n now k) (sym (line_is k k_in ∙ next_a gaps new sizes a b k k_a))
+             (length-over _ 0 (length sizes) ∙ sizes_long,
+              λ c c_in which. new_top c c_in (elim which [ inl is ↦ inl (is ∙ k_a) | inr never ↦ inr never ]),
+              λ c c_in c_now apart. let before = was c c_now in
+                subst (λ k. Gap D n now k c (item c new)) (sym k_a) (new_gap c c_in before.0 (λ c_a. apart (c_a ∙ sym k_a)) before.1)))
+      | inr not_a ↦
+          (let before = was k k_now in
+           let old = row k k_in before.0 in
+           let x = item k new in
+           (ap (le one) (size_other k not_a before.1) ∙ (alive k k_in before.0).0,
+            subst (Row D n now k) (sym (line_is k k_in ∙ next_c gaps new sizes a b k false not_a before.1 (here k k_in before.0)))
+              (changed_long (line k gaps) a b x ∙ old.0,
+               λ c c_in which.
+                 let c_not_a : c ≢ a = λ c_a. elim which [
+                     inl c_k ↦ not_a (sym c_k ∙ c_a)
+                   | inr never ↦ elim (was_gone c never) [ inl c_b ↦ omega only (c_a, c_b, order) | inr more ↦ more.1 c_a ] ] in
+                 elim (same_or_not c b) [
+                     inl c_b ↦ ap (λ c. item c (changed (line k gaps) a b x)) c_b ∙ changed_b (line k gaps) a b x (omega only (inside, old.0))
+                   | inr c_not_b ↦ changed_other (line k gaps) a b c x (apart_of c a c_not_a) (apart_of c b c_not_b) ∙ old.1 c c_in (elim which [
+                         inl c_k ↦ inl c_k
+                       | inr never ↦ elim (was_gone c never) [ inl c_b ↦ absurd (c_not_b c_b) | inr more ↦ inr more.0 ] ]) ],
+               λ c c_in c_now apart.
+                 let c_was = was c c_now in
+                 elim (same_or_not c a) [
+                     inl c_a ↦
+                       subst (λ c. Gap D n now k c (item c (changed (line k gaps) a b x))) (sym c_a)
+                         (subst (Gap D n now k a) (sym (changed_a (line k gaps) a b x order (omega only (a_in, old.0))))
+                           (gap_flip D n now a k x dist (new_gap k k_in before.0 not_a before.1)))
+                   | inr c_not_a ↦
+                       subst (Gap D n now k c) (sym (changed_other (line k gaps) a b c x (apart_of c a c_not_a) (apart_of c b c_was.1)))
+                         (gap_stays D n own a b k c (item c (line k gaps)) not_a before.1 c_not_a c_was.1 (old.2 c c_in c_was.0 apart)) ]))) ]
+    gone_now : (k : ℕ) → k < n → now k ≢ k → (gone k (next_sizes sizes a b) ≡ true) × (least (line k (next_all a b gaps sizes)) ≡ top)
+    gone_now k k_in never = elim (was_gone k never) [
+        inl k_b ↦
+          (ap (λ k. gone k (next_sizes sizes a b)) k_b ∙ ap (λ x. le x zero) (item_put (set sizes a (add binary64 (item a sizes) (item b sizes))) b zero
+              (omega only (inside, sizes_long, length-set sizes a (add binary64 (item a sizes) (item b sizes))))),
+           ap least (line_is k k_in ∙ next_b gaps new sizes a b k (λ k_a. omega only (k_a, k_b, order)) k_b))
+      | inr (gone_k, not_a, not_b) ↦
+          (ap (λ x. le x zero) (size_other k not_a not_b) ∙ (dead k k_in gone_k).0,
+           ap least (line_is k k_in ∙ next_c gaps new sizes a b k true not_a not_b (dead k k_in gone_k).0) ∙ (dead k k_in gone_k).1) ]
+
+-- ---- All joins
+
+abbrev pub between : List (List Float) → ℕ → ℕ → Float
+between rows i j = squared_distance (line i rows) (line j rows)
+
+pub dist_rows : (rows : List (List Float)) (width : ℕ) → ((i : ℕ) → i < length rows → Good width (line i rows)) → Dist (between rows) (length rows)
+dist_rows rows width good =
+  (λ i j i_in j_in. plus_distance width (line i rows) (line j rows) (good i i_in) (good j j_in),
+   λ i j i_in j_in. turned width (line i rows) (line j rows) (good i i_in) (good j j_in))
+
+stands_start : (rows : List (List Float)) → Dist (between rows) (length rows) → Stands (between rows) (length rows) (λ i. i) (start Single rows) (ones (length rows))
+stands_start rows dist =
+  (λ i i_in. (i_in, refl), length-over (first_gaps Single rows) 0 n, length-over (λ _. one) 0 n,
+   λ a a_in _.
+     (ap (le one) (item_table (λ _. one) n a a_in),
+      subst (Row (between rows) n (λ i. i) a) (sym (line_table (first_gaps Single rows) n a a_in))
+        (length-over _ 0 n,
+         λ k k_in which. elim which [
+             inl is ↦ item_table _ n k k_in ∙ (let t : eqb k a ≡ true = grind only (is) in ap (λ t. cond t top (between rows a k)) t)
+           | inr never ↦ absurd (never refl) ],
+         λ b b_in _ apart.
+           let t : eqb b a ≡ false = grind only (apart) in
+           subst (Gap (between rows) n (λ i. i) a b) (sym (item_table _ n b b_in ∙ ap (λ t. cond t top (between rows a b)) t))
+             ((a, b, a_in, b_in, refl, refl, refl),
+              λ i j i_in j_in i_a j_b. subst (λ x. le (between rows a b) x ≡ true) (λ k. between rows (sym i_a k) (sym j_b k)) (plus_number (between rows a b) (dist.0 a b a_in b_in))))),
+   λ k k_in never. absurd (never refl))
+  where
+    n : ℕ
+    n = length rows
+
+-- That these are the first joins, and after them the row `i` is in the cluster `own i`.
+abbrev pub Told : List (List Float) → List Join → (ℕ → ℕ) → Type 0
+Told rows out own =
+  (gaps : List (List Float)) × (sizes : List Float) × Stands (between rows) (length rows) own gaps sizes
+  × (out ++ joins Single (length rows - 1 - length out) gaps sizes ≡ joins Single (length rows - 1) (start Single rows) (ones (length rows)))
+
+pub told_start : (rows : List (List Float)) → Dist (between rows) (length rows) → Told rows [] (λ i. i)
+told_start rows dist = (start Single rows, ones (length rows), stands_start rows dist,
+   ap (λ n. joins Single n (start Single rows) (ones (length rows))) (let e : length rows - 1 - 0 ≡ length rows - 1 = omega in e))
+
+pub told_next : (rows : List (List Float)) (out new : List Join) (own : ℕ → ℕ) (a b : ℕ) (w gap : Float) → Dist (between rows) (length rows) →
+  length out + 1 < length rows → Next (between rows) (length rows) own a b w → gap ≡ sqrt binary64 w → new ≡ out ++ [ record { into = a; from = b; gap = gap } ] →
+  Told rows out own → Told rows new (merged a b own)
+told_next rows out new own a b w gap dist room next gap_is new_is (gaps, sizes, stands, so_far) =
+  let left = length rows - 1 - length new in
+  let long : length new ≡ length out + 1 = ap length new_is ∙ length-append out _ in
+  let step : length rows - 1 - length out ≡ suc left = omega only (room, long) in
+  (next_all a b gaps sizes, next_sizes sizes a b, stands_next (between rows) (length rows) own gaps sizes a b dist stands next.0 next.1 next.2 next.3,
+   ap (λ l. l ++ joins Single left (next_all a b gaps sizes) (next_sizes sizes a b)) (new_is ∙ ap (λ g. out ++ [ record { into = a; from = b; gap = g } ]) gap_is)
+     ∙ append_assoc out _ _ ∙ ap (λ l. out ++ l) (sym (ap (λ n. joins Single n gaps sizes) step ∙ join_first (between rows) (length rows) own gaps sizes a b w left dist stands next))
+     ∙ so_far)

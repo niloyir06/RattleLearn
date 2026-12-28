@@ -1,0 +1,90 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.binning.specs use InOrder, sorted
+from Rattle.binning.specs.Sorting use rising, sorted_moves, sorted_rising
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Traits.Cmp use Greater, IsSorted, Ordering, by_tests
+from Rattle.kinds.crate.needs use
+    ordered-returns-clause-order-goal, ordered-returns-goal, ordered_pairs-loop-i-preserved-goal, ordered_pairs-returns-goal,
+    places-loop-label-preserved-goal, places-returns-goal
+use Rattle.kinds.specs as specs
+from Rattle.kinds.specs.Order use levels_in_order
+from Rattle.scores.specs use below
+from RattleGenerated.Prelude use List, Some, [], drop, false, inl, inr, length, ltb, refl, true, ◌+◌, ◌*◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use drop_of_length-le, get_elem?
+from std.List use Permᴰ, append-nil, append_assoc, map
+use std.List.Permᴰ as Permᴰ
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+at_most : (x y : ℕ) → by_tests (ltb x y) (ltb y x) ≢ Greater → x ≤ y
+at_most x y fits = let cases : (x ≤ y) ⊎ (y < x) = omega in elim cases [ inl order ↦ order | inr over ↦ absurd (fits grind) ]
+
+pub ordered-returns-clause-order {𝓁} : ordered-returns-clause-order-goal {𝓁}
+ordered-returns-clause-order known =
+  let same : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind_qf only (known.deref_mut.ensures) in
+  subst InOrder same (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j))
+
+pub ordered-returns {𝓁} : ordered-returns-goal {𝓁}
+ordered-returns known =
+  let made : known.loop-label.out ≡ known.args.labels.now = grind (auto, append-nil, append_assoc) in
+  let same : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind_qf only (known.deref_mut.ensures) in
+  let moved : Permᴰ known.loop-label.out known.borrow-deref_mut.new = grind_qf only (known.sort_unstable.ensures.moves, known.deref_mut.ensures) in
+  let up : InOrder known.borrow-deref_mut.new = subst InOrder same
+    (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j)) in
+  sym (ap sorted (sym made) ∙ sorted_moves moved ∙ sorted_rising known.borrow-deref_mut.new (rising known.borrow-deref_mut.new up))
+
+-- ---- Pairs
+
+none_left : (xs : List ℕ) → specs.pairs xs [] ≡ []
+none_left [] = refl
+none_left (_ ∷ _) = refl
+
+pairs_end : (xs ys : List ℕ) (i : ℕ) → (length xs ≤ i) ⊎ (length ys ≤ i) → specs.pairs (drop i xs) (drop i ys) ≡ []
+pairs_end xs ys i (inl past) = ap (λ l. specs.pairs l (drop i ys)) (drop_of_length-le xs past)
+pairs_end xs ys i (inr past) = ap (specs.pairs (drop i xs)) (drop_of_length-le ys past) ∙ none_left (drop i xs)
+
+pairs_next : (xs ys : List ℕ) (i x y : ℕ) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y →
+  specs.pairs (drop i xs) (drop i ys) ≡ specs.pair x y ∷ specs.pairs (drop (i + 1) xs) (drop (i + 1) ys)
+pairs_next xs ys i x y at_x at_y = λ k. specs.pairs (drop_next xs i at_x k) (drop_next ys i at_y k)
+
+pub ordered_pairs-loop-i-preserved {𝓁} : ordered_pairs-loop-i-preserved-goal {𝓁}
+ordered_pairs-loop-i-preserved known = grind (append_assoc,
+  pairs_next known.args.xs.now known.args.ys.now known.loop-i.i known.element-xs.value known.element-ys.value known.element-xs.is known.element-ys.is)
+
+pub ordered_pairs-returns {𝓁} : ordered_pairs-returns-goal {𝓁}
+ordered_pairs-returns known =
+  let xs : List ℕ = known.args.xs.now in
+  let ys : List ℕ = known.args.ys.now in
+  let i : ℕ = known.loop-i.i in
+  let past : (length xs ≤ i) ⊎ (length ys ≤ i) = elim known.not-then-i-len.branch [
+      inl way ↦ inl (grind (way.if-i-len.is))
+    | inr way ↦ inr (grind (way.if-i-len-then-i-len.is)) ] in
+  let made : known.loop-i.out ≡ specs.pairs xs ys =
+    sym (append-nil known.loop-i.out) ∙ ap (λ l. known.loop-i.out ++ l) (sym (pairs_end xs ys i past)) ∙ known.loop-i.invariant in
+  let same : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind_qf only (known.deref_mut.ensures) in
+  let moved : Permᴰ known.loop-i.out known.borrow-deref_mut.new = grind_qf only (known.sort_unstable.ensures.moves, known.deref_mut.ensures) in
+  let up : InOrder known.borrow-deref_mut.new = subst InOrder same
+    (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j)) in
+  sym (ap sorted (sym made) ∙ sorted_moves moved ∙ sorted_rising known.borrow-deref_mut.new (rising known.borrow-deref_mut.new up))
+
+pub places-loop-label-preserved {𝓁} : places-loop-label-preserved-goal {𝓁}
+places-loop-label-preserved known =
+  let kinds : List ℕ = known.levels-kinds.result in
+  let up : InOrder kinds = subst InOrder (sym (known.levels-kinds.ensures.value ∙ ap specs.levels known.deref.ensures.value))
+    (levels_in_order known.ordered.result known.ordered.ensures.order) in
+  let found : known.below.result ≡ below false known.in-Some.field-0.now kinds =
+    known.below.ensures.value (subst InOrder (sym known.deref-2.ensures.value) up) ∙ ap (below false known.in-Some.field-0.now) known.deref-2.ensures.value in
+  grind (auto, append_assoc, found)
+
+pub places-returns {𝓁} : places-returns-goal {𝓁}
+places-returns known =
+  let labels : List ℕ = known.args.labels.now in
+  let kinds : known.levels-kinds.result ≡ specs.levels (sorted labels) =
+    known.levels-kinds.ensures.value ∙ ap specs.levels (known.deref.ensures.value ∙ known.ordered.ensures.value) in
+  let made : known.loop-label.out ≡ map (λ label. below false label known.levels-kinds.result) labels = grind (auto, append-nil) in
+  made ∙ ap (λ kinds. map (λ label. below false label kinds) labels) kinds

@@ -1,0 +1,79 @@
+-- Sums for each cluster that are made row by row are those of the cluster's rows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs.Sums use table_items
+from Rattle.cluster.specs.Gather use pick, set_past, skip
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use chosen, item, sum_from, zero as nought
+from Rattle.math.specs.Tables use table, table_same
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.Decide use ℕ_discrete
+from native.List use drop, drop_of_length-le, get_elem?, length, length-set, set, take
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub poured : (sums : List Float) → (places : List ℕ) → (xs : List Float) → List Float
+poured sums [] _ = sums
+poured sums (_ ∷ _) [] = sums
+poured sums (p ∷ places) (x ∷ xs) = poured (set sums p (add binary64 (item p sums) x)) places xs
+
+item_same : (sums : List Float) (p : ℕ) (x : Float) → p < length sums → item p (set sums p x) ≡ x
+item_same [] p x inside = absurd omega
+item_same (_ ∷ sums) zero x _ = refl
+item_same (_ ∷ sums) (suc p) x inside = item_same sums p x omega
+
+item_other : (sums : List Float) (p c : ℕ) (x : Float) → c ≢ p → item c (set sums p x) ≡ item c sums
+item_other [] p c x _ = refl
+item_other (_ ∷ sums) zero zero x differ = absurd (differ refl)
+item_other (_ ∷ sums) zero (suc c) x _ = refl
+item_other (_ ∷ sums) (suc p) zero x _ = refl
+item_other (_ ∷ sums) (suc p) (suc c) x differ = item_other sums p c x (λ same. differ (ap suc same))
+
+pub poured_length : (sums : List Float) (places : List ℕ) (xs : List Float) → length (poured sums places xs) ≡ length sums
+poured_length sums [] xs = refl
+poured_length sums (_ ∷ _) [] = refl
+poured_length sums (p ∷ places) (x ∷ xs) = poured_length (set sums p (add binary64 (item p sums) x)) places xs ∙ length-set sums p (add binary64 (item p sums) x)
+
+poured_item : (sums : List Float) (places : List ℕ) (xs : List Float) (c : ℕ) → c < length sums →
+  item c (poured sums places xs) ≡ sum_from (item c sums) (chosen c places xs)
+poured_item sums [] xs c _ = refl
+poured_item sums (_ ∷ _) [] c _ = refl
+poured_item sums (p ∷ places) (x ∷ xs) c inside =
+  let new : Float = add binary64 (item p sums) x in
+  let rest = poured_item (set sums p new) places xs c (omega only (inside, length-set sums p new)) in
+  elim (ℕ_discrete c p) [
+      yes same ↦ rest
+        ∙ ap (λ s. sum_from s (chosen c places xs)) (ap (λ i. item i (set sums p new)) same ∙ item_same sums p new (omega only (inside, same)) ∙ ap (λ i. add binary64 (item i sums) x) (sym same))
+        ∙ ap (sum_from (item c sums)) (sym (pick p c (sym same) x (chosen c places xs) (chosen c places xs)))
+    | no differ ↦ rest
+        ∙ ap (λ s. sum_from s (chosen c places xs)) (item_other sums p c new differ)
+        ∙ ap (sum_from (item c sums)) (sym (skip p c differ (x ∷ chosen c places xs) (chosen c places xs)))
+    ]
+
+-- Sums that all start at 0.
+pub poured_is : (sums : List Float) (places : List ℕ) (xs : List Float) (clusters : ℕ) → length sums ≡ clusters →
+  ((c : ℕ) → item c sums ≡ nought) → poured sums places xs ≡ table (λ c. sum_from nought (chosen c places xs)) clusters
+poured_is sums places xs clusters size start =
+  sym (table_items (poured sums places xs)) ∙ ap (table (λ i. item i (poured sums places xs))) (poured_length sums places xs ∙ size)
+    ∙ table_same _ _ clusters (λ c inside. poured_item sums places xs c (omega only (inside, size)) ∙ ap (λ s. sum_from s (chosen c places xs)) (start c))
+
+-- One more row.
+pub poured_next : (sums new : List Float) (places : List ℕ) (xs : List Float) (i next : ℕ) {p : ℕ} {x : Float} {all : List Float} →
+  get_elem? places i ≡ some p → get_elem? xs i ≡ some x → next ≡ i + 1 → new ≡ set sums p (add binary64 (item p sums) x) →
+  poured sums (drop i places) (drop i xs) ≡ all → poured new (drop next places) (drop next xs) ≡ all
+poured_next sums new places xs i next {p} {x} at_p at_x step is so_far =
+  (λ k. poured (is k) (drop (step k) places) (drop (step k) xs)) ∙ sym (λ k. poured sums (drop_next places i at_p k) (drop_next xs i at_x k)) ∙ so_far
+
+pub poured_none : (sums : List Float) (places : List ℕ) (xs : List Float) (i : ℕ) → (length places ≤ i) ⊎ (length xs ≤ i) →
+  poured sums (drop i places) (drop i xs) ≡ sums
+poured_none sums places xs i (inl past) = ap (λ l. poured sums l (drop i xs)) (drop_of_length-le places past)
+poured_none sums places xs i (inr past) = ap (poured sums (drop i places)) (drop_of_length-le xs past) ∙ none (drop i places)
+  where
+    none : (places : List ℕ) → poured sums places [] ≡ sums
+    none [] = refl
+    none (_ ∷ _) = refl

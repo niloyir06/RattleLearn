@@ -1,0 +1,45 @@
+-- Kinds of labels, and how many items each has.
+
+pub mod Order
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
+pub from Rattle.binning.specs use levels, sorted
+from Rattle.scores.specs use below
+from native.Bool use eqb, ltb
+from std.Bool use cond, false
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- `size` items that are `last` came before.
+abbrev pub runs_after : (last size : ℕ) → List ℕ → List ℕ
+runs_after last size [] = [ size ]
+runs_after last size (x ∷ xs) = cond (eqb x last) (runs_after x (size + 1) xs) (size ∷ runs_after x 1 xs)
+
+abbrev pub runs : List ℕ → List ℕ
+runs [] = []
+runs (x ∷ xs) = runs_after x 1 xs
+
+abbrev pub sizes : List ℕ → List ℕ
+sizes labels = runs (sorted labels)
+
+-- Different pairs of labels give different numbers, since a label is less than 2 ^ 64.
+abbrev pub pair : (x y : ℕ) → ℕ
+pair x y = x * 18446744073709551616 + y
+
+abbrev pub pairs : (xs ys : List ℕ) → List ℕ
+pairs [] _ = []
+pairs (_ ∷ _) [] = []
+pairs (x ∷ xs) (y ∷ ys) = pair x y ∷ pairs xs ys
+
+abbrev pub pair_sizes : (xs ys : List ℕ) → List ℕ
+pair_sizes xs ys = runs (sorted (pairs xs ys))
+
+abbrev pub places : List ℕ → List ℕ
+places labels = map (λ label. below false label (levels (sorted labels))) labels
+
+abbrev pub mark : Option ℕ → ℕ
+mark none = 0
+mark (some k) = cond (ltb (k + 1) (2 ^ 64)) (k + 1) (2 ^ 64 - 1)
+
+abbrev pub marked : List (Option ℕ) → List ℕ
+marked = map mark

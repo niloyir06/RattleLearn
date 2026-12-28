@@ -491,7 +491,7 @@ MUTANTS = [
     ("hierarchy", "another cluster decides which ones are gone", "} else if item(sizes, k) <= 0.0 {", "} else if item(sizes, a) <= 0.0 {"),
     ("hierarchy", "a gone cluster keeps its size", "put(sizes, b, 0.0);", "put(sizes, b, size);"),
     ("hierarchy", "a gone cluster is near", "out.push(F::new(f64::INFINITY));\n    out\n}\n\nfn leasts", "out.push(F::new(0.0));\n    out\n}\n\nfn leasts"),
-    ("hierarchy", "the packed rows give a group's last gap 8 times", "gap_of(linkage, F::new(squares[t]))", "gap_of(linkage, F::new(squares[7]))"),
+    ("hierarchy", "the packed rows give the gaps of a group backwards", "gap_of(linkage, F::new(squares[t]))", "gap_of(linkage, F::new(squares[7 - t]))"),
     ("hierarchy", "one gap too many", "(out.len() < size)", "(out.len() <= size)"),
     ("hierarchy", "a packed row is near itself", "put(&mut out, i, F::new(f64::INFINITY));", "put(&mut out, i, F::new(0.0));"),
     ("hierarchy", "all rows have the gaps of the first", "self.packed, line(self.rows, i),", "self.packed, line(self.rows, 0),"),
@@ -514,6 +514,33 @@ MUTANTS = [
     ("saving", "a counter's threads are lost", "Counter { dictionary, threads }, end", "Counter { dictionary, threads: 1 }, end"),
     ("saving", "two switches of the weights are written in the wrong order", "        self.sublinear.save(out);\n        self.unit.save(out);", "        self.unit.save(out);\n        self.sublinear.save(out);"),
     ("chances", "the sparse lines leave out the last row", "SpotLines::chances_all(self, rows)", "SpotLines::chances_all(self, &rows[..rows.len() - rows.len().min(1)])"),
+    ("kinds", "the first run counts one too many", "pub fn runs(xs: &[u64]) -> Vec<usize>\n    ensures { result ≡ specs.runs xs.now }\n{\n    let mut out = Vec::new();\n    let mut last = 0;\n    let mut size = 0;", "pub fn runs(xs: &[u64]) -> Vec<usize>\n    ensures { result ≡ specs.runs xs.now }\n{\n    let mut out = Vec::new();\n    let mut last = 0;\n    let mut size = 1;"),
+    ("kinds", "the first run of pairs counts one too many", "pub fn pair_runs(xs: &[u128]) -> Vec<usize>\n    ensures { result ≡ specs.runs xs.now }\n{\n    let mut out = Vec::new();\n    let mut last = 0;\n    let mut size = 0;", "pub fn pair_runs(xs: &[u128]) -> Vec<usize>\n    ensures { result ≡ specs.runs xs.now }\n{\n    let mut out = Vec::new();\n    let mut last = 0;\n    let mut size = 1;"),
+    ("kinds", "a label counts its own kind as lesser", "below(&kinds, label as u64, false)", "below(&kinds, label as u64, true)"),
+    ("kinds", "different pairs can be the same number", "(x as u128) * 18446744073709551616", "(x as u128) * 18446744073709551615"),
+    ("kinds", "rows without a group are in the first one", "k.saturating_add(1)", "k.saturating_add(0)"),
+    ("agreement", "the pairs apart leave out one kind", "rows * rows - first - second - both", "rows * rows - first - first - both"),
+    ("agreement", "the same grouping is counted twice", "squares(&sizes(common(guess, truth))) - both", "squares(&sizes(common(truth, guess))) - both"),
+    ("agreement", "the adjusted index adds the pairs that disagree", "both * neither - first * second", "both * neither + first * second"),
+    ("agreement", "pairs that only one grouping has count as equal", "let same = pairs.both + pairs.neither;", "let same = pairs.both + pairs.first;"),
+    ("agreement", "both roots are of the same share", "(pairs.both / (pairs.both + pairs.first)).sqrt()", "(pairs.both / (pairs.both + pairs.second)).sqrt()"),
+    ("agreement", "the entropy has the wrong sign", "(whole - ln(size))", "(ln(size) - whole)"),
+    ("agreement", "the information is divided by the sum of the entropies", "(told.first + told.second) / F::new(2.0);", "(told.first + told.second) / F::new(1.0);"),
+    ("agreement", "completeness is homogeneity", "    part_of(told.shared, told.second)\n}", "    part_of(told.shared, told.first)\n}"),
+    ("agreement", "beta gives homogeneity more weight", "(beta * h + c)", "(beta * c + h)"),
+    ("separation", "the mean in the own cluster is over two rows fewer", "count(size - 1)", "count(size - 2)"),
+    ("separation", "only the clusters after the own one count", "if c == own {", "if c <= own {"),
+    ("separation", "a silhouette is divided by the lesser distance", "if near < far { far } else { near }", "if near < far { near } else { far }"),
+    ("separation", "all four rows get the sums of the first", "factors_of(&sums, t)", "factors_of(&sums, t * 0)"),
+    ("separation", "a row is judged by another one's cluster", "label_at(&clusters.places, q)));\n            t += 1;", "label_at(&clusters.places, b)));\n            t += 1;"),
+    ("separation", "a thread takes rows that another one takes", "silhouettes_split(rows, groups, clusters, full, middle, others)", "silhouettes_split(rows, groups, clusters, full, end, others)"),
+    ("separation", "the sums of a cluster add the first distance again and again", "sums[place] = sums[place] + squares[i].sqrt();", "sums[place] = sums[place] + squares[0].sqrt();"),
+    ("separation", "four rows add the first distance again and again", "Simd::from_array(near[i])", "Simd::from_array(near[0])"),
+    ("separation", "all centers are divided by the size of the first cluster", "label_at(&clusters.sizes, c)", "label_at(&clusters.sizes, 0)"),
+    ("separation", "only the first center is compared with the middle", "squared_distance(line(centers, c), middle)", "squared_distance(line(centers, 0), middle)"),
+    ("separation", "one cluster too few in the score", "size.saturating_sub(1)", "size.saturating_sub(2)"),
+    ("separation", "only one of two clusters is wide", "(item(spreads, i) + item(spreads, j))", "(item(spreads, i) + item(spreads, i))"),
+    ("separation", "each row may have its own cluster", "(sizes.len() < rows.len())", "(sizes.len() <= rows.len())"),
 ]
 HERE = Path(__file__).resolve().parent.parent
 FOLDER = HERE / "mutants"
@@ -549,10 +576,13 @@ def main():
         print(f"{'accepted' if label in built else 'REFUSED '}  unedited {crate}")
     for label, what in planted.items():
         # What the compiler says of this copy, to tell a failed proof from a failure to compile.
-        reasons = re.findall(rf"^error[^\n]*(?=\n[^\n]*--> {label[2:].split(':')[0]}/)", done.stdout, re.M)
+        found = re.findall(rf"^(error[^\n]*)\n[^\n]*--> {label[2:].split(':')[0]}/([^\s:]*)", done.stdout, re.M)
+        reasons = [reason for reason, _ in found]
         # A proof that no longer fits its goal has the wrong type. One that names a missing step says nothing of the bug.
         words = ("goal", "prove", "missing equation", "lemma", "expected type", "the two types", "the two sides", "the two values", "λ's body is")
-        proof = [reason for reason in reasons if any(word in reason for word in words) and "has no" not in reason]
+        # The invariants prove nothing: an error there says that the bug changed a type.
+        proof = [reason for reason, file in found
+                 if any(word in reason for word in words) and "has no" not in reason and not file.endswith("Invariants.antt")]
         refused = label not in built and proof
         bad += not refused
         print(f"{'refused ' if refused else 'MISSED  '}  {what}  [{(proof or reasons or ['no reason found'])[0][:110]}]")

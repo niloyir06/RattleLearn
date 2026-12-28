@@ -1,0 +1,183 @@
+//! How far two groupings of the same rows agree, such as the clusters that were found and the true classes.
+//!
+//! No score depends on which numbers the groups have. Two lists of different lengths are compared up to the end of the
+//! shorter one. For rows without a group, see `kinds::marked`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use kinds::{pair_sizes, sizes};
+use math::{F, count, dot, ln, sum};
+
+/// How many ordered pairs of different rows are in one group. These are whole numbers, exact up to 2⁵³, so for up to
+/// 94 million rows.
+#[derive(Clone, Copy)]
+pub struct Pairs {
+    /// In both groupings.
+    pub both: F,
+    /// Only in the first grouping.
+    pub first: F,
+    /// Only in the second one.
+    pub second: F,
+    /// In neither of them.
+    pub neither: F,
+}
+
+/// Sizes as floats.
+fn counts(sizes: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.counts sizes.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        out.push(count(size));
+    }
+    out
+}
+
+/// The sum of the squares of some sizes.
+fn squares(sizes: &[usize]) -> F
+    ensures { result ≡ specs.squares sizes.now }
+{
+    let sizes = counts(sizes);
+    dot(&sizes, &sizes)
+}
+
+/// The start of a list that is as long as another one, or all of it if the other one is longer.
+fn common<'a>(xs: &'a [usize], ys: &[usize]) -> &'a [usize]
+    ensures { result.now ≡ take (length ys.now) xs.now }
+{
+    if ys.len() < xs.len() { &xs[..ys.len()] } else { xs }
+}
+
+/// The pairs of rows, by whether each grouping has them together: `pair_confusion_matrix` in scikit-learn.
+pub fn pairs(truth: &[usize], guess: &[usize]) -> Pairs
+    ensures { result ≡ specs.pairs truth.now guess.now }
+{
+    let first = common(truth, guess);
+    let rows = count(first.len());
+    let both = squares(&pair_sizes(truth, guess));
+    let first = squares(&sizes(first)) - both;
+    let second = squares(&sizes(common(guess, truth))) - both;
+    Pairs { both: both - rows, first, second, neither: rows * rows - first - second - both }
+}
+
+/// The share of the pairs of rows that both groupings have together, or both apart.
+pub fn rand_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.rand (specs.pairs truth.now guess.now) }
+{
+    let pairs = pairs(truth, guess);
+    let same = pairs.both + pairs.neither;
+    let all = same + (pairs.first + pairs.second);
+    if all == F::new(0.0) { 1.0 } else { same / all }
+}
+
+/// The Rand index, moved so that chance gives 0 on average. The same groups give 1, and it can be less than 0.
+pub fn adjusted_rand_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.adjusted_rand (specs.pairs truth.now guess.now) }
+{
+    let Pairs { both, first, second, neither } = pairs(truth, guess);
+    if (first == F::new(0.0)) & (second == F::new(0.0)) {
+        return 1.0;
+    }
+    F::new(2.0) * (both * neither - first * second)
+        / ((both + first) * (first + neither) + (both + second) * (second + neither))
+}
+
+/// The geometric mean of two shares: of the pairs that one grouping has together, how many the other one has too.
+pub fn fowlkes_mallows_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.fowlkes_mallows (specs.pairs truth.now guess.now) }
+{
+    let pairs = pairs(truth, guess);
+    if pairs.both == F::new(0.0) {
+        return 0.0;
+    }
+    (pairs.both / (pairs.both + pairs.second)).sqrt() * (pairs.both / (pairs.both + pairs.first)).sqrt()
+}
+
+/// The entropy of groups with these sizes, where `rows` is the sum of them.
+fn spread(sizes: &[usize], rows: F) -> F
+    ensures { result ≡ specs.spread sizes.now rows }
+{
+    let whole = ln(rows);
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        let size = count(size);
+        out.push(size / rows * (whole - ln(size)));
+    }
+    sum(&out)
+}
+
+/// How much a row's group tells, in units of ln 2 bits. It is 0 if there is only one group.
+pub fn entropy(labels: &[usize]) -> F
+    ensures { result ≡ specs.entropy labels.now }
+{
+    spread(&sizes(labels), count(labels.len()))
+}
+
+/// The entropies of both groupings, and how much each tells about the other.
+#[derive(Clone, Copy)]
+struct Told {
+    first: F,
+    second: F,
+    shared: F,
+}
+
+fn told(truth: &[usize], guess: &[usize]) -> Told
+    ensures { result ≡ specs.told truth.now guess.now }
+{
+    let truth_part = common(truth, guess);
+    let first = entropy(truth_part);
+    let second = entropy(common(guess, truth));
+    let shared = first + second - spread(&pair_sizes(truth, guess), count(truth_part.len()));
+    Told { first, second, shared: if shared < F::new(0.0) { 0.0 } else { shared } }
+}
+
+/// How much one grouping tells about the other.
+pub fn mutual_info_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.mutual_info truth.now guess.now }
+{
+    told(truth, guess).shared
+}
+
+/// The mutual information over the mean of both entropies. The same groups give 1. Many small groups get a high value by
+/// chance, which `adjusted_rand_score` doesn't have.
+pub fn normalized_mutual_info_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.normalized_mutual_info truth.now guess.now }
+{
+    let told = told(truth, guess);
+    let mean = (told.first + told.second) / F::new(2.0);
+    if mean == F::new(0.0) { 1.0 } else { told.shared / mean }
+}
+
+/// A part of an entropy, or 1 if that is 0.
+fn part_of(shared: F, whole: F) -> F
+    ensures { result ≡ specs.part_of shared whole }
+{
+    if whole == F::new(0.0) { 1.0 } else { shared / whole }
+}
+
+/// Whether each found group has rows of one class only: 1 if so.
+pub fn homogeneity_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.homogeneity truth.now guess.now }
+{
+    let told = told(truth, guess);
+    part_of(told.shared, told.first)
+}
+
+/// Whether all rows of each class are in one found group: 1 if so.
+pub fn completeness_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.completeness truth.now guess.now }
+{
+    let told = told(truth, guess);
+    part_of(told.shared, told.second)
+}
+
+/// The harmonic mean of homogeneity and completeness. A `beta` above 1 gives completeness more weight.
+pub fn v_measure_score(truth: &[usize], guess: &[usize], beta: F) -> F
+    ensures { result ≡ specs.v_measure truth.now guess.now beta }
+{
+    let told = told(truth, guess);
+    let h = part_of(told.shared, told.first);
+    let c = part_of(told.shared, told.second);
+    if h + c == F::new(0.0) { 0.0 } else { (F::new(1.0) + beta) * h * c / (beta * h + c) }
+}

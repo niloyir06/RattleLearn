@@ -1,0 +1,123 @@
+-- Scores of clusters by the distances of their rows. `places` are the clusters' numbers for the rows, and `sizes` how many
+-- rows each cluster has.
+
+pub mod Centers
+pub mod Lanes
+pub mod Totals
+
+from Prim.Native.Nat use ℕ, ◌-◌
+pub from Rattle.algebra.specs use line, parts
+from Rattle.algebra.specs use column_means
+from Rattle.cluster.specs use gaps
+from Rattle.kinds.specs use places, sizes
+from Rattle.math.specs use chosen, column, count, item, maximum, mean, minimum, one, squared_distance, sum, zero
+from Rattle.math.specs.Tables use over, table
+from Rattle.neighbors.specs use ArePacked, distances, is_full, label_at
+from Rattle.separation.types use Clusters
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, map
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub clusters : (rows : List (List Float)) → (labels : List ℕ) → Option Clusters
+clusters rows labels =
+  cond (eqb (length labels) (length rows) && ltb 1 (length (sizes labels)) && ltb (length (sizes labels)) (length rows))
+    (some (record { places = places labels; sizes = sizes labels })) none
+
+-- What follows if there are clusters.
+abbrev pub with_clusters : {A : Type 0} → Option Clusters → (Clusters → A) → Option A
+with_clusters none f = none
+with_clusters (some clusters) f = some (f clusters)
+
+-- ---- Silhouettes
+
+abbrev pub roots : List Float → List Float
+roots = map (sqrt binary64)
+
+-- The sum of the numbers in each cluster.
+abbrev pub totals : (places : List ℕ) → (clusters : ℕ) → List Float → List Float
+totals places clusters xs = table (λ c. sum (chosen c places xs)) clusters
+
+abbrev pub others : (totals : List Float) → (sizes : List ℕ) → (own : ℕ) → List Float
+others totals sizes own =
+  table (λ c. cond (eqb c own) (inf false) (div binary64 (item c totals) (count (label_at c sizes)))) (length sizes)
+
+abbrev pub greater : (x y : Float) → Float
+greater x y = cond (lt x y) y x
+
+abbrev pub contrast : (near far : Float) → Float
+contrast near far = cond (eq (greater near far) zero) zero (div binary64 (sub binary64 far near) (greater near far))
+
+-- The row itself is in its cluster too, at the distance 0. So the mean is over one row fewer.
+abbrev pub judged : (totals : List Float) → (sizes : List ℕ) → (own : ℕ) → Float
+judged totals sizes own =
+  cond (ltb (label_at own sizes) 2) zero
+    (contrast (div binary64 (item own totals) (count (label_at own sizes - 1))) (minimum (others totals sizes own)))
+
+abbrev pub silhouette : (rows : List (List Float)) → Clusters → (i : ℕ) → Float
+silhouette rows clusters i =
+  judged (totals clusters.places (length clusters.sizes) (roots (distances rows (line i rows)))) clusters.sizes (label_at i clusters.places)
+
+abbrev pub some_silhouettes : (rows : List (List Float)) → Clusters → (start end : ℕ) → List Float
+some_silhouettes rows clusters start end = over (silhouette rows clusters) start (end - start)
+
+abbrev pub Ready : (rows : List (List Float)) → List (List (List Float)) → Type 0
+Ready rows groups = ArePacked (length (line 0 rows)) rows groups × (is_full rows (length (line 0 rows)) ≡ true)
+
+abbrev pub silhouette_samples : (rows : List (List Float)) → (labels : List ℕ) → Option (List Float)
+silhouette_samples rows labels =
+  with_clusters (clusters rows labels) (λ clusters. some_silhouettes rows clusters 0 (length rows))
+
+abbrev pub silhouette_score : (rows : List (List Float)) → (labels : List ℕ) → Option Float
+silhouette_score rows labels =
+  with_clusters (clusters rows labels) (λ clusters. mean (some_silhouettes rows clusters 0 (length rows)))
+
+-- ---- Scores by the centers
+
+abbrev pub center : (rows : List (List Float)) → Clusters → (width c : ℕ) → List Float
+center rows clusters width c =
+  table (λ j. div binary64 (sum (chosen c clusters.places (column j rows))) (count (label_at c clusters.sizes))) width
+
+abbrev pub centers : (rows : List (List Float)) → Clusters → (width : ℕ) → List (List Float)
+centers rows clusters width = table (center rows clusters width) (length clusters.sizes)
+
+-- The centers of rows that are as wide as the first one.
+abbrev pub all_centers : (rows : List (List Float)) → Clusters → List (List Float)
+all_centers rows clusters = centers rows clusters (length (line 0 rows))
+
+abbrev pub between : (centers : List (List Float)) → (sizes : List ℕ) → (middle : List Float) → List Float
+between centers sizes middle =
+  table (λ c. mul binary64 (count (label_at c sizes)) (squared_distance (line c centers) middle)) (length sizes)
+
+abbrev pub ratio : (apart inside : Float) → (rows clusters : ℕ) → Float
+ratio apart inside rows clusters =
+  cond (eq inside zero) one (div binary64 (mul binary64 apart (count (rows - clusters))) (mul binary64 inside (count (clusters - 1))))
+
+abbrev pub calinski_harabasz : (rows : List (List Float)) → (labels : List ℕ) → Option Float
+calinski_harabasz rows labels = with_clusters (clusters rows labels)
+  (λ clusters. ratio (sum (between (all_centers rows clusters) clusters.sizes (column_means rows (length (line 0 rows)))))
+    (sum (gaps (all_centers rows clusters) rows clusters.places)) (length rows) (length clusters.sizes))
+
+abbrev pub spreads : (totals : List Float) → (sizes : List ℕ) → List Float
+spreads totals sizes = table (λ c. div binary64 (item c totals) (count (label_at c sizes))) (length sizes)
+
+abbrev pub all_spreads : (rows : List (List Float)) → Clusters → List Float
+all_spreads rows clusters =
+  spreads (totals clusters.places (length clusters.sizes) (roots (gaps (all_centers rows clusters) rows clusters.places))) clusters.sizes
+
+abbrev pub overlap : (centers : List (List Float)) → (spreads : List Float) → (i j : ℕ) → Float
+overlap centers spreads i j =
+  cond (eqb i j || eq (sqrt binary64 (squared_distance (line i centers) (line j centers))) zero) zero
+    (div binary64 (add binary64 (item i spreads) (item j spreads)) (sqrt binary64 (squared_distance (line i centers) (line j centers))))
+
+abbrev pub overlaps : (centers : List (List Float)) → (spreads : List Float) → (i : ℕ) → List Float
+overlaps centers spreads i = table (overlap centers spreads i) (length spreads)
+
+abbrev pub davies_bouldin : (rows : List (List Float)) → (labels : List ℕ) → Option Float
+davies_bouldin rows labels = with_clusters (clusters rows labels)
+  (λ clusters. mean (table (λ i. maximum (overlaps (all_centers rows clusters) (all_spreads rows clusters) i)) (length clusters.sizes)))

@@ -1,0 +1,30 @@
+-- The sums that `gather` makes, over the sizes, are the means of the clusters' rows.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.algebra.specs use line, quotients, zeros
+from Rattle.algebra.specs.Sums use item_table, line_table, map_over, table_items
+from Rattle.cluster.specs use gather
+from Rattle.cluster.specs.Gather use gathered
+from Rattle.math.specs use chosen, column, count, item, sum_from, zero
+from Rattle.math.specs.Tables use length-over, table, table_same
+from Rattle.neighbors.specs use label_at
+from Rattle.separation.specs use center
+from Rattle.separation.types use Clusters
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64
+from native.List use length
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub center_is : (rows : List (List Float)) (clusters : Clusters) (width count' c : ℕ) → c < count' →
+  quotients (line c (gather (table (λ _. zeros width) count') clusters.places rows)) (label_at c clusters.sizes) ≡ center rows clusters width c
+center_is rows clusters width count' c inside =
+  let start : List (List Float) = table (λ _. zeros width) count' in
+  let blank : line c start ≡ zeros width = line_table (λ _. zeros width) count' c inside in
+  let sums : List Float = line c (gather start clusters.places rows) in
+  let made = gathered start rows clusters.places c width (omega only (inside, length-over (λ _. zeros width) 0 count')) (ap length blank ∙ length-over (λ _. zero) 0 width) in
+  ap (λ l. quotients l (label_at c clusters.sizes))
+      (sym (table_items sums) ∙ ap (table (λ j. item j sums)) made.0
+        ∙ table_same _ (λ j. sum_from zero (chosen c clusters.places (column j rows))) width
+            (λ j low. made.1 j low ∙ ap (λ s. sum_from s (chosen c clusters.places (column j rows))) (ap (item j) blank ∙ item_table (λ _. zero) width j low)))
+    ∙ map_over (λ x. div binary64 x (count (label_at c clusters.sizes))) (λ j. sum_from zero (chosen c clusters.places (column j rows))) 0 width

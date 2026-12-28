@@ -26,6 +26,7 @@ This is an experiment, not a finished product. It has no Python interface: you u
 | **Preparing data** | scalers, filling gaps, one-hot and ordinal encoding, polynomial features, PCA, transformers for each column |
 | **Choosing a model** | pipelines, cross-validation, grid search, permutation importance, partial dependence |
 | **Scores** | accuracy, precision, recall, F1, ROC AUC, log loss, R², MSE, MAE |
+| **Scores for clusters** | silhouette, Calinski-Harabasz and Davies-Bouldin. Against known groups: Rand index, plain and adjusted, Fowlkes-Mallows, mutual information, homogeneity, completeness, V-measure |
 | **Weights** | for rows and for classes, in most models and scores, and in cross-validation and grid search |
 | **Files** | reading CSV text, saving and loading models |
 
@@ -41,6 +42,7 @@ let scores = cross_val_score(&estimator, &Accuracy, &rows, &labels, width, &fold
 [`example/src/main.rt`](example/src/main.rt) is a short complete program.
 [`example/src/table.rt`](example/src/table.rt) goes from a CSV text with gaps to a tuned model that is saved and loaded again.
 [`example/src/texts.rt`](example/src/texts.rt) sorts short messages by topic.
+[`example/src/groups.rt`](example/src/groups.rt) finds out how many clusters some points have.
 
 ## What is proved
 
@@ -57,8 +59,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 816 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 501 bugs, one at a time, and checks that the build refuses each of them.
+- 833 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 528 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 
@@ -83,7 +85,8 @@ You need x86-64 Linux with AVX2, and Rattle built from source, which takes a few
 1. Clone this repository next to Rattle's, so that the folders `rattle` and `RattleLearn` are side by side. If Rattle is
    elsewhere, change its path in `MODULE.bazel`.
 2. Prove and build everything: `bazel build //...`
-3. Run the examples: `bazel run //example`, `bazel run //example:table` and `bazel run //example:texts`
+3. Run the examples: `bazel run //example`, `bazel run //example:table`, `bazel run //example:texts` and
+   `bazel run //example:groups`
 
 For the tests, install `pytest`, `numpy`, `pandas` and `scikit-learn`, and run this from the project's folder:
 
@@ -101,6 +104,8 @@ versions.
 - A fit returns `None` if it doesn't get within its tolerance, instead of giving a warning.
 - Models don't accept missing values. Fill them first, with `Fill`.
 - Sparse rows work with the text features, naive Bayes and logistic regression, not with the other models.
+- Scores of clusters are `None` where scikit-learn raises an error: with one cluster, or with one for each row. For rows that
+  DBSCAN calls noise, `kinds::marked` gives labels that these scores take.
 - There are no support vector machines or neural networks.
 
 ## Layout

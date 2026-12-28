@@ -1228,6 +1228,46 @@ fn answer(line: &str) -> String {
             out.push(show_places(&found.labels_within(limit)));
             out.join(" ")
         }
+        // The sizes and places of labels, the sizes of pairs, and labels where a 0 stands for no group.
+        "kinds" => {
+            let (first, second) = (words.counts(), words.counts());
+            let groups: Vec<Option<usize>> = first.iter().map(|&label| label.checked_sub(1)).collect();
+            let all = [kinds::sizes(&first), kinds::places(&first), kinds::pair_sizes(&first, &second), kinds::marked(&groups)];
+            all.iter().map(|some| show_places(some)).collect::<Vec<String>>().join(" ")
+        }
+        // The pairs of rows, and then all scores of two groupings.
+        "agreement" => {
+            let (truth, guess, beta) = (words.counts(), words.counts(), words.float());
+            let pairs = agreement::pairs(&truth, &guess);
+            show_all(&[
+                pairs.both,
+                pairs.first,
+                pairs.second,
+                pairs.neither,
+                agreement::rand_score(&truth, &guess),
+                agreement::adjusted_rand_score(&truth, &guess),
+                agreement::fowlkes_mallows_score(&truth, &guess),
+                agreement::entropy(&truth),
+                agreement::mutual_info_score(&truth, &guess),
+                agreement::normalized_mutual_info_score(&truth, &guess),
+                agreement::homogeneity_score(&truth, &guess),
+                agreement::completeness_score(&truth, &guess),
+                agreement::v_measure_score(&truth, &guess, beta),
+            ])
+        }
+        // The three scores of clusters, and the silhouette of each row. Without enough clusters, a `-` for each.
+        "separation" => {
+            let threads = words.count();
+            let (rows, labels) = (words.matrix(), words.counts());
+            let scores = [
+                separation::silhouette_score(&rows, &labels, threads),
+                separation::calinski_harabasz_score(&rows, &labels),
+                separation::davies_bouldin_score(&rows, &labels),
+            ];
+            let mut out: Vec<String> = scores.iter().map(|score| score.map_or("-".to_string(), |x| show(x))).collect();
+            out.push(separation::silhouette_samples(&rows, &labels, threads).map_or("-".to_string(), |all| show_all(&all)));
+            out.join(" ")
+        }
         // The variances, their sum, each direction, each point's new coordinates, and what those lead back to.
         "principal" => {
             let (exact, threads) = (words.count() == 1, words.count());

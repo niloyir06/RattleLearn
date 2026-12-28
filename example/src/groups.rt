@@ -1,0 +1,50 @@
+//! Finds groups of points without being told how many there are, and says how good they are.
+
+#![dialect(Rust)]
+
+use density::Density;
+use estimators::KMeans;
+use math::F;
+use model::{Clusterer, Grouper, Predictor};
+use random::Random;
+
+fn shown(x: F) -> f64 {
+    f64::from_bits(x.to_bits())
+}
+
+fn main() {
+    // Four clouds of 50 points. The same seed gives the same points.
+    let mut random = Random::new(7);
+    let middles = [[0.0, 0.0], [4.0, 0.0], [0.0, 4.0], [5.0, 5.0]];
+    let mut rows: Vec<Vec<F>> = Vec::new();
+    let mut truth = Vec::new();
+    for i in 0..200 {
+        let middle = middles[i % 4];
+        rows.push(middle.iter().map(|&x| F::new(x) + random.uniform() + random.uniform()).collect());
+        truth.push(i % 4);
+    }
+
+    // The silhouette needs no truth. The nearer it is to 1, the better the clusters are apart.
+    let mut best: Option<(F, usize, Vec<usize>)> = None;
+    for clusters in 2..8 {
+        let model = KMeans { clusters, rounds: 100, tries: 4, seed: 1, threads: 1 }.fit(&rows, 2);
+        let labels = model.predict_all(&rows);
+        match separation::silhouette_score(&rows, &labels, 4) {
+            None => println!("{} clusters: no score", clusters),
+            Some(score) => {
+                println!("{} clusters: silhouette {:.3}", clusters, shown(score));
+                if best.as_ref().map_or(true, |(most, _, _)| *most < score) {
+                    best = Some((score, clusters, labels));
+                }
+            }
+        }
+    }
+    if let Some((_, clusters, labels)) = best {
+        let same = agreement::adjusted_rand_score(&truth, &labels);
+        println!("k-means: {} clusters, adjusted Rand index {:.3}", clusters, shown(same));
+    }
+
+    // DBSCAN finds the number by itself. Points without a cluster are `None`, which `marked` makes a group of its own.
+    let labels = kinds::marked(&Density { reach: F::new(0.6), least: 5, threads: 1 }.groups(&rows));
+    println!("DBSCAN: adjusted Rand index {:.3}", shown(agreement::adjusted_rand_score(&truth, &labels)));
+}

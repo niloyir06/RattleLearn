@@ -25,7 +25,10 @@ from sklearn.ensemble import (
 from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
-from sklearn.metrics import accuracy_score, confusion_matrix, mean_squared_error, r2_score, roc_auc_score
+from sklearn.metrics import (
+    accuracy_score, adjusted_rand_score, calinski_harabasz_score, confusion_matrix, davies_bouldin_score, mean_squared_error,
+    normalized_mutual_info_score, r2_score, roc_auc_score, silhouette_samples,
+)
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
@@ -482,6 +485,53 @@ def area(d, program):
     return ["roc_auc_score"], theirs, mine
 
 
+def groups(d, program, kinds=8):
+    rng = np.random.default_rng(d.n)
+    truth = rng.integers(0, min(kinds, d.n // 4), d.n)
+    guess = np.where(rng.random(d.n) < 0.8, truth, rng.integers(0, min(kinds, d.n // 4), d.n))
+
+    def theirs():
+        rand, first = timed(lambda: adjusted_rand_score(truth, guess))
+        told, second = timed(lambda: normalized_mutual_info_score(truth, guess))
+        return [rand, told], [first, second]
+
+    def mine(result, threads):
+        times, words = ours(program, "agreement", counts(truth), counts(guess))
+        return times, close(floats(words), result, 1e-11)
+    return [f"adjusted_rand_score, {kinds} groups", f"normalized_mutual_info_score, {kinds} groups"], theirs, mine
+
+
+def many_groups(d, program):
+    return groups(d, program, 1000)
+
+
+def silhouettes(d, program):
+    labels = np.arange(d.n) * 8 // d.n
+
+    def theirs():
+        spent, result = timed(lambda: silhouette_samples(d.blobs, labels))
+        return [spent], result
+
+    def mine(result, threads):
+        times, words = ours(program, "silhouettes", threads, matrix(d.blobs), counts(labels))
+        return times, close(floats(words), result)
+    return ["silhouette_samples"], theirs, mine
+
+
+def separation(d, program):
+    labels = np.random.default_rng(d.n).integers(0, 8, d.n)
+
+    def theirs():
+        first, one = timed(lambda: calinski_harabasz_score(d.blobs, labels))
+        second, two = timed(lambda: davies_bouldin_score(d.blobs, labels))
+        return [first, second], [one, two]
+
+    def mine(result, threads):
+        times, words = ours(program, "separation", matrix(d.blobs), counts(labels))
+        return times, close(floats(words), result, 1e-9)
+    return ["calinski_harabasz_score", "davies_bouldin_score"], theirs, mine
+
+
 def spread(d, program):
     def theirs():
         spent, _ = timed(lambda: kmeans_plusplus(d.blobs, 8, n_local_trials=4, random_state=0))
@@ -501,12 +551,13 @@ OPERATIONS = {
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
     texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
     density: 100_000, density_wide: 100_000,
+    groups: 100_000, many_groups: 100_000, silhouettes: 10_000, separation: 100_000,
     joining: 10_000, joining_average: 10_000, joining_complete: 10_000, joining_single: 10_000,
 }
 THREADED = {
     squares, ridge, neighbors, kmeans, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
     principal, exact_principal, lasso, one_vs_rest, multinomial, spread, texts, text_classes, text_pairs,
-    density, density_wide, joining, joining_average, joining_complete, joining_single,
+    density, density_wide, joining, joining_average, joining_complete, joining_single, silhouettes,
 }
 JOBS = {forest_classes, forest_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
 

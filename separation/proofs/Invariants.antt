@@ -1,0 +1,106 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come.
+
+from Prim.Native.Nat use ◌*◌, ◌-◌
+from Rattle.algebra.specs use line, zeros
+from Rattle.math.specs use count, forget_nan_bits, item, maximum, squared_distance, zero
+from Rattle.math.specs.Tables use over, table
+from Rattle.neighbors.specs use label_at
+from Rattle.separation.crate.closures use silhouettes_split-closure-2-Value
+from Rattle.separation.crate.given use
+    between-given, centers-given, davies_bouldin_score-given, four_totals-given, others-given, overlaps-given, some_silhouettes-given,
+    spreads-given, totals-given
+use Rattle.separation.specs as specs
+from Rattle.separation.specs.Totals use poured
+from Rattle.separation.types use Clusters
+from RattleGenerated.Prelude use Bool, List, cond, drop, eqb, false, length, take, true, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use div, mul
+from RattleIeee.Float use Float, binary64, inf
+from RattleOwnership.References use RefValue
+
+abbrev pub totals {𝓁} : totals-given {𝓁, _}
+totals = record {
+  loop-i = λ now. poured now.sums (drop now.i now.places.now) (drop now.i (specs.roots now.squares.now)) ≡ poured (zeros now.clusters) now.places.now (specs.roots now.squares.now);
+  loop-i-measure = λ now. length now.places - now.i;
+}
+
+abbrev pub four_totals {𝓁} : four_totals-given {𝓁, _}
+four_totals = record {
+  start = λ now. (length now.sums ≡ now.c) × (now.c ≤ now.clusters) × ((t c : ℕ) → item c (specs.parts t now.sums) ≡ zero);
+  start-measure = λ now. now.clusters - now.c;
+  rows = λ now. (sums : List (List Float)) × (length sums ≡ now.clusters) × ((t c : ℕ) → item c (specs.parts t sums) ≡ zero)
+    × ((t : ℕ) → t < 4 → poured (specs.parts t now.sums) (drop now.i now.places.now) (drop now.i (specs.roots (specs.parts t now.near.now)))
+        ≡ poured (specs.parts t sums) now.places.now (specs.roots (specs.parts t now.near.now)));
+  rows-measure = λ now. length now.places - now.i;
+}
+
+abbrev pub others {𝓁} : others-given {𝓁, _}
+others = record {
+  loop-c = λ now.
+    now.out ++ over (λ c. cond (eqb c now.own) (inf false) (div binary64 (item c now.totals.now) (count (label_at c now.sizes.now)))) now.c (length now.sizes.now - now.c)
+      ≡ specs.others now.totals.now now.sizes.now now.own;
+  loop-c-measure = λ now. length now.sizes - now.c;
+}
+
+abbrev pub some_silhouettes {𝓁} : some_silhouettes-given {𝓁, _}
+some_silhouettes = record {
+  fours = λ now. (now.start ≤ now.q) × ((now.full ≡ true → specs.Ready now.rows.now now.groups.now) → now.end ≤ length now.rows.now →
+    now.out ++ specs.some_silhouettes now.rows.now now.clusters.now now.q now.end ≡ specs.some_silhouettes now.rows.now now.clusters.now now.start now.end);
+  fours-measure = λ now. now.end - now.q;
+  lanes = λ now. (now.q-initial + now.t ≡ now.q) × (now.t ≤ 4) × ((now.full ≡ true → specs.Ready now.rows.now now.groups.now) → now.end ≤ length now.rows.now →
+    now.out ++ specs.some_silhouettes now.rows.now now.clusters.now now.q now.end ≡ specs.some_silhouettes now.rows.now now.clusters.now now.start now.end);
+  lanes-measure = λ now. 4 - now.t;
+  ones = λ now. (now.full ≡ true → specs.Ready now.rows.now now.groups.now) → now.end ≤ length now.rows.now →
+    now.out ++ specs.some_silhouettes now.rows.now now.clusters.now now.q now.end ≡ specs.some_silhouettes now.rows.now now.clusters.now now.start now.end;
+  ones-measure = λ now. now.end - now.q;
+}
+
+abbrev pub centers {𝓁} : centers-given {𝓁, _}
+centers = record {
+  start = λ now.
+    (now.sums ++ over (λ _. zeros now.width) now.c (now.size - now.c) ≡ table (λ _. zeros now.width) now.size)
+    × (now.unused ++ over (λ _. 0) now.c (now.size - now.c) ≡ table (λ _. 0) now.size);
+  start-measure = λ now. now.size - now.c;
+  finish = λ now. now.out ++ over (specs.center now.rows.now now.clusters.now now.width) now.c (now.size - now.c) ≡ table (specs.center now.rows.now now.clusters.now now.width) now.size;
+  finish-measure = λ now. now.size - now.c;
+}
+
+abbrev pub between {𝓁} : between-given {𝓁, _}
+between = record {
+  loop-c = λ now.
+    now.out ++ over (λ c. mul binary64 (count (label_at c now.sizes.now)) (squared_distance (line c now.centers.now) now.middle.now)) now.c (length now.sizes.now - now.c)
+      ≡ specs.between now.centers.now now.sizes.now now.middle.now;
+  loop-c-measure = λ now. length now.sizes - now.c;
+}
+
+abbrev pub spreads {𝓁} : spreads-given {𝓁, _}
+spreads = record {
+  loop-c = λ now.
+    now.out ++ over (λ c. div binary64 (item c now.totals.now) (count (label_at c now.sizes.now))) now.c (length now.sizes.now - now.c)
+      ≡ specs.spreads now.totals.now now.sizes.now;
+  loop-c-measure = λ now. length now.sizes - now.c;
+}
+
+abbrev pub overlaps {𝓁} : overlaps-given {𝓁, _}
+overlaps = record {
+  loop-j = λ now.
+    now.out ++ over (specs.overlap now.centers.now now.spreads.now now.i) now.j (length now.spreads.now - now.j) ≡ specs.overlaps now.centers.now now.spreads.now now.i;
+  loop-j-measure = λ now. length now.spreads - now.j;
+}
+
+abbrev pub davies_bouldin_score {𝓁} : davies_bouldin_score-given {𝓁, _}
+davies_bouldin_score = record {
+  loop-i = λ now.
+    now.out ++ over (λ i. maximum (specs.overlaps now.centers now.spreads i)) now.i (now.size - now.i)
+      ≡ table (λ i. maximum (specs.overlaps now.centers now.spreads i)) now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+-- A function that starts a thread calls itself with a thread fewer, from its second closure.
+abbrev pub silhouettes_split-size : RefValue (List (List Float)) → RefValue (List (List (List Float))) → RefValue Clusters → Bool → ℕ → ℕ → ℕ
+silhouettes_split-size _ _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub silhouettes_split-closure-2-FnOnce-call_once-size {𝓁} : Unit {𝓁} → silhouettes_split-closure-2-Value (RefValue (List (List Float))) (RefValue (List (List (List Float)))) (RefValue Clusters) Bool ℕ ℕ → Unit {0} → ℕ
+silhouettes_split-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2

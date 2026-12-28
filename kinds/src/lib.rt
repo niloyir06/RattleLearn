@@ -1,0 +1,126 @@
+//! Which kinds of labels a list has, and how many of each. A label is any number, and numbers may be left out.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.binning.specs use InOrder };
+
+use binning::levels;
+use scores::below;
+
+/// The labels from the least to the greatest.
+pub fn ordered(labels: &[usize]) -> Vec<u64>
+    ensures value { result ≡ specs.sorted labels.now }
+    ensures order { InOrder result }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(label as u64);
+    }
+    out.sort_unstable();
+    out
+}
+
+/// How long each run of equal numbers is.
+pub fn runs(xs: &[u64]) -> Vec<usize>
+    ensures { result ≡ specs.runs xs.now }
+{
+    let mut out = Vec::new();
+    let mut last = 0;
+    let mut size = 0;
+    for &x in xs {
+        if size == 0 {
+            size = 1;
+        } else if x == last {
+            size += 1;
+        } else {
+            out.push(size);
+            size = 1;
+        }
+        last = x;
+    }
+    if size != 0 {
+        out.push(size);
+    }
+    out
+}
+
+/// How many items each kind has. The kinds are in the order of their labels.
+pub fn sizes(labels: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.sizes labels.now }
+{
+    runs(&ordered(labels))
+}
+
+/// Two labels as one number, so that pairs are equal if both labels are. The pairs go up to the end of the shorter list.
+pub fn ordered_pairs(xs: &[usize], ys: &[usize]) -> Vec<u128>
+    ensures { result ≡ specs.sorted (specs.pairs xs.now ys.now) }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < xs.len() && i < ys.len() {
+        let (x, y) = (xs[i], ys[i]);
+        out.push((x as u128) * 18446744073709551616 + (y as u128));
+        i += 1;
+    }
+    out.sort_unstable();
+    out
+}
+
+/// How long each run of equal pairs is.
+pub fn pair_runs(xs: &[u128]) -> Vec<usize>
+    ensures { result ≡ specs.runs xs.now }
+{
+    let mut out = Vec::new();
+    let mut last = 0;
+    let mut size = 0;
+    for &x in xs {
+        if size == 0 {
+            size = 1;
+        } else if x == last {
+            size += 1;
+        } else {
+            out.push(size);
+            size = 1;
+        }
+        last = x;
+    }
+    if size != 0 {
+        out.push(size);
+    }
+    out
+}
+
+/// How many items each pair of kinds has, for the pairs that occur: the confusion matrix without its zeros, row by row.
+pub fn pair_sizes(xs: &[usize], ys: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.pair_sizes xs.now ys.now }
+{
+    pair_runs(&ordered_pairs(xs, ys))
+}
+
+/// The number of each label's kind: how many kinds have a lesser label.
+pub fn places(labels: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.places labels.now }
+{
+    let kinds = levels(&ordered(labels));
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(below(&kinds, label as u64, false));
+    }
+    out
+}
+
+/// Groups as labels, where the rows without a group get the label 0 and so count as a group of their own. scikit-learn
+/// takes the label -1 of such rows the same way.
+pub fn marked(groups: &[Option<usize>]) -> Vec<usize>
+    ensures { result ≡ specs.marked groups.now }
+{
+    let mut out = Vec::with_capacity(groups.len());
+    for &group in groups {
+        out.push(match group {
+            Some(k) => k.saturating_add(1),
+            None => 0,
+        });
+    }
+    out
+}

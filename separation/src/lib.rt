@@ -1,0 +1,296 @@
+//! How well clusters are apart, judged by the rows alone. These scores help to choose between clusterings, such as how
+//! many clusters there should be.
+//!
+//! All of them take a label for each row, where equal labels mean the same cluster. They need at least two clusters, and
+//! fewer clusters than rows, and give `None` otherwise. For rows without a cluster, see `kinds::marked`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use algebra::{column_sums, factors_of, line, quotients, zeros};
+use cluster::{gaps, gather};
+use kinds::{places, sizes};
+use math::{F, count, item, maximum, mean, minimum, squared_distance, sum};
+use neighbors::{distances, groups, is_full, label_at, later, reach_four, useful};
+use std::simd::{Simd, StdFloat};
+
+/// The clusters of some rows: a number from 0 for each row, and the size of each cluster.
+#[derive(Drop)]
+struct Clusters {
+    places: Vec<usize>,
+    sizes: Vec<usize>,
+}
+
+/// The clusters that these labels give, if there are enough of them and not too many.
+fn clusters(rows: &[Vec<F>], labels: &[usize]) -> Option<Clusters>
+    ensures { result ≡ specs.clusters rows.now labels.now }
+{
+    let sizes = sizes(labels);
+    if (labels.len() == rows.len()) & (1 < sizes.len()) & (sizes.len() < rows.len()) {
+        Some(Clusters { places: places(labels), sizes })
+    } else {
+        None
+    }
+}
+
+// ---- Silhouettes
+
+/// Adds the root of each item to the sum of its cluster.
+fn totals(places: &[usize], squares: &[F], clusters: usize) -> Vec<F>
+    ensures { result ≡ specs.totals places.now clusters (specs.roots squares.now) }
+{
+    let mut sums = zeros(clusters);
+    let mut i = 0;
+    while i < places.len() && i < squares.len() {
+        let place = places[i];
+        if place < sums.len() {
+            sums[place] = sums[place] + squares[i].sqrt();
+        }
+        i += 1;
+    }
+    sums
+}
+
+/// `totals` for four rows at once, whose squared distances from all rows are the lanes of `near`.
+fn four_totals(places: &[usize], near: &[[f64; 4]], clusters: usize) -> Vec<[f64; 4]>
+    ensures {
+        (t : ℕ) → t < 4 → specs.parts t result ≡ specs.totals places.now clusters (specs.roots (specs.parts t near.now))
+    }
+{
+    let mut sums: Vec<[f64; 4]> = Vec::with_capacity(clusters);
+    let mut c = 0;
+    'start: while c < clusters {
+        sums.push([0.0; 4]);
+        c += 1;
+    }
+    let mut i = 0;
+    'rows: while i < places.len() && i < near.len() {
+        let place = places[i];
+        if place < sums.len() {
+            let gap: Simd<f64, 4> = Simd::from_array(near[i]);
+            sums[place] = (Simd::from_array(sums[place]) + gap.sqrt()).to_array();
+        }
+        i += 1;
+    }
+    sums
+}
+
+/// The mean distance from the rows of another cluster. That from the row's own one counts as infinite.
+fn others(totals: &[F], sizes: &[usize], own: usize) -> Vec<F>
+    ensures { result ≡ specs.others totals.now sizes.now own }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut c = 0;
+    while c < sizes.len() {
+        out.push(if c == own { F::new(f64::INFINITY) } else { item(totals, c) / count(sizes[c]) });
+        c += 1;
+    }
+    out
+}
+
+/// The silhouette of a row, from the sums of its distances from the rows of each cluster.
+fn judged(totals: &[F], sizes: &[usize], own: usize) -> F
+    ensures { result ≡ specs.judged totals.now sizes.now own }
+{
+    let size = label_at(sizes, own);
+    if size < 2 {
+        return 0.0;
+    }
+    let near = item(totals, own) / count(size - 1);
+    let far = minimum(&others(totals, sizes, own));
+    let most = if near < far { far } else { near };
+    if most == F::new(0.0) { 0.0 } else { (far - near) / most }
+}
+
+/// The silhouettes of the rows from `start` to before `end`. If `full` says that all rows are equally long, it takes four
+/// at a time.
+fn some_silhouettes(
+    rows: &[Vec<F>],
+    groups: &[Vec<[f64; 8]>],
+    clusters: &Clusters,
+    full: bool,
+    start: usize,
+    end: usize,
+) -> Vec<F>
+    ensures {
+        (full ≡ true → specs.Ready rows.now groups.now) → end ≤ length rows.now →
+          result ≡ specs.some_silhouettes rows.now clusters.now start end
+    }
+{
+    let mut out = Vec::new();
+    let mut near = Vec::new();
+    let mut q = start;
+    'fours: while (q < end) & full {
+        let (b, c, d) = (later(q, 1, rows.len()), later(q, 2, rows.len()), later(q, 3, rows.len()));
+        reach_four(&mut near, line(rows, q), line(rows, b), line(rows, c), line(rows, d), groups);
+        // The last group may be filled up with rows that don't exist.
+        let real = if rows.len() < near.len() { &near[..rows.len()] } else { &near[..] };
+        let sums = four_totals(&clusters.places, real, clusters.sizes.len());
+        let mut t = 0;
+        'lanes: while (t < 4) & (q < end) {
+            out.push(judged(&factors_of(&sums, t), &clusters.sizes, label_at(&clusters.places, q)));
+            t += 1;
+            q += 1;
+        }
+    }
+    'ones: while q < end {
+        let sums = totals(&clusters.places, &distances(rows, line(rows, q)), clusters.sizes.len());
+        out.push(judged(&sums, &clusters.sizes, label_at(&clusters.places, q)));
+        q += 1;
+    }
+    out
+}
+
+/// `some_silhouettes` on several threads, which share the rows out.
+fn silhouettes_split(
+    rows: &[Vec<F>],
+    groups: &[Vec<[f64; 8]>],
+    clusters: &Clusters,
+    full: bool,
+    end: usize,
+    threads: usize,
+) -> Vec<F>
+    ensures {
+        (full ≡ true → specs.Ready rows.now groups.now) → end ≤ length rows.now →
+          result ≡ specs.some_silhouettes rows.now clusters.now 0 end
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let threads = useful(threads, rows.len(), end);
+    if threads < 2 {
+        return some_silhouettes(rows, groups, clusters, full, 0, end);
+    }
+    let middle = end - end / threads;
+    let others = threads - 1;
+    let (mut last, mut all) = std::thread::join(
+        move || some_silhouettes(rows, groups, clusters, full, middle, end),
+        move || total_if { 2 < this-call.lock_limit } { silhouettes_split(rows, groups, clusters, full, middle, others) },
+    );
+    all.append(&mut last);
+    all
+}
+
+/// The silhouette of each row: how much nearer it is to its own cluster than to the nearest other one, from -1 to 1. It
+/// is 0 for the only row of a cluster.
+///
+/// This takes the distance of each row from all others, so the time grows with the square of the number of rows.
+pub fn silhouette_samples(rows: &[Vec<F>], labels: &[usize], threads: usize) -> Option<Vec<F>>
+    ensures { result ≡ specs.silhouette_samples rows.now labels.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let clusters = clusters(rows, labels)?;
+    let width = line(rows, 0).len();
+    Some(silhouettes_split(rows, &groups(rows, width), &clusters, is_full(rows, width), rows.len(), threads))
+}
+
+/// The mean of all silhouettes.
+pub fn silhouette_score(rows: &[Vec<F>], labels: &[usize], threads: usize) -> Option<F>
+    ensures { result ≡ specs.silhouette_score rows.now labels.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    match silhouette_samples(rows, labels, threads) {
+        Some(all) => Some(mean(&all)),
+        None => None,
+    }
+}
+
+// ---- Scores by the centers
+
+/// The mean row of each cluster.
+fn centers(rows: &[Vec<F>], clusters: &Clusters, width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.centers rows.now clusters.now width }
+{
+    let size = clusters.sizes.len();
+    let mut sums: Vec<Vec<F>> = Vec::with_capacity(size);
+    let mut unused: Vec<usize> = Vec::with_capacity(size);
+    let mut c = 0;
+    'start: while c < size {
+        sums.push(zeros(width));
+        unused.push(0);
+        c += 1;
+    }
+    gather(&mut sums, &mut unused, &clusters.places, rows);
+    let mut out = Vec::with_capacity(size);
+    let mut c = 0;
+    'finish: while c < size {
+        out.push(quotients(line(&sums, c), label_at(&clusters.sizes, c)));
+        c += 1;
+    }
+    out
+}
+
+/// The squared distances of the centers from the middle of all rows, each as often as its cluster has rows.
+fn between(centers: &[Vec<F>], sizes: &[usize], middle: &[F]) -> Vec<F>
+    ensures { result ≡ specs.between centers.now sizes.now middle.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut c = 0;
+    while c < sizes.len() {
+        out.push(count(sizes[c]) * squared_distance(line(centers, c), middle));
+        c += 1;
+    }
+    out
+}
+
+/// How far the centers are apart, compared to how far the rows are from their centers. More is better.
+pub fn calinski_harabasz_score(rows: &[Vec<F>], labels: &[usize]) -> Option<F>
+    ensures { result ≡ specs.calinski_harabasz rows.now labels.now }
+{
+    let clusters = clusters(rows, labels)?;
+    let width = line(rows, 0).len();
+    let size = clusters.sizes.len();
+    let centers = centers(rows, &clusters, width);
+    let middle = quotients(&column_sums(rows, width), rows.len());
+    let apart = sum(&between(&centers, &clusters.sizes, &middle));
+    let inside = sum(&gaps(&centers, rows, &clusters.places));
+    if inside == F::new(0.0) {
+        return Some(1.0);
+    }
+    Some(apart * count(rows.len().saturating_sub(size)) / (inside * count(size.saturating_sub(1))))
+}
+
+/// Each sum over the size of its cluster.
+fn spreads(totals: &[F], sizes: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.spreads totals.now sizes.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut c = 0;
+    while c < sizes.len() {
+        out.push(item(totals, c) / count(sizes[c]));
+        c += 1;
+    }
+    out
+}
+
+/// How much a cluster overlaps with each: the sum of how wide both are, over how far their centers are apart. It is 0
+/// for the cluster itself, and for one with the same center.
+fn overlaps(centers: &[Vec<F>], spreads: &[F], i: usize) -> Vec<F>
+    ensures { result ≡ specs.overlaps centers.now spreads.now i }
+{
+    let mut out = Vec::with_capacity(spreads.len());
+    let mut j = 0;
+    while j < spreads.len() {
+        let apart = squared_distance(line(centers, i), line(centers, j)).sqrt();
+        let overlap: F = if (i == j) | (apart == F::new(0.0)) { 0.0 } else { (item(spreads, i) + item(spreads, j)) / apart };
+        out.push(overlap);
+        j += 1;
+    }
+    out
+}
+
+/// The mean over all clusters of how much each overlaps with the one that it overlaps with most. Less is better.
+pub fn davies_bouldin_score(rows: &[Vec<F>], labels: &[usize]) -> Option<F>
+    ensures { result ≡ specs.davies_bouldin rows.now labels.now }
+{
+    let clusters = clusters(rows, labels)?;
+    let size = clusters.sizes.len();
+    let centers = centers(rows, &clusters, line(rows, 0).len());
+    let spreads = spreads(&totals(&clusters.places, &gaps(&centers, rows, &clusters.places), size), &clusters.sizes);
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(maximum(&overlaps(&centers, &spreads, i)));
+        i += 1;
+    }
+    Some(mean(&out))
+}

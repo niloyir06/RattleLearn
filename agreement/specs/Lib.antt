@@ -1,0 +1,114 @@
+-- Scores of how far two groupings agree. They only depend on how large the groups are, and the parts that they share.
+
+from Prim.Native.Nat use ℕ
+from Rattle.kinds.specs use pair_sizes, sizes
+from Rattle.math.specs use count, dot, ln, one, sum, two, zero
+from Rattle.agreement.types use Pairs, Told
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64
+from native.List use length, take
+from std.Bool use cond, ◌&&◌
+from std.List use List, map
+
+abbrev pub counts : List ℕ → List Float
+counts = map count
+
+abbrev pub squares : List ℕ → Float
+squares sizes = dot (counts sizes) (counts sizes)
+
+-- The items that have one in the other list too.
+abbrev pub common : (xs ys : List ℕ) → List ℕ
+common xs ys = take (length ys) xs
+
+-- ---- Pairs of rows
+
+abbrev pub pairs_of : (rows both first second : Float) → Pairs
+pairs_of rows both first second = record {
+  both = sub binary64 both rows;
+  first = sub binary64 first both;
+  second = sub binary64 second both;
+  neither = sub binary64 (sub binary64 (sub binary64 (mul binary64 rows rows) (sub binary64 first both)) (sub binary64 second both)) both;
+}
+
+abbrev pub pairs : (truth guess : List ℕ) → Pairs
+pairs truth guess =
+  pairs_of (count (length (common truth guess))) (squares (pair_sizes truth guess)) (squares (sizes (common truth guess)))
+    (squares (sizes (common guess truth)))
+
+abbrev pub same : Pairs → Float
+same p = add binary64 p.both p.neither
+
+abbrev pub all : Pairs → Float
+all p = add binary64 (same p) (add binary64 p.first p.second)
+
+abbrev pub rand : Pairs → Float
+rand p = cond (eq (all p) zero) one (div binary64 (same p) (all p))
+
+abbrev pub adjusted_rand : Pairs → Float
+adjusted_rand p =
+  cond (eq p.first zero && eq p.second zero) one
+    (div binary64
+      (mul binary64 two (sub binary64 (mul binary64 p.both p.neither) (mul binary64 p.first p.second)))
+      (add binary64 (mul binary64 (add binary64 p.both p.first) (add binary64 p.first p.neither))
+        (mul binary64 (add binary64 p.both p.second) (add binary64 p.second p.neither))))
+
+abbrev pub fowlkes_mallows : Pairs → Float
+fowlkes_mallows p =
+  cond (eq p.both zero) zero
+    (mul binary64 (sqrt binary64 (div binary64 p.both (add binary64 p.both p.second)))
+      (sqrt binary64 (div binary64 p.both (add binary64 p.both p.first))))
+
+-- ---- Entropies
+
+abbrev pub part : (rows : Float) → ℕ → Float
+part rows size = mul binary64 (div binary64 (count size) rows) (sub binary64 (ln rows) (ln (count size)))
+
+abbrev pub spread : List ℕ → (rows : Float) → Float
+spread sizes rows = sum (map (part rows) sizes)
+
+abbrev pub entropy : List ℕ → Float
+entropy labels = spread (sizes labels) (count (length labels))
+
+abbrev pub least_zero : Float → Float
+least_zero x = cond (lt x zero) zero x
+
+abbrev pub shared : (truth guess : List ℕ) → Float
+shared truth guess =
+  least_zero (sub binary64 (add binary64 (entropy (common truth guess)) (entropy (common guess truth)))
+    (spread (pair_sizes truth guess) (count (length (common truth guess)))))
+
+abbrev pub told : (truth guess : List ℕ) → Told
+told truth guess = record {
+  first = entropy (common truth guess);
+  second = entropy (common guess truth);
+  shared = shared truth guess;
+}
+
+abbrev pub mutual_info : (truth guess : List ℕ) → Float
+mutual_info = shared
+
+abbrev pub over_mean : Told → Float
+over_mean t =
+  cond (eq (div binary64 (add binary64 t.first t.second) two) zero) one
+    (div binary64 t.shared (div binary64 (add binary64 t.first t.second) two))
+
+abbrev pub normalized_mutual_info : (truth guess : List ℕ) → Float
+normalized_mutual_info truth guess = over_mean (told truth guess)
+
+abbrev pub part_of : (shared whole : Float) → Float
+part_of shared whole = cond (eq whole zero) one (div binary64 shared whole)
+
+abbrev pub homogeneity : (truth guess : List ℕ) → Float
+homogeneity truth guess = part_of (shared truth guess) (entropy (common truth guess))
+
+abbrev pub completeness : (truth guess : List ℕ) → Float
+completeness truth guess = part_of (shared truth guess) (entropy (common guess truth))
+
+abbrev pub harmonic : (h c beta : Float) → Float
+harmonic h c beta =
+  cond (eq (add binary64 h c) zero) zero
+    (div binary64 (mul binary64 (mul binary64 (add binary64 one beta) h) c) (add binary64 (mul binary64 beta h) c))
+
+abbrev pub v_measure : (truth guess : List ℕ) → (beta : Float) → Float
+v_measure truth guess beta = harmonic (homogeneity truth guess) (completeness truth guess) beta

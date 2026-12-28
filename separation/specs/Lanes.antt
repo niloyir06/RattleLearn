@@ -1,0 +1,61 @@
+-- Four sums at once, one in each lane.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line, parts
+from Rattle.algebra.specs.Tiles use parts_push
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.math.specs use forget_nan_bits, item, zero
+from Rattle.math.specs.Lanes use clean_add, on_lanes
+from Rattle.math.specs.Reading use item_found, item_over, item_plain, map_at
+from Rattle.math.specs.Tables use over, over_shift, table
+from Rattle.neighbors.specs.Packing use floats_table
+from Rattle.separation.specs use roots
+from Rattle.separation.specs.Totals use poured, poured_next
+from RattleIeee.Arithmetic use add, sqrt
+from RattleIeee.Float use Float, binary64, canonicalize, fin, inf, nan
+from native.List use drop, get_elem?, length, map-set, set
+from std.List use List, [], map, zip_with, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+clean_root : (x : Float) → sqrt binary64 (canonicalize x) ≡ sqrt binary64 x
+clean_root (nan _ _ _) = refl
+clean_root (inf _) = refl
+clean_root (fin _ _ _) = refl
+
+roots_table : (xs : List Float) → map (sqrt binary64) xs ≡ table (λ t. sqrt binary64 (forget_nan_bits (item t xs))) (length xs)
+roots_table [] = refl
+roots_table (x ∷ xs) =
+  λ k. sym (clean_root x) k ∷ (roots_table xs ∙ sym (over_shift (λ t. sqrt binary64 (forget_nan_bits (item t (x ∷ xs)))) 0 (length xs))) k
+
+-- What a lane is after the root of another number is added.
+pub lane_added : (row near root new : List Float) (t : ℕ) → t < 4 → length row ≡ 4 → length near ≡ 4 →
+  floats root ≡ map (sqrt binary64) near → floats new ≡ zip_with (add binary64) row root →
+  forget_nan_bits (item t new) ≡ add binary64 (forget_nan_bits (item t row)) (sqrt binary64 (forget_nan_bits (item t near)))
+lane_added row near root new t inside row_size near_size root_is new_is =
+  let f : (ℕ → Float) = λ t. forget_nan_bits (item t row) in
+  let g : (ℕ → Float) = λ t. sqrt binary64 (forget_nan_bits (item t near)) in
+  sym (item_plain t new)
+    ∙ ap (item t) (on_lanes (add binary64) clean_add f g 0 4 row root new
+        (floats_table row ∙ ap (table f) row_size) (root_is ∙ roots_table near ∙ ap (table g) near_size) new_is)
+    ∙ item_over (λ t. add binary64 (f t) (g t)) 0 4 t inside ∙ ap (λ t. add binary64 (f t) (g t)) (let e : 0 + t ≡ t = omega in e)
+
+-- One more row for each lane.
+pub lanes_next : (t : ℕ) (sums new near : List (List Float)) (places : List ℕ) (i next p : ℕ) (row gap root sum : List Float) {all : List Float} → t < 4 →
+  get_elem? places i ≡ some p → get_elem? near i ≡ some gap → get_elem? sums p ≡ some row → next ≡ i + 1 → new ≡ set sums p sum →
+  length row ≡ 4 → length gap ≡ 4 → floats root ≡ map (sqrt binary64) gap → floats sum ≡ zip_with (add binary64) row root →
+  poured (parts t sums) (drop i places) (drop i (roots (parts t near))) ≡ all → poured (parts t new) (drop next places) (drop next (roots (parts t near))) ≡ all
+lanes_next t sums new near places i next p row gap root sum inside at_p at_gap at_row step is row_size gap_size root_is sum_is so_far =
+  let lane : (List Float → Float) = λ four. forget_nan_bits (item t four) in
+  poured_next (parts t sums) (parts t new) places (roots (parts t near)) i next at_p
+    (map_at (sqrt binary64) (parts t near) i (map_at lane near i at_gap)) step
+    (ap (parts t) is ∙ map-set lane sums p sum
+      ∙ ap (set (parts t sums) p) (lane_added row gap root sum t inside row_size gap_size root_is sum_is
+          ∙ ap (λ x. add binary64 x (sqrt binary64 (lane gap))) (item_found (parts t sums) p (map_at lane sums p at_row))))
+    so_far
+
+pub none_yet : (xs : List Float) (x : Float) → ((c : ℕ) → item c xs ≡ zero) → x ≡ zero → (c : ℕ) → item c (xs ++ [ x ]) ≡ zero
+none_yet [] x _ is none = is
+none_yet [] x _ is (suc c) = refl
+none_yet (y ∷ xs) x all is none = all none
+none_yet (y ∷ xs) x all is (suc c) = none_yet xs x (λ c. all (suc c)) is c

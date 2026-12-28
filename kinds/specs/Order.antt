@@ -1,0 +1,45 @@
+-- The numbers that are left when equal ones are dropped from a list in order are in order too.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌<◌, ◌≤◌
+from Rattle.binning.specs use InOrder, levels, levels_after
+from Rattle.binning.specs.Sorting use Rising, Starts, rising
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+lower : (x y : ℕ) (xs : List ℕ) → x ≤ y → Starts y xs → Starts x xs
+lower x y [] _ _ = tt
+lower x y (z ∷ xs) less starts = omega
+
+left : (last : ℕ) (xs : List ℕ) → Starts last xs → Rising xs → Starts last (levels_after last xs) × Rising (levels_after last xs)
+left last [] _ _ = (tt, tt)
+left last (x ∷ xs) starts (next, rest) =
+  let more = left x xs next rest in go (eqb x last) more
+  where
+    go : (test : Bool) → Starts x (levels_after x xs) × Rising (levels_after x xs) →
+      Starts last (cond test (levels_after x xs) (x ∷ levels_after x xs)) × Rising (cond test (levels_after x xs) (x ∷ levels_after x xs))
+    go true more = (lower last x (levels_after x xs) starts more.0, more.1)
+    go false more = (starts, more)
+
+levels_rise : (xs : List ℕ) → Rising xs → Rising (levels xs)
+levels_rise [] _ = tt
+levels_rise (x ∷ xs) (next, rest) = left x xs next rest
+
+least : (x : ℕ) (xs : List ℕ) → Starts x xs → Rising xs → (i y : ℕ) → get_elem? xs i ≡ some y → x ≤ y
+least x [] _ _ i y found = absurd grind_qf
+least x (z ∷ xs) starts rest zero y found = grind
+least x (z ∷ xs) starts (next, rest) (suc i) y found = least x xs (lower x z xs starts next) rest i y found
+
+in_order : (xs : List ℕ) → Rising xs → InOrder xs
+in_order [] _ i j x y less at_i at_j = absurd grind_qf
+in_order (z ∷ xs) (next, rest) zero zero x y less at_i at_j = absurd omega
+in_order (z ∷ xs) (next, rest) (suc i) zero x y less at_i at_j = absurd omega
+in_order (z ∷ xs) (next, rest) zero (suc j) x y less at_i at_j =
+  let e : z ≡ x = grind_qf only (at_i) in omega only (e, least z xs next rest j y at_j)
+in_order (z ∷ xs) (next, rest) (suc i) (suc j) x y less at_i at_j = in_order xs rest i j x y omega at_i at_j
+
+pub levels_in_order : (xs : List ℕ) → InOrder xs → InOrder (levels xs)
+levels_in_order xs order = in_order (levels xs) (levels_rise xs (rising xs order))

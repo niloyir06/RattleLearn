@@ -1,0 +1,299 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌/◌
+from Rattle.algebra.specs use column_means, line, quotients, zeros
+from Rattle.algebra.specs.Sums use item_table, means_are
+from Rattle.algebra.specs.Tiles use parts_push
+from Rattle.cluster.specs use gaps, gather
+from Rattle.cluster.specs.Gather use label_found, set_past
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.math.specs use count, forget_nan_bits, item, one, squared_distance, sum, zero
+from Rattle.math.specs.Reading use item_found, map_at
+from Rattle.math.specs.Tables use length-over, over, over_append, over_shift, table, table_done, table_push
+from Rattle.neighbors.specs use distances, label_at
+from Rattle.neighbors.specs.Packing use four_points, parts_take
+from Rattle.separation.crate.needs use
+    between-loop-c-preserved-goal, calinski_harabasz_score-returns-goal, centers-finish-preserved-goal, four_totals-returns-goal,
+    four_totals-rows-preserved-goal, four_totals-start-preserved-goal, others-loop-c-preserved-goal, silhouettes_split-returns-goal,
+    some_silhouettes-lanes-preserved-goal, some_silhouettes-ones-preserved-goal,
+    spreads-loop-c-preserved-goal, totals-loop-i-preserved-goal, totals-returns-goal
+use Rattle.separation.specs as specs
+from Rattle.separation.specs.Centers use center_is
+from Rattle.separation.specs.Lanes use lanes_next, none_yet
+from Rattle.separation.specs.Totals use poured, poured_is, poured_next, poured_none
+from Rattle.separation.types use Clusters
+from RattleGenerated.Prelude use List, Option, Some, cond, drop, eqb, false, inl, inr, length, refl, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use add, div, mul, sqrt
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64, inf
+from native.List use get_elem?, length-append, length-map, replicate, set, take, take_of_length-le
+from std.List use [], append-nil, append_assoc, map, zip_with, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+abbrev add_root : List Float → ℕ → Float → Float
+add_root sums p x = add binary64 (item p sums) (sqrt binary64 x)
+
+blank : (clusters c : ℕ) → item c (zeros clusters) ≡ zero
+blank none c = refl
+blank (suc clusters) none = refl
+blank (suc clusters) (suc c) = ap (item c) (over_shift (λ _. zero) 0 clusters) ∙ blank clusters c
+
+zero_lane : (t : ℕ) → forget_nan_bits (item t (replicate 4 (of_bits binary64 0))) ≡ zero
+unfolding replicate
+zero_lane none = refl
+zero_lane (suc none) = refl
+zero_lane (suc (suc none)) = refl
+zero_lane (suc (suc (suc none))) = refl
+zero_lane (suc (suc (suc (suc t)))) = refl
+
+-- ---- Sums for each cluster
+
+pub totals-loop-i-preserved {𝓁} : totals-loop-i-preserved-goal {𝓁}
+totals-loop-i-preserved known =
+  let places : List ℕ = known.args.places.now in
+  let squares : List Float = known.args.squares.now in
+  let sums : List Float = known.loop-i.sums in
+  let p : ℕ = known.element-places.value in
+  let next : (x : Float) → get_elem? squares known.loop-i.i ≡ Some x → known.if-place-len.sums ≡ set sums p (add_root sums p x) →
+      poured known.if-place-len.sums (drop known.i.result places) (drop known.i.result (specs.roots squares)) ≡ poured (zeros known.args.clusters) places (specs.roots squares) =
+    λ x at_x is. poured_next sums known.if-place-len.sums places (specs.roots squares) known.loop-i.i known.i.result known.element-places.is
+      (map_at (sqrt binary64) squares known.loop-i.i at_x) known.i.is is known.loop-i.invariant in
+  elim known.if-place-len.branch [
+      inl way ↦ next way.element-squares.value way.element-squares.is
+        (way.sums-is ∙ sym (grind_qf only (way.deref_mut.ensures)) ∙ way.end-value ∙ (λ k. set (way.deref_mut.ensures.before k) p (add binary64
+          ((item_found way.deref.result.now p way.element-value.is ∙ ap (item p) way.deref.ensures.value) k) (way.sqrt.ensures.value k))))
+    | inr way ↦
+        let (x, at_x) = has_some squares known.loop-i.i (omega only (known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value)) in
+        next x at_x (way.sums-is ∙ sym (set_past sums p (add_root sums p x) (omega only (way.if-place-len.is, known.len-then-i-len-2.ensures.value))))
+    ]
+
+pub totals-returns {𝓁} : totals-returns-goal {𝓁}
+totals-returns known =
+  let places : List ℕ = known.args.places.now in
+  let squares : List Float = known.args.squares.now in
+  let i : ℕ = known.loop-i.i in
+  let past : (length places ≤ i) ⊎ (length (specs.roots squares) ≤ i) = elim known.not-then-i-len.branch [
+      inl way ↦ inl (omega only (way.if-i-len.is, known.len.ensures.value))
+    | inr way ↦ inr (omega only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value, length-map squares (sqrt binary64))) ] in
+  sym (poured_none known.loop-i.sums places (specs.roots squares) i past) ∙ known.loop-i.invariant
+    ∙ poured_is (zeros known.args.clusters) places (specs.roots squares) known.args.clusters (length-over (λ _. zero) 0 known.args.clusters) (blank known.args.clusters)
+
+pub four_totals-start-preserved {𝓁} : four_totals-start-preserved-goal {𝓁}
+four_totals-start-preserved known =
+  let (size, _, empty) = known.start.invariant in
+  (ap length known.push.ensures.value ∙ length-append known.start.sums [ replicate 4 (of_bits binary64 0) ] ∙ omega only (size, known.c.is),
+   omega only (known.c.is, known.start-test.is),
+   λ t. subst (λ l. (c : ℕ) → item c l ≡ zero) (sym (ap (specs.parts t) known.push.ensures.value ∙ parts_push t known.start.sums (replicate 4 (of_bits binary64 0))))
+     (none_yet (specs.parts t known.start.sums) (forget_nan_bits (item t (replicate 4 (of_bits binary64 0)))) (empty t) (zero_lane t)))
+
+pub four_totals-rows-preserved {𝓁} : four_totals-rows-preserved-goal {𝓁}
+four_totals-rows-preserved known =
+  let places : List ℕ = known.args.places.now in
+  let near : List (List Float) = known.args.near.now in
+  let sums : List (List Float) = known.rows.sums in
+  let p : ℕ = known.element-places.value in
+  let i : ℕ = known.rows.i in
+  let (start, size, empty, same) = known.rows.invariant in
+  (start, size, empty, λ t inside. elim known.if-place-len.branch [
+      inl way ↦
+        let old : get_elem? sums p ≡ Some way.element-value.value = ap (λ l. get_elem? l p) (sym way.deref.ensures.value) ∙ way.element-value.is in
+        lanes_next t sums known.if-place-len.sums near places i known.i.result p way.element-value.value way.element-near.value way.sqrt.result way.to_array-deref_mut.result inside
+          known.element-places.is way.element-near.is old known.i.is
+          (way.sums-is ∙ sym (grind_qf only (way.deref_mut.ensures)) ∙ way.end-value ∙ ap (λ l. set l p way.to_array-deref_mut.result) way.deref_mut.ensures.before)
+          (ap length (sym way.from_array.ensures.value) ∙ way.from_array.range-length)
+          (ap length (sym way.from_array-gap.ensures.value) ∙ way.from_array-gap.range-length)
+          (way.sqrt.ensures.value ∙ ap (map (sqrt binary64)) way.from_array-gap.ensures.value)
+          (ap floats way.to_array-deref_mut.ensures.value ∙ way.add.ensures.value ∙ ap (λ l. zip_with (add binary64) l way.sqrt.result) way.from_array.ensures.value)
+          (same t inside)
+    | inr way ↦
+        let (gap, at_gap) = has_some near i (omega only (known.if-i-len-then-i-len.is, known.len-then-i-len.ensures.value)) in
+        let lane : (List Float → Float) = λ four. forget_nan_bits (item t four) in
+        let short : length (specs.parts t sums) ≤ p = omega only (length-map sums lane, way.if-place-len.is, known.len-then-i-len-2.ensures.value) in
+        poured_next (specs.parts t sums) (specs.parts t known.if-place-len.sums) places (specs.roots (specs.parts t near)) i known.i.result known.element-places.is
+          (map_at (sqrt binary64) (specs.parts t near) i (map_at lane near i at_gap)) known.i.is
+          (ap (specs.parts t) way.sums-is ∙ sym (set_past (specs.parts t sums) p (add_root (specs.parts t sums) p (lane gap)) short)) (same t inside)
+    ])
+
+pub four_totals-returns {𝓁} : four_totals-returns-goal {𝓁}
+four_totals-returns known t inside =
+  let places : List ℕ = known.args.places.now in
+  let roots : List Float = specs.roots (specs.parts t known.args.near.now) in
+  let i : ℕ = known.rows.i in
+  let (start, size, empty, same) = known.rows.invariant in
+  let past : (length places ≤ i) ⊎ (length roots ≤ i) = elim known.not-then-i-len.branch [
+      inl way ↦ inl (omega only (way.if-i-len.is, known.len.ensures.value))
+    | inr way ↦ inr (omega only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value, length-map (specs.parts t known.args.near.now) (sqrt binary64),
+        length-map known.args.near.now (λ four. forget_nan_bits (item t four)))) ] in
+  sym (poured_none (specs.parts t known.rows.sums) places roots i past) ∙ same t inside
+    ∙ poured_is (specs.parts t start) places roots known.args.clusters (length-map start (λ four. forget_nan_bits (item t four)) ∙ size) (empty t)
+
+-- ---- Tables
+
+pub others-loop-c-preserved {𝓁} : others-loop-c-preserved-goal {𝓁}
+others-loop-c-preserved known =
+  let totals : List Float = known.args.totals.now in
+  let sizes : List ℕ = known.args.sizes.now in
+  let own : ℕ = known.args.own in
+  let c : ℕ = known.loop-c.c in
+  let f : (ℕ → Float) = λ c. cond (eqb c own) (inf false) (div binary64 (item c totals) (count (label_at c sizes))) in
+  table_push f known.loop-c.out known.borrow-push.new c known.c.result (length sizes) known.if-c-own.value
+    (omega only (known.loop-c-test.is, known.len-2.ensures.value)) known.c.is known.push.ensures.value
+    (elim known.if-c-own.branch [
+        inl way ↦ way.value-is ∙ way.new.ensures.value ∙ sym (ap (λ test. cond test (inf false) (div binary64 (item c totals) (count (label_at c sizes)))) (let e : eqb c own ≡ true = grind only (way.if-c-own.is) in e))
+      | inr way ↦ way.value-is
+          ∙ (λ k. div binary64 (way.item.ensures.value k) ((way.count.ensures.value ∙ ap count (label_found sizes c way.element-sizes.is)) k))
+          ∙ sym (ap (λ test. cond test (inf false) (div binary64 (item c totals) (count (label_at c sizes)))) (let e : eqb c own ≡ false = grind only (way.if-c-own.is) in e))
+      ])
+    known.loop-c.invariant
+
+pub between-loop-c-preserved {𝓁} : between-loop-c-preserved-goal {𝓁}
+between-loop-c-preserved known =
+  table_push (λ c. mul binary64 (count (label_at c known.args.sizes.now)) (squared_distance (line c known.args.centers.now) known.args.middle.now))
+    known.loop-c.out known.borrow-push.new known.loop-c.c known.c.result (length known.args.sizes.now) (mul binary64 known.count.result known.squared_distance.result)
+    (omega only (known.loop-c-test.is, known.len-2.ensures.value)) known.c.is known.push.ensures.value
+    (λ k. mul binary64 ((known.count.ensures.value ∙ ap count (label_found known.args.sizes.now known.loop-c.c known.element-sizes.is)) k)
+      ((known.squared_distance.ensures.value ∙ ap (λ l. squared_distance l known.args.middle.now) known.line.ensures.value) k))
+    known.loop-c.invariant
+
+pub spreads-loop-c-preserved {𝓁} : spreads-loop-c-preserved-goal {𝓁}
+spreads-loop-c-preserved known =
+  table_push (λ c. div binary64 (item c known.args.totals.now) (count (label_at c known.args.sizes.now)))
+    known.loop-c.out known.borrow-push.new known.loop-c.c known.c.result (length known.args.sizes.now) (div binary64 known.item.result known.count.result)
+    (omega only (known.loop-c-test.is, known.len-2.ensures.value)) known.c.is known.push.ensures.value
+    (λ k. div binary64 (known.item.ensures.value k) ((known.count.ensures.value ∙ ap count (label_found known.args.sizes.now known.loop-c.c known.element-sizes.is)) k))
+    known.loop-c.invariant
+
+-- ---- Silhouettes
+
+silhouette_next : (rows : List (List Float)) (clusters : Clusters) (out new : List Float) (q next end : ℕ) (x : Float) (totals : List Float) (sizes : List ℕ) (own : ℕ) {all : List Float} →
+  q < end → next ≡ q + 1 → new ≡ out ++ [ x ] → x ≡ specs.judged totals sizes own →
+  totals ≡ specs.totals clusters.places (length clusters.sizes) (specs.roots (distances rows (line q rows))) → sizes ≡ clusters.sizes → own ≡ label_at q clusters.places →
+  out ++ specs.some_silhouettes rows clusters q end ≡ all → new ++ specs.some_silhouettes rows clusters next end ≡ all
+silhouette_next rows clusters out new q next end x totals sizes own inside step pushed x_is totals_are sizes_are own_is so_far =
+  table_push (specs.silhouette rows clusters) out new q next end x inside step pushed
+    (x_is ∙ (λ k. specs.judged (totals_are k) (sizes_are k) (own_is k))) so_far
+
+pub some_silhouettes-ones-preserved {𝓁} : some_silhouettes-ones-preserved-goal {𝓁}
+some_silhouettes-ones-preserved known ready within =
+  let rows : List (List Float) = known.args.rows.now in
+  let clusters = known.args.clusters.now in
+  silhouette_next rows clusters known.ones.out known.borrow-push-2.new known.ones.q known.q.result known.args.end known.judged-2.result
+    known.deref-9.result.now known.deref-10.result.now known.label_at-2.result known.ones-test.is known.q.is known.push-2.ensures.value known.judged-2.ensures.value
+    (known.deref-9.ensures.value ∙ known.totals-sums.ensures.value
+      ∙ (λ k. specs.totals (known.deref-7.ensures.value k) (known.len-7.ensures.value k)
+          (specs.roots ((known.deref-8.ensures.value ∙ known.distances.ensures.value ∙ ap (distances rows) known.line-5.ensures.value) k))))
+    known.deref-10.ensures.value (known.label_at-2.ensures.value ∙ ap (label_at known.ones.q) known.deref-11.ensures.value)
+    (known.ones.invariant ready within)
+
+pub some_silhouettes-lanes-preserved {𝓁} : some_silhouettes-lanes-preserved-goal {𝓁}
+some_silhouettes-lanes-preserved known =
+  let rows : List (List Float) = known.args.rows.now in
+  let clusters = known.args.clusters.now in
+  let groups : List (List (List Float)) = known.args.groups.now in
+  let q : ℕ = known.fours.q in
+  let t : ℕ = known.lanes.t in
+  let n : ℕ = length rows in
+  let near : List (List Float) = known.borrow-reach_four.new in
+  let (at, few, so_far) = known.lanes.invariant in
+  let below : (t < 4) × (known.lanes.q < known.args.end) = grind_qf only (known.lanes-test.is) in
+  let full : known.args.full ≡ true = grind_qf only (known.fours-test.is) in
+  (omega only (at, known.t.is, known.q.is), omega only (below.0, known.t.is), λ ready within.
+    let (packed, all_full) = ready full in
+    let there : q + t < n = omega only (at, below.1, within) in
+    let first : q < n = omega only (there) in
+    let counted = known.len.ensures.value in
+    let counted' = known.len-2.ensures.value in
+    let counted'' = known.len-3.ensures.value in
+    let four : take n (specs.parts t near) ≡ distances rows (line (q + t) rows) =
+      four_points (length (line 0 rows)) q known.later.result known.later-2.result known.later-3.result rows rows groups near
+        known.line.result.now known.line-2.result.now known.line-3.result.now known.line-4.result.now all_full all_full packed first
+        (λ low. known.later.ensures.value (omega only (low, counted)), omega only (known.later.ensures.within (omega only (first, counted)), counted))
+        (λ low. known.later-2.ensures.value (omega only (low, counted')), omega only (known.later-2.ensures.within (omega only (first, counted')), counted'))
+        (λ low. known.later-3.ensures.value (omega only (low, counted'')), omega only (known.later-3.ensures.within (omega only (first, counted'')), counted''))
+        known.line.ensures.value known.line-2.ensures.value known.line-3.ensures.value known.line-4.ensures.value known.reach_four.ensures.value t below.0 there in
+    let real : known.if-len-len.real.now ≡ take n near = elim known.if-len-len.branch [
+        inl way ↦ ap (λ r. r.now) way.real-is ∙ way.index-real.ensures.value ∙ (λ k. take (way.len-then-len-len.ensures.value k) (way.deref.ensures.value k))
+      | inr way ↦ ap (λ r. r.now) (way.real-is ∙ way.index-real-else-len-len.ensures.value) ∙ way.deref-else-len-len.ensures.value
+          ∙ sym (take_of_length-le near (omega only (way.if-len-len.is, known.len-4.ensures.value, known.len-5.ensures.value))) ] in
+    let totals = known.deref-4.ensures.value ∙ known.factors_of.ensures.value ∙ ap (specs.parts t) known.deref-3.ensures.value ∙ known.four_totals-sums.ensures.value t below.0
+      ∙ (λ k. specs.totals (known.deref-2.ensures.value k) (known.len-6.ensures.value k)
+          (specs.roots ((ap (specs.parts t) real ∙ parts_take t n near ∙ four ∙ ap (λ i. distances rows (line i rows)) at) k))) in
+    silhouette_next rows clusters known.lanes.out known.borrow-push.new known.lanes.q known.q.result known.args.end known.judged.result
+      known.deref-4.result.now known.deref-5.result.now known.label_at.result below.1 known.q.is known.push.ensures.value known.judged.ensures.value
+      totals known.deref-5.ensures.value (known.label_at.ensures.value ∙ ap (label_at known.lanes.q) known.deref-6.ensures.value) (so_far ready within))
+
+-- ---- Threads
+
+pub silhouettes_split-returns {𝓁} : silhouettes_split-returns-goal {𝓁}
+silhouettes_split-returns known ready inside =
+  let f = specs.silhouette known.args.rows.now known.args.clusters.now in
+  let middle : ℕ = known.middle.result in
+  let end : ℕ = known.args.end in
+  let below : middle ≤ end = omega only (known.middle.is) in
+  let (back, front) = known.join-last.ensures.value in
+  let joined : over f 0 (middle - 0) ++ over f middle (end - middle) ≡ over f 0 (end - 0) =
+    ap (λ n. over f 0 n ++ over f middle (end - middle)) (let e : middle - 0 ≡ middle = omega in e) ∙ ap (λ n. over f 0 middle ++ over f n (end - middle)) (let e : middle ≡ 0 + middle = omega in e)
+      ∙ over_append f 0 middle (end - middle) ∙ ap (over f 0) (let e : middle + (end - middle) ≡ end - 0 = omega only (below) in e) in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.silhouettes_split.ensures ready (omega only (below, inside))) i
+        ++ (back.lower.self-returns ∙ back.lower.some_silhouettes.ensures ready inside) i)
+    ∙ joined
+
+-- ---- Centers
+
+pub centers-finish-preserved {𝓁} : centers-finish-preserved-goal {𝓁}
+centers-finish-preserved known =
+  let rows : List (List Float) = known.args.rows.now in
+  let clusters = known.args.clusters.now in
+  let width : ℕ = known.args.width in
+  let size : ℕ = known.len-size.result in
+  let c : ℕ = known.finish.c in
+  let done : size - known.start.c ≡ 0 = omega only (known.start-test.is) in
+  let sums = sym (table_done (λ _. zeros width) known.start.sums known.start.c size done) ∙ known.start.invariant.0 in
+  let unused = sym (table_done (λ _. 0) known.start.unused known.start.c size done) ∙ known.start.invariant.1 in
+  let before = known.deref_mut.ensures.before ∙ sums in
+  let same : length known.deref_mut.result.old ≡ length known.deref_mut-2.result.old =
+    ap length before ∙ length-over (λ _. zeros width) 0 size ∙ sym (ap length (known.deref_mut-2.ensures.before ∙ unused) ∙ length-over (λ _. 0) 0 size) in
+  let made : known.borrow-deref_mut.new ≡ gather (table (λ _. zeros width) size) clusters.places rows =
+    sym known.deref_mut.ensures.after ∙ known.gather.ensures.sums same ∙ (λ k. gather (before k) (known.deref.ensures.value k) rows) in
+  let inside : c < size = known.finish-test.is in
+  table_push (specs.center rows clusters width) known.finish.out known.borrow-push-3.new c known.c.result size known.quotients.result inside known.c.is known.push-3.ensures.value
+    (known.quotients.ensures.value
+      ∙ (λ k. quotients ((known.line.ensures.value ∙ ap (line c) (known.deref-2.ensures.value ∙ made)) k) ((known.label_at.ensures.value ∙ ap (label_at c) known.deref-3.ensures.value) k))
+      ∙ center_is rows clusters width size c inside)
+    known.finish.invariant
+
+abbrev float_div : (apart more inside less : Float) → Float
+float_div apart more inside less = div binary64 (mul binary64 apart more) (mul binary64 inside less)
+
+pub calinski_harabasz_score-returns {𝓁} : calinski_harabasz_score-returns-goal {𝓁}
+calinski_harabasz_score-returns known =
+  let rows : List (List Float) = known.args.rows.now in
+  let clusters = known.in_ok-clusters.field-0 in
+  let width = known.len-width.ensures.value ∙ ap length known.line.ensures.value in
+  let centers = known.centers-centers.ensures.value ∙ ap (specs.centers rows clusters) width in
+  let middle = known.quotients-middle.ensures.value ∙ (λ k. quotients ((known.deref.ensures.value ∙ known.column_sums.ensures.value) k) (known.len.ensures.value k))
+    ∙ means_are rows known.len-width.result ∙ ap (column_means rows) width in
+  let apart = known.sum-apart.ensures.value ∙ ap sum (known.deref-5.ensures.value ∙ known.between.ensures.value)
+    ∙ (λ k. sum (specs.between ((known.deref-2.ensures.value ∙ centers) k) (known.deref-3.ensures.value k) ((known.deref-4.ensures.value ∙ middle) k))) in
+  let inside = known.sum-inside.ensures.value ∙ ap sum (known.deref-8.ensures.value ∙ known.gaps.ensures.value)
+    ∙ (λ k. sum (gaps ((known.deref-6.ensures.value ∙ centers) k) rows (known.deref-7.ensures.value k))) in
+  let rest : (cases : Option Clusters) → cases ≡ Some clusters → Some (specs.ratio known.sum-apart.result known.sum-inside.result (length rows) (length clusters.sizes))
+      ≡ specs.with_clusters cases (λ clusters. specs.ratio (sum (specs.between (specs.all_centers rows clusters) clusters.sizes (column_means rows (length (line 0 rows)))))
+          (sum (gaps (specs.all_centers rows clusters) rows clusters.places)) (length rows) (length clusters.sizes)) =
+    λ cases is. (λ k. Some (specs.ratio (apart k) (inside k) (length rows) (length clusters.sizes))) ∙ ap (λ c. specs.with_clusters c _) (sym is) in
+  let value : float_div known.sum-apart.result known.count.result known.sum-inside.result known.count-2.result
+      ≡ specs.ratio known.sum-apart.result known.sum-inside.result (length rows) (length clusters.sizes) =
+    (λ k. float_div known.sum-apart.result
+        ((known.count.ensures.value ∙ ap count (known.saturating_sub.ensures.value ∙ (λ i. known.len-2.ensures.value i - known.len-size.ensures.value i))) k)
+        known.sum-inside.result
+        ((known.count-2.ensures.value ∙ ap count (known.saturating_sub-2.ensures.value ∙ ap (λ n. n - 1) known.len-size.ensures.value)) k))
+      ∙ sym (ap (λ test. cond test one (float_div known.sum-apart.result (count (length rows - length clusters.sizes)) known.sum-inside.result (count (length clusters.sizes - 1))))
+          (ap (eq known.sum-inside.result) (sym known.new.ensures.value) ∙ known.if-inside-new.is)) in
+  ap (λ x. Some x) value ∙ rest (specs.clusters rows known.args.labels.now) (sym known.clusters-clusters.ensures.value ∙ known.in_ok-clusters.is)

@@ -36,7 +36,8 @@ def test_malformed_input():
         lambda: f"neighbors {small()} {small()} {small()} {rows()} {labels()} {vector(numbers())} {rows()}",
         lambda: f"nearest {2 * small()} {vector(numbers())}",
         lambda: f"labels {small()} {rows()} {rows()}",
-        lambda: f"kmeans {small()} {small()} {small()} {rows()} {rows()}",
+        lambda: f"kmeans {small()} {small()} {small()} {number()} {rows()} {rows()}",
+        lambda: f"kmeans-weighted {small()} {small()} {small()} {number()} {rows()} {rows()} {vector(numbers(12))}",
         lambda: f"bayes {small()} {small()} {number()} {rows()} {labels()} {rows()}",
         lambda: f"tree {small()} {small()} {small()} {small()} {rows()} {labels()} {rows()}",
         lambda: f"tree-numbers {small()} {small()} {small()} {rows()} {vector(numbers())} {vector(numbers())} {rows()}",
@@ -69,7 +70,7 @@ def test_malformed_rows_on_threads():
                 x[at] = spoil
         rows, some = matrix(x), matrix(x[:40])
         labels, targets = counts(rng.integers(0, 5, 16000)), vector(rng.normal(size=16500))
-        for request in (f"kmeans # 3 3 {matrix(x[:60])} {rows}", f"labels # {matrix(x[:60])} {rows}", f"neighbors # 3 4 {rows} {labels} {targets} {some}"):
+        for request in (f"kmeans # 3 3 {to_word(0.0)} {matrix(x[:60])} {rows}", f"labels # {matrix(x[:60])} {rows}", f"neighbors # 3 4 {rows} {labels} {targets} {some}"):
             assert len(set(run([request.replace("#", str(threads)) for threads in (1, 2, 3, 4, 7)]))) == 1
 
 

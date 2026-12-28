@@ -1,0 +1,102 @@
+-- That a row gives back what it was made of.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.mixed.specs use beside, joined, lettered, numbers_of, row_of, text_of
+from Rattle.mixed.types use Letter, Number, Piece
+from Rattle.spots.types use Spot
+from RattleIeee.Float use Float
+from native.Bool use eqb
+from native.List use drop, get_elem?, get_or, length
+from native.Nat use mod-eq_of_lt
+from std.Bool use cond, false, true
+from std.Option use none, some
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+numbers_then : (numbers : List Float) (row : List Piece) → numbers_of (map Number numbers ++ row) ≡ numbers ++ numbers_of row
+numbers_then [] row = refl
+numbers_then (x ∷ numbers) row = ap (λ l. x ∷ l) (numbers_then numbers row)
+
+letters_none : (i : ℕ) (text : List ℕ) (row : List Piece) → numbers_of (map (Letter i) text ++ row) ≡ numbers_of row
+letters_none i [] row = refl
+letters_none i (byte ∷ text) row = letters_none i text row
+
+lettered_none : (i : ℕ) (texts : List (List ℕ)) → numbers_of (lettered i texts) ≡ []
+lettered_none i [] = refl
+lettered_none i (text ∷ texts) = letters_none i text (lettered ((i + 1) % 18446744073709551616) texts) ∙ lettered_none ((i + 1) % 18446744073709551616) texts
+
+pub numbers_back : (numbers : List Float) (texts : List (List ℕ)) → numbers_of (row_of numbers texts) ≡ numbers
+numbers_back numbers texts = numbers_then numbers (lettered 0 texts) ∙ ap (λ l. numbers ++ l) (lettered_none 0 texts) ∙ append-nil numbers
+
+text_skips : (which : ℕ) (numbers : List Float) (row : List Piece) → text_of which (map Number numbers ++ row) ≡ text_of which row
+text_skips which [] row = refl
+text_skips which (x ∷ numbers) row = text_skips which numbers row
+
+letters_here : (which i : ℕ) (text : List ℕ) (row : List Piece) → i ≡ which → text_of which (map (Letter i) text ++ row) ≡ text ++ text_of which row
+letters_here which i [] row same = refl
+letters_here which i (byte ∷ text) row same =
+  ap (λ t. cond t (byte ∷ text_of which (map (Letter i) text ++ row)) (text_of which (map (Letter i) text ++ row))) (let e : eqb i which ≡ true = grind only (same) in e)
+    ∙ ap (λ l. byte ∷ l) (letters_here which i text row same)
+
+letters_other : (which i : ℕ) (text : List ℕ) (row : List Piece) → eqb i which ≡ false → text_of which (map (Letter i) text ++ row) ≡ text_of which row
+letters_other which i [] row other = refl
+letters_other which i (byte ∷ text) row other =
+  ap (λ t. cond t (byte ∷ text_of which (map (Letter i) text ++ row)) (text_of which (map (Letter i) text ++ row))) other ∙ letters_other which i text row other
+
+past : (which i : ℕ) (texts : List (List ℕ)) → which < i → i + length texts < 18446744073709551616 → text_of which (lettered i texts) ≡ []
+past which i [] before few = refl
+past which i (text ∷ texts) before few =
+  let next : (i + 1) % 18446744073709551616 ≡ i + 1 = mod-eq_of_lt (omega only few) in
+  letters_other which i text (lettered ((i + 1) % 18446744073709551616) texts) (grind only (before))
+    ∙ ap (λ n. text_of which (lettered n texts)) next
+    ∙ past which (i + 1) texts (omega only before) (omega only few)
+
+lettered_at : (k i : ℕ) (texts : List (List ℕ)) → i + length texts < 18446744073709551616 → text_of (i + k) (lettered i texts) ≡ get_or texts k []
+lettered_at zero i [] few = refl
+lettered_at (suc k) i [] few = refl
+lettered_at zero i (text ∷ texts) few =
+  let next : (i + 1) % 18446744073709551616 ≡ i + 1 = mod-eq_of_lt (omega only few) in
+  letters_here (i + 0) i text (lettered ((i + 1) % 18446744073709551616) texts) omega
+    ∙ ap (λ n. text ++ text_of (i + 0) (lettered n texts)) next
+    ∙ ap (λ l. text ++ l) (past (i + 0) (i + 1) texts omega (omega only few))
+    ∙ append-nil text
+lettered_at (suc k) i (text ∷ texts) few =
+  let next : (i + 1) % 18446744073709551616 ≡ i + 1 = mod-eq_of_lt (omega only few) in
+  letters_other (i + suc k) i text (lettered ((i + 1) % 18446744073709551616) texts) (let e : eqb i (i + suc k) ≡ false = grind in e)
+    ∙ ap (λ n. text_of (i + suc k) (lettered n texts)) next
+    ∙ ap (λ n. text_of n (lettered (i + 1) texts)) (let e : i + suc k ≡ i + 1 + k = omega in e)
+    ∙ lettered_at k (i + 1) texts (omega only few)
+
+-- No list in memory is long enough to break the condition.
+pub text_back : (which : ℕ) (numbers : List Float) (texts : List (List ℕ)) → length texts < 18446744073709551616 →
+  text_of which (row_of numbers texts) ≡ get_or texts which []
+text_back which numbers texts few =
+  text_skips which numbers (lettered 0 texts) ∙ ap (λ n. text_of n (lettered 0 texts)) (let e : which ≡ 0 + which = omega in e) ∙ lettered_at which 0 texts (omega only few)
+
+pub beside_map : {A : Type 0} (start : ℕ) (f g : A → List Spot) (rows : List A) →
+  beside start (map f rows) (map g rows) ≡ map (λ row. joined start (f row) (g row)) rows
+beside_map start f g [] = refl
+beside_map start f g (row ∷ rows) = ap (λ rest. joined start (f row) (g row) ∷ rest) (beside_map start f g rows)
+
+pub at_place : {A : Type 0} (xs : List A) (i : ℕ) (x other : A) → get_elem? xs i ≡ some x → get_or xs i other ≡ x
+at_place [] i x other found = absurd (grind only (found))
+at_place (y ∷ xs) zero x other found = grind only (found)
+at_place (y ∷ xs) (suc i) x other found = at_place xs i x other found
+
+pub past_all : {A : Type 0} (xs : List A) (i : ℕ) (other : A) → length xs ≤ i → get_or xs i other ≡ other
+past_all [] zero other out = refl
+past_all [] (suc i) other out = refl
+past_all (y ∷ xs) zero other out = absurd omega
+past_all (y ∷ xs) (suc i) other out = past_all xs i other (omega only out)
+
+-- The next row of both, or an empty one on the right if there is none.
+pub beside_next : (start : ℕ) (row : List Spot) (left right : List (List Spot)) (i : ℕ) →
+  beside start (row ∷ left) (drop i right) ≡ joined start row (get_or right i []) ∷ beside start left (drop (i + 1) right)
+beside_next start row left [] zero = refl
+beside_next start row left [] (suc i) =
+  ap (λ n. joined start row [] ∷ beside start left (drop n [])) (let e : suc (i + 1) ≡ suc i + 1 = omega in e)
+beside_next start row left (more ∷ right) zero = refl
+beside_next start row left (more ∷ right) (suc i) =
+  beside_next start row left right i
+    ∙ ap (λ n. joined start row (get_or right i []) ∷ beside start left (drop n (more ∷ right))) (let e : suc (i + 1) ≡ suc i + 1 = omega in e)

@@ -17,7 +17,9 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+import pandas
 from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans, kmeans_plusplus
+from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
 from sklearn.ensemble import (
     HistGradientBoostingClassifier, HistGradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor,
@@ -280,12 +282,12 @@ def kmeans(d, program):
 def several(d, program, weights):
     """Ten starts of 8 clusters, with 4 tries for each center as scikit-learn has them, from the same random numbers."""
     def theirs():
-        make = lambda: KMeans(8, n_init=10, max_iter=30, tol=0, algorithm="lloyd", random_state=0)
+        make = lambda: KMeans(8, n_init=10, algorithm="lloyd", random_state=0)
         spent, model = timed(lambda: make().fit(d.blobs, sample_weight=weights))
         return [spent], model
 
     def mine(model, threads):
-        times, words = ours(program, "many_kmeans", threads, WIDTH, 8, 30, 4, 10, vector([] if weights is None else weights), matrix(d.blobs))
+        times, words = ours(program, "many_kmeans", threads, WIDTH, 8, 300, to_word(1e-4), 4, 10, vector([] if weights is None else weights), matrix(d.blobs))
         close(floats(words[:1]), model.inertia_, 1e-6)
         return times, "same inertia"
     return ["KMeans, 10 starts" + ("" if weights is None else ", weights")], theirs, mine
@@ -470,6 +472,31 @@ def texts(d, program):
     return ["Word list fit", "Word counts", "TF-IDF fit", "TF-IDF transform"], theirs, mine
 
 
+def mixed(d, program):
+    """20 numbers and a text of 30 words in each row."""
+    rng = np.random.default_rng(d.n)
+    names = np.array([f"{int(i) * 7919 % 1000003:x}w" for i in range(1, 50_001)])
+    shares = 1 / np.arange(1, 50_001)
+    items = [" ".join(row) for row in names[rng.choice(50_000, size=(d.n, 30), p=shares / shares.sum())]]
+    table = pandas.DataFrame(d.x).assign(text=items)
+    table.columns = table.columns.astype(str)
+
+    def theirs():
+        start = ColumnTransformer([("numbers", StandardScaler(), list(table.columns[:-1])), ("text", TfidfVectorizer(), "text")], sparse_threshold=1.0)
+        fit, model = timed(lambda: start.fit(table))
+        use, there = timed(lambda: model.transform(table))
+        return [fit, use], there[[-1]]
+
+    def mine(result, threads):
+        times, words = ours(program, "mixed", threads, d.x.shape[1], matrix(d.x), d.n, *("x" + item.encode().hex() for item in items))
+        assert int(words[0]) == result.shape[1]
+        row = np.zeros(result.shape[1])
+        row[[int(word) for word in words[1::2]]] = floats(words[2::2])
+        np.testing.assert_allclose(row, result.toarray()[0], atol=1e-9)
+        return times, "same"
+    return ["ColumnTransformer (numbers and a text) fit", "ColumnTransformer transform"], theirs, mine
+
+
 def text_classes(d, program, classes=8):
     # The classes differ in how common some of the words are.
     rng = np.random.default_rng(d.n)
@@ -611,7 +638,7 @@ OPERATIONS = {
     kmeans_starts: 100_000, kmeans_weighted: 100_000, bayes: 100_000, tree: 100_000, tree_numbers: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
-    texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
+    mixed: 10_000, texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
     density: 100_000, density_wide: 100_000,
     groups: 100_000, many_groups: 100_000, silhouettes: 10_000, separation: 100_000,
     joining: 10_000, joining_average: 10_000, joining_complete: 10_000, joining_single: 10_000,
@@ -619,7 +646,7 @@ OPERATIONS = {
 }
 THREADED = {
     squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
-    principal, exact_principal, lasso, one_vs_rest, multinomial, spread, texts, text_classes, text_pairs,
+    principal, exact_principal, lasso, one_vs_rest, multinomial, spread, mixed, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }
 JOBS = {forest_classes, forest_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.

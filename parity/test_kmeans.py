@@ -8,13 +8,14 @@ from sklearn.cluster import KMeans, kmeans_plusplus
 from sklearn.datasets import load_digits, load_iris, load_wine, make_blobs
 from sklearn.metrics import adjusted_rand_score
 
-from harness import close, matrix, of_word, plain_distance, plain_sum, ragged, run, same_bits, vector, wild
+from harness import close, matrix, of_word, plain_distance, plain_sum, ragged, run, same_bits, to_word, vector, wild
+from lloyd import one_round, rounds_of
 
 
-def request(x, clusters, tries, seed, starts=1, threads=1, rounds=300, weights=None, width=None):
+def request(x, clusters, tries, seed, starts=1, threads=1, rounds=300, weights=None, width=None, tol=0.0):
     width = np.shape(x)[1] if width is None else width
     name, last = ("random_kmeans", "") if weights is None else ("random_kmeans-weighted", " " + vector(weights))
-    return f"{name} {clusters} {rounds} {tries} {starts} {seed} {threads} {width} {matrix(x)}{last}"
+    return f"{name} {clusters} {rounds} {to_word(tol)} {tries} {starts} {seed} {threads} {width} {matrix(x)}{last}"
 
 
 def read(line, x, clusters):
@@ -139,9 +140,9 @@ def test_more_clusters_than_places():
 
 # ---- Whole fits
 
-def scikit(x, clusters, tries, seed, starts, weights=None, rounds=300):
+def scikit(x, clusters, tries, seed, starts, weights=None, rounds=300, tol=0):
     """scikit-learn's own number of tries is 2 plus the logarithm of the clusters."""
-    model = KMeans(clusters, init="k-means++" if tries else "random", n_init=starts, random_state=seed, tol=0, max_iter=rounds, algorithm="lloyd")
+    model = KMeans(clusters, init="k-means++" if tries else "random", n_init=starts, random_state=seed, tol=tol, max_iter=rounds, algorithm="lloyd")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return model.fit(x, sample_weight=weights)
@@ -166,17 +167,28 @@ def compare(line, x, clusters, theirs, weights=None):
 @pytest.mark.parametrize("kind", ["k-means++", "random"])
 @pytest.mark.parametrize("weighted", [False, True])
 def test_fits_with_several_starts_are_those_of_scikit_learn(kind, weighted):
-    """The same seed gives the same clusters, since the same random numbers are used in the same way through all starts."""
+    """The same seed gives the same clusters, since the same random numbers are used in the same way through all starts.
+
+    With a tolerance, two runs may end with the same clusters and slightly other centers. scikit-learn then keeps the first of
+    them, and the library the one with the less inertia."""
     rng = np.random.default_rng(52)
     cases = []
     for seed in range(60):
         clusters, x = blobs(rng)
         weights = rng.random(len(x)) + 0.1 if weighted else None
-        cases.append((x, clusters, 2 + int(np.log(clusters)) if kind == "k-means++" else 0, seed, int(rng.choice([1, 2, 5, 10])), weights))
-    requests = [request(x, clusters, tries, seed, starts, threads=1 + seed % 3, weights=weights) for x, clusters, tries, seed, starts, weights in cases]
+        x = x * 10.0 ** rng.integers(-3, 4)
+        cases.append((x, clusters, 2 + int(np.log(clusters)) if kind == "k-means++" else 0, seed, int(rng.choice([1, 2, 5, 10])), weights, [0, 1e-4, 0.03][seed % 3]))
+    requests = [request(x, clusters, tries, seed, starts, 1 + seed // 3 % 3, weights=weights, tol=tol) for x, clusters, tries, seed, starts, weights, tol in cases]
     same_order = 0
-    for (x, clusters, tries, seed, starts, weights), line in zip(cases, run(requests)):
-        same_order += compare(line, x, clusters, scikit(x, clusters, tries, seed, starts, weights), weights)
+    for (x, clusters, tries, seed, starts, weights, tol), line in zip(cases, run(requests)):
+        theirs = scikit(x, clusters, tries, seed, starts, weights, tol=tol)
+        if tol and starts > 1:
+            centers, labels = read(line, x, clusters)
+            assert adjusted_rand_score(theirs.labels_, labels) == 1
+            assert inertia(centers, x, 1.0 if weights is None else weights) <= theirs.inertia_ * (1 + 1e-9)
+            same_order += 1
+        else:
+            same_order += compare(line, x, clusters, theirs, weights)
     # Runs that reach the same clusters differ by rounding errors, so another of them may be the best by a hair.
     assert same_order >= 45
 
@@ -189,6 +201,25 @@ def test_real_data(load, clusters):
     plain, weighed = run([request(x, clusters, tries, 0, 10), request(x, clusters, tries, 0, 10, weights=weights)])
     compare(plain, x, clusters, scikit(x, clusters, tries, 0, 10))
     compare(weighed, x, clusters, scikit(x, clusters, tries, 0, 10, weights), weights)
+
+
+def test_the_tolerance_is_a_share_of_the_variance():
+    """How many rounds a tolerance leaves out, for wide and narrow columns, columns without a spread, and weights, which don't
+    change the variances."""
+    rng = np.random.default_rng(50)
+    fewer = 0
+    for case in range(40):
+        clusters, x = blobs(rng, 300, 3, 6)
+        x = x * [1.0, 100.0, 0.0 if case % 4 == 0 else 1.0]
+        weights = rng.random(300) * 5 if case % 2 else None
+        long, short = run([request(x, clusters, 3, case, weights=weights, tol=tol) for tol in (0.0, 1e-2)])
+        compare(short, x, clusters, scikit(x, clusters, 3, case, 1, weights, tol=1e-2), weights)
+        fewer += long != short
+        first = np.array(spread_by_definition(x.tolist(), (np.ones(300) if weights is None else weights).tolist(), clusters, 3, np.random.RandomState(case)))
+        centers = rounds_of(x, first, 300, weights, 1e-2 * np.mean(np.var(x, axis=0)))
+        same_bits(read(short, x, clusters)[0].ravel(), np.ravel(centers))
+        assert run([request(x, clusters, 3, case, weights=weights, tol=tol) for tol in (-1.0, np.nan)]) == [long, long]
+    assert fewer > 20
 
 
 def test_a_few_rounds_each():
@@ -238,9 +269,9 @@ def test_a_run_ends_once_it_settles():
 
 # ---- Weights
 
-def rounds_request(x, start, rounds, weights, threads=1):
+def rounds_request(x, start, rounds, weights, threads=1, limit=0.0):
     name, last = ("kmeans", "") if weights is None else ("kmeans-weighted", " " + vector(weights))
-    return f"{name} {threads} {x.shape[1]} {rounds} {matrix(start)} {matrix(x)}{last}"
+    return f"{name} {threads} {x.shape[1]} {rounds} {to_word(limit)} {matrix(start)} {matrix(x)}{last}"
 
 
 def test_weighted_rounds_from_given_centers():
@@ -258,18 +289,6 @@ def test_weighted_rounds_from_given_centers():
         np.testing.assert_array_equal(np.array(words[1 + start.size :], dtype=int), theirs.labels_)
 
 
-def weighted_round(rows, weights, centers, width):
-    """One round by `moved` in `weighed_means/specs/Lib.antt`: sums of 1,024 rows each, and then the sum of these."""
-    owners = [int(np.argmin([plain_distance(row, center) for center in centers])) for row in rows]
-    moved = []
-    for cluster, center in enumerate(centers):
-        def total(of):
-            return plain_sum(plain_sum(of(i) for i in range(at, min(at + 1024, len(rows))) if owners[i] == cluster) for at in range(0, len(rows), 1024))
-        weight = total(lambda i: weights[i])
-        moved.append([total(lambda i: weights[i] * rows[i][j]) / weight if 0 < weight else center[j] for j in range(width)])
-    return moved
-
-
 def test_weighted_rounds_by_their_definition_to_the_bit():
     rng = np.random.default_rng(56)
     cases = []
@@ -277,19 +296,39 @@ def test_weighted_rounds_by_their_definition_to_the_bit():
         for kind in range(3):
             width, clusters = int(rng.integers(1, 10)), int(rng.integers(1, 11))
             x = rng.normal(size=(height, width))
-            # The last center is so far away that it gets no row, and so keeps its place.
+            # The last center is so far away that it gets no row at first.
             start = np.vstack([rng.normal(size=(clusters, width)), np.full((1, width), 1e6)])
             cases.append((x, start, some_weights(rng, height, kind), int(rng.integers(1, 4)), int(rng.integers(1, 6))))
-    lines = run([rounds_request(x, start, rounds, weights, threads) for x, start, weights, rounds, threads in cases])
+    lines, bare = run([rounds_request(x, start, rounds, weights, threads) for x, start, weights, rounds, threads in cases]), 0
     for (x, start, weights, rounds, _), line in zip(cases, lines):
         centers = start.tolist()
         for _ in range(rounds):
-            centers = weighted_round(x.tolist(), weights.tolist(), centers, x.shape[1])
+            centers, count = one_round(x, centers, weights)
+            bare += count > 1
         words = line.split()
         same_bits([of_word(word) for word in words[1 : 1 + start.size]], np.ravel(centers))
         gaps = [weight * plain_distance(row, centers[int(label)]) for row, weight, label in zip(x, weights, words[1 + start.size :])]
         same_bits([of_word(words[0])], [plain_sum(gaps)])
-        assert centers[-1] == start[-1].tolist()
+    assert bare > 10
+
+
+def test_rows_without_weight_are_like_none():
+    """Not even if one of them is the farthest from its center."""
+    rng = np.random.default_rng(51)
+    for case in range(30):
+        clusters, x = blobs(rng)
+        weights = rng.random(len(x)) * (rng.random(len(x)) < 0.7)
+        x[np.flatnonzero(weights == 0)[0]] += 500.0
+        start = np.vstack([x[weights > 0][:clusters], np.full((1 + case % 2, x.shape[1]), 1e6)])
+        for rounds in (1, 100):
+            all_rows, some = run([rounds_request(x, start, rounds, weights), rounds_request(x[weights > 0], start, rounds, weights[weights > 0])])
+            numbers = lambda line: [of_word(word) for word in line.split()[: 1 + start.size]]
+            close(numbers(all_rows), numbers(some), rtol=1e-12, atol=1e-12)
+            theirs = KMeans(len(start), init=start, n_init=1, tol=0, max_iter=rounds, algorithm="lloyd")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                theirs.fit(x[weights > 0], sample_weight=weights[weights > 0])
+            close(numbers(some)[0], theirs.inertia_, rtol=1e-9)
 
 
 def test_equal_weights_are_like_none():

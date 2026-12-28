@@ -8,7 +8,7 @@ from Rattle.algebra.specs use line
 from Rattle.math.specs use count, item, squared_distance, zero
 from Rattle.neighbors.specs use label_at
 from Rattle.cluster.crate.given use
-    fit-given, four_least-given, gaps-given, gather-given,
+    blank-given, fit-given, four_least-given, gaps-given, gather-given, handed-given, means-given, shift-given,
     labels_by-given, moved-given, piece-given, pieces-given, moved_center-given, reaches-given, same_row-given, same_rows-given
 use Rattle.cluster.specs as specs
 from Rattle.cluster.crate.closures use labels_split-closure-2-Value, pieces_split-closure-2-Value
@@ -55,11 +55,34 @@ same_rows = record {
   loop-i-measure = λ now. length now.a - now.i;
 }
 
+-- The clusters from `k` on still get a row.
+abbrev pub handed {𝓁} : handed-given {𝓁, _}
+handed = record {
+  loop-k = λ now. specs.handed now.owners now.far (drop now.k now.clusters.now) ≡ specs.handed now.args.owners now.args.far now.clusters.now;
+  loop-k-measure = λ now. length now.clusters - now.k;
+}
+
+abbrev pub means {𝓁} : means-given {𝓁, _}
+means = record {
+  loop-c = λ now.
+    now.out ++ over (λ c. specs.divided (line c now.sums) (label_at c now.sizes) (line c now.centers.now)) now.c (length now.centers.now - now.c)
+      ≡ specs.means now.width now.centers.now now.rows.now now.owners.now;
+  loop-c-measure = λ now. length now.centers - now.c;
+}
+
+abbrev pub shift {𝓁} : shift-given {𝓁, _}
+shift = record {
+  loop-c = λ now.
+    now.all ++ over (λ c. squared_distance (line c now.next.now) (line c now.centers.now)) now.c (length now.next.now - now.c)
+      ≡ table (λ c. squared_distance (line c now.next.now) (line c now.centers.now)) (length now.next.now);
+  loop-c-measure = λ now. length now.next - now.c;
+}
+
 abbrev pub fit {𝓁} : fit-given {𝓁, _}
 fit = record {
   loop-round = λ now.
-    specs.rounds_from now.width now.rows.now (now.rounds - now.round) now.centers
-      ≡ specs.rounds_from now.width now.rows.now now.rounds now.args.start;
+    specs.rounds_from now.width now.rows.now now.limit (now.rounds - now.round) now.centers
+      ≡ specs.rounds_from now.width now.rows.now now.limit now.rounds now.args.start;
   loop-round-measure = λ now. now.rounds - now.round;
 }
 
@@ -90,13 +113,17 @@ gather = record {
   loop-i-measure = λ now. length now.rows - now.i;
 }
 
+abbrev pub blank {𝓁} : blank-given {𝓁, _}
+blank = record {
+  start = λ now.
+    (now.sums ++ over (λ _. specs.zeros now.width) now.c (now.clusters - now.c) ≡ table (λ _. specs.zeros now.width) now.clusters)
+    × (now.sizes ++ over (λ _. 0) now.c (now.clusters - now.c) ≡ table (λ _. 0) now.clusters);
+  start-measure = λ now. now.clusters - now.c;
+}
+
 -- `blocks` has the sums and the size of each cluster in the first `at` rows.
 abbrev pub piece {𝓁} : piece-given {𝓁, _}
 piece = record {
-  start = λ now.
-    (now.sums ++ over (λ _. specs.zeros now.width) now.c (length now.centers.now - now.c) ≡ table (λ _. specs.zeros now.width) (length now.centers.now))
-    × (now.sizes ++ over (λ _. 0) now.c (length now.centers.now - now.c) ≡ table (λ _. 0) (length now.centers.now));
-  start-measure = λ now. length now.centers - now.c;
   blocks = λ now. (now.at ≤ length now.rows.now) × ((now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) →
     (length now.sums ≡ length now.sizes)
     × (now.sums ≡ specs.gather (table (λ _. specs.zeros now.width) (length now.centers.now)) (take now.at (specs.labels now.centers.now now.rows.now)) (take now.at now.rows.now))
@@ -116,8 +143,10 @@ pieces = record {
 abbrev pub moved {𝓁} : moved-given {𝓁, _}
 moved = record {
   finish = λ now. (now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) →
-    now.out ++ over (λ c. table (specs.moved_item now.centers.now now.rows.now c) now.width) now.c (length now.centers.now - now.c)
-      ≡ table (λ c. table (specs.moved_item now.centers.now now.rows.now c) now.width) (length now.centers.now);
+    (now.out ++ over (λ c. table (specs.moved_item now.centers.now now.rows.now c) now.width) now.c (length now.centers.now - now.c)
+      ≡ table (λ c. table (specs.moved_item now.centers.now now.rows.now c) now.width) (length now.centers.now))
+    × (now.bare ++ specs.passing (λ c. eqb (specs.cluster_size now.centers.now now.rows.now c 0) 0) now.c (length now.centers.now - now.c)
+        ≡ specs.bare now.centers.now now.rows.now);
   finish-measure = λ now. length now.centers - now.c;
   loop-some = λ now.
     (specs.add_sums now.c now.sums now.some-iterator ≡ specs.add_sums now.c (specs.zeros now.width) now.all)

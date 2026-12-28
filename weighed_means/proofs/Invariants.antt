@@ -2,18 +2,19 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ◌*◌, ◌-◌, suc
+from Rattle.algebra.specs use line
 from Rattle.cluster.specs use labels
 from Rattle.math.specs use item, zero
 from Rattle.math.specs.Tables use Filled, over, table
 use Rattle.weighed_means.specs as specs
 from Rattle.weighed_means.crate.closures use pieces_split-closure-2-Value
 from Rattle.weighed_means.crate.given use
-    add_weighed-given, fit-given, gather-given, moved-given, moved_center-given, nothing-given, piece-given, pieces-given
+    add_weighed-given, blank-given, far-given, fit-given, means-given, gather-given, moved-given, moved_center-given, nothing-given, piece-given, pieces-given
 from RattleIeee.Arithmetic use add, div
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, binary64
 from RattleOwnership.References use RefValue
-from RattleGenerated.Prelude use Bool, List, cond, drop, length, take, true, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, List, cond, drop, length, not, take, true, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌
 
 -- The sums up to `i` are done, which is one more than the items.
 abbrev pub add_weighed {𝓁} : add_weighed-given {𝓁, _}
@@ -42,11 +43,14 @@ nothing = record {
   loop-j-measure = λ now. now.width - now.j;
 }
 
+abbrev pub blank {𝓁} : blank-given {𝓁, _}
+blank = record {
+  start = λ now. now.sums ++ over (λ _. specs.nothing now.width) now.c (now.clusters - now.c) ≡ table (λ _. specs.nothing now.width) now.clusters;
+  start-measure = λ now. now.clusters - now.c;
+}
+
 abbrev pub piece {𝓁} : piece-given {𝓁, _}
 piece = record {
-  start = λ now.
-    now.sums ++ over (λ _. specs.nothing now.width) now.c (length now.centers.now - now.c) ≡ table (λ _. specs.nothing now.width) (length now.centers.now);
-  start-measure = λ now. length now.centers - now.c;
   blocks = λ now. (now.at ≤ now.size) × ((now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) → length now.weights.now ≡ length now.rows.now →
     now.sums ≡ specs.gather (table (λ _. specs.nothing now.width) (length now.centers.now)) (take now.at (labels now.centers.now now.rows.now))
       (take now.at (specs.lifted_all now.weights.now now.rows.now)));
@@ -72,17 +76,33 @@ moved_center = record {
 abbrev pub moved {𝓁} : moved-given {𝓁, _}
 moved = record {
   finish = λ now. (now.full ≡ true → specs.is_full now.rows.now now.width ≡ true) → length now.weights.now ≡ length now.rows.now →
-    now.out ++ over (λ c. table (specs.moved_item now.centers.now (specs.marked now.weights.now now.rows.now) c) now.width) now.c (length now.centers.now - now.c)
-      ≡ specs.moved now.width now.centers.now (specs.marked now.weights.now now.rows.now);
+    (now.out ++ over (λ c. table (specs.moved_item now.centers.now (specs.marked now.weights.now now.rows.now) c) now.width) now.c (length now.centers.now - now.c)
+      ≡ specs.moved now.width now.centers.now (specs.marked now.weights.now now.rows.now))
+    × (now.bare ++ specs.passing (λ c. not (lt zero (specs.total now.centers.now (specs.marked now.weights.now now.rows.now) c 0))) now.c (length now.centers.now - now.c)
+        ≡ specs.bare now.centers.now (specs.marked now.weights.now now.rows.now));
   finish-measure = λ now. length now.centers - now.c;
   loop-some = λ now. specs.add_sums now.c now.sums now.some-iterator ≡ specs.add_sums now.c (specs.nothing now.width) now.all;
+}
+
+abbrev pub far {𝓁} : far-given {𝓁, _}
+far = record {
+  loop-i = λ now. now.out ++ specs.far (drop now.i now.weights.now) (drop now.i now.gaps.now) ≡ specs.far now.weights.now now.gaps.now;
+  loop-i-measure = λ now. length now.weights - now.i;
+}
+
+abbrev pub means {𝓁} : means-given {𝓁, _}
+means = record {
+  loop-c = λ now.
+    now.out ++ over (λ c. specs.divided now.width (line c now.sums) (line c now.centers.now)) now.c (length now.centers.now - now.c)
+      ≡ specs.means now.width now.centers.now now.rows.now now.weights.now now.owners.now;
+  loop-c-measure = λ now. length now.centers - now.c;
 }
 
 abbrev pub fit {𝓁} : fit-given {𝓁, _}
 fit = record {
   loop-round = λ now. length now.weights.now ≡ length now.rows.now →
-    specs.rounds_from now.width (specs.marked now.weights.now now.rows.now) (now.rounds - now.round) now.centers
-      ≡ specs.rounds_from now.width (specs.marked now.weights.now now.rows.now) now.rounds now.args.start;
+    specs.rounds_from now.width now.rows.now now.weights.now now.limit (now.rounds - now.round) now.centers
+      ≡ specs.rounds_from now.width now.rows.now now.weights.now now.limit now.rounds now.args.start;
   loop-round-measure = λ now. now.rounds - now.round;
 }
 

@@ -1,0 +1,90 @@
+//! Tells which messages to a shop are urgent, from what they say and from numbers about the customer: reads a CSV file with
+//! a column of text, gives the text and the numbers to different transformers, and compares both together with each alone.
+
+#![dialect(Rust)]
+
+use columns::Chain;
+use estimators::Standardize;
+use math::F;
+use mixed::{Beside, Numbers, Piece, Text, row_of};
+use model::{Accuracy, Estimator, Pipeline, Predictor, Transformer};
+use random::Random;
+use saving::{pack, unpack};
+use selection::{cross_val_score, shuffled_stratified_folds};
+use sheets::Value;
+use spot_logistic::SpotLogistic;
+use spots::Spot;
+use tfidf::{Tfidf, plain_tfidf};
+use words::{Counting, plain_counting};
+
+type Words = Text<Chain<Counting, Tfidf>>;
+type Both = Pipeline<Beside<Numbers<Standardize>, Words>, SpotLogistic>;
+
+const CALM: [&str; 5] = [
+    "How do I change my address?", "\"Thanks, the lamp looks great.\"", "Do you ship to Norway?",
+    "\"I would like an invoice, please\"", "Which size fits a tall person?",
+];
+const UPSET: [&str; 5] = [
+    "The parcel is lost and I need it now!", "\"It arrived broken, again\"", "You charged my card twice!",
+    "Nobody answers the phone about my refund", "The heater smells of smoke",
+];
+
+/// Messages, how long each customer has waited, and what the order cost. This stands for a file.
+fn messages(count: usize, random: &mut Random) -> String {
+    let mut text = "message,days_waited,price,urgent\n".to_string();
+    for _ in 0..count {
+        let upset = random.below(2) == 1;
+        let message = if upset { UPSET[random.below(5)] } else { CALM[random.below(5)] };
+        let (days, price) = (random.below(15), 5 + random.below(200));
+        // One who has waited for long is urgent even if the message is friendly. Some are judged wrong.
+        let urgent = (upset && 2 < days || 9 < days) != (random.below(20) == 0);
+        text += &format!("{},{},{}.50,{}\n", message, days, price, urgent as usize);
+    }
+    text
+}
+
+fn words() -> Words {
+    Text { which: 0, inner: Chain { first: plain_counting(), second: plain_tfidf() } }
+}
+
+fn logistic() -> SpotLogistic {
+    SpotLogistic { classes: 2, c: F::new(10.0), rounds: 100, tolerance: F::new(1e-6), threads: 1 }
+}
+
+fn report<T: Transformer<Input = Piece, Output = Spot> + Drop>(name: &str, transformer: T, rows: &[Vec<Piece>], labels: &[usize]) {
+    let folds = shuffled_stratified_folds(labels, 5, &mut Random::new(3));
+    let estimator = Pipeline { transformer, estimator: logistic() };
+    let scores: Vec<F> = cross_val_score(&estimator, &Accuracy, rows, labels, 2, &folds, 5).into_iter().flatten().collect();
+    println!("{}: accuracy {:.2} on unseen messages", name, f64::from_bits(math::mean(&scores).to_bits()));
+}
+
+fn main() {
+    let text = messages(400, &mut Random::new(5));
+    let Ok(sheet) = sheets::read(text.as_bytes(), b',', true, 1) else {
+        println!("this isn't a table");
+        return;
+    };
+    let (mut rows, mut labels) = (Vec::new(), Vec::new());
+    for cells in &sheet.rows {
+        // Each row is its message, two numbers and the answer.
+        if let [Value::Text(message), Value::Number(days), Value::Number(price), Value::Number(urgent)] = &cells[..] {
+            rows.push(row_of(&[*days, *price], &[message.clone()]));
+            labels.push((*urgent == F::new(1.0)) as usize);
+        }
+    }
+    println!("{} messages, of which {} are urgent", rows.len(), labels.iter().sum::<usize>());
+    report("the numbers", Numbers { inner: Standardize }, &rows, &labels);
+    report("the words", words(), &rows, &labels);
+    report("both", Beside { first: Numbers { inner: Standardize }, second: words() }, &rows, &labels);
+
+    let both: Both = Pipeline { transformer: Beside { first: Numbers { inner: Standardize }, second: words() }, estimator: logistic() };
+    let model = both.fit(&rows, &labels, 2).unwrap();
+    let kept = pack(&model);
+    println!("the model takes {} bytes", kept.len());
+    let again = unpack::<<Both as Estimator>::Model>(&kept).unwrap();
+    for (message, days) in [("My heater is broken", 6.0), ("Thanks for the invoice", 1.0), ("Thanks for the invoice", 14.0)] {
+        let row = row_of(&[F::new(days), F::new(50.0)], &[message.as_bytes().to_vec()]);
+        let answer = if again.predict_all(&[row])[0] == 1 { "urgent" } else { "can wait" };
+        println!("{} (after {} days): {}", message, days, answer);
+    }
+}

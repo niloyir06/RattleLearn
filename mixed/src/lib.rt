@@ -1,0 +1,279 @@
+//! Rows that have numbers and texts, as with `ColumnTransformer` on a table with a column of text.
+//!
+//! A row is a list of pieces. Each is a number, or a letter of one of the row's texts. `row_of` makes such a row.
+//! `Numbers` gives the numbers to a transformer, `Text` gives it one of the texts, and `Beside` puts what two transformers
+//! make side by side. For more than two, `second` can be a `Beside` too. The result is a sparse row. `Full` fills it up
+//! with its zeros, for models that take only full rows.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use math::F;
+use model::{Transform, Transformer};
+use spots::{Spot, all_spots, full};
+
+/// A number, or a byte of the text with this index.
+#[derive(Clone, Copy)]
+pub enum Piece {
+    Number(F),
+    Letter(usize, u8),
+}
+
+/// The numbers of a row, in their order.
+pub fn numbers_of(row: &[Piece]) -> Vec<F>
+    ensures { result ≡ specs.numbers_of row.now }
+{
+    let mut out = Vec::new();
+    for &piece in row {
+        match piece {
+            Piece::Number(x) => out.push(x),
+            Piece::Letter(_, _) => {}
+        }
+    }
+    out
+}
+
+/// The text with this index. It is empty if there is none.
+pub fn text_of(row: &[Piece], which: usize) -> Vec<u8>
+    ensures { result ≡ specs.text_of which row.now }
+{
+    let mut out = Vec::new();
+    for &piece in row {
+        match piece {
+            Piece::Number(_) => {}
+            Piece::Letter(text, byte) => {
+                if text == which {
+                    out.push(byte);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A row of these numbers and texts. `specs/Laws.antt` proves that `numbers_of` and `text_of` give them back.
+pub fn row_of(numbers: &[F], texts: &[Vec<u8>]) -> Vec<Piece>
+    ensures { result ≡ specs.row_of numbers.now texts.now }
+{
+    let mut out = Vec::with_capacity(numbers.len());
+    for &x in numbers {
+        out.push(Piece::Number(x));
+    }
+    let mut i: usize = 0;
+    for text in texts {
+        for &byte in text {
+            out.push(Piece::Letter(i, byte));
+        }
+        i = i.wrapping_add(1);
+    }
+    out
+}
+
+/// Puts a sparse row behind another one, whose columns end at `start`.
+pub fn joined(row: Vec<Spot>, more: &[Spot], start: usize) -> Vec<Spot>
+    ensures { result ≡ specs.joined start row more.now }
+{
+    let mut out = row;
+    for &spot in more {
+        out.push(Spot { at: start.wrapping_add(spot.at), value: spot.value });
+    }
+    out
+}
+
+/// The rows of two sparse tables side by side.
+pub fn beside(left: Vec<Vec<Spot>>, right: &[Vec<Spot>], start: usize) -> Vec<Vec<Spot>>
+    ensures { result ≡ specs.beside start left right.now }
+{
+    let mut out = Vec::with_capacity(left.len());
+    let mut i = 0;
+    for row in left {
+        let more: &[Spot] = if i < right.len() { &right[i] } else { &[] };
+        out.push(joined(row, more, start));
+        i += 1;
+    }
+    out
+}
+
+/// Gives the numbers of each row to a transformer, and leaves out the zeros of what it makes. The width of a table is how
+/// many numbers its rows have.
+#[derive(Drop)]
+pub struct Numbers<A: Drop> {
+    pub inner: A,
+}
+
+impl<A: Transform<Input = F, Output = F> + Drop> Transform for Numbers<A> {
+    type Input = Piece;
+    type Output = Spot;
+    ghost changed = { λ it row. specs.sparse (A-Transform.changed it.inner (specs.numbers_of row)) };
+    ghost new_width = { λ it width. A-Transform.new_width it.inner width };
+
+    fn transform_all(&self, rows: &[Vec<Piece>]) -> Vec<Vec<Spot>> {
+        all_spots(&self.inner.transform_all(&all_numbers(rows)))
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.inner.width_after(width)
+    }
+}
+
+impl<A: Transformer<Input = F, Output = F> + Drop> Transformer for Numbers<A> {
+    type Input = Piece;
+    type Output = Spot;
+    type Fitted = Numbers<A::Fitted>;
+
+    ghost prepared = { λ it rows width. record { inner = A-Transformer.prepared it.inner (map specs.numbers_of rows) width } };
+
+    fn fit(&self, rows: &[Vec<Piece>], width: usize) -> Numbers<A::Fitted> {
+        Numbers { inner: self.inner.fit(&all_numbers(rows), width) }
+    }
+}
+
+/// `numbers_of` for each row.
+fn all_numbers(rows: &[Vec<Piece>]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.numbers_of rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(numbers_of(row));
+    }
+    out
+}
+
+/// Gives one of the texts of each row to a transformer.
+#[derive(Drop)]
+pub struct Text<A: Drop> {
+    pub which: usize,
+    pub inner: A,
+}
+
+impl<A: Transform<Input = u8, Output = Spot> + Drop> Transform for Text<A> {
+    type Input = Piece;
+    type Output = Spot;
+    ghost changed = { λ it row. A-Transform.changed it.inner (specs.text_of it.which row) };
+    ghost new_width = { λ it _. A-Transform.new_width it.inner 0 };
+
+    fn transform_all(&self, rows: &[Vec<Piece>]) -> Vec<Vec<Spot>> {
+        self.inner.transform_all(&all_texts(rows, self.which))
+    }
+
+    fn width_after(&self, _width: usize) -> usize {
+        self.inner.width_after(0)
+    }
+}
+
+impl<A: Transformer<Input = u8, Output = Spot> + Drop> Transformer for Text<A> {
+    type Input = Piece;
+    type Output = Spot;
+    type Fitted = Text<A::Fitted>;
+
+    ghost prepared = {
+        λ it rows _. record { which = it.which; inner = A-Transformer.prepared it.inner (map (specs.text_of it.which) rows) 0 }
+    };
+
+    fn fit(&self, rows: &[Vec<Piece>], _width: usize) -> Text<A::Fitted> {
+        Text { which: self.which, inner: self.inner.fit(&all_texts(rows, self.which), 0) }
+    }
+}
+
+/// `text_of` for each row.
+fn all_texts(rows: &[Vec<Piece>], which: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ map (specs.text_of which) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(text_of(row, which));
+    }
+    out
+}
+
+/// What two transformers make of the same rows, side by side, as with `FeatureUnion`.
+#[derive(Drop)]
+pub struct Beside<A: Drop, B: Drop> {
+    pub first: A,
+    pub second: B,
+}
+
+/// The columns of `second` begin at `start`.
+#[derive(Drop)]
+pub struct Paired<A: Drop, B: Drop> {
+    pub first: A,
+    pub second: B,
+    pub start: usize,
+}
+
+impl<A: Transform<Output = Spot> + Drop, B: Transform<Input = A::Input, Output = Spot> + Drop> Transform for Paired<A, B> {
+    type Input = A::Input;
+    type Output = Spot;
+    ghost changed = { λ it row. specs.joined it.start (A-Transform.changed it.first row) (B-Transform.changed it.second row) };
+    ghost new_width = { λ it width. (it.start + B-Transform.new_width it.second width) % 2 ^ 64 };
+
+    fn transform_all(&self, rows: &[Vec<A::Input>]) -> Vec<Vec<Spot>> {
+        let left = self.first.transform_all(rows);
+        beside(left, &self.second.transform_all(rows), self.start)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.start.wrapping_add(self.second.width_after(width))
+    }
+}
+
+impl<A: Transformer<Output = Spot> + Drop, B: Transformer<Input = A::Input, Output = Spot> + Drop> Transformer for Beside<A, B> {
+    type Input = A::Input;
+    type Output = Spot;
+    type Fitted = Paired<A::Fitted, B::Fitted>;
+
+    ghost prepared = {
+        λ it rows width.
+          let first = A-Transformer.prepared it.first rows width in
+          record { first = first; second = B-Transformer.prepared it.second rows width; start = A-Fitted-Transform.new_width first width }
+    };
+
+    fn fit(&self, rows: &[Vec<A::Input>], width: usize) -> Paired<A::Fitted, B::Fitted> {
+        let first = self.first.fit(rows, width);
+        let start = first.width_after(width);
+        Paired { first, second: self.second.fit(rows, width), start }
+    }
+}
+
+/// Fills sparse rows up with their zeros.
+#[derive(Clone, Copy)]
+pub struct Full;
+
+#[derive(Clone, Copy)]
+pub struct FullTo {
+    pub width: usize,
+}
+
+impl Transform for FullTo {
+    type Input = Spot;
+    type Output = F;
+    ghost changed = { λ it row. specs.full it.width row };
+    ghost new_width = { λ it _. it.width };
+
+    fn transform_all(&self, rows: &[Vec<Spot>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(full(row, self.width));
+        }
+        out
+    }
+
+    fn width_after(&self, _width: usize) -> usize {
+        self.width
+    }
+}
+
+impl Transformer for Full {
+    type Input = Spot;
+    type Output = F;
+    type Fitted = FullTo;
+
+    ghost prepared = { λ _ _ width. record { width = width } };
+
+    fn fit(&self, _rows: &[Vec<Spot>], width: usize) -> FullTo {
+        FullTo { width }
+    }
+}

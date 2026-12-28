@@ -21,6 +21,7 @@ use flat::{Flat, Node};
 use forest::Forest;
 use linear::Linear;
 use math::F;
+use mixed::{FullTo, Numbers, Paired, Text};
 use model::Piped;
 use preparing::{Filled, Marked, Norm, Normalize, Ordered, Polynomial, Threshold};
 use preprocessing::{MinMaxScaler, StandardScaler};
@@ -1357,6 +1358,94 @@ impl Saved for Weights {
         match <(Vec<F>, (bool, bool))>::load(from, at) {
             None => None,
             Some(((factors, (sublinear, unit)), end)) => Some((Weights { factors, sublinear, unit }, end)),
+        }
+    }
+}
+
+// ---- Rows of numbers and texts
+
+impl<A: Saved + Drop> Saved for Numbers<A> {
+    ghost Means = { λ words value. A-Saved.Means words value.inner };
+    ghost kind = { specs.mix 59 A-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(59, A::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.inner.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Numbers<A>, usize)> {
+        match A::load(from, at) {
+            None => None,
+            Some((inner, end)) => Some((Numbers { inner }, end)),
+        }
+    }
+}
+
+impl<A: Saved + Drop> Saved for Text<A> {
+    ghost Means = { λ words value. specs.Both specs.IsNumber A-Saved.Means words value.which value.inner };
+    ghost kind = { specs.mix 60 A-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(60, A::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.which.save(out);
+        self.inner.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Text<A>, usize)> {
+        match <(usize, A)>::load(from, at) {
+            None => None,
+            Some(((which, inner), end)) => Some((Text { which, inner }, end)),
+        }
+    }
+}
+
+impl<A: Saved + Drop, B: Saved + Drop> Saved for Paired<A, B> {
+    ghost Means = {
+        λ words value.
+          specs.Both specs.IsNumber (specs.Pair A-Saved.Means B-Saved.Means) words value.start (value.first, value.second)
+    };
+    ghost kind = { specs.mix (specs.mix 61 A-Saved.kind) B-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(mix(61, A::mark()), B::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.start.save(out);
+        self.first.save(out);
+        self.second.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Paired<A, B>, usize)> {
+        match <(usize, (A, B))>::load(from, at) {
+            None => None,
+            Some(((start, (first, second)), end)) => Some((Paired { first, second, start }, end)),
+        }
+    }
+}
+
+impl Saved for FullTo {
+    ghost Means = { λ words value. specs.IsNumber words value.width };
+    ghost kind = { 62 };
+
+    fn mark() -> u64 {
+        62
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.width.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(FullTo, usize)> {
+        match usize::load(from, at) {
+            None => None,
+            Some((width, end)) => Some((FullTo { width }, end)),
         }
     }
 }

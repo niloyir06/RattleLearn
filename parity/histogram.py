@@ -134,7 +134,7 @@ def best_split(samples, slots, limits, width, key):
             low = [sample for sample in samples if sample[0][feature] <= bin]
             high = [sample for sample in samples if sample[0][feature] > bin]
             heavy = min(totals(low, slots)[1], totals(high, slots)[1]) >= limits["least"]
-            if heavy and min(sum(sample[4] for sample in side) for side in (low, high)) >= limits["rows"]:
+            if heavy and min(sum(sample[4] for sample in side if sample[1] < slots) for side in (low, high)) >= limits["rows"]:
                 score = worth(low, slots, limits["ridge"]) + worth(high, slots, limits["ridge"])
                 if score > here[0]:
                     here = (score, bin)
@@ -144,8 +144,7 @@ def best_split(samples, slots, limits, width, key):
 
 
 def share(sample):
-    """The library keeps the count in the weight's lowest digits, and compares these numbers with it."""
-    return divided(value(sample[2]), value(sample[3] + sample[4]))
+    return divided(value(sample[2]), value(sample[3]))
 
 
 def grow(samples, slots, limits, cuts, depth, key):
@@ -184,10 +183,10 @@ def binned(x, bins):
 # ---- Forests
 
 
-def forest(x, marks, slots, least, rate, plan):
-    """`marks` has the slot, the pull and the weight of each row. Each side of a cut has to weigh at least `least`."""
+def forest(x, marks, slots, rate, plan):
+    """`marks` has the slot, the pull and the weight of each row. A row counts once, however often it was drawn."""
     cuts, codes = binned(x, plan["bins"])
-    limits = dict(least=least, rows=0, tries=plan["tries"], ridge=0.0, gain=-math.inf, rate=rate)
+    limits = dict(least=1, rows=plan["least"], tries=plan["tries"], ridge=0.0, gain=-math.inf, rate=rate)
     trees = []
     for i in range(plan["trees"]):
         key, counts = key_after(plan["seed"], i), [1] * len(x)
@@ -195,7 +194,7 @@ def forest(x, marks, slots, least, rate, plan):
             random = np.random.RandomState(key % 2**32)
             counts = np.bincount([random.randint(len(x)) for _ in x], minlength=len(x)).tolist()
         samples = [
-            (codes[row], slot, pull * n % WORDS, weight * n % WORDS, 0)
+            (codes[row], slot, pull * n % WORDS, weight * n % WORDS, 1)
             for row, ((slot, pull, weight), n) in enumerate(zip(marks, counts)) if weight * n % WORDS
         ]
         trees.append(grow(samples, slots, limits, cuts, plan["depth"], key))
@@ -215,10 +214,10 @@ def even(weights, size):
     return [1.0] * size if weights is None else weights
 
 
-def least_weight(plan, weights, unit):
-    """The lightest row that weighs something counts as 1."""
-    lightest = min((weight for weight in weights if weight > 0), default=math.inf)
-    return min(plan["least"] * whole(lightest, unit), WORDS - 1)
+def heavy(weights, unit, counted):
+    """The weights as whole numbers. If rows are counted, as many digits stay free as the number of rows has."""
+    room = 2 ** len(weights).bit_length() if counted else 1
+    return [whole(weight, unit / room) * room % WORDS for weight in weights]
 
 
 def weighed_mean(weights, values):
@@ -227,9 +226,8 @@ def weighed_mean(weights, values):
 
 def class_forest(x, labels, classes, plan, weights=None):
     weights = even(weights, len(x))
-    unit = scale_of(weights)
-    marks = [(int(label), whole(weight, unit), whole(weight, unit)) for label, weight in zip(labels, weights)]
-    return forest(x, marks, classes, least_weight(plan, weights, unit), 1.0, plan)
+    marks = [(int(label), weight, weight) for label, weight in zip(labels, heavy(weights, scale_of(weights), plan["least"] > 1))]
+    return forest(x, marks, classes, 1.0, plan)
 
 
 def number_forest(x, targets, plan, weights=None):
@@ -237,8 +235,8 @@ def number_forest(x, targets, plan, weights=None):
     base = weighed_mean(weights, targets)
     pulls = [weight * (target - base) for weight, target in zip(weights, targets)]
     scale, unit = scale_of(pulls), scale_of(weights)
-    marks = [(0, whole(pull, scale), whole(weight, unit)) for pull, weight in zip(pulls, weights)]
-    return base, forest(x, marks, 1, least_weight(plan, weights, unit), unit / scale, plan)
+    marks = [(0, whole(pull, scale), weight) for pull, weight in zip(pulls, heavy(weights, unit, plan["least"] > 1))]
+    return base, forest(x, marks, 1, unit / scale, plan)
 
 
 # ---- Boosting

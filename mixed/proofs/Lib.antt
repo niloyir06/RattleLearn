@@ -1,0 +1,63 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.mixed.crate.needs use
+    beside-loop-row-preserved-goal, impl-Transform-for-Numbers-A-transform_all-returns-goal, impl-Transform-for-Paired-A-B-transform_all-returns-goal,
+    impl-Transform-for-Text-A-transform_all-returns-goal
+use Rattle.mixed.specs as specs
+from Rattle.mixed.specs.Laws use at_place, beside_map, beside_next, past_all
+from Rattle.model.specs use map_twice
+from Rattle.spots.types use Spot
+from RattleGenerated.Prelude use drop, inl, inr, length, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use elements, get_or
+from std.List use append-nil, append_assoc, List, [], map, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub impl-Transform-for-Numbers-A-transform_all-returns {𝓁} : impl-Transform-for-Numbers-A-transform_all-returns-goal {𝓁}
+impl-Transform-for-Numbers-A-transform_all-returns generics known =
+  let rows = known.args.rows.now in
+  let change = generics.A-Transform.changed known.args.self.now.inner in
+  let read : known.deref.result.now ≡ map specs.numbers_of rows = grind_qf only (known.deref.ensures.value, known.all_numbers.ensures.value) in
+  let made : known.deref-2.result.now ≡ map (λ row. change (specs.numbers_of row)) rows =
+    known.deref-2.ensures.value ∙ known.transform_all.ensures.value ∙ ap (map change) read ∙ map_twice specs.numbers_of change rows in
+  known.all_spots.ensures.value ∙ ap (map specs.sparse) made ∙ map_twice (λ row. change (specs.numbers_of row)) specs.sparse rows
+
+pub impl-Transform-for-Text-A-transform_all-returns {𝓁} : impl-Transform-for-Text-A-transform_all-returns-goal {𝓁}
+impl-Transform-for-Text-A-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let rows = known.args.rows.now in
+  let change = generics.A-Transform.changed it.inner in
+  let read : known.deref.result.now ≡ map (specs.text_of it.which) rows = grind_qf only (known.deref.ensures.value, known.all_texts.ensures.value) in
+  known.transform_all.ensures.value ∙ ap (map change) read ∙ map_twice (specs.text_of it.which) change rows
+
+pub impl-Transform-for-Paired-A-B-transform_all-returns {𝓁} : impl-Transform-for-Paired-A-B-transform_all-returns-goal {𝓁}
+impl-Transform-for-Paired-A-B-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let rows = known.args.rows.now in
+  let first = generics.A-Transform.changed it.first in
+  let second = generics.B-Transform.changed it.second in
+  let right : known.deref.result.now ≡ map second rows = grind_qf only (known.deref.ensures.value, known.transform_all.ensures.value) in
+  known.beside.ensures.value ∙ (λ k. specs.beside it.start (known.transform_all-left.ensures.value k) (right k)) ∙ beside_map it.start first second rows
+
+pub beside-loop-row-preserved {𝓁} : beside-loop-row-preserved-goal {𝓁}
+beside-loop-row-preserved known =
+  let start = known.args.start in
+  let right : List (List Spot) = known.args.right.now in
+  let i = known.loop-row.i in
+  let row : List Spot = known.in-Some.field-0 in
+  let left : List (List Spot) = known.borrow-next.new in
+  let more : known.if-i-len.value.now ≡ get_or right i [] = elim known.if-i-len.branch [
+      inl way ↦ ap (λ s. s.now) way.value-is ∙ grind_qf only (way.deref-more.ensures.value) ∙ sym (at_place right i way.element-right.value [] way.element-right.is)
+    | inr way ↦ ap (λ s. s.now) way.value-is ∙ sym (past_all right i [] (omega only (way.if-i-len.is, known.len-2.ensures.value)))
+    ] in
+  let next : known.loop-row.row-iterator ≡ row ∷ left = grind_qf in
+  (grind only (known.i.is, next, known.loop-row.invariant.0),
+   (λ k. known.push.ensures.value k ++ specs.beside start left (drop (known.i.is k) right))
+     ∙ append_assoc known.loop-row.out [ known.joined.result ] (specs.beside start left (drop (i + 1) right))
+     ∙ ap (λ l. known.loop-row.out ++ (l ∷ specs.beside start left (drop (i + 1) right))) (known.joined.ensures.value ∙ ap (specs.joined start row) more)
+     ∙ ap (λ l. known.loop-row.out ++ l) (sym (beside_next start row left right i))
+     ∙ ap (λ l. known.loop-row.out ++ specs.beside start l (drop i right)) (sym next)
+     ∙ known.loop-row.invariant.1)

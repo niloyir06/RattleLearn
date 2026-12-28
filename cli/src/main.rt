@@ -17,6 +17,7 @@ use estimators::{
     KNeighborsRegressor, Logistic, Multinomial, OneVsRest, RandomForestClassifier, RandomForestRegressor, Rescale,
     Ridge, Standardize,
 };
+use mixed::{Beside, Full, Numbers, Piece, Text};
 use model::{Accuracy, Clusterer, Estimator, Grouper, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted, WeightedClusterer};
 use preparing::{Fill, Filler, MaxAbs, Norm, Normalize, OneHot, Ordinal, Polynomial, Robust, Threshold};
 use random::Random;
@@ -89,6 +90,13 @@ impl<'a> Words<'a> {
             items.push((0..digits.len() / 2).map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).unwrap()).collect());
         }
         items
+    }
+
+    /// Rows of numbers and two texts: a table, then the first text of each row, then the second ones.
+    fn mixed(&mut self) -> Vec<Vec<Piece>> {
+        let (numbers, first, second) = (self.matrix(), self.texts(), self.texts());
+        let texts = |i: usize| [first[i].clone(), second[i].clone()];
+        numbers.iter().enumerate().map(|(i, row)| mixed::row_of(row, &texts(i))).collect()
     }
 
     fn reading(&mut self) -> Reading {
@@ -333,6 +341,20 @@ where
     let make = |estimator| Pipeline { transformer: start.counting.clone(), estimator };
     let all: Vec<_> = ends.into_iter().map(make).collect();
     text_studies(&all, data, labels, weights)
+}
+
+/// The numbers scaled to 0 and 1, the counts of the first text or their weights, and the counts of the second text.
+type MixedStart = Beside<Numbers<Rescale>, Beside<Text<columns::Chain<Counting, Tfidf>>, Text<Counting>>>;
+
+fn mixed_start(counting: &Counting, weigh: bool) -> MixedStart {
+    let changed = Tfidf { rarity: weigh, smooth: true, sublinear: false, unit: weigh };
+    let first = Text { which: 0, inner: columns::Chain { first: counting.clone(), second: changed } };
+    let second = Text { which: 1, inner: counting.clone() };
+    Beside { first: Numbers { inner: Rescale { low: F::new(0.0), high: F::new(1.0) } }, second: Beside { first, second } }
+}
+
+fn unpack_again<T: Saved>(model: &T) -> T {
+    unpack(&pack(model)).unwrap()
 }
 
 /// The group of each row, `-` for none.
@@ -692,16 +714,16 @@ fn answer(line: &str) -> String {
         }
         name @ ("kmeans" | "kmeans-weighted") => {
             let threads = words.count();
-            let (width, rounds) = (words.count(), words.count());
+            let (width, rounds, limit) = (words.count(), words.count(), words.float());
             let start = words.matrix();
             let rows = words.matrix();
             let (centers, inertia) = if name == "kmeans" {
-                let centers = cluster::fit(&rows, width, start, rounds, threads);
+                let centers = cluster::fit(&rows, width, start, rounds, limit, threads);
                 let inertia = cluster::inertia(&centers, &rows, threads);
                 (centers, inertia)
             } else {
                 let weights = words.floats();
-                let centers = weighed_means::fit(&rows, &weights, width, start, rounds, threads);
+                let centers = weighed_means::fit(&rows, &weights, width, start, rounds, limit, threads);
                 let inertia = weighed_means::inertia(&centers, &rows, &weights, threads);
                 (centers, inertia)
             };
@@ -1254,6 +1276,51 @@ fn answer(line: &str) -> String {
                 _ => text_piped(start, numbers.iter().map(bayes).collect(), &data, &labels, &weights),
             }
         }
+        // What rows of numbers and two texts give back: their numbers and texts, and what they are changed to.
+        "pieces" => {
+            let (weigh, threads) = (words.count() == 1, words.count());
+            let counting = Counting { reading: words.reading(), least_texts: 1, most_texts: usize::MAX, most_words: usize::MAX, threads };
+            let (width, rows, points) = (words.count(), words.mixed(), words.mixed());
+            let fitted = unpack_again(&mixed_start(&counting, weigh).fit(&rows, width));
+            let full = Full.fit(&[], fitted.width_after(width));
+            let mut out = vec![fitted.width_after(width).to_string()];
+            let changed = fitted.transform_all(&points);
+            for (i, row) in points.iter().enumerate() {
+                out.push(show_all(&mixed::numbers_of(row)));
+                out.push(show_texts(&[mixed::text_of(row, 0), mixed::text_of(row, 1), mixed::text_of(row, 2)]));
+                out.push(show_spots(&changed[i..i + 1]));
+            }
+            out.extend(full.transform_all(&changed).iter().map(|row| show_all(row)));
+            out.join(" ")
+        }
+        // The same as `text_study` for rows of numbers and two texts.
+        "mixed_study" => {
+            let (name, weigh, threads) = (words.text().to_string(), words.count() == 1, words.count());
+            let (reading, least_texts) = (words.reading(), words.count());
+            let counting = Counting { reading, least_texts, most_texts: usize::MAX, most_words: usize::MAX, threads };
+            let (classes, tolerance, numbers) = (words.count(), words.float(), words.floats());
+            let (width, count, folds) = (words.count(), words.count(), words.counts());
+            let data = Data { width, count, folds, rows: words.mixed(), points: words.mixed() };
+            let (labels, weights) = (words.counts(), words.floats());
+            let start = || mixed_start(&counting, weigh);
+            match name.as_str() {
+                "logistic" => {
+                    let make = |&c| Pipeline { transformer: start(), estimator: SpotLogistic { classes, c, rounds: 100, tolerance, threads } };
+                    text_studies(&numbers.iter().map(make).collect::<Vec<_>>(), &data, &labels, &weights)
+                }
+                "tree" => {
+                    let make = |&depth: &F| {
+                        let tree = DecisionTree { classes, depth: f64::from_bits(depth.to_bits()) as usize, least: 1 };
+                        Pipeline { transformer: start(), estimator: Pipeline { transformer: Full, estimator: tree } }
+                    };
+                    text_studies(&numbers.iter().map(make).collect::<Vec<_>>(), &data, &labels, &weights)
+                }
+                _ => {
+                    let make = |&alpha| Pipeline { transformer: start(), estimator: WordBayes { classes, alpha, rest: false, threads } };
+                    text_studies(&numbers.iter().map(make).collect::<Vec<_>>(), &data, &labels, &weights)
+                }
+            }
+        }
         // The groups that any `Grouper` finds.
         "groups" => {
             let (name, threads) = (words.text().to_string(), words.count());
@@ -1630,12 +1697,12 @@ fn answer(line: &str) -> String {
             }
         }
         name @ ("random_kmeans" | "random_kmeans-weighted") => {
-            let (clusters, rounds, tries) = (words.count(), words.count(), words.count());
+            let (clusters, rounds, tolerance, tries) = (words.count(), words.count(), words.float(), words.count());
             let (starts, seed) = (words.count(), words.count() as u32);
             let threads = words.count();
             let width = words.count();
             let rows = words.matrix();
-            let settings = KMeans { clusters, rounds, tries, starts, seed, threads };
+            let settings = KMeans { clusters, rounds, tolerance, tries, starts, seed, threads };
             let model = if name == "random_kmeans" {
                 settings.fit(&rows, width)
             } else {

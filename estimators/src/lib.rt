@@ -996,17 +996,19 @@ impl Weighted for BoostingClassifier {
 // ---- K-means
 
 /// `KMeans`. It runs `starts` times, each time from other first centers, and keeps the centers with the least inertia, as
-/// `n_init` says in scikit-learn. A run ends after `rounds` rounds, or once a round moves no center, as with `tol=0`.
+/// `n_init` says in scikit-learn. A run ends after `rounds` rounds, or once a round moves the centers so little as `tolerance`
+/// says, which is `tol` in scikit-learn. It has 0.0001 there. With 0, a run goes on until no center moves.
 ///
 /// With 0 `tries` the first centers are samples that are chosen at random, as with `init="random"`. Otherwise they are
 /// far from each other, as `k-means++` chooses them, each from so many samples. scikit-learn tries 2 plus the natural
 /// logarithm of `clusters`. The same seed gives the same first centers as `RandomState` does there.
 ///
-/// A cluster that loses all its rows keeps its center, while scikit-learn moves it to a row that is far from its own.
+/// A cluster that loses all its rows gets the row that is farthest from its own center.
 #[derive(Clone, Copy)]
 pub struct KMeans {
     pub clusters: usize,
     pub rounds: usize,
+    pub tolerance: F,
     pub tries: usize,
     pub starts: usize,
     pub seed: u32,
@@ -1038,7 +1040,8 @@ impl KMeans {
     pub fn plan(&self) -> kmeans::Plan
         ensures { result ≡ specs.kmeans_plan self.now }
     {
-        kmeans::Plan { clusters: self.clusters, rounds: self.rounds, tries: self.tries, starts: self.starts, seed: self.seed }
+        let (clusters, rounds, tolerance) = (self.clusters, self.rounds, self.tolerance);
+        kmeans::Plan { clusters, rounds, tolerance, tries: self.tries, starts: self.starts, seed: self.seed }
     }
 }
 

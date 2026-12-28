@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.algebra.specs use add_to, line
 from Rattle.algebra.specs.Sums use item_table, line_table
-from Rattle.cluster.specs use AtMost, divided, gather, tallied, zeros
+from Rattle.cluster.specs use AtMost, divided, gather, passing, tallied, zeros
 from Rattle.math.specs use chosen, column, count, item, mean, part, sum_from
 use Rattle.math.specs as math
 from Rattle.math.specs.Tables use length-over, over_shift, table, table_same
@@ -16,7 +16,7 @@ from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from native.List use drop, drop_of_length-le, get_elem?, length, length-set, set, take
 from std.Option use some
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -198,3 +198,14 @@ tallied_block sizes (owner ∷ owners) [] (suc at) (suc end) order = none (part 
     none (_ ∷ _) = refl
 tallied_block sizes (owner ∷ owners) (row ∷ rows) (suc at) (suc end) order =
   tallied_block (set sizes owner (label_at owner sizes + 1)) owners rows at end omega
+
+-- A cluster without rows is noted, or not.
+pub passing_push : (test : ℕ → Bool) (done new : List ℕ) (at next n : ℕ) {all : List ℕ} → at < n → next ≡ at + 1 →
+  new ≡ done ++ cond (test at) [ at ] [] → done ++ passing test at (n - at) ≡ all → new ++ passing test next (n - next) ≡ all
+passing_push test done new at next n inside step pushed so_far =
+  let count : n - at ≡ suc (n - next) = omega only (inside, step) in
+  (λ k. pushed k ++ passing test (step k) (n - next)) ∙ append_assoc done (cond (test at) [ at ] []) (passing test (at + 1) (n - next))
+    ∙ ap (λ m. done ++ passing test at m) (sym count) ∙ so_far
+
+pub passing_done : (test : ℕ → Bool) (done : List ℕ) (at n : ℕ) → n - at ≡ 0 → done ++ passing test at (n - at) ≡ done
+passing_done test done at n past = ap (λ count. done ++ passing test at count) past ∙ append-nil done

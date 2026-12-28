@@ -1,0 +1,74 @@
+-- That a forest counts its rows right: `rows_counted` in `grower/specs/Counting.antt` holds for its samples.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.fixed.specs use whole
+from Rattle.forest.specs use class_marks, heavy, number_marks, sample_of, sampled, span_of
+from Rattle.forest.types use Mark
+from Rattle.grower.specs.Counting use Counted, low_digits
+from Rattle.math.specs use item
+from RattleGenerated.Prelude use ⊤
+from RattleIeee.Float use Float
+from native.Bits use two-pow-pos
+from native.Bool use eqb
+from native.List use get_or
+from native.Nat use mod-add-mod, mod-eq_of_lt, mod-mul-mod, mul-mod_left, pow-le-pow_right, pow-suc, zero-mod
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Each mark is in one of the first `slots`, and its weight leaves the last `digits` digits free.
+abbrev pub Roomy : (slots digits : ℕ) → List Mark → Type 0
+Roomy slots digits [] = ⊤
+Roomy slots digits (mark ∷ marks) = (mark.slot < slots) × (mark.weight % 2 ^ digits ≡ 0) × Roomy slots digits marks
+
+pub heavy_free : (weight part : Float) (digits mask : ℕ) → digits ≤ 63 → mask ≡ 2 ^ digits - 1 → heavy weight part (span_of mask) % 2 ^ digits ≡ 0
+heavy_free weight part digits mask fits is =
+  let m : ℕ = 2 ^ digits in
+  let some : 0 < m = two-pow-pos digits in
+  let few : m ≤ 9223372036854775808 = pow-le-pow_right (let e : 0 < 2 = omega in e) fits in
+  let span : (mask + 1) % 18446744073709551616 ≡ m = mod-eq_of_lt (omega only (is, few)) ∙ omega only (is, some) in
+  low_digits digits (whole weight part * ((mask + 1) % 18446744073709551616)) (omega only fits)
+    ∙ ap (λ s. whole weight part * s % m) span
+    ∙ mul-mod_left (whole weight part) m
+
+-- A row that was drawn some times still counts once.
+one_more_row : (weight often digits : ℕ) → digits ≤ 62 → weight % 2 ^ suc digits ≡ 0 →
+  (weight * often % 18446744073709551616 + 1) % 18446744073709551616 % 2 ^ suc digits ≡ 1
+one_more_row weight often digits fits free =
+  let m : ℕ = 2 ^ suc digits in
+  let half : m ≡ 2 ^ digits * 2 = pow-suc 2 digits in
+  let some : 0 < 2 ^ digits = two-pow-pos digits in
+  let small : suc digits ≤ 64 = omega only fits in
+  let nothing : weight * often % m ≡ 0 = sym (mod-mul-mod weight often m) ∙ ap (λ n. n * often % m) free ∙ ap (λ n. n % m) (let e : 0 * often ≡ 0 = omega in e) ∙ zero-mod m in
+  low_digits (suc digits) (weight * often % 18446744073709551616 + 1) small
+    ∙ sym (mod-add-mod (weight * often % 18446744073709551616) m 1)
+    ∙ ap (λ n. (n + 1) % m) (low_digits (suc digits) (weight * often) small ∙ nothing)
+    ∙ mod-eq_of_lt (omega only (half, some))
+
+pub all_counted : (slots digits place : ℕ) (marks : List Mark) (counts : List ℕ) → digits ≤ 62 → Roomy slots (suc digits) marks →
+  Counted slots (suc digits) (sampled place marks counts 1)
+all_counted slots digits place [] counts fits roomy = tt
+all_counted slots digits place (mark ∷ marks) counts fits (inside, free, roomy) =
+  go (eqb (mark.weight * get_or counts place 0 % 18446744073709551616) 0) (all_counted slots digits (place + 1) marks counts fits roomy)
+  where
+    go : (t : Bool) → Counted slots (suc digits) (sampled (place + 1) marks counts 1) →
+      Counted slots (suc digits) (cond t (sampled (place + 1) marks counts 1) (sample_of mark place (get_or counts place 0) 1 ∷ sampled (place + 1) marks counts 1))
+    go true rest = rest
+    go false rest = (inside, one_more_row mark.weight (get_or counts place 0) digits fits free, rest)
+
+-- The marks of both kinds of forest leave room. For classes, each label has to be one of the classes.
+abbrev pub Within : (classes : ℕ) → List ℕ → Type 0
+Within classes [] = ⊤
+Within classes (label ∷ labels) = (label < classes) × Within classes labels
+
+pub classes_roomy : (classes digits i : ℕ) (labels : List ℕ) (weights : List Float) (part : Float) (mask : ℕ) → digits ≤ 63 → mask ≡ 2 ^ digits - 1 →
+  Within classes labels → Roomy classes digits (class_marks i labels weights part (span_of mask))
+classes_roomy classes digits i [] weights part mask fits is within = tt
+classes_roomy classes digits i (label ∷ labels) weights part mask fits is (inside, within) =
+  (inside, heavy_free (item i weights) part digits mask fits is, classes_roomy classes digits (i + 1) labels weights part mask fits is within)
+
+pub numbers_roomy : (digits i : ℕ) (pulls weights : List Float) (scale part : Float) (mask : ℕ) → digits ≤ 63 → mask ≡ 2 ^ digits - 1 →
+  Roomy 1 digits (number_marks i pulls weights scale part (span_of mask))
+numbers_roomy digits i [] weights scale part mask fits is = tt
+numbers_roomy digits i (pull ∷ pulls) weights scale part mask fits is =
+  (omega, heavy_free (item i weights) part digits mask fits is, numbers_roomy digits (i + 1) pulls weights scale part mask fits is)

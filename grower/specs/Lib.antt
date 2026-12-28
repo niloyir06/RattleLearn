@@ -197,18 +197,20 @@ best_split limits codes samples all key =
 
 -- ---- The tree
 
-abbrev pub matches : (first sample : Sample) → Bool
-matches first sample =
-  eqb sample.slot first.slot
-    && eq (div binary64 (value sample.pull) (value sample.weight)) (div binary64 (value first.pull) (value first.weight))
+-- How much a sample pulls for what it weighs. The count of the samples has no part in it.
+abbrev pub share : Limits → Sample → Float
+share limits sample = div binary64 (value sample.pull) (value (heft limits sample.weight))
 
-abbrev pub all_match : Sample → List Sample → Bool
-all_match first [] = true
-all_match first (sample ∷ samples) = cond (matches first sample) (all_match first samples) false
+abbrev pub matches : Limits → (first sample : Sample) → Bool
+matches limits first sample = eqb sample.slot first.slot && eq (share limits sample) (share limits first)
 
-abbrev pub is_pure : List Sample → Bool
-is_pure [] = true
-is_pure (sample ∷ samples) = all_match sample (sample ∷ samples)
+abbrev pub all_match : Limits → Sample → List Sample → Bool
+all_match limits first [] = true
+all_match limits first (sample ∷ samples) = cond (matches limits first sample) (all_match limits first samples) false
+
+abbrev pub is_pure : Limits → List Sample → Bool
+is_pure limits [] = true
+is_pure limits (sample ∷ samples) = all_match limits sample (sample ∷ samples)
 
 -- Without weight there is nothing to divide by, and the answer is 0.
 abbrev pub leaf_value : Limits → List Cell → Cell → Float
@@ -233,7 +235,7 @@ abbrev pub grow : List (List ℕ) → List (List Float) → (slots : ℕ) → Li
 grow codes cuts slots limits none key samples = leaf limits (totals slots samples)
 grow codes cuts slots limits (suc depth) key samples =
   let best : Cut = best_split limits codes samples (totals slots samples) key in
-  cond (is_pure samples) (leaf limits (totals slots samples))
+  cond (is_pure limits samples) (leaf limits (totals slots samples))
     (cond (is_worth_it limits (totals slots samples) best)
       (Split best.feature (item best.bin (line best.feature cuts))
         (grow codes cuts slots limits depth (key_after key 1) (side (bins_at best.feature codes) best.bin true samples))

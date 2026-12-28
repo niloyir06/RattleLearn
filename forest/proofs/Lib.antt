@@ -51,17 +51,17 @@ drawn_counts-loop-left-preserved known =
    (λ k. specs.drawn_counts known.left.result size (known.below-i.ensures.rest k) ((new ∙ ap (specs.bumped old) known.below-i.ensures.value) k))
      ∙ ap (λ n. specs.drawn_counts n size known.loop-left.random old) (sym one) ∙ so_far.2)
 
-sampled_next : (marks : List Mark) (counts : List ℕ) (out new : List Sample) (place next often weight : ℕ) (mark : Mark) → get_elem? marks place ≡ Some mark →
+sampled_next : (marks : List Mark) (counts : List ℕ) (out new : List Sample) (place next often weight one_row : ℕ) (mark : Mark) → get_elem? marks place ≡ Some mark →
   get_or counts place 0 ≡ often → weight ≡ mark.weight * often % 18446744073709551616 → next ≡ place + 1 →
-  new ≡ cond (eqb weight 0) out (out ++ [ specs.sample_of mark place often ]) →
-  new ++ specs.sampled next (drop next marks) counts ≡ out ++ specs.sampled place (drop place marks) counts
-sampled_next marks counts out new place next often weight mark at often_is weight_is next_is new_is =
-  let rest : List Sample = specs.sampled (place + 1) (drop (place + 1) marks) counts in
-  (λ k. new_is k ++ specs.sampled (next_is k) (drop (next_is k) marks) counts)
-    ∙ either (eqb weight 0) out (specs.sample_of mark place often) rest
-    ∙ sym ((λ k. out ++ specs.sampled place (drop_next marks place at k) counts)
-        ∙ ap (λ w. out ++ cond (eqb (mark.weight * w % 18446744073709551616) 0) rest (specs.sample_of mark place w ∷ rest)) often_is
-        ∙ ap (λ w. out ++ cond (eqb w 0) rest (specs.sample_of mark place often ∷ rest)) (sym weight_is))
+  new ≡ cond (eqb weight 0) out (out ++ [ specs.sample_of mark place often one_row ]) →
+  new ++ specs.sampled next (drop next marks) counts one_row ≡ out ++ specs.sampled place (drop place marks) counts one_row
+sampled_next marks counts out new place next often weight one_row mark at often_is weight_is next_is new_is =
+  let rest : List Sample = specs.sampled (place + 1) (drop (place + 1) marks) counts one_row in
+  (λ k. new_is k ++ specs.sampled (next_is k) (drop (next_is k) marks) counts one_row)
+    ∙ either (eqb weight 0) out (specs.sample_of mark place often one_row) rest
+    ∙ sym ((λ k. out ++ specs.sampled place (drop_next marks place at k) counts one_row)
+        ∙ ap (λ w. out ++ cond (eqb (mark.weight * w % 18446744073709551616) 0) rest (specs.sample_of mark place w one_row ∷ rest)) often_is
+        ∙ ap (λ w. out ++ cond (eqb w 0) rest (specs.sample_of mark place often one_row ∷ rest)) (sym weight_is))
   where
     either : (t : _) (out : List Sample) (x : Sample) (rest : List Sample) → cond t out (out ++ [ x ]) ++ rest ≡ out ++ cond t rest (x ∷ rest)
     either true out x rest = refl
@@ -78,11 +78,11 @@ sampled-loop-place-preserved known =
         inl way ↦ get_or_at counts place way.element-counts.value 0 way.element-counts.is ∙ sym way.often-is
       | inr way ↦ get_or_past counts place 0 (grind only (way.if-place-len.is, known.len-3.ensures.value)) ∙ sym way.often-is
       ] in
-  sampled_next known.args.marks.now counts known.loop-place.out known.if-weight-ne0.out place known.place.result often weight known.element-marks.value known.element-marks.is often_is
+  sampled_next known.args.marks.now counts known.loop-place.out known.if-weight-ne0.out place known.place.result often weight known.args.one known.element-marks.value known.element-marks.is often_is
     known.wrapping_mul-weight.ensures.value known.place.is
     (elim known.if-weight-ne0.branch [
         inl way ↦ way.out-is ∙ way.push.ensures.value
-          ∙ (λ k. known.loop-place.out ++ [ record { place = place; slot = known.element-marks.value.slot; pull = way.wrapping_mul.ensures.value k; weight = known.wrapping_mul-weight.ensures.value k } ])
+          ∙ (λ k. known.loop-place.out ++ [ record { place = place; slot = known.element-marks.value.slot; pull = way.wrapping_mul.ensures.value k; weight = (way.wrapping_add.ensures.value ∙ ap (λ w. (w + known.args.one) % 18446744073709551616) known.wrapping_mul-weight.ensures.value) k } ])
           ∙ sym (when_false _ _ (let e : eqb weight 0 ≡ false = grind only (way.if-weight-ne0.is) in e))
       | inr way ↦ way.out-is ∙ sym (when_true _ _ (let e : eqb weight 0 ≡ true = grind only (way.if-weight-ne0.is) in e))
       ]) ∙ known.loop-place.invariant

@@ -1,14 +1,17 @@
 """K-means, against scikit-learn's from the same first centers."""
 
+import warnings
+
 import numpy as np
 from sklearn import datasets
 from sklearn.cluster import KMeans
 
-from harness import close, matrix, of_word, plain_distance, plain_sum, ragged, run, same_bits, wild
+from harness import close, matrix, of_word, plain_distance, ragged, run, same_bits, to_word, wild
+from lloyd import one_round, rounds_of
 
 
-def request(x, start, rounds, threads=1):
-    return f"kmeans {threads} {x.shape[1]} {rounds} {matrix(start)} {matrix(x)}"
+def request(x, start, rounds, threads=1, limit=0.0):
+    return f"kmeans {threads} {x.shape[1]} {rounds} {to_word(limit)} {matrix(start)} {matrix(x)}"
 
 
 def parts(line, x, start):
@@ -45,18 +48,69 @@ def test_real_data():
 
 
 def test_each_round_is_a_round_of_lloyd():
-    """Against plain NumPy, also before it settles and for a cluster that has no rows."""
+    """Against plain NumPy, also before it settles."""
     rng = np.random.default_rng(41)
     x = rng.normal(size=(60, 2))
-    start = np.vstack([x[:3], [[1e3, 1e3]]])
+    start = x[:4]
     centers = start.copy()
     for rounds, line in enumerate(run([request(x, start, rounds) for rounds in range(12)])):
         owners = ((x[:, None] - centers[None]) ** 2).sum(axis=2).argmin(axis=1)
         _, ours, labels = parts(line, x, start)
         close(ours, centers, rtol=1e-12, atol=1e-13)
         np.testing.assert_array_equal(labels, owners)
-        centers = np.array([x[owners == c].mean(axis=0) if (owners == c).any() else centers[c] for c in range(4)])
-    assert (ours[3] == 1e3).all()
+        centers = np.array([x[owners == c].mean(axis=0) for c in range(4)])
+
+
+def test_clusters_without_rows_get_far_ones():
+    """Some of the centers are so far away that no row belongs to them. scikit-learn leaves open which of them gets which row."""
+    rng = np.random.default_rng(39)
+    requests, cases = [], []
+    for case in range(80):
+        k, bare = int(rng.integers(1, 5)), 1 + case % 3
+        x = rng.normal(size=(k, 3))[rng.integers(0, k, 150)] * 4 + rng.normal(size=(150, 3))
+        start = np.vstack([x[:k], rng.normal(size=(bare, 3)) + 1e4])[rng.permutation(k + bare)]
+        assert one_round(x, start)[1] == bare
+        for rounds in (1, 2, 3, 300):
+            cases.append((x, start, rounds, bare))
+            requests.append(request(x, start, rounds, threads=1 + case % 2))
+    for (x, start, rounds, bare), line in zip(cases, run(requests)):
+        inertia, centers, labels = parts(line, x, start)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            theirs = KMeans(len(start), init=start, n_init=1, algorithm="lloyd", tol=0, max_iter=rounds).fit(x)
+        order = ((centers[:, None] - theirs.cluster_centers_) ** 2).sum(axis=2).argmin(axis=1)
+        assert sorted(order) == list(range(len(start))) and (bare > 1 or (order == np.arange(len(start))).all())
+        close(centers, theirs.cluster_centers_[order], rtol=1e-9, atol=1e-9)
+        np.testing.assert_array_equal(order[labels], theirs.labels_)
+        close(inertia, theirs.inertia_, rtol=1e-9)
+        assert rounds < 300 or len(set(labels)) == len(start)
+
+
+def test_rows_on_their_centers_stay():
+    """With more clusters than places, no row is away from its center, and the other centers stay where they are."""
+    x = np.repeat([[1.0, 2.0], [3.0, 4.0]], 4, axis=0)
+    start = np.array([[9.0, 9.0], [1.0, 2.0], [3.0, 4.0], [1.0, 2.0]])
+    _, centers, labels = parts(run([request(x, start, 50)])[0], x, start)
+    assert centers.tolist() == start.tolist() and labels.tolist() == [1] * 4 + [2] * 4
+    # Here only one row is away from its center, so only the first of the two clusters gets one.
+    x[0] = [1.0, 2.5]
+    _, centers, _ = parts(run([request(x, np.array([[9.0, 9.0], [1.0, 2.0], [3.0, 4.0], [8.0, 9.0]]), 1)])[0], x, start)
+    assert centers.tolist() == [[1.0, 2.5], [1.0, 2.0], [3.0, 4.0], [8.0, 9.0]]
+
+
+def test_a_limit_ends_the_rounds():
+    """At the limit itself, just below it, and far above."""
+    rng = np.random.default_rng(38)
+    for case in range(12):
+        x = rng.normal(size=(120, 2))
+        start = np.vstack([x[:4], [[50.0, 50.0]]][: 1 + case % 2])
+        steps = [start.tolist()]
+        for _ in range(8):
+            steps.append(one_round(x, steps[-1])[0])
+        shifts = [sum(plain_distance(new, old) for new, old in zip(b, a)) for a, b in zip(steps, steps[1:])]
+        for limit in (shifts[3], np.nextafter(shifts[3], 0), shifts[1], 1e9, -1.0, np.nan):
+            ours = parts(run([request(x, start, 8, limit=limit)])[0], x, start)[1]
+            same_bits(ours.ravel(), np.ravel(rounds_of(x, start, 8, limit=limit)))
 
 
 def test_inertia_never_grows():
@@ -95,18 +149,16 @@ def test_rounds_are_their_definition_to_the_bit():
     for _ in range(60):
         height, width, k = int(rng.choice([5, 63, 64, 65, 130])), int(rng.integers(1, 6)), int(rng.choice([1, 2, 7, 8, 9, 16, 17]))
         x = rng.normal(size=(height, width)) * 3
-        cases.append((x, rng.normal(size=(k, width)) * 3))
-    rounds = 3
+        # Many of these centers have no rows at first.
+        cases.append((x, rng.normal(size=(k, width)) * 6))
+    rounds, bare = 3, 0
     for (x, start), line in zip(cases, run([request(x, start, rounds) for x, start in cases])):
-        centers = start.copy()
+        centers = start
         for _ in range(rounds):
-            reaches = [[plain_distance(row, center) for center in centers] for row in x]
-            owners = np.array([int(np.argmin(reach)) for reach in reaches])
-            centers = np.array([
-                [plain_sum(x[owners == c, j]) / np.float64((owners == c).sum()) for j in range(x.shape[1])] if (owners == c).any() else centers[c]
-                for c in range(len(centers))
-            ])
-        same_bits(parts(line, x, start)[1].ravel(), centers.ravel())
+            centers, count = one_round(x, centers)
+            bare += count
+        same_bits(parts(line, x, start)[1].ravel(), np.ravel(centers))
+    assert bare > 100
 
 
 def test_ragged_and_special_rows():

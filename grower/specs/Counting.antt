@@ -1,8 +1,9 @@
 -- That the lowest digits of a sum of weights count the samples.
 
 from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌, ◌∣◌
-from Rattle.grower.specs use NONE, load, mask_from, mask_over, plus, rows_in, total_from, totals, weigh
+from Rattle.grower.specs use NONE, load, mask_from, mask_over, plus, rows_in, total_from, totals, weigh, weigh_from
 from Rattle.grower.types use Cell, Limits, Sample
+from Rattle.math.specs.Tables use over
 from RattleGenerated.Prelude use ⊤
 from native.Bits use bit_and-two-pow-sub-one, two-pow-pos
 from native.Bool use eqb, ltb
@@ -10,12 +11,13 @@ from native.List use length
 from native.Nat use add-mod-mod, dvd-mul_left, mod-add-mod, mod-eq_of_lt, mod-mod_of_dvd, pow-add, pow-suc
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- Each sample has slot 0, and its weight counts as 1 if only the last `digits` digits are looked at.
-abbrev pub Counted : (digits : ℕ) → List Sample → Type 0
-Counted digits [] = ⊤
-Counted digits (sample ∷ samples) = (sample.slot ≡ 0) × (sample.weight % 2 ^ digits ≡ 1) × Counted digits samples
+-- Each sample's slot is one of the first `slots`, and its weight counts as 1 if only the last `digits` digits are looked at.
+abbrev pub Counted : (slots digits : ℕ) → List Sample → Type 0
+Counted slots digits [] = ⊤
+Counted slots digits (sample ∷ samples) = (sample.slot < slots) × (sample.weight % 2 ^ digits ≡ 1) × Counted slots digits samples
 
 -- A word that wraps keeps its lowest digits.
 pub low_digits : (digits a : ℕ) → digits ≤ 64 → a % 18446744073709551616 % 2 ^ digits ≡ a % 2 ^ digits
@@ -36,26 +38,105 @@ one_more digits sum weight count fits one =
     ∙ ap (λ n. (sum + count + n) % 2 ^ digits) one
     ∙ ap (λ n. n % 2 ^ digits) (let e : sum + count + 1 ≡ sum + suc count = omega in e)
 
-total_counts : (digits : ℕ) → digits ≤ 64 → (sum : Cell) (samples : List Sample) → Counted digits samples →
-  (total_from sum 0 samples).weight % 2 ^ digits ≡ (sum.weight + length samples) % 2 ^ digits
-total_counts digits fits sum [] all = ap (λ n. n % 2 ^ digits) (let e : sum.weight ≡ sum.weight + 0 = omega in e)
-total_counts digits fits sum (sample ∷ samples) (first, one, all) =
-  ap (λ slot. (total_from (cond (eqb slot 0) (plus sum (load sample)) sum) 0 samples).weight % 2 ^ digits) first
-    ∙ total_counts digits fits (plus sum (load sample)) samples all
-    ∙ one_more digits sum.weight sample.weight (length samples) fits one
+-- How many samples are in a slot.
+is_here : (slot place : ℕ) → ℕ
+is_here slot place = cond (eqb slot place) 1 0
+
+in_slot : (place : ℕ) → List Sample → ℕ
+in_slot place [] = 0
+in_slot place (sample ∷ samples) = is_here sample.slot place + in_slot place samples
+
+total_counts : (slots digits : ℕ) → digits ≤ 64 → (sum : Cell) (place : ℕ) (samples : List Sample) → Counted slots digits samples →
+  (total_from sum place samples).weight % 2 ^ digits ≡ (sum.weight + in_slot place samples) % 2 ^ digits
+unfolding in_slot is_here
+total_counts slots digits fits sum place [] all = ap (λ n. n % 2 ^ digits) (let e : sum.weight ≡ sum.weight + 0 = omega in e)
+total_counts slots digits fits sum place (sample ∷ samples) (inside, one, all) = go (eqb sample.slot place)
+  (total_counts slots digits fits (plus sum (load sample)) place samples all) (total_counts slots digits fits sum place samples all)
+  where
+    go : (t : Bool) →
+      (total_from (plus sum (load sample)) place samples).weight % 2 ^ digits ≡ ((sum.weight + sample.weight) % 18446744073709551616 + in_slot place samples) % 2 ^ digits →
+      (total_from sum place samples).weight % 2 ^ digits ≡ (sum.weight + in_slot place samples) % 2 ^ digits →
+      (total_from (cond t (plus sum (load sample)) sum) place samples).weight % 2 ^ digits ≡ (sum.weight + (cond t 1 0 + in_slot place samples)) % 2 ^ digits
+    go true here there = here ∙ one_more digits sum.weight sample.weight (in_slot place samples) fits one
+      ∙ ap (λ n. (sum.weight + n) % 2 ^ digits) (let e : suc (in_slot place samples) ≡ 1 + in_slot place samples = omega in e)
+    go false here there = there ∙ ap (λ n. (sum.weight + n) % 2 ^ digits) (let e : in_slot place samples ≡ 0 + in_slot place samples = omega in e)
+
+summed : (ℕ → ℕ) → (start count : ℕ) → ℕ
+summed f start zero = 0
+summed f start (suc count) = f start + summed f (start + 1) count
+
+wrap_add : (digits a b : ℕ) → digits ≤ 64 → (a % 18446744073709551616 + b) % 2 ^ digits ≡ (a + b) % 2 ^ digits
+wrap_add digits a b fits =
+  sym (mod-add-mod (a % 18446744073709551616) (2 ^ digits) b) ∙ ap (λ n. (n + b) % 2 ^ digits) (low_digits digits a fits) ∙ mod-add-mod a (2 ^ digits) b
+
+both_mod : (m a b c d : ℕ) → a % m ≡ c % m → b % m ≡ d % m → (a + b) % m ≡ (c + d) % m
+both_mod m a b c d first second =
+  sym (mod-add-mod a m b) ∙ ap (λ n. (n + b) % m) first ∙ mod-add-mod c m b
+    ∙ sym (add-mod-mod c b m) ∙ ap (λ n. (c + n) % m) second ∙ add-mod-mod c d m
+
+weigh_sums : (digits : ℕ) → digits ≤ 64 → (total : ℕ) (f : ℕ → Cell) (g : ℕ → ℕ) → ((i : ℕ) → (f i).weight % 2 ^ digits ≡ g i % 2 ^ digits) →
+  (start count : ℕ) → weigh_from total (over f start count) % 2 ^ digits ≡ (total + summed g start count) % 2 ^ digits
+unfolding summed
+weigh_sums digits fits total f g same start zero = ap (λ n. n % 2 ^ digits) (let e : total ≡ total + 0 = omega in e)
+weigh_sums digits fits total f g same start (suc count) =
+  weigh_sums digits fits ((total + (f start).weight) % 18446744073709551616) f g same (start + 1) count
+    ∙ wrap_add digits (total + (f start).weight) (summed g (start + 1) count) fits
+    ∙ both_mod (2 ^ digits) (total + (f start).weight) (summed g (start + 1) count) (total + g start) (summed g (start + 1) count)
+        (both_mod (2 ^ digits) total (f start).weight total (g start) refl (same start)) refl
+    ∙ ap (λ n. n % 2 ^ digits) (let e : total + g start + summed g (start + 1) count ≡ total + (g start + summed g (start + 1) count) = omega in e)
+
+sum_nothing : (start count : ℕ) → summed (λ _. 0) start count ≡ 0
+unfolding summed
+sum_nothing start zero = refl
+sum_nothing start (suc count) = omega (sum_nothing (start + 1) count)
+
+sum_both : (f g : ℕ → ℕ) (start count : ℕ) → summed (λ i. f i + g i) start count ≡ summed f start count + summed g start count
+unfolding summed
+sum_both f g start zero = refl
+sum_both f g start (suc count) = omega (sum_both f g (start + 1) count)
+
+sum_past : (slot start count : ℕ) → slot < start → summed (is_here slot) start count ≡ 0
+unfolding summed is_here
+sum_past slot start zero past = refl
+sum_past slot start (suc count) past =
+  let other : eqb slot start ≡ false = grind only (past) in
+  (λ k. cond (other k) 1 0 + sum_past slot (start + 1) count (let e : slot < start + 1 = omega only past in e) k)
+
+sum_here : (slot start count : ℕ) → start ≤ slot → slot < start + count → summed (is_here slot) start count ≡ 1
+unfolding summed is_here
+sum_here slot start zero from to = absurd (omega only (from, to))
+sum_here slot start (suc count) from to =
+  let cases : (slot ≡ start) ⊎ (start + 1 ≤ slot) = omega only from in
+  elim cases [
+      inl here ↦
+        let test : eqb slot start ≡ true = grind only (here) in
+        (λ k. cond (test k) 1 0 + sum_past slot (start + 1) count (let e : slot < start + 1 = omega only here in e) k)
+    | inr later ↦
+        let test : eqb slot start ≡ false = grind only (later) in
+        (λ k. cond (test k) 1 0 + sum_here slot (start + 1) count later (let e : slot < start + 1 + count = omega only to in e) k)
+    ]
+
+-- Each sample is in one slot.
+sum_slots : (slots digits : ℕ) (samples : List Sample) → Counted slots digits samples → summed (λ place. in_slot place samples) 0 slots ≡ length samples
+unfolding in_slot
+sum_slots slots digits [] all = sum_nothing 0 slots
+sum_slots slots digits (sample ∷ samples) (inside, one, all) =
+  sum_both (is_here sample.slot) (λ place. in_slot place samples) 0 slots
+    ∙ (λ k. sum_here sample.slot 0 slots omega (let e : sample.slot < 0 + slots = omega only inside in e) k + sum_slots slots digits samples all k)
+    ∙ (let e : 1 + length samples ≡ suc (length samples) = omega in e)
 
 -- So what a mask leaves of the weight of a node is the number of its samples, if there are fewer than it has room for.
 -- And as a cut's sides are nodes too, `is_enough` compares the true number of samples on each side.
-pub rows_counted : (limits : Limits) (digits : ℕ) (samples : List Sample) → digits ≤ 64 → limits.mask ≡ 2 ^ digits - 1 → Counted digits samples →
-  length samples < 2 ^ digits → rows_in limits (weigh (totals 1 samples)) ≡ length samples
-rows_counted limits digits samples fits mask all few =
-  let total : ℕ = (total_from NONE 0 samples).weight in
-  ap (bit_and ((0 + total) % 18446744073709551616)) mask
-    ∙ bit_and-two-pow-sub-one digits ((0 + total) % 18446744073709551616)
-    ∙ low_digits digits (0 + total) fits
-    ∙ ap (λ n. n % 2 ^ digits) (let e : 0 + total ≡ total = omega in e)
-    ∙ total_counts digits fits NONE samples all
-    ∙ ap (λ n. n % 2 ^ digits) (let e : 0 + length samples ≡ length samples = omega in e)
+pub rows_counted : (limits : Limits) (slots digits : ℕ) (samples : List Sample) → digits ≤ 64 → limits.mask ≡ 2 ^ digits - 1 → Counted slots digits samples →
+  length samples < 2 ^ digits → rows_in limits (weigh (totals slots samples)) ≡ length samples
+rows_counted limits slots digits samples fits mask all few =
+  let total : ℕ = weigh (totals slots samples) in
+  ap (bit_and total) mask
+    ∙ bit_and-two-pow-sub-one digits total
+    ∙ weigh_sums digits fits 0 (λ place. total_from NONE place samples) (λ place. in_slot place samples)
+        (λ place. total_counts slots digits fits NONE place samples all ∙ ap (λ n. n % 2 ^ digits) (let e : 0 + in_slot place samples ≡ in_slot place samples = omega in e)) 0 slots
+    ∙ ap (λ n. n % 2 ^ digits) (let e : 0 + summed (λ place. in_slot place samples) 0 slots ≡ summed (λ place. in_slot place samples) 0 slots = omega in e)
+    ∙ ap (λ n. n % 2 ^ digits) (sum_slots slots digits samples all)
     ∙ mod-eq_of_lt few
 
 -- What a search for a mask finds.

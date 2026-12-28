@@ -103,12 +103,21 @@ all_sums width centers cluster sums (some ∷ parts) inside size =
       (item_table (λ j. add binary64 (item j sums) (item j (line cluster (piece width centers some)))) (length sums) j (omega only (below, size))
         ∙ ap (add binary64 (item j sums)) (piece_sum width centers some cluster j inside below)))
 
+-- What the loops add up is the total.
+total_at : (width : ℕ) (centers all : List (List Float)) (cluster : ℕ) → cluster < length centers →
+  (j : ℕ) → j < suc width → item j (add_sums cluster (nothing width) (pieces width centers all)) ≡ total centers all cluster j
+total_at width centers all cluster inside j below =
+  let sums = all_sums width centers cluster (nothing width) (cuts all) inside (length-over _ 0 (suc width)) in
+  sums.1 j below ∙ ap (λ x. sum_from x (map (λ some. cluster_sum centers some cluster j) (cuts all))) (item_table (λ _. math.zero) (suc width) j below)
+
+pub total_is : (width : ℕ) (centers all : List (List Float)) (cluster : ℕ) → cluster < length centers →
+  item 0 (add_sums cluster (nothing width) (pieces width centers all)) ≡ total centers all cluster 0
+total_is width centers all cluster inside = total_at width centers all cluster inside 0 omega
+
 pub moved_is : (width : ℕ) (centers all : List (List Float)) (cluster : ℕ) → cluster < length centers →
   divided width (add_sums cluster (nothing width) (pieces width centers all)) (line cluster centers) ≡ table (moved_item centers all cluster) width
 moved_is width centers all cluster inside =
-  let sums = all_sums width centers cluster (nothing width) (cuts all) inside (length-over _ 0 (suc width)) in
-  let is : (j : ℕ) → j < suc width → item j (add_sums cluster (nothing width) (pieces width centers all)) ≡ total centers all cluster j = λ j below.
-      sums.1 j below ∙ ap (λ x. sum_from x (map (λ some. cluster_sum centers some cluster j) (cuts all))) (item_table (λ _. math.zero) (suc width) j below) in
+  let is = total_at width centers all cluster inside in
   let weight = is 0 omega in
   table_same _ _ width (λ j below. λ k.
     cond (lt math.zero (weight k)) (div binary64 (is (suc j) omega k) (weight k)) (item j (line cluster centers)))

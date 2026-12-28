@@ -352,15 +352,16 @@ pub fn totals(samples: &[Sample], slots: usize) -> Vec<Cell>
 }
 
 /// Whether all samples would get the same value in the same slot, so that there is nothing to tell apart.
-pub fn is_pure(samples: &[Sample]) -> bool
-    ensures { result ≡ specs.is_pure samples.now }
+pub fn is_pure(samples: &[Sample], limits: &Limits) -> bool
+    ensures { result ≡ specs.is_pure limits.now samples.now }
 {
     if samples.len() == 0 {
         return true;
     }
     let first = samples[0];
+    let share = value(first.pull) / value(heft(first.weight, limits));
     for sample in samples {
-        if (sample.slot != first.slot) | !(value(sample.pull) / value(sample.weight) == value(first.pull) / value(first.weight)) {
+        if (sample.slot != first.slot) | !(value(sample.pull) / value(heft(sample.weight, limits)) == share) {
             return false;
         }
     }
@@ -409,7 +410,7 @@ pub fn grow(
     }
 {
     let all = totals(samples, slots);
-    if depth == 0 || is_pure(samples) {
+    if depth == 0 || is_pure(samples, limits) {
         return leaf(&all, limits);
     }
     let best = best_split(codes, samples, &all, limits, key, room);
@@ -649,7 +650,7 @@ pub fn grow_one(
     }
     total_if { 1 < threads → 2 + threads < this-call.lock_limit }
 {
-    if depth == 0 || is_pure(samples) {
+    if depth == 0 || is_pure(samples, limits) {
         return leaf(&[all], limits);
     }
     let best = first_split(&sums, all, limits);

@@ -6,7 +6,8 @@
 #![targets("x86_64-linux")]
 #![total]
 
-use math::F;
+use algebra::spreads;
+use math::{F, mean};
 use random::Random;
 use seeding::{scattered, spread};
 
@@ -14,8 +15,11 @@ use seeding::{scattered, spread};
 #[derive(Clone, Copy)]
 pub struct Plan {
     pub clusters: usize,
-    /// The most rounds of one run. A run ends sooner if a round moves no center.
+    /// The most rounds of one run.
     pub rounds: usize,
+    /// A run ends sooner if a round moves the centers by no more than this times the mean of the columns' variances. How far
+    /// they move is the sum of their squared distances. With 0, it ends once no center moves.
+    pub tolerance: F,
     /// How many samples to try for each of the first centers, as `k-means++` does. With 0, they are random samples.
     pub tries: usize,
     /// How many runs there are, each from other first centers. 0 is like 1.
@@ -35,15 +39,22 @@ pub fn first_centers(rows: &[Vec<F>], weights: &[F], clusters: usize, tries: usi
     spread(rows, weights, clusters, tries, random, threads)
 }
 
+/// The rounds end once the centers move by no more than this.
+pub fn limit_of(rows: &[Vec<F>], width: usize, tolerance: F) -> F
+    ensures { result ≡ specs.limit_of rows.now width tolerance }
+{
+    if F::new(0.0) < tolerance { tolerance * mean(&spreads(rows, width).1) } else { F::new(0.0) }
+}
+
 /// Where the rounds lead from these centers.
-pub fn settled(rows: &[Vec<F>], weights: &[F], width: usize, start: Vec<Vec<F>>, rounds: usize, threads: usize) -> Vec<Vec<F>>
-    ensures { result ≡ specs.settled rows.now weights.now width start rounds }
+pub fn settled(rows: &[Vec<F>], weights: &[F], width: usize, start: Vec<Vec<F>>, rounds: usize, limit: F, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.settled rows.now weights.now width start rounds limit }
     total_if { 2 < this-call.lock_limit }
 {
     if weights.len() == rows.len() {
-        return weighed_means::fit(rows, weights, width, start, rounds, threads);
+        return weighed_means::fit(rows, weights, width, start, rounds, limit, threads);
     }
-    cluster::fit(rows, width, start, rounds, threads)
+    cluster::fit(rows, width, start, rounds, limit, threads)
 }
 
 /// How far the rows are from their centers: the sum of the squared distances, each times the row's weight.
@@ -58,13 +69,13 @@ pub fn inertia(centers: &[Vec<F>], rows: &[Vec<F>], weights: &[F], threads: usiz
 }
 
 /// One run.
-pub fn run(rows: &[Vec<F>], weights: &[F], width: usize, plan: &Plan, random: &mut Random, threads: usize) -> Vec<Vec<F>>
-    ensures value { result ≡ (specs.run rows.now weights.now width plan.now random.old).0 }
-    ensures rest { random.new ≡ (specs.run rows.now weights.now width plan.now random.old).1 }
+pub fn run(rows: &[Vec<F>], weights: &[F], width: usize, plan: &Plan, limit: F, random: &mut Random, threads: usize) -> Vec<Vec<F>>
+    ensures value { result ≡ (specs.run rows.now weights.now width plan.now limit random.old).0 }
+    ensures rest { random.new ≡ (specs.run rows.now weights.now width plan.now limit random.old).1 }
     total_if { 2 < this-call.lock_limit }
 {
     let first = first_centers(rows, weights, plan.clusters, plan.tries, random, threads);
-    settled(rows, weights, width, first, plan.rounds, threads)
+    settled(rows, weights, width, first, plan.rounds, limit, threads)
 }
 
 /// The centers of the run that has the least inertia. Of equally good ones it is the first.
@@ -72,15 +83,16 @@ pub fn fit(rows: &[Vec<F>], weights: &[F], width: usize, plan: &Plan, threads: u
     ensures { result ≡ specs.fit rows.now weights.now width plan.now }
     total_if { 2 < this-call.lock_limit }
 {
+    let limit = limit_of(rows, width, plan.tolerance);
     let mut random = Random::new(plan.seed);
-    let mut best = run(rows, weights, width, plan, &mut random, threads);
+    let mut best = run(rows, weights, width, plan, limit, &mut random, threads);
     if plan.starts < 2 {
         return best;
     }
     let mut least = inertia(&best, rows, weights, threads);
     let mut left = plan.starts - 1;
     while 0 < left {
-        let next = run(rows, weights, width, plan, &mut random, threads);
+        let next = run(rows, weights, width, plan, limit, &mut random, threads);
         let reached = inertia(&next, rows, weights, threads);
         if reached < least {
             best = next;

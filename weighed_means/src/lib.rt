@@ -1,15 +1,17 @@
 //! Lloyd's k-means for rows that don't all count the same, as `KMeans` runs it with a `sample_weight`.
 //!
 //! A center moves to the mean of its rows, where each row counts as much as it weighs. A cluster whose rows weigh nothing
-//! keeps its center. The weights don't change which center is the nearest one, so `cluster::labels` gives the clusters.
+//! gets a row that is far from its own center. The weights don't change which center is the nearest one, so `cluster::labels` gives the clusters.
 //!
 //! There has to be one weight for each row. `weighing::usable` tells whether weights make sense.
 
 #![targets("x86_64-linux")]
 #![total]
 
+ghost { from Rattle.math.specs.Tables use table };
+
 use algebra::{add_to, line, times};
-use cluster::{BLOCK, PIECE, gaps, labels, labels_by, same_rows, useful};
+use cluster::{BLOCK, PIECE, gaps, handed, labels, labels_by, labels_split, same_rows, shift, useful};
 use math::{F, item, sum};
 use neighbors::is_full;
 
@@ -71,6 +73,19 @@ fn least(a: usize, b: usize) -> usize
     if a < b { a } else { b }
 }
 
+/// The sums of so many clusters before any row is added.
+fn blank(width: usize, clusters: usize) -> Vec<Vec<F>>
+    ensures { result ≡ table (λ _. specs.nothing width) clusters }
+{
+    let mut sums: Vec<Vec<F>> = Vec::with_capacity(clusters);
+    let mut c = 0;
+    'start: while c < clusters {
+        sums.push(nothing(width));
+        c += 1;
+    }
+    sums
+}
+
 /// The sums of all clusters in some rows.
 pub fn piece(rows: &[Vec<F>], weights: &[F], width: usize, full: bool, centers: &[Vec<F>]) -> Vec<Vec<F>>
     ensures {
@@ -78,12 +93,7 @@ pub fn piece(rows: &[Vec<F>], weights: &[F], width: usize, full: bool, centers: 
           result ≡ specs.piece width centers.now (specs.marked weights.now rows.now)
     }
 {
-    let mut sums: Vec<Vec<F>> = Vec::with_capacity(centers.len());
-    let mut c = 0;
-    'start: while c < centers.len() {
-        sums.push(nothing(width));
-        c += 1;
-    }
+    let mut sums = blank(width, centers.len());
     let size = least(rows.len(), weights.len());
     let mut at = 0;
     'blocks: while at < size {
@@ -160,39 +170,94 @@ pub fn moved_center(sums: &[F], width: usize, old: &[F]) -> Vec<F>
     out
 }
 
-/// Each center moved to the mean of the rows that it is nearest to.
-pub fn moved(rows: &[Vec<F>], weights: &[F], width: usize, full: bool, centers: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+/// Each center moved to the mean of the rows that it is nearest to, and the clusters whose rows weigh nothing. Those keep
+/// their centers.
+pub fn moved(rows: &[Vec<F>], weights: &[F], width: usize, full: bool, centers: &[Vec<F>], threads: usize) -> (Vec<Vec<F>>, Vec<usize>)
     ensures {
         (full ≡ true → specs.is_full rows.now width ≡ true) → length weights.now ≡ length rows.now →
-          result ≡ specs.moved width centers.now (specs.marked weights.now rows.now)
+          result ≡ (specs.moved width centers.now (specs.marked weights.now rows.now), specs.bare centers.now (specs.marked weights.now rows.now))
     }
     total_if { 2 < this-call.lock_limit }
 {
     let all = pieces_split(rows, weights, width, full, centers, threads);
     let mut out = Vec::with_capacity(centers.len());
+    let mut bare = Vec::new();
     let mut c = 0;
     'finish: while c < centers.len() {
         let mut sums = nothing(width);
         for some in &all {
             add_to(&mut sums, line(some, c));
         }
+        if !(F::new(0.0) < item(&sums, 0)) {
+            bare.push(c);
+        }
         out.push(moved_center(&sums, width, line(centers, c)));
+        c += 1;
+    }
+    (out, bare)
+}
+
+/// The distances, but 0 for a row that weighs nothing.
+fn far(weights: &[F], gaps: &[F]) -> Vec<F>
+    ensures { result ≡ specs.far weights.now gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    let mut i = 0;
+    while (i < weights.len()) && (i < gaps.len()) {
+        out.push(if F::new(0.0) < weights[i] { gaps[i] } else { F::new(0.0) });
+        i += 1;
+    }
+    out
+}
+
+/// The mean of each cluster's rows if these are the rows' clusters. One whose rows weigh nothing keeps its center.
+fn means(rows: &[Vec<F>], weights: &[F], width: usize, centers: &[Vec<F>], owners: &[usize]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.means width centers.now rows.now weights.now owners.now }
+{
+    let mut sums = blank(width, centers.len());
+    gather(&mut sums, owners, rows, weights);
+    let mut out = Vec::with_capacity(centers.len());
+    let mut c = 0;
+    while c < centers.len() {
+        out.push(moved_center(line(&sums, c), width, line(centers, c)));
         c += 1;
     }
     out
 }
 
-/// The centers after `rounds` rounds from the ones at the start. Once a round moves no center, it leaves out the others.
-pub fn fit(rows: &[Vec<F>], weights: &[F], width: usize, start: Vec<Vec<F>>, rounds: usize, threads: usize) -> Vec<Vec<F>>
-    ensures { length weights.now ≡ length rows.now → result ≡ specs.fit rows.now weights.now width start rounds }
+/// One round: each center moves to the mean of its rows, and one whose rows weigh nothing to a row that is far from its own
+/// center.
+pub fn renewed(rows: &[Vec<F>], weights: &[F], width: usize, full: bool, centers: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures {
+        (full ≡ true → specs.is_full rows.now width ≡ true) → length weights.now ≡ length rows.now →
+          result ≡ specs.renewed width centers.now rows.now weights.now
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (next, bare) = moved(rows, weights, width, full, centers, threads);
+    if bare.len() == 0 {
+        return next;
+    }
+    let owners = labels_split(centers, rows, width, full, threads);
+    let far = far(weights, &gaps(centers, rows, &owners));
+    means(rows, weights, width, centers, &handed(owners, far, &bare))
+}
+
+/// The centers after `rounds` rounds from the ones at the start, or after the first round that moves them by no more than
+/// `limit`. Once a round moves no center, it leaves out the others.
+pub fn fit(rows: &[Vec<F>], weights: &[F], width: usize, start: Vec<Vec<F>>, rounds: usize, limit: F, threads: usize) -> Vec<Vec<F>>
+    ensures { length weights.now ≡ length rows.now → result ≡ specs.fit rows.now weights.now width start rounds limit }
     total_if { 2 < this-call.lock_limit }
 {
     let full = is_full(rows, width);
     let mut centers = start;
     let mut round = 0;
     while round < rounds {
-        let next = moved(rows, weights, width, full, &centers, threads);
+        let next = renewed(rows, weights, width, full, &centers, threads);
         if same_rows(&next, &centers) {
+            return next;
+        }
+        if shift(&next, &centers) <= limit {
             return next;
         }
         centers = next;

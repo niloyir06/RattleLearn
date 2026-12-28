@@ -8,14 +8,15 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
 pub from Rattle.algebra.specs use columns, line, parts, zeros
 from Rattle.algebra.specs use add_to
 pub from Rattle.math.specs use argmin
-from Rattle.math.specs use chosen, column, count, item, squared_distance, sum
+from Rattle.math.specs use argmax, chosen, column, count, item, squared_distance, sum, zero as zero_float
 from Rattle.math.specs.Tables use table
 pub from Rattle.neighbors.specs use AllLong, ArePacked, SameLength, all_reaches, is_full, label_at
 from RattleIeee.Arithmetic use div
+from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64
 from native.Bool use eqb
 from native.List use drop, length, set, take
-from std.Bool use cond
+from std.Bool use Bool, cond
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Path use ◌≡◌
 
@@ -94,16 +95,53 @@ abbrev pub add_sizes : ℕ → ℕ → List Piece → ℕ
 add_sizes cluster size [] = size
 add_sizes cluster size (some ∷ more) = add_sizes cluster (size + label_at cluster some.1) more
 
-abbrev pub rounds_from : ℕ → (rows : List (List Float)) → ℕ → (centers : List (List Float)) → List (List Float)
-rounds_from width rows zero centers = centers
-rounds_from width rows (suc rounds) centers = rounds_from width rows rounds (moved width centers rows)
-
-abbrev pub fit : List (List Float) → ℕ → List (List Float) → ℕ → List (List Float)
-fit rows width start rounds = rounds_from width rows rounds start
-
 abbrev pub gaps : (centers rows : List (List Float)) → List ℕ → List Float
 gaps centers rows owners =
   table (λ i. squared_distance (line i rows) (line (label_at i owners) centers)) (length rows)
+
+-- ---- Clusters that lost all their rows
+
+-- The numbers from `at` on that pass a test, among so many.
+abbrev pub passing : (ℕ → Bool) → (at count : ℕ) → List ℕ
+passing test at zero = []
+passing test at (suc count) = cond (test at) [ at ] [] ++ passing test (at + 1) count
+
+-- The clusters without rows.
+abbrev pub bare : (centers rows : List (List Float)) → List ℕ
+bare centers rows = passing (λ c. eqb (cluster_size centers rows c 0) 0) 0 (length centers)
+
+-- Each cluster without rows gets the row that is farthest from its own center, unless that row lies on it.
+abbrev pub handed : (owners : List ℕ) (far : List Float) (clusters : List ℕ) → List ℕ
+handed owners far [] = owners
+handed owners far (cluster ∷ clusters) =
+  cond (lt zero_float (item (argmax far) far)) (handed (set owners (argmax far) cluster) (set far (argmax far) zero_float) clusters) owners
+
+-- The mean of each cluster's rows if these are the rows' clusters. One without rows keeps its center.
+abbrev pub means : ℕ → (centers rows : List (List Float)) → List ℕ → List (List Float)
+means width centers rows owners =
+  table (λ c. divided (line c (gather (table (λ _. zeros width) (length centers)) owners rows))
+      (label_at c (tallied (table (λ _. 0) (length centers)) owners rows)) (line c centers)) (length centers)
+
+-- ---- The rounds
+
+abbrev pub renewed : ℕ → (centers rows : List (List Float)) → List (List Float)
+renewed width centers rows =
+  cond (eqb (length (bare centers rows)) 0) (moved width centers rows)
+    (means width centers rows (handed (labels centers rows) (gaps centers rows (labels centers rows)) (bare centers rows)))
+
+-- How far the centers moved: the sum of their squared distances.
+abbrev pub shift : (next centers : List (List Float)) → Float
+shift next centers = sum (table (λ c. squared_distance (line c next) (line c centers)) (length next))
+
+-- The rounds end early once the centers move by no more than `limit`.
+abbrev pub rounds_from : ℕ → (rows : List (List Float)) → (limit : Float) → ℕ → (centers : List (List Float)) → List (List Float)
+rounds_from width rows limit zero centers = centers
+rounds_from width rows limit (suc rounds) centers =
+  cond (le (shift (renewed width centers rows) centers) limit) (renewed width centers rows)
+    (rounds_from width rows limit rounds (renewed width centers rows))
+
+abbrev pub fit : List (List Float) → ℕ → List (List Float) → ℕ → Float → List (List Float)
+fit rows width start rounds limit = rounds_from width rows limit rounds start
 
 abbrev pub inertia : (centers rows : List (List Float)) → Float
 inertia centers rows = sum (gaps centers rows (labels centers rows))

@@ -1,0 +1,46 @@
+-- Rows of numbers and texts, and what two transformers make of them side by side.
+
+pub mod Laws
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌
+from Rattle.mixed.types use Letter, Number, Piece
+from Rattle.spots.specs use spots_from
+from Rattle.spots.types use Spot
+from RattleIeee.Float use Float
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+pub from Rattle.spots.specs use full
+
+abbrev pub numbers_of : List Piece → List Float
+numbers_of [] = []
+numbers_of (Number x ∷ row) = x ∷ numbers_of row
+numbers_of (Letter text byte ∷ row) = numbers_of row
+
+abbrev pub text_of : (which : ℕ) → List Piece → List ℕ
+text_of which [] = []
+text_of which (Number x ∷ row) = text_of which row
+text_of which (Letter text byte ∷ row) = cond (eqb text which) (byte ∷ text_of which row) (text_of which row)
+
+abbrev pub lettered : (i : ℕ) → List (List ℕ) → List Piece
+lettered i [] = []
+lettered i (text ∷ texts) = map (Letter i) text ++ lettered ((i + 1) % 18446744073709551616) texts
+
+abbrev pub row_of : List Float → List (List ℕ) → List Piece
+row_of numbers texts = map Number numbers ++ lettered 0 texts
+
+-- The items that aren't 0.
+abbrev pub sparse : List Float → List Spot
+sparse row = spots_from 0 row
+
+abbrev pub moved : (start : ℕ) → Spot → Spot
+moved start spot = record { at = (start + spot.at) % 18446744073709551616; value = spot.value }
+
+abbrev pub joined : (start : ℕ) → (row more : List Spot) → List Spot
+joined start row more = row ++ map (moved start) more
+
+abbrev pub beside : (start : ℕ) → (left right : List (List Spot)) → List (List Spot)
+beside start [] right = []
+beside start (row ∷ left) [] = joined start row [] ∷ beside start left []
+beside start (row ∷ left) (more ∷ right) = joined start row more ∷ beside start left right

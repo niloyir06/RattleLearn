@@ -10,10 +10,11 @@ from sklearn.ensemble import (
 )
 from sklearn.metrics import accuracy_score, r2_score
 from sklearn.model_selection import train_test_split
-from sklearn.tree import DecisionTreeRegressor
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 import histogram as plain
 from harness import SPECIAL, close, counts, floats, matrix, of_word, run, same_bits, to_word, vector
+from test_tree import compare
 
 FOREST = dict(trees=3, depth=5, least=1, tries=2, bins=16, seed=0, bootstrap=True)
 BOOSTING = dict(rounds=4, depth=3, tries=3, bins=16, seed=0, rows=0, least=1.0, ridge=0.0, gain=0.0, rate=0.3)
@@ -122,7 +123,7 @@ def test_forest_by_its_definition():
     requests, expected = [], []
     for rng, index, x in tables(4, 160):
         plan = dict(
-            FOREST, depth=int(rng.integers(0, 7)), least=int(rng.integers(0, 4)), tries=int(rng.integers(0, 6)),
+            FOREST, depth=int(rng.integers(0, 7)), least=int(rng.choice([0, 1, 2, 3, 6])), tries=int(rng.integers(0, 6)),
             bins=int(rng.choice([2, 7, 255])), seed=int(rng.integers(0, 2**32)), bootstrap=bool(index % 3),
         )
         classes, points = int(rng.integers(1, 5)), np.vstack([x, rng.normal(size=(5, x.shape[1]))])
@@ -240,6 +241,59 @@ def test_one_whole_tree_against_scikit_learn():
         close(ours, DecisionTreeRegressor(max_depth=depth, random_state=0).fit(x, targets).predict(x), rtol=1e-9, atol=1e-9)
 
 
+@pytest.mark.parametrize("weighted", [False, True])
+@pytest.mark.parametrize("bootstrap", [False, True])
+@pytest.mark.parametrize("least", [0, 1, 2, 5, 30, 126])
+def test_a_least_number_of_rows_against_scikit_learn(least, bootstrap, weighted):
+    """`min_samples_leaf` counts the rows that were drawn and weigh something, however often and whatever they weigh."""
+    rng = np.random.default_rng([least, bootstrap, weighted])
+    for seed, depth in enumerate((2, 5, 30)):
+        x = rng.permuted(np.tile(np.arange(250.0), (4, 1)), axis=1).T
+        targets = rng.normal(size=250) + x[:, 1] / 50
+        labels = np.digitize(targets, [1.5, 3.5])
+        weights = rng.random(250) * 3 + 0.01 if weighted else rng.integers(1, 3, size=250) / 2 + 0.25
+        weights[rng.random(250) < 0.2] = 0.0
+        plan = dict(FOREST, trees=1, depth=depth, least=least, tries=4, bins=255, seed=seed, bootstrap=bootstrap)
+        times = np.ones(250)
+        if bootstrap:
+            random = np.random.RandomState(plain.key_after(seed, 0) % 2**32)
+            times = np.bincount([random.randint(250) for _ in x], minlength=250)
+        options = dict(max_depth=depth, min_samples_leaf=max(least, 1), random_state=0)
+        requests = [forest_request("numbers", plan, 1, x, targets, x, weights=weights), forest_request("classes", plan, 3, x, labels, x, weights=weights)]
+        numbers, shares = [line.split() for line in run(requests)]
+        here = times * weights > 0
+        theirs = DecisionTreeRegressor(**options).fit(x, targets, sample_weight=times * weights)
+        close(floats(" ".join(numbers[:250]))[here], theirs.predict(x)[here], rtol=1e-8, atol=1e-8)
+        # For classes, many cuts are equally good. Where the trees take different ones, `compare` checks that they are.
+        # From there on, it checks that no cut would be better than ours.
+        theirs = DecisionTreeClassifier(**options).fit(x, labels, sample_weight=times * weights)
+        tree, seen = tree_of(iter(shares[1000:]), 3), dict(same=0, tied=0, searched=0)
+        compare(with_arrays(tree), theirs.tree_, 0, x[here], labels[here], (times * weights)[here], 3, depth, seen, 1e-10, least)
+        same_bits(floats(" ".join(shares[250:1000])), np.ravel([plain.leaf_of(tree, row) for row in x]))
+        assert not isinstance(tree, tuple) or min(len(rows) for rows in leaves_of(tree, np.flatnonzero(here), x)) >= least
+
+
+def with_arrays(tree):
+    return (*tree[:2], with_arrays(tree[2]), with_arrays(tree[3])) if isinstance(tree, tuple) else np.array(tree)
+
+
+def leaves_of(tree, rows, x):
+    """The rows in each leaf."""
+    if not isinstance(tree, tuple):
+        return [rows]
+    low = x[rows, tree[0]] <= tree[1]
+    return leaves_of(tree[2], rows[low], x) + leaves_of(tree[3], rows[~low], x)
+
+
+def test_a_large_least_number_of_rows_makes_one_leaf():
+    x, targets = np.arange(20.0)[:, None], np.arange(20.0)
+    for least, leaves in ((10, 2), (11, 1), (2**40, 1), (2**63, 1)):
+        plan = dict(FOREST, trees=1, least=least, tries=1, bootstrap=False, bins=255, depth=1)
+        words = iter(run([forest_request("numbers", plan, 1, x, targets, x)])[0].split())
+        of_words(words, 21)
+        assert len(leaves_of(tree_of(words, 1), np.arange(20), x)) == leaves
+
+
 def first_difference(ours, nodes, at, rows, x):
     """The rows of the first node where the trees differ, and both cuts there. scikit-learn's is None at a leaf."""
     node = nodes[at]
@@ -308,15 +362,16 @@ SETS = [
 ]
 
 
+@pytest.mark.parametrize("least", [1, 5, 20])
 @pytest.mark.parametrize("name, load, classes", SETS)
-def test_as_good_as_scikit_learn_on_real_data(name, load, classes):
+def test_as_good_as_scikit_learn_on_real_data(name, load, classes, least):
     """What is random differs, so this compares how good both are on rows that they haven't seen."""
     x, y = load(return_X_y=True)
     ours, theirs = {"forest": [], "boosting": []}, {"forest": [], "boosting": []}
     for seed in range(3):
         train, test, seen, truth = train_test_split(x, y, test_size=0.3, random_state=seed)
         tries = max(1, int(math.sqrt(x.shape[1]))) if classes else x.shape[1]
-        plan = dict(FOREST, trees=60, depth=1000, tries=tries, bins=255, seed=seed)
+        plan = dict(FOREST, trees=60, depth=1000, least=least, tries=tries, bins=255, seed=seed)
         few = 20 if classes == 10 else 60
         boosting = dict(BOOSTING, rounds=few, depth=3, tries=x.shape[1], bins=255, rate=0.1, least=1e-3 if classes else 20.0)
         kinds = ("classes", "chances" if classes == 2 else "classes") if classes else ("numbers", "numbers")
@@ -326,9 +381,9 @@ def test_as_good_as_scikit_learn_on_real_data(name, load, classes):
         ])
         options = dict(max_iter=few, max_depth=3, max_leaf_nodes=None, early_stopping=False)
         if classes:
-            models = RandomForestClassifier(60, random_state=seed), HistGradientBoostingClassifier(**options)
+            models = RandomForestClassifier(60, min_samples_leaf=least, random_state=seed), HistGradientBoostingClassifier(**options)
         else:
-            models = RandomForestRegressor(60, random_state=seed), HistGradientBoostingRegressor(**options)
+            models = RandomForestRegressor(60, min_samples_leaf=least, random_state=seed), HistGradientBoostingRegressor(**options)
         score = accuracy_score if classes else r2_score
         for which, kind, line, model in zip(ours, kinds, lines, models):
             words = line.split()[: len(test)]

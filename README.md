@@ -21,8 +21,8 @@ This is an experiment, not a finished product. It has no Python interface: you u
 | **Linear models** | least squares, ridge, lasso, elastic net, logistic regression for two or more classes |
 | **Trees** | decision trees for classes and for numbers, random forests, histogram gradient boosting with early stopping |
 | **Other models** | nearest neighbours (with a search tree where that is faster, and votes weighed by distance if you like), Gaussian naive Bayes |
-| **Clustering** | k-means with k-means++, several starts and row weights, DBSCAN, hierarchical clustering (Ward, average, complete and single linkage) |
-| **Text** | word counts and TF-IDF as sparse rows, with naive Bayes and logistic regression for them. Pipelines, cross-validation and grid search take texts too |
+| **Clustering** | k-means with k-means++, several starts, a tolerance and row weights, DBSCAN, hierarchical clustering (Ward, average, complete and single linkage) |
+| **Text** | word counts and TF-IDF as sparse rows, with naive Bayes and logistic regression for them. Pipelines, cross-validation and grid search take texts too, also rows with both texts and numbers |
 | **Preparing data** | scalers, filling gaps, one-hot and ordinal encoding, polynomial features, PCA, transformers for each column |
 | **Choosing a model** | pipelines, cross-validation, grid search, permutation importance, partial dependence |
 | **Scores** | accuracy, precision, recall, F1, ROC AUC, log loss, R², MSE, MAE |
@@ -42,6 +42,7 @@ let scores = cross_val_score(&estimator, &Accuracy, &rows, &labels, width, &fold
 [`example/src/main.rt`](example/src/main.rt) is a short complete program.
 [`example/src/table.rt`](example/src/table.rt) goes from a CSV text with gaps to a tuned model that is saved and loaded again.
 [`example/src/texts.rt`](example/src/texts.rt) sorts short messages by topic.
+[`example/src/tickets.rt`](example/src/tickets.rt) finds urgent messages in a table with a column of text and columns of numbers.
 [`example/src/groups.rt`](example/src/groups.rt) finds out how many clusters some points have.
 
 ## What is proved
@@ -59,8 +60,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 967 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 715 bugs, one at a time, and checks that the build refuses each of them.
+- 1,021 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 759 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 
@@ -84,8 +85,8 @@ You need x86-64 Linux with AVX2, and Rattle built from source, which takes a few
 1. Clone this repository next to Rattle's, so that the folders `rattle` and `RattleLearn` are side by side. If Rattle is
    elsewhere, change its path in `MODULE.bazel`.
 2. Prove and build everything: `bazel build //...`
-3. Run the examples: `bazel run //example`, `bazel run //example:table`, `bazel run //example:texts` and
-   `bazel run //example:groups`
+3. Run the examples: `bazel run //example`, `bazel run //example:table`, `bazel run //example:texts`,
+   `bazel run //example:tickets` and `bazel run //example:groups`
 
 For the tests, install `pytest`, `numpy`, `pandas` and `scikit-learn`, and run this from the project's folder:
 
@@ -101,7 +102,7 @@ versions.
 - Forests and boosting use at most 256 bins for each feature and draw their own random numbers, so their trees differ.
   Compare their scores, not their trees.
 - A fit returns `None` if it doesn't get within its tolerance, instead of giving a warning.
-- k-means runs until no center moves, as with `tol=0`, and a cluster that loses all its rows keeps its center.
+- If two runs of k-means end with the same clusters, the one with the lower inertia is kept, not the first.
 - Models don't accept missing values. Fill them first, with `Fill`.
 - Sparse rows work with the text features, naive Bayes and logistic regression, not with the other models.
 - Scores of clusters are `None` where scikit-learn raises an error: with one cluster, or with one for each row. For rows that

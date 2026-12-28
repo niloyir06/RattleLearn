@@ -208,6 +208,21 @@ fn main() {
             let guess = timed(&mut times, || second.predict_all(&rows));
             show_counts(&mut out, &guess);
         }
+        // Rows of numbers and a text: the numbers scaled, and the weights of the words.
+        "mixed" => {
+            let (threads, width) = (words.count(), words.count());
+            let (numbers, texts) = (words.matrix(), words.texts());
+            let rows: Vec<_> = numbers.iter().zip(texts).map(|(row, text)| mixed::row_of(row, &[text])).collect();
+            let inner = columns::Chain { first: Counting { threads, ..plain_counting() }, second: plain_tfidf() };
+            let start = mixed::Beside { first: mixed::Numbers { inner: estimators::Standardize }, second: mixed::Text { which: 0, inner } };
+            let model = timed(&mut times, || start.fit(&rows, width));
+            let there = timed(&mut times, || model.transform_all(&rows));
+            out.push(model.width_after(width).to_string());
+            for spot in &there[there.len() - 1] {
+                show_counts(&mut out, &[spot.at]);
+                show(&mut out, &[spot.value]);
+            }
+        }
         "lasso" => {
             let (threads, width, alpha) = (words.count(), words.count(), words.float());
             let rows = words.matrix();
@@ -323,7 +338,8 @@ fn main() {
         }
         "many_kmeans" => {
             let (threads, width) = (words.count(), words.count());
-            let plan = kmeans::Plan { clusters: words.count(), rounds: words.count(), tries: words.count(), starts: words.count(), seed: 0 };
+            let (clusters, rounds, tolerance) = (words.count(), words.count(), words.float());
+            let plan = kmeans::Plan { clusters, rounds, tolerance, tries: words.count(), starts: words.count(), seed: 0 };
             let (weights, rows) = (words.floats(), words.matrix());
             let centers = timed(&mut times, || kmeans::fit(&rows, &weights, width, &plan, threads));
             show(&mut out, &[kmeans::inertia(&centers, &rows, &weights, threads)]);
@@ -334,7 +350,7 @@ fn main() {
             let start = words.matrix();
             let rows = words.matrix();
             let (centers, owners, inertia) = timed(&mut times, || {
-                let centers = cluster::fit(&rows, width, start.clone(), rounds, threads);
+                let centers = cluster::fit(&rows, width, start.clone(), rounds, F::new(0.0), threads);
                 let owners = cluster::labels(&centers, &rows, threads);
                 let inertia = math::sum(&cluster::gaps(&centers, &rows, &owners));
                 (centers, owners, inertia)

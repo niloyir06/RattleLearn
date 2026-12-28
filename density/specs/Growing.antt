@@ -1,0 +1,482 @@
+-- How a cluster grows, and why nothing that can be reached is left out.
+
+from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.density.specs use
+    Closed, Grouped, Grown, Labelled, Member, Reached, Ready, Spread, Standing, Unreached, core_at, free_at, here, is_free, joining, label_at, near_at, nobody, seed_at,
+    step, visited
+from Rattle.density.types use Clusters
+from Rattle.math.specs.Every use All, All-append, All-map
+from Rattle.math.specs.Tables use length-over, over
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-append, length-set, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Labels
+
+pub label_found : {labels : List (Option ℕ)} (i : ℕ) {x : Option ℕ} → get_elem? labels i ≡ some x → label_at i labels ≡ x
+label_found {labels = []} i found = absurd grind_qf
+label_found {labels = _ ∷ _} none_left found = grind_qf only (found)
+label_found {labels = _ ∷ labels} (suc i) found = label_found {labels = labels} i found
+
+pub label_past : (labels : List (Option ℕ)) (i : ℕ) → length labels ≤ i → label_at i labels ≡ none
+label_past [] i _ = refl
+label_past (_ ∷ _) none_left past = absurd omega
+label_past (_ ∷ labels) (suc i) past = label_past labels i omega
+
+pub core_found : (cores : List Bool) (i : ℕ) {x : Bool} → get_elem? cores i ≡ some x → core_at i cores ≡ x
+core_found [] i found = absurd grind_qf
+core_found (_ ∷ _) none_left found = grind_qf only (found)
+core_found (_ ∷ cores) (suc i) found = core_found cores i found
+
+pub core_past : (cores : List Bool) (i : ℕ) → length cores ≤ i → core_at i cores ≡ false
+core_past [] i _ = refl
+core_past (_ ∷ _) none_left past = absurd omega
+core_past (_ ∷ cores) (suc i) past = core_past cores i omega
+
+pub near_found : (near : List (List ℕ)) (i : ℕ) {x : List ℕ} → get_elem? near i ≡ some x → near_at i near ≡ x
+near_found [] i found = absurd grind_qf
+near_found (_ ∷ _) none_left found = grind_qf only (found)
+near_found (_ ∷ near) (suc i) found = near_found near i found
+
+pub near_past : (near : List (List ℕ)) (i : ℕ) → length near ≤ i → near_at i near ≡ []
+near_past [] i _ = refl
+near_past (_ ∷ _) none_left past = absurd omega
+near_past (_ ∷ near) (suc i) past = near_past near i omega
+
+label_in : (labels : List (Option ℕ)) (i c : ℕ) → label_at i labels ≡ some c → i < length labels
+label_in [] i c found = absurd grind_qf
+label_in (_ ∷ _) none_left c found = omega
+label_in (_ ∷ labels) (suc i) c found = omega only (label_in labels i c found)
+
+label_set : (labels : List (Option ℕ)) (i : ℕ) (x : Option ℕ) → i < length labels → label_at i (set labels i x) ≡ x
+label_set [] i x inside = absurd omega
+label_set (_ ∷ _) none_left x _ = refl
+label_set (_ ∷ labels) (suc i) x inside = label_set labels i x omega
+
+label_kept : (labels : List (Option ℕ)) (i j : ℕ) (x : Option ℕ) → (i ≡ j → ⊥) → label_at j (set labels i x) ≡ label_at j labels
+label_kept [] i j x _ = refl
+label_kept (_ ∷ _) none_left none_left x apart = absurd (apart refl)
+label_kept (_ ∷ _) none_left (suc j) x _ = refl
+label_kept (_ ∷ _) (suc i) none_left x _ = refl
+label_kept (_ ∷ labels) (suc i) (suc j) x apart = label_kept labels i j x (λ same. apart (ap suc same))
+
+same_or : (i j : ℕ) → (i ≡ j) ⊎ (i ≡ j → ⊥)
+same_or i j =
+  let cases : (i ≡ j) ⊎ (i < j) ⊎ (j < i) = omega in
+  elim cases [ inl same ↦ inl same | inr rest ↦ elim rest [ inl below ↦ inr (λ same. omega only (same, below)) | inr above ↦ inr (λ same. omega only (same, above)) ] ]
+
+label_or : (label : Option ℕ) → ((c : ℕ) × (label ≡ some c)) ⊎ (label ≡ none)
+label_or none = inr refl
+label_or (some c) = inl (c, refl)
+
+never_both : {label : Option ℕ} {c : ℕ} → label ≡ some c → label ≡ none → ⊥
+never_both one other = grind_qf only (one, other)
+
+same_some : {label : Option ℕ} {c d : ℕ} → label ≡ some c → label ≡ some d → c ≡ d
+same_some one other = grind_qf only (one, other)
+
+-- Either a row is free, and gets the label, or nothing changes.
+data Visit (labels : List (Option ℕ)) (k j : ℕ) : Type 0 where
+  takes : free_at labels j ≡ true → j < length labels → label_at j labels ≡ none → visited labels k j ≡ set labels j (some k) → Visit labels k j
+  stays : free_at labels j ≡ false → (j < length labels → Labelled labels j) → visited labels k j ≡ labels → Visit labels k j
+
+visit_way : (labels : List (Option ℕ)) (k j : ℕ) → Visit labels k j
+visit_way labels k j = go (ltb j (length labels)) refl (label_at j labels) refl
+  where
+    go : (inside : Bool) → ltb j (length labels) ≡ inside → (label : Option ℕ) → label_at j labels ≡ label → Visit labels k j
+    go false past label is =
+      let not_free : free_at labels j ≡ false = ap (λ test. cond test (is_free (label_at j labels)) false) past in
+      stays not_free (λ inside. absurd (grind only (past, inside))) (ap (λ test. cond test (set labels j (some k)) labels) not_free)
+    go true inside none is =
+      let free : free_at labels j ≡ true = (λ i. cond (inside i) (is_free (is i)) false) in
+      takes free (grind only (inside)) is (ap (λ test. cond test (set labels j (some k)) labels) free)
+    go true inside (some c) is =
+      let not_free : free_at labels j ≡ false = (λ i. cond (inside i) (is_free (is i)) false) in
+      stays not_free (λ _. (c, is)) (ap (λ test. cond test (set labels j (some k)) labels) not_free)
+
+-- Whether a row is free, from what stands there.
+pub free_here : (labels : List (Option ℕ)) (j : ℕ) {x : Option ℕ} → get_elem? labels j ≡ some x → j < length labels → free_at labels j ≡ is_free x
+free_here labels j found inside =
+  ap (λ test. cond test (is_free (label_at j labels)) false) (let e : ltb j (length labels) ≡ true = grind only (inside) in e) ∙ ap is_free (label_found {labels = labels} j found)
+
+pub free_past : (labels : List (Option ℕ)) (j : ℕ) → length labels ≤ j → free_at labels j ≡ false
+free_past labels j past = ap (λ test. cond test (is_free (label_at j labels)) false) (let e : ltb j (length labels) ≡ false = grind only (past) in e)
+
+visited_length : (labels : List (Option ℕ)) (k j : ℕ) → length (visited labels k j) ≡ length labels
+visited_length labels k j = elim (visit_way labels k j) [
+    takes _ _ _ is ↦ ap length is ∙ length-set labels j (some k)
+  | stays _ _ is ↦ ap length is ]
+
+visited_stays : (labels : List (Option ℕ)) (k j i c : ℕ) → label_at i labels ≡ some c → label_at i (visited labels k j) ≡ some c
+visited_stays labels k j i c held = elim (visit_way labels k j) [
+    takes _ _ was is ↦ ap (label_at i) is ∙ label_kept labels j i (some k) (λ same. never_both held (ap (λ n. label_at n labels) (sym same) ∙ was)) ∙ held
+  | stays _ _ is ↦ ap (label_at i) is ∙ held ]
+
+visited_self : (labels : List (Option ℕ)) (k j : ℕ) → j < length labels → Labelled (visited labels k j) j
+visited_self labels k j inside = elim (visit_way labels k j) [
+    takes _ _ _ is ↦ (k, ap (label_at j) is ∙ label_set labels j (some k) inside)
+  | stays _ there is ↦ let held = there inside in (held.0, ap (label_at j) is ∙ held.1) ]
+
+-- What a label after the visit was before.
+visited_was : (labels : List (Option ℕ)) (k j i c : ℕ) → label_at i (visited labels k j) ≡ some c →
+  (label_at i labels ≡ some c) ⊎ ((free_at labels j ≡ true) × (i ≡ j) × (c ≡ k) × (label_at i labels ≡ none) × (j < length labels))
+visited_was labels k j i c held = elim (visit_way labels k j) [
+    stays _ _ is ↦ inl (ap (label_at i) (sym is) ∙ held)
+  | takes free inside was is ↦ elim (same_or j i) [
+        inr apart ↦ inl (sym (label_kept labels j i (some k) apart) ∙ ap (label_at i) (sym is) ∙ held)
+      | inl same ↦
+          inr (free, sym same, same_some (ap (label_at i) (sym is) ∙ held) (ap (λ n. label_at n (set labels j (some k))) (sym same) ∙ label_set labels j (some k) inside),
+            ap (λ n. label_at n labels) (sym same) ∙ was, inside) ] ]
+
+closed_visit : (near : List (List ℕ)) (labels : List (Option ℕ)) (k j m : ℕ) → Closed near labels m → Closed near (visited labels k j) m
+closed_visit near labels k j m closed =
+  All-map (λ i. i < length labels → Labelled labels i) (λ i. i < length (visited labels k j) → Labelled (visited labels k j) i) (near_at m near)
+    (λ i held inside. let there = held (omega only (inside, visited_length labels k j)) in (there.0, visited_stays labels k j i there.0 there.1)) closed
+
+-- ---- Members
+
+pub all_member : (Q : ℕ → Type 0) (xs : List ℕ) (j : ℕ) → All Q xs → Member j xs → Q j
+all_member Q [] j _ never = absurd never
+all_member Q (x ∷ xs) j all (inl same) = subst Q same all.0
+all_member Q (x ∷ xs) j all (inr later) = all_member Q xs j all.1 later
+
+member_front : (xs ys : List ℕ) (j : ℕ) → Member j xs → Member j (xs ++ ys)
+member_front [] ys j never = absurd never
+member_front (x ∷ xs) ys j (inl same) = inl same
+member_front (x ∷ xs) ys j (inr later) = inr (member_front xs ys j later)
+
+member_back : (xs ys : List ℕ) (j : ℕ) → Member j ys → Member j (xs ++ ys)
+member_back [] ys j there = there
+member_back (x ∷ xs) ys j there = inr (member_back xs ys j there)
+
+member_last : (xs : List ℕ) (m j : ℕ) → Member j (xs ++ [ m ]) → Member j xs ⊎ (j ≡ m)
+member_last [] m j (inl same) = inr (sym same)
+member_last [] m j (inr never) = absurd never
+member_last (x ∷ xs) m j (inl same) = inl (inl same)
+member_last (x ∷ xs) m j (inr later) = elim (member_last xs m j later) [ inl there ↦ inl (inr there) | inr is ↦ inr is ]
+
+member_middle : (done : List ℕ) (j : ℕ) (rest : List ℕ) → Member j (done ++ j ∷ rest)
+member_middle done j rest = member_back done (j ∷ rest) j (inl refl)
+
+-- ---- One cluster
+
+-- What holds while the rows near a core are visited, or between two cores.
+abbrev pub Waiting : List (List ℕ) → List Bool → List (Option ℕ) → (start : ℕ) → List ℕ → Type 0
+Waiting near cores labels start waiting =
+  All (λ w. (core_at w cores ≡ true) × Reached near cores start w × Labelled labels w) waiting
+
+abbrev pub Rests : List (List ℕ) → List Bool → (old now : List (Option ℕ)) → (start k : ℕ) → List ℕ → Type 0
+Rests near cores old now start k waiting =
+  Grown near cores old now start k × Waiting near cores now start waiting
+  × ((i : ℕ) → core_at i cores ≡ true → Labelled now i → Member i waiting ⊎ Closed near now i)
+
+abbrev pub Visits : List (List ℕ) → List Bool → (old now : List (Option ℕ)) → (start k : ℕ) → List ℕ → (m : ℕ) → List ℕ → Type 0
+Visits near cores old now start k waiting m rest =
+  Grown near cores old now start k × Waiting near cores now start waiting
+  × ((i : ℕ) → core_at i cores ≡ true → Labelled now i → Member i waiting ⊎ Closed near now i ⊎ (i ≡ m))
+  × ((done : List ℕ) × (near_at m near ≡ done ++ rest) × All (λ j. j < length now → Labelled now j) done)
+  × (core_at m cores ≡ true) × Reached near cores start m
+
+grown_start : (near : List (List ℕ)) (cores : List Bool) (labels : List (Option ℕ)) (start k : ℕ) → Grown near cores labels labels start k
+grown_start near cores labels start k = (refl, λ j c held. held, λ j c held. inl held)
+
+pub rests_start : (near : List (List ℕ)) (cores : List Bool) (labels : List (Option ℕ)) (start k : ℕ) → Ready near cores labels start k →
+  Rests near cores labels labels start k [ start ]
+rests_start near cores labels start k (long, core, held, closed) =
+  (grown_start near cores labels start k, ((core, here, (k, held)), tt),
+   λ i i_core labelled. elim (closed i i_core labelled) [ inl same ↦ inl (inl (sym same)) | inr done ↦ inr done ])
+
+pub visits_start : (near : List (List ℕ)) (cores : List Bool) (old now : List (Option ℕ)) (start k : ℕ) (waiting less : List ℕ) (m : ℕ) (some_near : List ℕ) →
+  waiting ≡ less ++ [ m ] → near_at m near ≡ some_near → Rests near cores old now start k waiting → Visits near cores old now start k less m some_near
+visits_start near cores old now start k waiting less m some_near split near_is (grown, all, closed) =
+  let parts = subst (Waiting near cores now start) split all in
+  let last = all_member (λ w. (core_at w cores ≡ true) × Reached near cores start w × Labelled now w) (less ++ [ m ]) m parts (member_back less [ m ] m (inl refl)) in
+  (grown, front less parts,
+   λ i i_core labelled. elim (closed i i_core labelled) [
+       inl there ↦ elim (member_last less m i (subst (Member i) split there)) [ inl still ↦ inl still | inr same ↦ inr (inr same) ]
+     | inr done ↦ inr (inl done) ],
+   ([], near_is, tt), last.0, last.1)
+  where
+    front : (xs : List ℕ) → Waiting near cores now start (xs ++ [ m ]) → Waiting near cores now start xs
+    front [] _ = tt
+    front (x ∷ xs) held = (held.0, front xs held.1)
+
+grown_visit : (near : List (List ℕ)) (cores : List Bool) (old now : List (Option ℕ)) (start k j : ℕ) → (j < length now → Reached near cores start j) →
+  Grown near cores old now start k → Grown near cores old (visited now k j) start k
+grown_visit near cores old now start k j reached (long, stay, news) =
+  (visited_length now k j ∙ long,
+   λ i c held. visited_stays now k j i c (stay i c held),
+   λ i c held. elim (visited_was now k j i c held) [
+       inl before ↦ news i c before
+     | inr (_, same, c_is, was, inside) ↦ inr (elim (label_or (label_at i old)) [ inl there ↦ absurd (never_both (stay i there.0 there.1) was) | inr free ↦ free ],
+         c_is, subst (Reached near cores start) (sym same) (reached inside)) ])
+
+joins : (labels : List (Option ℕ)) (cores : List Bool) (j : ℕ) → free_at labels j ≡ true → core_at j cores ≡ true → joining labels cores j ≡ [ j ]
+joins labels cores j free core = λ i. cond (free i) (cond (core i) [ j ] []) []
+
+waiting_visit : (near : List (List ℕ)) (cores : List Bool) (now : List (Option ℕ)) (start k j : ℕ) (waiting : List ℕ) → (j < length now → Reached near cores start j) →
+  Waiting near cores now start waiting → Waiting near cores (visited now k j) start (waiting ++ joining now cores j)
+waiting_visit near cores now start k j waiting reached all =
+  All-append Q waiting (joining now cores j)
+    (All-map (λ w. (core_at w cores ≡ true) × Reached near cores start w × Labelled now w) Q waiting
+      (λ w held. (held.0, held.1, (held.2.0, visited_stays now k j w held.2.0 held.2.1))) all)
+    (new (visit_way now k j) (core_at j cores) refl)
+  where
+    Q : ℕ → Type 0
+    Q w = (core_at w cores ≡ true) × Reached near cores start w × Labelled (visited now k j) w
+    new : Visit now k j → (core : Bool) → core_at j cores ≡ core → All Q (joining now cores j)
+    new (stays not_free _ _) core _ = subst (All Q) (sym (ap (λ test. cond test (cond (core_at j cores) [ j ] []) []) not_free)) tt
+    new (takes free inside _ _) true core = subst (All Q) (sym (joins now cores j free core)) ((core, reached inside, visited_self now k j inside), tt)
+    new (takes free inside _ _) false core = subst (All Q) (sym (λ i. cond (free i) (cond (core i) [ j ] []) [])) tt
+
+pub visits_next : (near : List (List ℕ)) (cores : List Bool) (old now : List (Option ℕ)) (start k : ℕ) (waiting : List ℕ) (m j : ℕ) (rest : List ℕ) →
+  length old ≡ length cores →
+  Visits near cores old now start k waiting m (j ∷ rest) → Visits near cores old (visited now k j) start k (waiting ++ joining now cores j) m rest
+visits_next near cores old now start k waiting m j rest long (grown, all, closed, (done, split, dones), m_core, m_reached) =
+  let reached : j < length now → Reached near cores start j =
+    λ inside. step m j m_reached m_core (subst (Member j) (sym split) (member_middle done j rest)) (omega only (inside, grown.0, long)) in
+  (grown_visit near cores old now start k j reached grown,
+   waiting_visit near cores now start k j waiting reached all,
+   λ i i_core labelled. elim (visited_was now k j i labelled.0 labelled.1) [
+       inl before ↦ elim (closed i i_core (labelled.0, before)) [
+           inl there ↦ inl (member_front waiting (joining now cores j) i there)
+         | inr later ↦ inr (elim later [ inl is_closed ↦ inl (closed_visit near now k j i is_closed) | inr same ↦ inr same ]) ]
+     | inr (free, same, _, _, _) ↦
+         inl (member_back waiting (joining now cores j) i
+           (subst (Member i) (sym (joins now cores j free (ap (λ n. core_at n cores) (sym same) ∙ i_core))) (inl (sym same)))) ],
+   (done ++ [ j ], split ∙ sym (append_assoc done [ j ] rest),
+    All-append (λ i. i < length (visited now k j) → Labelled (visited now k j) i) done [ j ]
+      (All-map (λ i. i < length now → Labelled now i) (λ i. i < length (visited now k j) → Labelled (visited now k j) i) done
+        (λ i held inside. let there = held (omega only (inside, visited_length now k j)) in (there.0, visited_stays now k j i there.0 there.1)) dones)
+      ((λ inside. visited_self now k j (omega only (inside, visited_length now k j))), tt)),
+   m_core, m_reached)
+
+pub visits_done : (near : List (List ℕ)) (cores : List Bool) (old now : List (Option ℕ)) (start k : ℕ) (waiting : List ℕ) (m : ℕ) →
+  Visits near cores old now start k waiting m [] → Rests near cores old now start k waiting
+visits_done near cores old now start k waiting m (grown, all, closed, (done, split, dones), _, _) =
+  let m_closed : Closed near now m = subst (All (λ j. j < length now → Labelled now j)) (sym (split ∙ append-nil done)) dones in
+  (grown, all, λ i i_core labelled. elim (closed i i_core labelled) [
+      inl there ↦ inl there
+    | inr later ↦ inr (elim later [ inl is_closed ↦ is_closed | inr same ↦ subst (Closed near now) (sym same) m_closed ]) ])
+
+pub rests_done : (near : List (List ℕ)) (cores : List Bool) (old now : List (Option ℕ)) (start k : ℕ) →
+  Rests near cores old now start k [] → Spread near cores old now start k
+rests_done near cores old now start k (grown, _, closed) =
+  (grown, λ m m_core labelled. elim (closed m m_core labelled) [ inl never ↦ absurd never | inr is_closed ↦ is_closed ])
+
+-- How many rows are free. Each visit that has a row wait takes one of them.
+abbrev pub frees : List (Option ℕ) → ℕ
+frees [] = 0
+frees (label ∷ labels) = cond (is_free label) (suc (frees labels)) (frees labels)
+
+frees_set : (labels : List (Option ℕ)) (j k : ℕ) → j < length labels → label_at j labels ≡ none → suc (frees (set labels j (some k))) ≡ frees labels
+frees_set [] j k inside _ = absurd omega
+frees_set (label ∷ labels) none_left k _ free = sym (ap (λ l. cond (is_free l) (suc (frees labels)) (frees labels)) free)
+frees_set (none ∷ labels) (suc j) k inside free = ap suc (frees_set labels j k omega free)
+frees_set (some _ ∷ labels) (suc j) k inside free = frees_set labels j k omega free
+
+joining_short : (labels : List (Option ℕ)) (cores : List Bool) (j : ℕ) → length (joining labels cores j) ≤ 1
+joining_short labels cores j = go (free_at labels j) (core_at j cores)
+  where
+    go : (free core : Bool) → length (cond free (cond core [ j ] []) []) ≤ 1
+    go true true = omega
+    go true false = omega
+    go false _ = omega
+
+pub frees_visit : (labels : List (Option ℕ)) (cores : List Bool) (k j : ℕ) → frees (visited labels k j) + length (joining labels cores j) ≤ frees labels
+frees_visit labels cores k j = elim (visit_way labels k j) [
+    takes _ inside was is ↦ omega only (ap frees is, frees_set labels j k inside was, joining_short labels cores j)
+  | stays not_free _ is ↦
+      omega only (ap frees is, ap length (ap (λ test. cond test (cond (core_at j cores) [ j ] []) []) not_free)) ]
+
+-- ---- All clusters
+
+-- Where every labelled core has only labelled rows near it, a way from a labelled row never leaves them.
+reached_labelled : (near : List (List ℕ)) (cores : List Bool) (labels : List (Option ℕ)) → length labels ≡ length cores →
+  ((m : ℕ) → core_at m cores ≡ true → Labelled labels m → Closed near labels m) → (s j : ℕ) → Labelled labels s → Reached near cores s j → Labelled labels j
+reached_labelled near cores labels long closed s j held here = held
+reached_labelled near cores labels long closed s j held (step m _ way m_core there inside) =
+  all_member (λ i. i < length labels → Labelled labels i) (near_at m near) j
+    (closed m m_core (reached_labelled near cores labels long closed s m held way)) there (omega only (inside, long))
+
+seed_split : (seeds : List ℕ) (i k s : ℕ) → seed_at k (seeds ++ [ i ]) ≡ some s →
+  ((k < length seeds) × (seed_at k seeds ≡ some s)) ⊎ ((k ≡ length seeds) × (s ≡ i))
+seed_split [] i none_left s held = inr (refl, sym (same_some {label = some i} refl held))
+seed_split [] i (suc k) s held = absurd (grind_qf only (held))
+seed_split (x ∷ seeds) i none_left s held = inl (omega, held)
+seed_split (x ∷ seeds) i (suc k) s held = elim (seed_split seeds i k s held) [
+    inl before ↦ inl (omega only (before.0), before.1)
+  | inr last ↦ inr (ap suc last.0, last.1) ]
+
+seed_front : (seeds : List ℕ) (i k s : ℕ) → seed_at k seeds ≡ some s → seed_at k (seeds ++ [ i ]) ≡ some s
+seed_front [] i k s never = absurd (grind_qf only (never))
+seed_front (x ∷ seeds) i none_left s held = held
+seed_front (x ∷ seeds) i (suc k) s held = seed_front seeds i k s held
+
+seed_last : (seeds : List ℕ) (i : ℕ) → seed_at (length seeds) (seeds ++ [ i ]) ≡ some i
+seed_last [] i = refl
+seed_last (x ∷ seeds) i = seed_last seeds i
+
+seed_in : (seeds : List ℕ) (k s : ℕ) → seed_at k seeds ≡ some s → k < length seeds
+seed_in [] k s never = absurd (grind_qf only (never))
+seed_in (x ∷ seeds) none_left s held = omega
+seed_in (x ∷ seeds) (suc k) s held = omega only (seed_in seeds k s held)
+
+none_over : (start size j : ℕ) → label_at j (over (λ _. none) start size) ≡ none
+none_over start none_left j = refl
+none_over start (suc size) none_left = refl
+none_over start (suc size) (suc j) = none_over (start + 1) size j
+
+label_nobody : (size j : ℕ) → label_at j (nobody size) ≡ none
+label_nobody size j = none_over 0 size j
+
+length-nobody : (size : ℕ) → length (nobody size) ≡ size
+length-nobody size = let free : (ℕ → Option ℕ) = λ _. none in length-over free 0 size
+
+pub standing_start : (near : List (List ℕ)) (cores : List Bool) → Standing near cores (nobody (length cores)) [] 0
+standing_start near cores =
+  let free = label_nobody (length cores) in
+  (length-nobody (length cores), λ m _ held. absurd (never_both held.1 (free m)), λ j below. absurd omega,
+   λ k s never. absurd (grind_qf only (never)), λ m k s t _ never. absurd (grind_qf only (never)), λ j k held. absurd (never_both held (free j)))
+
+-- A row that isn't a free core changes nothing.
+pub standing_skip : (near : List (List ℕ)) (cores : List Bool) (labels : List (Option ℕ)) (seeds : List ℕ) (i : ℕ) →
+  (core_at i cores ≡ true → Labelled labels i) → Standing near cores labels seeds i → Standing near cores labels seeds (i + 1)
+standing_skip near cores labels seeds i there (long, closed, before, starts, rising, right) =
+  (long, closed,
+   λ j below j_core. let cases : (j < i) ⊎ (j ≡ i) = omega in
+     elim cases [ inl earlier ↦ before j earlier j_core | inr same ↦ subst (Labelled labels) (sym same) (there (ap (λ n. core_at n cores) (sym same) ∙ j_core)) ],
+   λ k s held. let one = starts k s held in (one.0, one.1, omega only (one.2), one.3), rising, right)
+
+pub ready_visit : (near : List (List ℕ)) (cores : List Bool) (labels : List (Option ℕ)) (seeds : List ℕ) (i k : ℕ) → i < length cores →
+  core_at i cores ≡ true → label_at i labels ≡ none → Standing near cores labels seeds i → Ready near cores (visited labels k i) i k
+ready_visit near cores labels seeds i k inside core free (long, closed, _, _, _, _) =
+  let self = visited_self labels k i (omega only (inside, long)) in
+  (visited_length labels k i ∙ long, core,
+   elim (visited_was labels k i i self.0 self.1) [ inl before ↦ absurd (never_both before free) | inr news ↦ self.1 ∙ ap some news.2 ],
+   λ m m_core labelled. elim (visited_was labels k i m labelled.0 labelled.1) [
+       inl before ↦ inr (closed_visit near labels k i m (closed m m_core (labelled.0, before)))
+     | inr news ↦ inl news.1 ])
+
+pub standing_next : (near : List (List ℕ)) (cores : List Bool) (labels new : List (Option ℕ)) (seeds : List ℕ) (i : ℕ) → i < length cores →
+  core_at i cores ≡ true → label_at i labels ≡ none → Standing near cores labels seeds i →
+  Spread near cores (visited labels (length seeds) i) new i (length seeds) → Standing near cores new (seeds ++ [ i ]) (i + 1)
+standing_next near cores labels new seeds i inside core free standing ((grown_long, grown_stays, grown_news), new_closed) =
+  (grown_long ∙ visited_length labels K i ∙ long, new_closed,
+   λ j below j_core. let cases : (j < i) ⊎ (j ≡ i) = omega in
+     elim cases [
+         inl earlier ↦ let held = before j earlier j_core in (held.0, stay j held.0 held.1)
+       | inr same ↦ subst (Labelled new) (sym same) (K, i_label) ],
+   λ k s held. elim (seed_split seeds i k s held) [
+       inl old ↦
+         let one = starts k s old.1 in
+         (one.0, stay s k one.1, omega only (one.2),
+          λ j j_core label. elim (news j k label) [ inl was ↦ one.3 j j_core was | inr fresh ↦ absurd (omega only (fresh.0, old.0)) ])
+     | inr last ↦
+         (ap (λ n. core_at n cores) last.1 ∙ core, ap (λ n. label_at n new) last.1 ∙ i_label ∙ ap some (sym last.0), omega only (last.1),
+          λ j j_core label. elim (news j k label) [
+              inl was ↦ absurd (omega only (known j k was, last.0))
+            | inr fresh ↦
+                let cases : (j < i) ⊎ (s ≤ j) = omega only (last.1) in
+                elim cases [ inl earlier ↦ absurd (never_both (before j earlier j_core).1 fresh.1) | inr above ↦ above ] ]) ],
+   λ m k s t below m_held k_held. elim (seed_split seeds i k t k_held) [
+       inl k_old ↦ elim (seed_split seeds i m s m_held) [
+           inl m_old ↦ rising m k s t below m_old.1 k_old.1
+         | inr m_last ↦ absurd (omega only (m_last.0, k_old.0, below)) ]
+     | inr k_last ↦ elim (seed_split seeds i m s m_held) [
+           inl m_old ↦ omega only ((starts m s m_old.1).2, k_last.1)
+         | inr m_last ↦ absurd (omega only (m_last.0, k_last.0, below)) ] ],
+   λ j k label. elim (news j k label) [
+       inl was ↦
+         let one = right j k was in
+         ((one.0.0, seed_front seeds i k one.0.0 one.0.1, one.0.2),
+          λ m s below held way. elim (seed_split seeds i m s held) [
+              inl old ↦ one.1 m s below old.1 way
+            | inr last ↦ omega only (known j k was, last.0, below) ])
+     | inr fresh ↦
+         ((i, ap (λ n. seed_at n (seeds ++ [ i ])) fresh.0 ∙ seed_last seeds i, fresh.2),
+          λ m s below held way. elim (seed_split seeds i m s held) [
+              inl old ↦
+                let there = reached_labelled near cores labels long closed s j (m, (starts m s old.1).1) way in
+                never_both there.1 fresh.1
+            | inr last ↦ omega only (fresh.0, last.0, below) ]) ])
+  where
+    K : ℕ
+    K = length seeds
+    long : length labels ≡ length cores
+    long = standing.0
+    closed : (m : ℕ) → core_at m cores ≡ true → Labelled labels m → Closed near labels m
+    closed = standing.1
+    before : (j : ℕ) → j < i → core_at j cores ≡ true → Labelled labels j
+    before = standing.2
+    starts : (k s : ℕ) → seed_at k seeds ≡ some s →
+      (core_at s cores ≡ true) × (label_at s labels ≡ some k) × (s < i) × ((j : ℕ) → core_at j cores ≡ true → label_at j labels ≡ some k → s ≤ j)
+    starts = standing.3
+    rising : (m k s t : ℕ) → m < k → seed_at m seeds ≡ some s → seed_at k seeds ≡ some t → s < t
+    rising = standing.4
+    right : (j k : ℕ) → label_at j labels ≡ some k → ((s : ℕ) × (seed_at k seeds ≡ some s) × Reached near cores s j) × Unreached near cores seeds k j
+    right = standing.5
+    known : (j k : ℕ) → label_at j labels ≡ some k → k < length seeds
+    known j k was = let one = (right j k was).0 in seed_in seeds k one.0 one.1
+    stay : (j c : ℕ) → label_at j labels ≡ some c → label_at j new ≡ some c
+    stay j c held = grown_stays j c (visited_stays labels K i j c held)
+    i_label : label_at i new ≡ some K
+    i_label = grown_stays i K (ready_visit near cores labels seeds i K inside core free standing).2
+    news : (j k : ℕ) → label_at j new ≡ some k → (label_at j labels ≡ some k) ⊎ ((k ≡ K) × (label_at j labels ≡ none) × Reached near cores i j)
+    news j k label = elim (grown_news j k label) [
+        inl one ↦ elim (visited_was labels K i j k one) [
+            inl was ↦ inl was
+          | inr fresh ↦ inr (fresh.2, fresh.3, subst (Reached near cores i) (sym fresh.1) here) ]
+      | inr later ↦ inr (later.1, elim (label_or (label_at j labels)) [
+            inl there ↦ absurd (never_both (visited_stays labels K i j there.0 there.1) later.0)
+          | inr is_free ↦ is_free ], later.2) ]
+
+is_free_none : (label : Option ℕ) → is_free label ≡ true → label ≡ none
+is_free_none none _ = refl
+is_free_none (some _) never = absurd (grind_qf only (never))
+
+not_free : (label : Option ℕ) → is_free label ≡ false → (k : ℕ) × (label ≡ some k)
+not_free none never = absurd (grind_qf only (never))
+not_free (some k) _ = (k, refl)
+
+-- The step for row `i`, in the program's terms.
+pub consider_new : (near : List (List ℕ)) (cores : List Bool) (labels one new labels' : List (Option ℕ)) (seeds seeds' : List ℕ) (i k : ℕ) → k ≡ length seeds →
+  one ≡ visited labels k i → (Ready near cores one i k → Spread near cores one new i k) → seeds' ≡ seeds ++ [ i ] → labels' ≡ new → i < length cores →
+  core_at i cores ≡ true → is_free (label_at i labels) ≡ true → Standing near cores labels seeds i → Standing near cores labels' seeds' (i + 1)
+consider_new near cores labels one new labels' seeds seeds' i k k_is one_is spread seeds_are labels_are inside core free standing =
+  let was = is_free_none (label_at i labels) free in
+  let spread' : Ready near cores (visited labels (length seeds) i) i (length seeds) → Spread near cores (visited labels (length seeds) i) new i (length seeds) =
+    subst (λ k. Ready near cores (visited labels k i) i k → Spread near cores (visited labels k i) new i k) k_is
+      (subst (λ one. Ready near cores one i k → Spread near cores one new i k) one_is spread) in
+  let next = standing_next near cores labels new seeds i inside core was standing (spread' (ready_visit near cores labels seeds i (length seeds) inside core was standing)) in
+  subst (λ l. Standing near cores l seeds' (i + 1)) (sym labels_are) (subst (λ s. Standing near cores new s (i + 1)) (sym seeds_are) next)
+
+pub consider_old : (near : List (List ℕ)) (cores : List Bool) (labels labels' : List (Option ℕ)) (seeds seeds' : List ℕ) (i : ℕ) → seeds' ≡ seeds → labels' ≡ labels →
+  (core_at i cores ≡ true → is_free (label_at i labels) ≡ false) → Standing near cores labels seeds i → Standing near cores labels' seeds' (i + 1)
+consider_old near cores labels labels' seeds seeds' i seeds_are labels_are skipped standing =
+  subst (λ l. Standing near cores l seeds' (i + 1)) (sym labels_are) (subst (λ s. Standing near cores labels s (i + 1)) (sym seeds_are)
+    (standing_skip near cores labels seeds i (λ core. not_free (label_at i labels) (skipped core)) standing))
+
+-- The last of a list stands at its end.
+pub last_split : (xs : List ℕ) (m : ℕ) → get_elem? xs (length xs - 1) ≡ some m → xs ≡ take (length xs - 1) xs ++ [ m ]
+last_split [] m found = absurd grind_qf
+last_split (x ∷ []) m found = ap (λ y. [ y ]) (grind_qf only (found))
+last_split (x ∷ y ∷ xs) m found =
+  let e : length (x ∷ y ∷ xs) - 1 ≡ suc (length (y ∷ xs) - 1) = omega in
+  ap (λ l. x ∷ l) (last_split (y ∷ xs) m (sym (ap (get_elem? (x ∷ y ∷ xs)) e) ∙ found)) ∙ ap (λ n. take n (x ∷ y ∷ xs) ++ [ m ]) (sym e)
+
+pub standing_done : (near : List (List ℕ)) (cores : List Bool) (labels : List (Option ℕ)) (seeds : List ℕ) (i : ℕ) → length cores ≤ i →
+  Standing near cores labels seeds i → Grouped near cores (record { labels = labels; seeds = seeds; cores = cores })
+standing_done near cores labels seeds i past (long, closed, before, starts, rising, right) =
+  (refl, long, λ k s held. let one = starts k s held in (one.0, one.1, one.3), rising, right,
+   λ j inside free.
+     (not_core j (omega only (inside, past)) free (core_at j cores) refl,
+      λ m s _ held way. never_both (reached_labelled near cores labels long closed s j (m, (starts m s held).1) way).1 free))
+  where
+    not_core : (j : ℕ) → j < i → label_at j labels ≡ none → (core : Bool) → core_at j cores ≡ core → core_at j cores ≡ false
+    not_core j below free false is = is
+    not_core j below free true is = absurd (never_both (before j below is).1 free)

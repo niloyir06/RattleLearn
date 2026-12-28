@@ -1,0 +1,341 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.binning.specs use sorted
+from Rattle.boxes.crate.needs use
+    all_within_here-loop-point-preserved-goal, all_within_split-returns-goal, bound-loop-j-preserved-goal, gather-loop-some-preserved-goal,
+    gather-returns-goal, grow-returns-clause-fits-goal, grow-returns-clause-members-goal, grow-returns-then-depth-len-clause-members-goal,
+    grow-returns-then-len-len-clause-members-goal, is_good-loop-j-preserved-goal, leaf-returns-clause-fits-goal, plant-loop-i-preserved-goal, plant-returns-goal,
+    reach_one-loop-j-init-goal, reach_one-loop-j-preserved-goal, reach_one-returns-goal, side_at-returns-goal, take_near-loop-i-preserved-goal,
+    widen-loop-j-preserved-goal, within-returns-then-is_good-goal, within_slowly-loop-i-preserved-goal
+use Rattle.boxes.specs as specs
+from Rattle.boxes.specs.Keeping use
+    all_kept, all_moves, all_over, bound_next, box_holds, box_left_out, drop_past, kept_append, kept_step, leaf_kept, lines_full, parts_move, picked_append, picked_none,
+    picked_nothing, picked_one, reaching_ended, side_found, side_past, sorted_kept
+from Rattle.boxes.types use Few, Two
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use forget_nan_bits, fused, item, squared_distance
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use fill_next, fill_reads, length-over, over, over_next, table_done, table_push
+from Rattle.neighbors.specs use AllLong, ArePacked, all_reaches, group_reaches, is_full
+from Rattle.neighbors.specs.Packing use packed_long, reaches_are, reaching_next, reaching_start
+from RattleGenerated.Prelude use Some, Bool, cond, drop, false, inl, inr, length, min, refl, take, true, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌^◌, ◌&&◌
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, inf
+from native.List use drop-drop, drop_of_length-le, get_elem?
+from std.List use List, Permᴰ, [], append-nil, append_assoc, map, ◌∷◌
+use std.List.Permᴰ as Permᴰ
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+map_split : {A B : Type 0} (f : A → B) (xs : List A) (n : ℕ) → map f (take n xs) ++ map f (drop n xs) ≡ map f xs
+map_split f xs none = refl
+map_split f [] (suc n) = refl
+map_split f (x ∷ xs) (suc n) = ap (λ l. f x ∷ l) (map_split f xs n)
+
+-- ---- Boxes
+
+pub side_at-returns {𝓁} : side_at-returns-goal {𝓁}
+side_at-returns known = elim known.if-j-len.branch [
+    inl way ↦ way.value-is ∙ sym (side_found known.args.sides.now known.args.j way.element-sides.is)
+  | inr way ↦ way.value-is ∙ sym (side_past known.args.sides.now known.args.j (omega only (way.if-j-len.is, known.len.ensures.value)))
+  ]
+
+pub widen-loop-j-preserved {𝓁} : widen-loop-j-preserved-goal {𝓁}
+widen-loop-j-preserved known =
+  let old : List specs.Side = known.args.sides.old in
+  let f : (ℕ → specs.Side) = λ j. specs.wider (specs.side_at j old) (item j known.args.row.now) in
+  let j = known.loop-j.j in
+  let side : specs.Side = known.element-sides.value in
+  let x = known.item-x.result in
+  let inside : j < length old = omega only (known.loop-j-test.is, known.len.ensures.value, known.loop-j.sides-keeps_length) in
+  let side_is : specs.side_at j old ≡ side = side_found old j (sym (fill_reads f known.loop-j.sides old j known.loop-j.invariant inside) ∙ known.element-sides.is) in
+  let low : known.if-x-low.value ≡ cond (lt x side.0) x side.0 =
+    elim known.if-x-low.branch [ inl way ↦ grind_qf only (way.value-is, way.if-x-low.is) | inr way ↦ grind_qf only (way.value-is, way.if-x-low.is) ] in
+  let high : known.if-high-x.value ≡ cond (lt side.1 x) x side.1 =
+    elim known.if-high-x.branch [ inl way ↦ grind_qf only (way.value-is, way.if-high-x.is) | inr way ↦ grind_qf only (way.value-is, way.if-high-x.is) ] in
+  fill_next f known.loop-j.sides old j known.j.result (known.if-x-low.value, known.if-high-x.value) known.loop-j.invariant inside
+    ((λ k. (low k, high k)) ∙ (λ k. specs.wider (sym side_is k) (known.item-x.ensures.value k))) known.j.is
+
+pub bound-loop-j-preserved {𝓁} : bound-loop-j-preserved-goal {𝓁}
+bound-loop-j-preserved known =
+  bound_next known.args.point.now known.args.sides.now known.loop-j.total known.fused-total.result _ known.element-point.value known.loop-j.j known.j.result
+    known.element-point.is known.element-sides.is known.j.is
+    (known.fused-total.ensures.value ∙ (λ k. fused (known.gap_of-gap.ensures.value k) (known.gap_of-gap.ensures.value k) known.loop-j.total)) known.loop-j.invariant
+
+-- ---- Dividing
+
+pub leaf-returns-clause-fits {𝓁} : leaf-returns-clause-fits-goal {𝓁}
+leaf-returns-clause-fits known good =
+  let rows : List (List Float) = known.args.rows.now in
+  let are : known.deref-2.result.now ≡ specs.lines rows known.args.places =
+    known.deref-2.ensures.value ∙ known.lines.ensures.value ∙ ap (specs.lines rows) known.deref.ensures.value in
+  (subst (λ l. ArePacked known.args.width l known.groups-packed.result) are known.groups-packed.ensures.value, lines_full known.args.width rows known.args.places good)
+
+pub grow-returns-then-depth-len-clause-members {𝓁} : grow-returns-then-depth-len-clause-members-goal {𝓁}
+grow-returns-then-depth-len-clause-members known = subst (specs.Moved known.args.places) (sym known.leaf.ensures.members) (Permᴰ.refl known.args.places)
+
+pub grow-returns-then-len-len-clause-members {𝓁} : grow-returns-then-len-len-clause-members-goal {𝓁}
+grow-returns-then-len-len-clause-members known =
+  subst (specs.Moved known.args.places) (sym known.leaf-then-len-len.ensures.members) (Permᴰ.refl known.args.places)
+
+pub grow-returns-clause-members {𝓁} : grow-returns-clause-members-goal {𝓁}
+grow-returns-clause-members known =
+  let places : List ℕ = known.args.places in
+  let low = known.parted-low.ensures.low ∙ ap (specs.kept _) known.deref.ensures.value in
+  let high = known.parted-low.ensures.high ∙ ap (specs.kept _) known.deref.ensures.value in
+  parts_move _ places
+    (subst (λ l. specs.Moved l (specs.members known.new-2.result)) low
+      (subst (λ t. specs.Moved known.parted-low.result.0 (specs.members t)) (sym known.new-2.ensures.value) known.grow-first.ensures.members))
+    (subst (λ l. specs.Moved l (specs.members known.new-3.result)) high
+      (subst (λ t. specs.Moved known.parted-low.result.1 (specs.members t)) (sym known.new-3.ensures.value) known.grow-last.ensures.members))
+
+pub grow-returns-clause-fits {𝓁} : grow-returns-clause-fits-goal {𝓁}
+grow-returns-clause-fits known good =
+  let rows : List (List Float) = known.args.rows.now in
+  let width = known.args.width in
+  let places : List ℕ = known.args.places in
+  let all = all_kept (λ i. specs.Good width (line i rows)) in
+  let low : specs.AllGood width rows known.parted-low.result.0 =
+    subst (specs.AllGood width rows) (sym (known.parted-low.ensures.low ∙ ap (specs.kept _) known.deref.ensures.value)) (all _ places good) in
+  let high : specs.AllGood width rows known.parted-low.result.1 =
+    subst (specs.AllGood width rows) (sym (known.parted-low.ensures.high ∙ ap (specs.kept _) known.deref.ensures.value)) (all _ places good) in
+  let a_is : known.box_of.result ≡ specs.box_of rows known.parted-low.result.0 = known.box_of.ensures.value ∙ ap (specs.box_of rows) known.deref-2.ensures.value in
+  let b_is : known.box_of-2.result ≡ specs.box_of rows known.parted-low.result.1 = known.box_of-2.ensures.value ∙ ap (specs.box_of rows) known.deref-3.ensures.value in
+  let first : specs.Fits width rows known.new-2.result = subst (specs.Fits width rows) (sym known.new-2.ensures.value) (known.grow-first.ensures.fits low) in
+  let last : specs.Fits width rows known.new-3.result = subst (specs.Fits width rows) (sym known.new-3.ensures.value) (known.grow-last.ensures.fits high) in
+  let first_moved : specs.Moved known.parted-low.result.0 (specs.members known.new-2.result) =
+    subst (λ t. specs.Moved known.parted-low.result.0 (specs.members t)) (sym known.new-2.ensures.value) known.grow-first.ensures.members in
+  let last_moved : specs.Moved known.parted-low.result.1 (specs.members known.new-3.result) =
+    subst (λ t. specs.Moved known.parted-low.result.1 (specs.members t)) (sym known.new-3.ensures.value) known.grow-last.ensures.members in
+  (subst (λ a. All (specs.Holds width rows a) (specs.members known.new-2.result)) (sym a_is)
+     (all_moves (specs.Holds width rows (specs.box_of rows known.parted-low.result.0)) first_moved (box_holds width rows known.parted-low.result.0 low)),
+   first,
+   subst (λ b. All (specs.Holds width rows b) (specs.members known.new-3.result)) (sym b_is)
+     (all_moves (specs.Holds width rows (specs.box_of rows known.parted-low.result.1)) last_moved (box_holds width rows known.parted-low.result.1 high)),
+   last)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both a b held = grind_qf
+
+pub is_good-loop-j-preserved {𝓁} : is_good-loop-j-preserved-goal {𝓁}
+is_good-loop-j-preserved known rest =
+  let row : List Float = known.args.row.now in
+  let x = known.element-row.value in
+  let j = known.loop-j.j in
+  let good = both (lt known.new-least.result x) (lt x known.new-most.result) known.if-not-least-row.is in
+  known.loop-j.invariant
+    (subst (All specs.Finite) (sym (drop_next row j known.element-row.is))
+      ((subst (λ y. lt y x ≡ true) known.new-least.ensures.value good.0, subst (λ y. lt x y ≡ true) known.new-most.ensures.value good.1),
+       subst (λ n. All specs.Finite (drop n row)) known.j.is rest))
+
+pub plant-loop-i-preserved {𝓁} : plant-loop-i-preserved-goal {𝓁}
+plant-loop-i-preserved known =
+  let rows : List (List Float) = known.args.rows.now in
+  let i = known.loop-i.i in
+  let row_is : known.deref.result.now ≡ line i rows = known.deref.ensures.value ∙ line_found rows i known.element-rows.is in
+  (table_push (λ i. i) known.loop-i.places known.borrow-push.new i known.i.result (length rows) i (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is
+     known.push.ensures.value refl known.loop-i.invariant.0,
+   λ k below.
+     let cases : (k ≡ i) ⊎ (k < i) = omega only (below, known.i.is) in
+     elim cases [
+         inl same ↦ subst (λ n. specs.Good known.len-width.result (line n rows)) (sym same) (subst (specs.Good known.len-width.result) row_is (known.is_good.ensures.value known.if-not-is_good.is))
+       | inr before ↦ known.loop-i.invariant.1 k before ])
+
+pub plant-returns {𝓁} : plant-returns-goal {𝓁}
+plant-returns known =
+  let rows : List (List Float) = known.args.rows.now in
+  let i = known.loop-i.i in
+  let past : length rows - i ≡ 0 = omega only (known.loop-i-test.is, known.len-2.ensures.value) in
+  let places_are : known.loop-i.places ≡ specs.places (length rows) = sym (table_done (λ i. i) known.loop-i.places i (length rows) past) ∙ known.loop-i.invariant.0 in
+  let width_is : known.len-width.result ≡ length (line 0 rows) = known.len-width.ensures.value ∙ ap length known.line.ensures.value in
+  let good : specs.AllGood known.len-width.result rows known.loop-i.places =
+    subst (specs.AllGood known.len-width.result rows) (sym places_are)
+      (all_over (λ i. specs.Good known.len-width.result (line i rows)) 0 (length rows) (λ k _ below. known.loop-i.invariant.1 k (omega only (below, past)))) in
+  (subst (λ l. specs.Moved l (specs.members known.grow.result)) places_are known.grow.ensures.members,
+   subst (λ w. specs.Fits w rows known.grow.result) width_is (known.grow.ensures.fits good))
+
+-- ---- Searching
+
+pub reach_one-loop-j-init {𝓁} : reach_one-loop-j-init-goal {𝓁}
+reach_one-loop-j-init known = reaching_start known.splat-a.result known.args.point.now known.args.some.now _ known.splat-a.ensures.value refl
+
+pub reach_one-loop-j-preserved {𝓁} : reach_one-loop-j-preserved-goal {𝓁}
+reach_one-loop-j-preserved known =
+  let eight : length known.element-some.value ≡ 8 = sym (ap length known.from_array-row.ensures.value) ∙ known.from_array-row.range-length in
+  reaching_next known.loop-j.a known.args.point.now known.args.some.now known.loop-j.j known.j.result known.element-point.value known.plain.result
+    known.element-some.value known.from_array-row.result known.splat.result known.sub-gap.result known.mul_add-a.result
+    known.loop-j.invariant known.element-point.is known.element-some.is eight known.j.is known.plain.ensures.value known.from_array-row.ensures.value known.splat.ensures.value
+    known.sub-gap.ensures.value known.mul_add-a.ensures.value
+
+pub reach_one-returns {𝓁} : reach_one-returns-goal {𝓁}
+reach_one-returns known =
+  let ends : (length known.args.point.now ≤ known.loop-j.j) ⊎ (length known.args.some.now ≤ known.loop-j.j) =
+    grind only (known.loop-j-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  reaching_ended known.loop-j.a known.to_array.result known.args.point.now known.args.some.now known.loop-j.j known.loop-j.invariant ends
+    known.to_array.ensures.value (sym (ap length known.to_array.ensures.value) ∙ known.to_array.range-length)
+
+pub take_near-loop-i-preserved {𝓁} : take_near-loop-i-preserved-goal {𝓁}
+take_near-loop-i-preserved known =
+  let places : List ℕ = known.args.places.now in
+  let limit = known.args.limit in
+  let at = known.args.at in
+  let i = known.loop-i.i in
+  let f : (ℕ → Float) = λ i. forget_nan_bits (item i known.args.distances.now) in
+  let size : (i < 8) × (at + i < length places) =
+    elim known.if-left-lt8.branch [
+        inl way ↦ omega only (way.if-left-lt8.is, way.size-is, known.loop-i-test.is, known.left.is, known.len-2.ensures.value, known.if-len-at.is, known.len.ensures.value)
+      | inr way ↦ omega only (way.if-left-lt8.is, way.size-is, known.loop-i-test.is, known.left.is, known.len-2.ensures.value, known.if-len-at.is, known.len.ensures.value) ] in
+  let d_is : known.new.result ≡ f i = known.new.ensures.value ∙ ap forget_nan_bits (item_found known.args.distances.now i known.element-distances.is) in
+  let rest : List ℕ = specs.picked limit (drop (at + i + 1) places) (over f (i + 1) (8 - (i + 1))) in
+  let step : (at + known.i.result) ≡ at + i + 1 = omega only (known.i.is) in
+  let moved : specs.picked limit (drop (at + known.i.result) places) (over f known.i.result (8 - known.i.result)) ≡ rest =
+    λ k. specs.picked limit (drop (step k) places) (over f (known.i.is k) (8 - known.i.is k)) in
+  let unfolded : specs.picked limit (drop (at + i) places) (over f i (8 - i)) ≡ specs.picked limit (drop (at + i) places) (f i ∷ over f (i + 1) (8 - (i + 1))) =
+    ap (specs.picked limit (drop (at + i) places)) (over_next f i 8 size.0) in
+  (omega only (known.i.is, known.loop-i-test.is),
+   elim known.if-new-limit.branch [
+       inl way ↦
+         (λ k. (way.out-is ∙ way.push.ensures.value) k ++ moved k) ∙ append_assoc known.loop-i.out [ way.element-places.value ] rest
+           ∙ ap (λ l. known.loop-i.out ++ l)
+               (sym (unfolded ∙ picked_one limit places (at + i) way.element-places.value (f i) _ way.element-places.is (ap (λ d. le d limit) (sym d_is) ∙ way.if-new-limit.is)))
+           ∙ known.loop-i.invariant.1
+     | inr way ↦
+         (λ k. way.out-is k ++ moved k)
+           ∙ ap (λ l. known.loop-i.out ++ l) (sym (unfolded ∙ picked_none limit places (at + i) (f i) _ size.1 (ap (λ d. le d limit) (sym d_is) ∙ way.if-new-limit.is)))
+           ∙ known.loop-i.invariant.1 ])
+
+pub gather-loop-some-preserved {𝓁} : gather-loop-some-preserved-goal {𝓁}
+gather-loop-some-preserved known long =
+  let point : List Float = known.args.point.now in
+  let limit = known.args.limit in
+  let places : List ℕ = known.in-Few.field-0 in
+  let at = known.loop-some.at in
+  let next = known.if-at-len.value in
+  let some : List (List Float) = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let out : List ℕ = known.loop-some.out in
+  let held = known.loop-some.invariant long in
+  let split : known.loop-some.some-iterator ≡ some ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let longs : AllLong (length point) (some ∷ rest) = subst (AllLong (length point)) split held.0 in
+  let some_is : known.deref-in-Few.result.now ≡ some = known.deref-in-Few.ensures.value in
+  let reached : specs.plains known.reach_one.result ≡ group_reaches some point =
+    known.reach_one.ensures.value ∙ ap (λ g. group_reaches g point) some_is in
+  let taken : known.borrow-take_near.new ≡ out ++ specs.picked limit (drop at places) (group_reaches some point) =
+    known.take_near.ensures.value ∙ (λ k. out ++ specs.picked limit (drop at (known.deref.ensures.value k)) (reached k)) in
+  let cases : (next ≡ at + 8) ⊎ ((length places ≤ next) × (length places ≤ at + 8)) =
+    elim known.if-at-len.branch [ inl way ↦ inl (way.value-is) | inr way ↦ inr (omega only (way.value-is, way.if-at-len.is, known.len.ensures.value)) ] in
+  let same : drop next places ≡ drop 8 (drop at places) = drop_past places next (at + 8) cases ∙ sym (drop-drop 8 at places) in
+  (longs.1,
+   (λ k. taken k ++ specs.picked limit (same k) (all_reaches rest point))
+     ∙ append_assoc out (specs.picked limit (drop at places) (group_reaches some point)) (specs.picked limit (drop 8 (drop at places)) (all_reaches rest point))
+     ∙ ap (λ l. out ++ l)
+         (ap (λ n. specs.picked limit (drop at places) (group_reaches some point) ++ specs.picked limit (drop n (drop at places)) (all_reaches rest point))
+            (let eight : 8 ≡ length (group_reaches some point) = refl in eight)
+          ∙ sym (picked_append limit (drop at places) (group_reaches some point) (all_reaches rest point))
+          ∙ ap (λ l. specs.picked limit (drop at places) (all_reaches l point)) (sym split))
+     ∙ held.1)
+
+pub gather-returns {𝓁} : gather-returns-goal {𝓁}
+gather-returns known rows width good fits =
+  let point : List Float = known.args.point.now in
+  let limit = known.args.limit in
+  let test : (ℕ → Bool) = specs.near point rows limit in
+  elim known.match-tree.branch [
+      inl way ↦
+        (let places : List ℕ = way.in-Few.field-0 in
+         let packed : List (List (List Float)) = way.in-Few.field-1 in
+         let fit : specs.Fits width rows (Few places packed) = subst (specs.Fits width rows) way.in-Few.is fits in
+         let fit' : ArePacked (length point) (specs.lines rows places) packed = subst (λ w. ArePacked w (specs.lines rows places) packed) (sym good.0) fit.0 in
+         let held = way.loop-some.invariant (packed_long (length point) (specs.lines rows places) packed fit') in
+         let last : way.loop-some.some-iterator ≡ [] = grind_qf only (way.next.ensures.value, way.in-None.is) in
+         way.end-out ∙ sym (append-nil way.loop-some.out)
+           ∙ ap (λ l. way.loop-some.out ++ l) (sym (picked_nothing limit (drop way.loop-some.at places)) ∙ ap (λ l. specs.picked limit (drop way.loop-some.at places) (all_reaches l point)) (sym last))
+           ∙ held.1
+           ∙ ap (λ l. known.args.out.old ++ l)
+               (leaf_kept limit rows point places (all_reaches packed point)
+                 (reaches_are (specs.lines rows places) packed point fit' (ap (is_full (specs.lines rows places)) good.0 ∙ fit.1)))
+           ∙ ap (λ t. known.args.out.old ++ specs.kept test (specs.members t)) (sym way.in-Few.is))
+    | inr way ↦
+        (let a : List specs.Side = way.in-Two.field-0 in
+         let first = way.in-Two.field-1 in
+         let b : List specs.Side = way.in-Two.field-2 in
+         let last = way.in-Two.field-3 in
+         let fit : specs.Fits width rows (Two a first b last) = subst (specs.Fits width rows) way.in-Two.is fits in
+         let one : way.if-not-limit-bound.out ≡ known.args.out.old ++ specs.kept test (specs.members first) =
+           elim way.if-not-limit-bound.branch [
+               inl near ↦
+                 (let tree_is : near.deref-first.result.now ≡ first = near.deref-first.ensures.value in
+                  near.out-is ∙ near.gather.ensures.value rows width good (subst (specs.Fits width rows) (sym tree_is) fit.1)
+                    ∙ ap (λ t. known.args.out.old ++ specs.kept test (specs.members t)) tree_is)
+             | inr far ↦
+                 (far.out-is ∙ sym (append-nil known.args.out.old)
+                   ∙ ap (λ l. known.args.out.old ++ l)
+                       (sym (box_left_out width rows point limit a (specs.members first) good fit.0
+                         (ap (lt limit) (sym (way.bound.ensures.value ∙ ap (specs.bound point) way.deref-in-Two.ensures.value)) ∙ far.if-not-limit-bound.is)))) ] in
+         let two : known.args.out.new ≡ way.if-not-limit-bound.out ++ specs.kept test (specs.members last) =
+           elim way.if-not-limit-bound-in-Two.branch [
+               inl near ↦
+                 (let tree_is : near.deref-last.result.now ≡ last = near.deref-last.ensures.value in
+                  near.gather-then-not-limit-bound.ensures.value rows width good (subst (specs.Fits width rows) (sym tree_is) fit.3)
+                    ∙ ap (λ t. way.if-not-limit-bound.out ++ specs.kept test (specs.members t)) tree_is)
+             | inr far ↦
+                 (far.end-out ∙ sym (append-nil way.if-not-limit-bound.out)
+                   ∙ ap (λ l. way.if-not-limit-bound.out ++ l)
+                       (sym (box_left_out width rows point limit b (specs.members last) good fit.2
+                         (ap (lt limit) (sym (way.bound-in-Two.ensures.value ∙ ap (specs.bound point) way.deref-in-Two-2.ensures.value)) ∙ far.if-not-limit-bound-in-Two.is)))) ] in
+         two ∙ ap (λ l. l ++ specs.kept test (specs.members last)) one ∙ append_assoc known.args.out.old (specs.kept test (specs.members first)) (specs.kept test (specs.members last))
+           ∙ ap (λ l. known.args.out.old ++ l) (sym (kept_append test (specs.members first) (specs.members last)))
+           ∙ ap (λ t. known.args.out.old ++ specs.kept test (specs.members t)) (sym way.in-Two.is))
+    ]
+
+pub within_slowly-loop-i-preserved {𝓁} : within_slowly-loop-i-preserved-goal {𝓁}
+within_slowly-loop-i-preserved known =
+  let rows : List (List Float) = known.args.rows.now in
+  let point : List Float = known.args.point.now in
+  let i = known.loop-i.i in
+  let test : (ℕ → Bool) = specs.near point rows known.args.limit in
+  let inside : i < length rows = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let row_is : known.deref.result.now ≡ line i rows = known.deref.ensures.value ∙ line_found rows i known.element-rows.is in
+  let far : test i ≡ le known.squared_distance.result known.args.limit = ap (λ d. le d known.args.limit) (sym (known.squared_distance.ensures.value ∙ ap (squared_distance point) row_is)) in
+  elim known.if-squared_distance-limit.branch [
+      inl way ↦ kept_step test known.loop-i.out _ _ i known.i.result (length rows) true inside known.i.is (far ∙ way.if-squared_distance-limit.is) (way.out-is ∙ way.push.ensures.value) known.loop-i.invariant
+    | inr way ↦ kept_step test known.loop-i.out _ _ i known.i.result (length rows) false inside known.i.is (far ∙ way.if-squared_distance-limit.is) (way.out-is ∙ sym (append-nil known.loop-i.out)) known.loop-i.invariant
+    ]
+
+pub within-returns-then-is_good {𝓁} : within-returns-then-is_good-goal {𝓁}
+within-returns-then-is_good known planted =
+  let rows : List (List Float) = known.args.rows.now in
+  let point : List Float = known.args.point.now in
+  let test : (ℕ → Bool) = specs.near point rows known.args.limit in
+  let tree = known.in-Some.field-0 in
+  let is : specs.Planted rows (Some tree) = subst (specs.Planted rows) known.in-Some.is planted in
+  let width : known.len.result ≡ length (line 0 rows) = known.len.ensures.value ∙ ap length known.line.ensures.value in
+  let good : specs.Good (length (line 0 rows)) point = subst (λ w. specs.Good w point) width (known.is_good.ensures.value known.if-is_good.is) in
+  known.in_order.ensures.value
+    ∙ ap sorted (known.gather.ensures.value rows (length (line 0 rows)) good is.1 ∙ ap (λ l. l ++ specs.kept test (specs.members tree)) known.new-out.ensures.value)
+    ∙ sorted_kept test (length rows) (specs.members tree) is.0
+
+pub all_within_here-loop-point-preserved {𝓁} : all_within_here-loop-point-preserved-goal {𝓁}
+all_within_here-loop-point-preserved known planted =
+  let f : (List Float → List ℕ) = specs.within known.args.rows.now known.args.limit in
+  let point : List Float = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let split : known.loop-point.point-iterator ≡ point ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  ap (λ l. l ++ map f rest) (known.push.ensures.value ∙ ap (λ l. known.loop-point.out ++ [ l ]) (known.within.ensures.value planted ∙ ap f known.deref.ensures.value))
+    ∙ append_assoc known.loop-point.out [ f point ] (map f rest) ∙ ap (λ l. known.loop-point.out ++ map f l) (sym split) ∙ known.loop-point.invariant planted
+
+pub all_within_split-returns {𝓁} : all_within_split-returns-goal {𝓁}
+all_within_split-returns known planted =
+  let f : (List Float → List ℕ) = specs.within known.args.rows.now known.args.limit in
+  let (front, back) = known.join-first.ensures.value in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.all_within_here.ensures planted ∙ ap (map f) known.split_at-front.ensures.front) i
+          ++ (back.lower.self-returns ∙ back.lower.all_within_split.ensures planted ∙ ap (map f) known.split_at-front.ensures.rest) i)
+    ∙ map_split f known.args.points.now (known.len.result / known.args.threads)

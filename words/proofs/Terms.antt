@@ -1,0 +1,75 @@
+-- Terms and how the loops collect them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.math.specs.Tables use over, over_shift, table
+from Rattle.words.crate.proofs.Sets use is_rising_is, place_found, put_swap, put_twice, rising_at, rising_is, set_append
+from Rattle.words.specs use
+    Above, Rising, Word, all_terms, before, grams, is_rising, joined, joined_on, listed, missing, place_from, places, put, rising_from, runs, set_of, terms, union, without
+from Rattle.words.types use Reading
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub without_none : (ws : List Word) → without [] ws ≡ ws
+without_none [] = refl
+without_none (w ∷ ws) = ap (λ l. w ∷ l) (without_none ws)
+
+pub singles : (ws : List Word) → table (λ i. joined 1 (drop i ws)) (length ws) ≡ ws
+singles [] = refl
+singles (w ∷ ws) =
+  λ i. append-nil w i ∷ (over_shift (λ k. joined 1 (drop k (w ∷ ws))) 0 (length ws) ∙ singles ws) i
+
+pub runs_one : (ws : List Word) → runs 1 ws ≡ ws
+runs_one [] = refl
+runs_one (w ∷ ws) =
+  ap (λ t. cond t [] (table (λ i. joined 1 (drop i (w ∷ ws))) (suc (length ws) - 1 + 1))) (let e : ltb (suc (length ws)) 1 ≡ false = grind in e)
+    ∙ ap (table (λ i. joined 1 (drop i (w ∷ ws)))) (let e : suc (length ws) - 1 + 1 ≡ suc (length ws) = omega in e)
+    ∙ singles (w ∷ ws)
+
+pub grams_none : (size many : ℕ) (ws : List Word) → length ws < size → grams size many ws ≡ []
+grams_none size zero ws short = refl
+grams_none size (suc many) ws short =
+  ap (λ t. cond t [] (table (λ i. joined size (drop i ws)) (length ws - size + 1)) ++ grams (size + 1) many ws)
+    (let e : ltb (length ws) size ≡ true = grind in e) ∙ grams_none (size + 1) many ws omega
+
+-- ---- Sets of terms
+
+pub set_snoc : (ws : List Word) (t : Word) → set_of (ws ++ [ t ]) ≡ put t (set_of ws)
+set_snoc [] t = refl
+set_snoc (w ∷ ws) t = ap (put w) (set_snoc ws t) ∙ put_swap w t (set_of ws)
+
+pub put_known : (ws : List Word) (t : Word) (i : ℕ) → get_elem? ws i ≡ some t → put t (set_of ws) ≡ set_of ws
+put_known [] t i at = absurd grind_qf
+put_known (w ∷ ws) t zero at =
+  let same : t ≡ w = grind_qf only (at) in
+  ap (λ v. put v (put w (set_of ws))) same ∙ put_twice w (set_of ws)
+put_known (w ∷ ws) t (suc i) at = put_swap t w (set_of ws) ∙ ap (put w) (put_known ws t i at)
+
+-- What has the same set can take the place of the first words.
+pub set_front : (new old rest : List Word) → set_of new ≡ set_of old → set_of (new ++ rest) ≡ set_of (old ++ rest)
+set_front new old rest same = set_append new rest ∙ ap (λ s. union s (set_of rest)) same ∙ sym (set_append old rest)
+
+pub all_split : (reading : Reading) (texts : List (List ℕ)) (n : ℕ) →
+  all_terms reading (take n texts) ++ all_terms reading (drop n texts) ≡ all_terms reading texts
+all_split reading texts zero = refl
+all_split reading [] (suc n) = refl
+all_split reading (text ∷ texts) (suc n) =
+  append_assoc (terms reading text) (all_terms reading (take n texts)) (all_terms reading (drop n texts))
+    ∙ ap (λ l. terms reading text ++ l) (all_split reading texts n)
+
+-- ---- Places
+
+pub rising_test : (w : Word) (ws : List Word) → Above w ws → Rising ws → rising_from w ws ≡ true
+rising_test w [] _ _ = refl
+rising_test w (v ∷ vs) (first, _) (up, rest) = ap (λ t. cond t (rising_from v vs) false) first ∙ rising_test v vs up rest
+
+pub is_rising_yes : (ws : List Word) → Rising ws → is_rising ws ≡ true
+is_rising_yes [] _ = refl
+is_rising_yes (w ∷ ws) (up, rest) = rising_test w ws up rest
+
+pub place_there : (ws : List Word) (i : ℕ) (w : Word) → Rising ws → get_elem? ws i ≡ some w → place_from 0 w ws ≡ some i
+place_there ws i w up at =
+  place_found 0 i w ws (λ k v below at_k. rising_at ws k i v w up below at_k at) at ∙ ap some (let e : 0 + i ≡ i = omega in e)

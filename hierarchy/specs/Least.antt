@@ -1,0 +1,359 @@
+-- Where the least of some numbers is after two of them changed.
+--
+-- One number `x` was put at `a`, and infinity at `b`. If `x` is under the old least number, or equal to it and not after
+-- it, then the least one is at `a`. Otherwise it is where it was, unless that was `a` or `b`.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.hierarchy.specs use changed, least, top
+from Rattle.math.specs use argmin, argmin_from, item
+from Rattle.math.specs.Order use below_top, le_of_lt, le_self, le_trans, lt_of_not_le, not_le, not_lt
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, fin, inf, nan
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append, length-set, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+Number : Float → Type 0
+Number x = le x x ≡ true
+
+-- That the number at `m` is the least, and the first of its size.
+Least : List Float → ℕ → Type 0
+Least xs m =
+  (m < length xs) × Number (item m xs) × Number (item 0 xs)
+  × ((j : ℕ) → j < m → le (item j xs) (item m xs) ≡ false)
+  × ((j : ℕ) → m < j → j < length xs → lt (item j xs) (item m xs) ≡ false)
+
+-- ---- Comparisons
+
+truth : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+truth true = inl refl
+truth false = inr refl
+
+not_both : {b : Bool} → b ≡ true → b ≡ false → ⊥
+not_both one other = grind_qf only (one, other)
+
+fails : {b : Bool} → (b ≡ true → ⊥) → b ≡ false
+fails {b} never = elim (truth b) [ inl holds ↦ absurd (never holds) | inr is ↦ is ]
+
+number_right : (x y : Float) → le x y ≡ true → Number y
+unfolding Number
+number_right x y passes = grind_qf
+
+number_left : (x y : Float) → le x y ≡ true → Number x
+unfolding Number
+number_left x y passes = le_self x y passes
+
+le_of_not_lt : (x y : Float) → Number x → Number y → lt x y ≡ false → le y x ≡ true
+unfolding Number
+le_of_not_lt x y x_number y_number under = elim (truth (le y x)) [
+    inl is ↦ is
+  | inr not_is ↦ absurd (not_both (lt_of_not_le y x y_number x_number not_is) under) ]
+
+-- What is under `x` is under `y` too, where `x` is at most `y`.
+under_too : (z x y : Float) → le x y ≡ true → lt z y ≡ false → lt z x ≡ false
+under_too z x y order above = fails (λ under.
+  let z_number = number_left z x (le_of_lt z x under) in
+  let y_z : le y z ≡ true = le_of_not_lt z y z_number (number_right x y order) above in
+  not_both (le_trans x y z order y_z) (not_le x z under))
+
+le_too : (z x y : Float) → le x y ≡ true → le z y ≡ false → le z x ≡ false
+le_too z x y order above = fails (λ under. not_both (le_trans z x y under order) above)
+
+le_under : (z x y : Float) → lt x y ≡ true → lt z y ≡ false → le z x ≡ false
+le_under z x y order above = fails (λ under.
+  let y_z : le y z ≡ true = le_of_not_lt z y (number_left z x under) (number_right x y (le_of_lt x y order)) above in
+  not_both (le_trans y z x y_z under) (not_le y x order))
+
+top_above : (x : Float) → lt top x ≡ false
+top_above (fin _ _ _) = refl
+top_above (inf false) = refl
+top_above (inf true) = refl
+top_above (nan _ _ _) = refl
+
+under_top : (x : Float) → Number x → le x top ≡ true
+unfolding Number
+under_top x number = elim (below_top x number) [ inl is ↦ subst (λ y. le y top ≡ true) is refl | inr under ↦ le_of_lt x top under ]
+
+-- ---- Items
+
+item_front : (xs ys : List Float) (j : ℕ) → j < length xs → item j (xs ++ ys) ≡ item j xs
+item_front [] ys j inside = absurd omega
+item_front (x ∷ xs) ys none _ = refl
+item_front (x ∷ xs) ys (suc j) inside = item_front xs ys j omega
+
+item_last : (xs : List Float) (x : Float) (j : ℕ) → j ≡ length xs → item j (xs ++ [ x ]) ≡ x
+item_last [] x none _ = refl
+item_last [] x (suc j) same = absurd omega
+item_last (y ∷ xs) x none same = absurd omega
+item_last (y ∷ xs) x (suc j) same = item_last xs x j omega
+
+item_put : (xs : List Float) (i : ℕ) (x : Float) → i < length xs → item i (set xs i x) ≡ x
+item_put [] i x inside = absurd omega
+item_put (_ ∷ _) none x _ = refl
+item_put (_ ∷ xs) (suc i) x inside = item_put xs i x omega
+
+item_other : (xs : List Float) (i j : ℕ) (x : Float) → (i < j) ⊎ (j < i) → item j (set xs i x) ≡ item j xs
+item_other [] i j x _ = refl
+item_other (_ ∷ _) none none x apart = absurd omega
+item_other (_ ∷ _) none (suc j) x _ = refl
+item_other (_ ∷ _) (suc i) none x _ = refl
+item_other (_ ∷ xs) (suc i) (suc j) x apart = item_other xs i j x omega
+
+-- ---- The search
+
+snoc_long : (xs : List Float) (x : Float) → length (xs ++ [ x ]) ≡ length xs + 1
+snoc_long xs x = length-append xs [ x ]
+
+least_more : (done : List Float) (at : ℕ) (x : Float) → Least done at → lt x (item at done) ≡ false → Least (done ++ [ x ]) at
+unfolding Least Number
+least_more done at x (inside, number, first, before, after) above =
+  let long = snoc_long done x in
+  let here = item_front done [ x ] at inside in
+  let start = item_front done [ x ] 0 (omega only (inside)) in
+  (omega only (inside, long), subst Number (sym here) number, subst Number (sym start) first,
+   λ j below. (λ k. le (item_front done [ x ] j (omega only (below, inside)) k) (here k)) ∙ before j below,
+   λ j past within. let cases : (j < length done) ⊎ (j ≡ length done) = omega only (within, long) in
+     elim cases [
+         inl old ↦ (λ k. lt (item_front done [ x ] j old k) (here k)) ∙ after j past old
+       | inr new ↦ (λ k. lt (item_last done x j new k) (here k)) ∙ above ])
+
+least_new : (done : List Float) (at i : ℕ) (x : Float) → i ≡ length done → Least done at → lt x (item at done) ≡ true → Least (done ++ [ x ]) i
+unfolding Least Number
+least_new done at i x i_is (inside, number, first, before, after) under =
+  let long = snoc_long done x in
+  let here = item_last done x i i_is in
+  let start = item_front done [ x ] 0 (omega only (inside)) in
+  let best = item at done in
+  (omega only (i_is, long), subst Number (sym here) (number_left x best (le_of_lt x best under)), subst Number (sym start) first,
+   λ j below. (λ k. le (item_front done [ x ] j (omega only (below, i_is)) k) (here k)) ∙
+     (let cases : (j < at) ⊎ (j ≡ at) ⊎ (at < j) = omega in
+      elim cases [
+          inl earlier ↦ le_too (item j done) x best (le_of_lt x best under) (before j earlier)
+        | inr later ↦ elim later [
+              inl same ↦ subst (λ n. le (item n done) x ≡ false) (sym same) (not_le best x under)
+            | inr past ↦ le_under (item j done) x best under (after j past (omega only (below, i_is))) ] ]),
+   λ j past within. absurd (omega only (past, within, long, i_is)))
+
+least_from : (done : List Float) (best : Float) (at i : ℕ) (xs : List Float) → i ≡ length done → best ≡ item at done → Least done at →
+  Least (done ++ xs) (argmin_from best at i xs)
+least_from done best at i [] i_is best_is held = subst (λ l. Least l at) (sym (append-nil done)) held
+least_from done best at i (x ∷ xs) i_is best_is held =
+  let next : i + 1 ≡ length (done ++ [ x ]) = omega only (i_is, snoc_long done x) in
+  subst (λ l. Least l (argmin_from best at i (x ∷ xs))) (append_assoc done [ x ] xs)
+    (elim (truth (lt x best)) [
+        inl under ↦
+          subst (Least ((done ++ [ x ]) ++ xs)) (sym (ap (λ test. cond test (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs)) under))
+            (least_from (done ++ [ x ]) x i (i + 1) xs next (sym (item_last done x i i_is)) (least_new done at i x i_is held (ap (lt x) (sym best_is) ∙ under)))
+      | inr above ↦
+          subst (Least ((done ++ [ x ]) ++ xs)) (sym (ap (λ test. cond test (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs)) above))
+            (least_from (done ++ [ x ]) best at (i + 1) xs next (best_is ∙ sym (item_front done [ x ] at (inside held)))
+              (least_more done at x held (ap (lt x) (sym best_is) ∙ above))) ])
+  where
+    inside : Least done at → at < length done
+    inside held = unfold Least in held.0
+
+least_there : (xs : List Float) → 0 < length xs → Number (item 0 xs) → Least xs (argmin xs)
+unfolding Least
+least_there [] some _ = absurd omega
+least_there (x ∷ xs) _ number =
+  least_from [ x ] x 0 1 xs refl refl (omega, number, number, λ j below. absurd omega, λ j past within. absurd (omega only (past, within)))
+
+least_unique : (xs : List Float) (m n : ℕ) → Least xs m → Least xs n → m ≡ n
+unfolding Least Number
+least_unique xs m n one other =
+  let cases : (m ≡ n) ⊎ (m < n) ⊎ (n < m) = omega in
+  elim cases [
+      inl same ↦ same
+    | inr apart ↦ elim apart [
+          inl below ↦ absurd (not_both (lt_of_not_le (item m xs) (item n xs) one.1 other.1 (other.3 m below)) (one.4 n below other.0))
+        | inr above ↦ absurd (not_both (lt_of_not_le (item n xs) (item m xs) other.1 one.1 (one.3 n above)) (other.4 m above one.0)) ] ]
+
+-- After a NaN in the first place nothing is less.
+stuck : (best : Float) (at i : ℕ) (xs : List Float) → le best best ≡ false → argmin_from best at i xs ≡ at
+stuck best at i [] _ = refl
+stuck best at i (x ∷ xs) wild =
+  ap (λ test. cond test (argmin_from x i (i + 1) xs) (argmin_from best at (i + 1) xs))
+      (fails (λ under. not_both (unfold Number in number_right x best (le_of_lt x best under)) wild))
+    ∙ stuck best at (i + 1) xs wild
+
+first_number : (xs : List Float) → Number (least xs) → Number (item 0 xs)
+unfolding Number
+first_number [] number = number
+first_number (x ∷ xs) number = elim (truth (le x x)) [
+    inl is ↦ is
+  | inr wild ↦ absurd (not_both (subst (λ n. le (item n (x ∷ xs)) (item n (x ∷ xs)) ≡ true) (stuck x 0 1 xs wild) number) wild) ]
+
+-- ---- After a change
+
+changed_long : (gaps : List Float) (a b : ℕ) (x : Float) → length (changed gaps a b x) ≡ length gaps
+changed_long gaps a b x = length-set (set gaps a x) b top ∙ length-set gaps a x
+
+changed_a : (gaps : List Float) (a b : ℕ) (x : Float) → a < b → a < length gaps → item a (changed gaps a b x) ≡ x
+changed_a gaps a b x order inside = item_other (set gaps a x) b a top (inr order) ∙ item_put gaps a x inside
+
+changed_b : (gaps : List Float) (a b : ℕ) (x : Float) → b < length gaps → item b (changed gaps a b x) ≡ top
+changed_b gaps a b x inside = item_put (set gaps a x) b top (omega only (inside, length-set gaps a x))
+
+changed_other : (gaps : List Float) (a b j : ℕ) (x : Float) → (a < j) ⊎ (j < a) → (b < j) ⊎ (j < b) → item j (changed gaps a b x) ≡ item j gaps
+changed_other gaps a b j x not_a not_b = item_other (set gaps a x) b j top not_b ∙ item_other gaps a j x not_a
+
+-- One of three places.
+place : (a b j : ℕ) → (j ≡ a) ⊎ (j ≡ b) ⊎ (((a < j) ⊎ (j < a)) × ((b < j) ⊎ (j < b)))
+place a b j =
+  let to_a : (j ≡ a) ⊎ (a < j) ⊎ (j < a) = omega in
+  let to_b : (j ≡ b) ⊎ (b < j) ⊎ (j < b) = omega in
+  elim to_a [ inl is ↦ inl is | inr not_a ↦ elim to_b [ inl is ↦ inr (inl is) | inr not_b ↦ inr (inr (not_a, not_b)) ] ]
+
+pub takes : (gaps : List Float) (a b : ℕ) (x : Float) → a < b → a < length gaps →
+  (lt x (least gaps) ≡ true) ⊎ ((le x (least gaps) ≡ true) × (a ≤ argmin gaps)) → (argmin (changed gaps a b x) ≡ a) × (least (changed gaps a b x) ≡ x)
+unfolding Least Number
+takes gaps a b x order inside why =
+  let is : argmin new ≡ a = least_unique new (argmin new) a (least_there new (omega only (long, inside)) held.2) held in
+  (is, ap (λ n. item n new) is ∙ here)
+  where
+    new : List Float
+    new = changed gaps a b x
+    long : length new ≡ length gaps
+    long = changed_long gaps a b x
+    at : ℕ
+    at = argmin gaps
+    old : Float
+    old = least gaps
+    here : item a new ≡ x
+    here = changed_a gaps a b x order inside
+    under : le x old ≡ true
+    under = elim why [ inl less ↦ le_of_lt x old less | inr same ↦ same.0 ]
+    was : Least gaps at
+    was = least_there gaps (omega only (inside)) (first_number gaps (number_right x old under))
+    x_number : le x x ≡ true
+    x_number = number_left x old under
+    start : le (item 0 new) (item 0 new) ≡ true
+    start = elim (place a b 0) [
+        inl is_a ↦ subst (λ n. le (item n new) (item n new) ≡ true) (sym is_a) (subst (λ y. le y y ≡ true) (sym here) x_number)
+      | inr later ↦ elim later [
+            inl is_b ↦ absurd (omega only (is_b, order))
+          | inr other ↦ subst (λ y. le y y ≡ true) (sym (changed_other gaps a b 0 x other.0 other.1)) was.2 ] ]
+    -- An item before `a` that isn't at `b`.
+    before : (j : ℕ) → j < a → le (item j gaps) x ≡ false
+    before j below = elim why [
+        inl less ↦
+          (let cases : (j < at) ⊎ (j ≡ at) ⊎ (at < j) = omega in
+           elim cases [
+               inl earlier ↦ le_too (item j gaps) x old (le_of_lt x old less) (was.3 j earlier)
+             | inr later ↦ elim later [
+                   inl same ↦ subst (λ n. le (item n gaps) x ≡ false) (sym same) (not_le old x less)
+                 | inr past ↦ le_under (item j gaps) x old less (was.4 j past (omega only (below, inside))) ] ])
+      | inr same ↦ le_too (item j gaps) x old same.0 (was.3 j (omega only (below, same.1))) ]
+    after : (j : ℕ) → j < length gaps → lt (item j gaps) x ≡ false
+    after j within =
+      let cases : (j < at) ⊎ (j ≡ at) ⊎ (at < j) = omega in
+      elim cases [
+          inl earlier ↦
+            fails (λ less. not_both (le_trans (item j gaps) x old (le_of_lt (item j gaps) x less) under) (was.3 j earlier))
+        | inr later ↦ elim later [
+              inl same ↦ subst (λ n. lt (item n gaps) x ≡ false) (sym same) (fails (λ less. not_both under (not_le x old less)))
+            | inr past ↦ under_too (item j gaps) x old under (was.4 j past within) ] ]
+    held : Least new a
+    held =
+      (omega only (long, inside), subst (λ y. le y y ≡ true) (sym here) x_number, start,
+       λ j below. (λ k. le (changed_other gaps a b j x (inr below) (inr (omega only (below, order))) k) (here k)) ∙ before j below,
+       λ j past within. elim (place a b j) [
+           inl is_a ↦ absurd (omega only (is_a, past))
+         | inr later ↦ elim later [
+               inl is_b ↦ (λ k. lt (item (is_b k) new) (here k)) ∙ ap (λ y. lt y x) (changed_b gaps a b x (omega only (is_b, within, long))) ∙ top_above x
+             | inr other ↦ (λ k. lt (changed_other gaps a b j x other.0 other.1 k) (here k)) ∙ after j (omega only (within, long)) ] ])
+
+pub stays : (gaps : List Float) (a b : ℕ) (x : Float) → a < b → (argmin gaps ≡ a → ⊥) → (argmin gaps ≡ b → ⊥) → le (least gaps) x ≡ true →
+  (a < length gaps → (lt x (least gaps) ≡ false) × (a ≤ argmin gaps → le x (least gaps) ≡ false)) →
+  (argmin (changed gaps a b x) ≡ argmin gaps) × (least (changed gaps a b x) ≡ least gaps)
+unfolding Least Number
+stays [] a b x order not_a not_b above why = (refl, refl)
+stays (g ∷ rest) a b x order not_a not_b above why =
+  let is : argmin new ≡ at = least_unique new (argmin new) at (least_there new (omega only (long, was.0)) held.2) held in
+  (is, ap (λ n. item n new) is ∙ here)
+  where
+    gaps : List Float
+    gaps = g ∷ rest
+    new : List Float
+    new = changed gaps a b x
+    long : length new ≡ length gaps
+    long = changed_long gaps a b x
+    at : ℕ
+    at = argmin gaps
+    old : Float
+    old = least gaps
+    apart_a : (a < at) ⊎ (at < a)
+    apart_a = let cases : (at ≡ a) ⊎ (a < at) ⊎ (at < a) = omega in elim cases [ inl is ↦ absurd (not_a is) | inr apart ↦ apart ]
+    apart_b : (b < at) ⊎ (at < b)
+    apart_b = let cases : (at ≡ b) ⊎ (b < at) ⊎ (at < b) = omega in elim cases [ inl is ↦ absurd (not_b is) | inr apart ↦ apart ]
+    here : item at new ≡ old
+    here = changed_other gaps a b at x apart_a apart_b
+    old_number : le old old ≡ true
+    old_number = number_left old x above
+    was : Least gaps at
+    was = least_there gaps omega (first_number gaps old_number)
+    x_number : le x x ≡ true
+    x_number = number_right old x above
+    start : le (item 0 new) (item 0 new) ≡ true
+    start = elim (place a b 0) [
+        inl is_a ↦ subst (λ n. le (item n new) (item n new) ≡ true) (sym is_a)
+          (subst (λ y. le y y ≡ true) (sym (changed_a gaps a b x order (omega only (is_a, was.0)))) x_number)
+      | inr later ↦ elim later [
+            inl is_b ↦ absurd (omega only (is_b, order))
+          | inr other ↦ subst (λ y. le y y ≡ true) (sym (changed_other gaps a b 0 x other.0 other.1)) was.2 ] ]
+    -- `b` is before the least item only if that is under infinity.
+    top_not : b < at → le top old ≡ false
+    top_not below =
+      let x_above : le x old ≡ false = (why (omega only (below, order, was.0))).1 (omega only (below, order)) in
+      elim (below_top old old_number) [
+          inl is ↦ absurd (not_both (subst (λ y. le x y ≡ true) is (under_top x x_number)) x_above)
+        | inr less ↦ not_le top old less ]
+    held : Least new at
+    held =
+      (omega only (long, was.0), subst (λ y. le y y ≡ true) (sym here) old_number, start,
+       λ j below. ap (le (item j new)) here ∙ elim (place a b j) [
+           inl is_a ↦
+             (let inside : a < length gaps = omega only (is_a, below, was.0) in
+              ap (λ n. le (item n new) old) is_a ∙ ap (λ y. le y old) (changed_a gaps a b x order inside) ∙ (why inside).1 (omega only (is_a, below)))
+         | inr later ↦ elim later [
+               inl is_b ↦ ap (λ n. le (item n new) old) is_b ∙ ap (λ y. le y old) (changed_b gaps a b x (omega only (is_b, below, was.0))) ∙ top_not (omega only (is_b, below))
+             | inr other ↦ ap (λ y. le y old) (changed_other gaps a b j x other.0 other.1) ∙ was.3 j below ] ],
+       λ j past within. ap (lt (item j new)) here ∙ elim (place a b j) [
+           inl is_a ↦
+             (let inside : a < length gaps = omega only (is_a, within, long) in
+              ap (λ n. lt (item n new) old) is_a ∙ ap (λ y. lt y old) (changed_a gaps a b x order inside) ∙ (why inside).0)
+         | inr later ↦ elim later [
+               inl is_b ↦ ap (λ n. lt (item n new) old) is_b ∙ ap (λ y. lt y old) (changed_b gaps a b x (omega only (is_b, within, long))) ∙ top_above old
+             | inr other ↦ ap (λ y. lt y old) (changed_other gaps a b j x other.0 other.1) ∙ was.4 j past (omega only (within, long)) ] ])
+
+-- ---- The program's tests
+
+pub took : (gaps : List Float) (a b at size : ℕ) (x old : Float) → a < b → at ≡ argmin gaps → old ≡ least gaps → size ≡ length gaps →
+  ltb a size && (lt x old || (le x old && leb a at)) ≡ true → (argmin (changed gaps a b x) ≡ a) × (least (changed gaps a b x) ≡ x)
+took gaps a b at size x old order at_is old_is size_is tested =
+  let inside : a < length gaps = grind only (tested, size_is) in
+  takes gaps a b x order inside (elim (truth (lt x old)) [
+      inl under ↦ inl (ap (lt x) (sym old_is) ∙ under)
+    | inr above ↦
+        (let same : le x old ≡ true = grind_qf only (tested, above) in
+         let first : a ≤ at = grind only (tested, above) in
+         inr (ap (le x) (sym old_is) ∙ same, omega only (first, at_is))) ])
+
+pub stayed : (gaps : List Float) (a b at size : ℕ) (x old : Float) → a < b → at ≡ argmin gaps → old ≡ least gaps → size ≡ length gaps →
+  ltb a size && (lt x old || (le x old && leb a at)) ≡ false → (not (eqb at a) && not (eqb at b)) && le old x ≡ true →
+  (at ≡ argmin (changed gaps a b x)) × (old ≡ least (changed gaps a b x))
+stayed gaps a b at size x old order at_is old_is size_is not_taken tested =
+  let not_a : (at ≡ a → ⊥) = λ same. absurd (grind only (tested, same)) in
+  let not_b : (at ≡ b → ⊥) = λ same. absurd (grind only (tested, same)) in
+  let above : le old x ≡ true = grind_qf only (tested) in
+  let held = stays gaps a b x order (λ same. not_a (at_is ∙ same)) (λ same. not_b (at_is ∙ same)) (ap (λ y. le y x) (sym old_is) ∙ above)
+    (λ inside.
+      let in_size : ltb a size ≡ true = grind only (inside, size_is) in
+      (ap (lt x) (sym old_is) ∙ grind_qf only (not_taken, in_size),
+       λ before.
+         let first : leb a at ≡ true = grind only (before, at_is) in
+         ap (le x) (sym old_is) ∙ grind_qf only (not_taken, in_size, first))) in
+  (at_is ∙ sym held.0, old_is ∙ sym held.1)

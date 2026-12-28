@@ -1,0 +1,96 @@
+-- Rows as lists of the items that aren't 0.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌+◌
+from Rattle.math.specs use fused, one, zero
+pub from Rattle.math.specs use item
+from Rattle.math.specs.Tables use table
+from Rattle.spots.types use Four, Spot
+from RattleIeee.Arithmetic use mul, sqrt
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64
+from native.List use set
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- `set` past the end changes nothing.
+abbrev pub added_at : List Float → (at : ℕ) → (factor value : Float) → List Float
+added_at xs at factor value = set xs at (fused factor value (item at xs))
+
+abbrev pub row_added : List Float → (factor : Float) → List Spot → List Float
+row_added sums factor [] = sums
+row_added sums factor (spot ∷ row) = row_added (added_at sums spot.at factor spot.value) factor row
+
+abbrev pub rows_added : List Float → (factors : List Float) → List (List Spot) → List Float
+rows_added sums factors [] = sums
+rows_added sums [] (row ∷ rows) = sums
+rows_added sums (factor ∷ factors) (row ∷ rows) = rows_added (row_added sums factor row) factors rows
+
+abbrev pub gathered : List (List Spot) → (factors : List Float) → (width : ℕ) → List Float
+gathered rows factors width = rows_added (table (λ _. zero) width) factors rows
+
+abbrev pub squares_added : List Float → (factor : Float) → List Spot → List Float
+squares_added sums factor [] = sums
+squares_added sums factor (spot ∷ row) = squares_added (added_at sums spot.at (mul binary64 factor spot.value) spot.value) factor row
+
+abbrev pub all_squares_added : List Float → (factors : List Float) → List (List Spot) → List Float
+all_squares_added sums factors [] = sums
+all_squares_added sums [] (row ∷ rows) = sums
+all_squares_added sums (factor ∷ factors) (row ∷ rows) = all_squares_added (squares_added sums factor row) factors rows
+
+abbrev pub dot_from : Float → List Spot → (weights : List Float) → Float
+dot_from total [] weights = total
+dot_from total (spot ∷ row) weights = dot_from (fused spot.value (item spot.at weights) total) row weights
+
+abbrev pub dot : List Spot → (weights : List Float) → Float
+dot row weights = dot_from zero row weights
+
+abbrev pub full : (width : ℕ) → List Spot → List Float
+full width row = row_added (table (λ _. zero) width) one row
+
+abbrev pub spots_from : (at : ℕ) → List Float → List Spot
+spots_from at [] = []
+spots_from at (value ∷ row) = cond (eq value zero) [] [ record { at = at; value = value } ] ++ spots_from (at + 1) row
+
+-- A count of how often an index occurs. It starts over at 2^64, which no list is long enough for.
+abbrev pub count_at : ℕ → List ℕ → ℕ
+count_at i [] = 0
+count_at none (n ∷ _) = n
+count_at (suc i) (_ ∷ counts) = count_at i counts
+
+abbrev pub counted_up : List ℕ → (at : ℕ) → List ℕ
+counted_up counts at = set counts at ((count_at at counts + 1) % 18446744073709551616)
+
+abbrev pub marked : List ℕ → List Spot → List ℕ
+marked counts [] = counts
+marked counts (spot ∷ row) = marked (counted_up counts spot.at) row
+
+abbrev pub all_marked : List ℕ → List (List Spot) → List ℕ
+all_marked counts [] = counts
+all_marked counts (row ∷ rows) = all_marked (marked counts row) rows
+
+abbrev pub holders : (width : ℕ) → List (List Spot) → List ℕ
+holders width rows = all_marked (table (λ _. 0) width) rows
+
+abbrev pub squares_from : Float → List Spot → Float
+squares_from total [] = total
+squares_from total (spot ∷ row) = squares_from (fused spot.value spot.value total) row
+
+abbrev pub length_of : List Spot → Float
+length_of row = sqrt binary64 (squares_from zero row)
+
+-- ---- Four lists side by side. The specs are about each of them.
+
+abbrev pub first : Four → Float
+first x = x.a
+
+abbrev pub second : Four → Float
+second x = x.b
+
+abbrev pub third : Four → Float
+third x = x.c
+
+abbrev pub fourth : Four → Float
+fourth x = x.d
+
+abbrev pub kept : (width : ℕ) → List Float → List Float
+kept width xs = table (λ i. item i xs) width

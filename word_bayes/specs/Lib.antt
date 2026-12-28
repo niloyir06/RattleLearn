@@ -1,0 +1,66 @@
+-- Naive Bayes for counts of words.
+
+from Prim.Native.Nat use ℕ
+from Rattle.algebra.specs use column_sums, line, zeros
+from Rattle.linear.types use Linear
+from Rattle.math.specs use chosen, item, ln, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.spot_lines.types use SpotLines
+from Rattle.spots.specs use row_added
+from Rattle.spots.types use Spot
+from Rattle.word_bayes.types use WordBayes
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub added_if : (class : ℕ) → List Float → (label : ℕ) → (weight : Float) → List Spot → List Float
+added_if class sums label weight row = cond (eqb label class) (row_added sums weight row) sums
+
+abbrev pub sums_from : (class : ℕ) → List Float → List (List Spot) → (labels : List ℕ) → (weights : List Float) → List Float
+sums_from class sums [] labels weights = sums
+sums_from class sums (row ∷ rows) [] weights = sums
+sums_from class sums (row ∷ rows) (label ∷ labels) [] = sums
+sums_from class sums (row ∷ rows) (label ∷ labels) (weight ∷ weights) =
+  sums_from class (added_if class sums label weight row) rows labels weights
+
+abbrev pub class_sums : List (List Spot) → (labels : List ℕ) → (weights : List Float) → (width class : ℕ) → List Float
+class_sums rows labels weights width class = sums_from class (zeros width) rows labels weights
+
+abbrev pub others : (all sums : List Float) → (alpha : Float) → List Float
+others all sums alpha = table (λ j. sub binary64 (add binary64 (item j all) alpha) (item j sums)) (length all)
+
+abbrev pub more : Float → Float → Float
+more alpha x = add binary64 x alpha
+
+abbrev pub log_shares : List Float → List Float
+log_shares xs = map (λ x. sub binary64 (ln x) (ln (sum xs))) xs
+
+abbrev pub less_log_shares : List Float → List Float
+less_log_shares xs = map (λ x. sub binary64 (ln (sum xs)) (ln x)) xs
+
+abbrev pub line_of : WordBayes → (sums : List (List Float)) → (all priors : List Float) → ℕ → Linear
+line_of by sums all priors class =
+  cond by.rest (record { weights = less_log_shares (others all (line class sums) by.alpha); intercept = zero })
+    (record { weights = log_shares (map (more by.alpha) (line class sums)); intercept = item class priors })
+
+abbrev pub class_totals : List ℕ → List Float → ℕ → List Float
+class_totals labels weights classes = table (λ class. sum (chosen class labels weights)) classes
+
+abbrev pub ones : ℕ → List Float
+ones size = table (λ _. one) size
+
+abbrev pub all_sums : List (List Spot) → List ℕ → List Float → (width classes : ℕ) → List (List Float)
+all_sums rows labels weights width classes = table (class_sums rows labels weights width) classes
+
+abbrev pub fit : WordBayes → List (List Spot) → List ℕ → (weights : List Float) → (width : ℕ) → SpotLines
+fit by rows labels weights width = record {
+  lines =
+    table
+      (line_of by (all_sums rows labels weights width by.classes) (column_sums (all_sums rows labels weights width by.classes) width)
+        (log_shares (class_totals labels weights by.classes)))
+      by.classes;
+  threads = by.threads;
+}

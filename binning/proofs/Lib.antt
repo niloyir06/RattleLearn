@@ -1,15 +1,14 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Bins
-pub mod Sorting
 
 from Rattle.binning.crate.invariants use Narrowed
 from Rattle.binning.crate.needs use four_bins-loop-left-init-goal, four_bins-loop-left-preserved-goal, four_bins-returns-goal, codes-fours-preserved-goal, codes-loop-i-preserved-goal,
     cuts-each-preserved-goal, cuts-shares-preserved-goal, key_at-returns-goal, key_of-returns-goal, of_key-returns-goal,
     quick_bin-loop-left-init-goal, quick_bin-loop-left-preserved-goal, quick_bin-returns-goal, slow_bin-loop-i-preserved-goal,
-    slow_bin-returns-then-x-cuts-goal, sorted_keys-returns-clause-order-goal, sorted_keys-returns-goal
+    slow_bin-returns-then-x-cuts-goal, in_order-returns-goal, sorted_keys-returns-clause-order-goal, sorted_keys-returns-goal
 from Rattle.binning.crate.proofs.Bins use bin_is, not_yet, passes_on
-from Rattle.binning.crate.proofs.Sorting use rising, sorted_moves, sorted_rising
+from Rattle.binning.specs.Sorting use rising, sorted_moves, sorted_rising
 use Rattle.binning.specs as specs
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some
@@ -214,6 +213,15 @@ sorted_keys-returns known =
   let ordered : specs.InOrder known.borrow-deref_mut.new = subst specs.InOrder same
     (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j)) in
   sym (ap specs.sorted (sym made) ∙ sorted_moves moved ∙ sorted_rising known.borrow-deref_mut.new (rising known.borrow-deref_mut.new ordered))
+
+pub in_order-returns {𝓁} : in_order-returns-goal {𝓁}
+in_order-returns known =
+  let numbers : List ℕ = known.args.numbers in
+  let same : known.deref_mut.result.new ≡ known.borrow-deref_mut.new = grind_qf only (known.deref_mut.ensures) in
+  let moved : Permᴰ numbers known.borrow-deref_mut.new = grind_qf only (known.sort_unstable.ensures.moves, known.deref_mut.ensures) in
+  let ordered : specs.InOrder known.borrow-deref_mut.new = subst specs.InOrder same
+    (λ i j x y less at_i at_j. at_most x y (known.sort_unstable.ensures.sorts i j x y less at_i at_j)) in
+  sym (sorted_moves moved ∙ sorted_rising known.borrow-deref_mut.new (rising known.borrow-deref_mut.new ordered))
 
 pub key_at-returns {𝓁} : key_at-returns-goal {𝓁}
 key_at-returns known = elim known.if-i-len.branch [

@@ -13,6 +13,10 @@ use reduction::Principal;
 use std::hint::black_box;
 use std::io::{self, BufRead};
 use std::time::Instant;
+use spot_logistic::SpotLogistic;
+use tfidf::plain_tfidf;
+use word_bayes::WordBayes;
+use words::{Counting, plain_counting};
 
 struct Words<'a> {
     words: std::str::SplitWhitespace<'a>,
@@ -54,6 +58,17 @@ impl<'a> Words<'a> {
         let mut items = Vec::new();
         for _ in 0..count {
             items.push(self.count());
+        }
+        items
+    }
+
+    /// Texts, each as an `x` and its bytes.
+    fn texts(&mut self) -> Vec<Vec<u8>> {
+        let count = self.count();
+        let mut items = Vec::new();
+        for _ in 0..count {
+            let digits = &self.text()[1..];
+            items.push((0..digits.len() / 2).map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).unwrap()).collect());
         }
         items
     }
@@ -152,11 +167,45 @@ fn main() {
             show(&mut out, &there[there.len() - 1]);
         }
         "principal" => {
-            let (threads, width, count) = (words.count(), words.count(), words.count());
+            let (exact, threads) = (words.count() == 1, words.count());
+            let (width, count) = (words.count(), words.count());
             let rows = words.matrix();
-            let model = timed(&mut times, || Principal { count, threads }.fit(&rows, width));
+            let model = timed(&mut times, || Principal { count, exact, threads }.fit(&rows, width));
             let there = timed(&mut times, || model.transform_all(&rows));
             show(&mut out, &there[there.len() - 1]);
+        }
+        "texts" => {
+            let threads = words.count();
+            let texts = words.texts();
+            let counting = Counting { threads, ..plain_counting() };
+            let model = timed(&mut times, || counting.dictionary(&texts));
+            let rows = timed(&mut times, || model.count(&texts, threads));
+            let width = model.words.len();
+            let weights = timed(&mut times, || plain_tfidf().fit(&rows, width));
+            let there = timed(&mut times, || weights.transform_all(&rows));
+            out.push(width.to_string());
+            for spot in &there[there.len() - 1] {
+                show_counts(&mut out, &[spot.at]);
+                show(&mut out, &[spot.value]);
+            }
+        }
+        // Classes of texts: naive Bayes, and then logistic regression.
+        "text_classes" => {
+            let (threads, classes, tolerance) = (words.count(), words.count(), words.float());
+            let texts = words.texts();
+            let labels = words.counts();
+            let model = Counting { threads, ..plain_counting() }.dictionary(&texts);
+            let counts = model.count(&texts, threads);
+            let width = model.words.len();
+            let rows = plain_tfidf().fit(&counts, width).transform_all(&counts);
+            let bayes = WordBayes { classes, alpha: F::new(1.0), rest: false, threads };
+            let first = timed(&mut times, || bayes.fit(&rows, &labels, width)).unwrap();
+            let guess = timed(&mut times, || first.predict_all(&rows));
+            show_counts(&mut out, &guess);
+            let logistic = SpotLogistic { classes, c: F::new(1.0), rounds: 100, tolerance, threads };
+            let second = timed(&mut times, || logistic.fit(&rows, &labels, width)).unwrap();
+            let guess = timed(&mut times, || second.predict_all(&rows));
+            show_counts(&mut out, &guess);
         }
         "lasso" => {
             let (threads, width, alpha) = (words.count(), words.count(), words.float());
@@ -221,6 +270,30 @@ fn main() {
             let points = words.matrix();
             let guess = timed(&mut times, || neighbors::classify_all(&rows, &labels, classes, k, &points, threads));
             show_counts(&mut out, &guess);
+        }
+        "within" => {
+            let (threads, limit) = (words.count(), words.float());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let found = timed(&mut times, || boxes::all_within(&rows, &points, limit, threads));
+            show_counts(&mut out, &found.iter().map(|places| places.len()).collect::<Vec<usize>>());
+        }
+        "density" => {
+            let (threads, reach, least) = (words.count(), words.float(), words.count());
+            let rows = words.matrix();
+            let found = timed(&mut times, || density::Density { reach, least, threads }.fit(&rows));
+            show_counts(&mut out, &found.labels.iter().map(|label| label.map_or(0, |k| k + 1)).collect::<Vec<usize>>());
+        }
+        "hierarchy" => {
+            let (threads, name, count) = (words.count(), words.count(), words.count());
+            let linkage = match name {
+                0 => hierarchy::Linkage::Ward,
+                1 => hierarchy::Linkage::Average,
+                2 => hierarchy::Linkage::Complete,
+                _ => hierarchy::Linkage::Single,
+            };
+            let rows = words.matrix();
+            let found = timed(&mut times, || hierarchy::Hierarchy { linkage, threads }.fit(&rows).labels(count));
+            show_counts(&mut out, &found);
         }
         "kmeans" => {
             let threads = words.count();

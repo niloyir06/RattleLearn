@@ -1,6 +1,6 @@
 -- How the directions of the most variance are found.
 
-from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from Rattle.algebra.specs use add_scaled, line, product, zeros
 from Rattle.algebra.specs.Sums use scale_all
 from Rattle.core.specs.Numbers.F64 use abs
@@ -8,14 +8,14 @@ from Rattle.linear.specs use evenly, means, prediction, ridge_matrix
 from Rattle.linear.types use Linear
 from Rattle.math.specs use argmax, count, dot, fused, item, one, sum, two, zero
 from Rattle.math.specs.Tables use table
-from Rattle.reduction.types use Bent, Projection, Turning, Wave
+from Rattle.reduction.types use Bent, Paired, Projection, Turning, Wave
 from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
 from RattleIeee.Compare use eq, lt
 from RattleIeee.Float use Float, binary64, fin, inf
 from RattleIntegers.Integer use negsuc, pos
 from native.Bool use eqb, leb, ltb
 from native.List use drop, length, set, take
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 
 -- 2^-52.
@@ -255,6 +255,119 @@ restored k (line ∷ lines) point sums = restored (k + 1) lines point (add_scale
 abbrev pub less : List (List Float) → Float
 less rows = sub binary64 (count (length rows)) one
 
+-- ---- The exact way
+
+abbrev pub block_for : (width : ℕ) → ℕ
+block_for width = cond (ltb width 256) 1024 8192
+
+abbrev pub centered_column : (centers : List Float) → List (List Float) → ℕ → List Float
+centered_column centers rows j = map (λ row. sub binary64 (item j row) (item j centers)) rows
+
+abbrev pub centered : (centers : List Float) (width : ℕ) → List (List Float) → List (List Float)
+centered centers width rows = table (centered_column centers rows) width
+
+abbrev pub ahead_added : (count : ℕ) (factor : Float) (xs row : List Float) → List Float
+ahead_added count factor xs row = add_scaled (take count row) factor xs ++ drop count row
+
+abbrev pub reflected_line : (across there : List Float) (by : Float) → List (List Float) → ℕ → List Float
+reflected_line across there by cols i = ahead_added (length across) (minus (mul binary64 by (item i there))) across (line i cols)
+
+abbrev pub reflected : (count : ℕ) (across : List Float) (by : Float) → List (List Float) → List (List Float)
+reflected count across by cols = front_changed (reflected_line across (product (take count cols) across) by cols) count cols
+
+abbrev pub reflected_by : (count : ℕ) (across : List Float) → List (List Float) → List (List Float)
+reflected_by count across cols =
+  cond (lt zero (dot across across)) (reflected count across (div binary64 two (dot across across)) cols) cols
+
+-- The last of `count` columns is sent to the place before `left`, then the one before it to the place before that.
+abbrev pub folded : (count left : ℕ) → List (List Float) → List (List Float)
+folded none left cols = cols
+folded (suc count) none cols = cols
+folded (suc count) (suc left) cols = folded count left (reflected_by (suc count) (mirror (line count cols) (suc left)).0 cols)
+
+abbrev pub height : List (List Float) → ℕ
+height cols = length (line 0 cols)
+
+-- What is left of the columns when they are folded: only their last items, as many as there are columns.
+abbrev pub triangle : List (List Float) → List (List Float)
+triangle cols = map (drop (height cols - length cols)) (folded (length cols) (height cols) cols)
+
+abbrev pub block_triangle : (rows : List (List Float)) (centers : List Float) (width : ℕ) → ℕ → List (List Float)
+block_triangle rows centers width i = triangle (centered centers width (take (block_for width) (drop (i * block_for width) rows)))
+
+abbrev pub stacked_column : List (List (List Float)) → ℕ → List Float
+stacked_column [] j = []
+stacked_column (part ∷ parts) j = line j part ++ stacked_column parts j
+
+abbrev pub stacked : (width : ℕ) → List (List (List Float)) → List (List Float)
+stacked width parts = table (stacked_column parts) width
+
+-- 2^-50 and 2^-960.
+abbrev pub slack : Float
+slack = fin false 1 (negsuc 49)
+
+abbrev pub tiny : Float
+tiny = fin false 1 (negsuc 959)
+
+abbrev pub is_skew : (a b both : Float) → Bool
+is_skew a b both = (lt tiny a && lt tiny b) && lt (mul binary64 slack (mul binary64 (sqrt binary64 a) (sqrt binary64 b))) (abs both)
+
+abbrev pub slope_for : (half : Float) → Float
+slope_for half = div binary64 one (far_from half)
+
+abbrev pub cosine_for : (slope : Float) → Float
+cosine_for slope = div binary64 one (sqrt binary64 (add binary64 (mul binary64 slope slope) one))
+
+abbrev pub crossed_by : (p q : ℕ) (slope : Float) → Paired → Paired
+crossed_by p q slope at = record {
+  cols = turn p q (cosine_for slope) (mul binary64 (cosine_for slope) slope) at.cols;
+  turns = turn p q (cosine_for slope) (mul binary64 (cosine_for slope) slope) at.turns;
+  moved = true;
+}
+
+abbrev pub crossed : (p q : ℕ) → Paired → Paired
+crossed p q at =
+  let xs = line p at.cols in
+  let ys = line q at.cols in
+  cond (is_skew (dot xs xs) (dot ys ys) (dot xs ys)) (crossed_by p q (slope_for (half_of (dot xs xs) (dot ys ys) (dot xs ys))) at) at
+
+abbrev pub crossed_from : (p q count : ℕ) → Paired → Paired
+crossed_from p q none at = at
+crossed_from p q (suc count) at = crossed_from p (q + 1) count (crossed p q at)
+
+abbrev pub swept : (p count size : ℕ) → Paired → Paired
+swept p none size at = at
+swept p (suc count) size at = swept (p + 1) count size (crossed_from p (p + 1) (size - (p + 1)) at)
+
+abbrev pub still : Paired → Paired
+still at = record { cols = at.cols; turns = at.turns; moved = false }
+
+-- At most `rounds` rounds, up to one that turns nothing.
+abbrev pub squared_up : (size rounds : ℕ) → Paired → Paired
+squared_up size none at = at
+squared_up size (suc rounds) at = cond at.moved (squared_up size rounds (swept 0 size size (still at))) at
+
+abbrev pub own_dot : List Float → Float
+own_dot xs = dot xs xs
+
+abbrev pub upright_turning : Paired → Turning
+upright_turning at = record { lengths = map own_dot at.cols; turns = at.turns }
+
+abbrev pub block_count : (rows : List (List Float)) (width : ℕ) → ℕ
+block_count rows width = length rows / block_for width + 1
+
+abbrev pub paired : (rows : List (List Float)) (centers : List Float) (width : ℕ) → Paired
+paired rows centers width = record {
+  cols = triangle (stacked width (table (block_triangle rows centers width) (block_count rows width)));
+  turns = unit width;
+  moved = true;
+}
+
+abbrev pub exactly : (rows : List (List Float)) (centers : List Float) (width : ℕ) → Turning
+exactly rows centers width = upright_turning (squared_up width 60 (paired rows centers width))
+
+-- ---- The model
+
 -- The products of the centered columns.
 abbrev pub square_of : List (List Float) → ℕ → List (List Float)
 square_of rows width = ridge_matrix rows (zeros (length rows)) (evenly rows (zeros (length rows)) width) zero
@@ -273,5 +386,8 @@ projection count threads rows width at =
     threads = threads;
   }
 
-abbrev pub principal : (count threads : ℕ) → List (List Float) → ℕ → Projection
-principal count threads rows width = projection count threads rows width (turned (square_of rows width) width)
+abbrev pub turning_of : (exact : Bool) → List (List Float) → ℕ → Turning
+turning_of exact rows width = cond exact (exactly rows (means rows width) width) (turned (square_of rows width) width)
+
+abbrev pub principal : (count : ℕ) (exact : Bool) (threads : ℕ) → List (List Float) → ℕ → Projection
+principal count exact threads rows width = projection count threads rows width (turning_of exact rows width)

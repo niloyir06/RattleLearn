@@ -1,0 +1,79 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.linear.types use Linear
+from Rattle.spot_lines.crate.needs use heights-fours-preserved-goal, heights-loop-i-preserved-goal, heights-twos-preserved-goal, heights_all-returns-goal
+use Rattle.spot_lines.specs as specs
+from Rattle.math.specs.Tables use map_push
+from RattleIeee.Arithmetic use add
+from Rattle.spots.types use Spot
+from RattleGenerated.Prelude use length, ◌+◌, ◌++◌, ◌/◌, ◌≡◌
+from RattleIeee.Float use Float, binary64
+from native.List use drop, take
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, refl, ◌∙◌
+
+pub maps : {A B C : Type 0} (f : A → B) (g : B → C) (xs : List A) → map g (map f xs) ≡ map (λ x. g (f x)) xs
+maps f g [] = refl
+maps f g (x ∷ xs) = ap (λ l. g (f x) ∷ l) (maps f g xs)
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, maps)
+
+map_split : {A B : Type 0} (f : A → B) (xs : List A) (n : ℕ) → map f (take n xs) ++ map f (drop n xs) ≡ map f xs
+map_split f xs zero = refl
+map_split f [] (suc n) = refl
+map_split f (x ∷ xs) (suc n) = ap (λ l. f x ∷ l) (map_split f xs n)
+
+pub heights-fours-preserved {𝓁} : heights-fours-preserved-goal {𝓁}
+heights-fours-preserved known =
+  let lines : List Linear = known.args.lines.now in
+  let row : List Spot = known.args.row.now in
+  let f : Linear → Float = specs.height row in
+  let i : ℕ = known.fours.i in
+  (omega only (known.i.is, known.fours-test.is, known.len-2.ensures.value),
+   map_push f lines known.borrow-push-3.new known.borrow-push-4.new _ (i + 3) known.i.result _ known.element-lines-4.is (omega only (known.i.is)) known.push-4.ensures.value
+      (λ k. add binary64 known.element-lines-4.value.intercept ((known.dot_all-a.ensures.fourth ∙ ap (specs.dot row) known.deref-4.ensures.value) k))
+      (map_push f lines known.borrow-push-2.new known.borrow-push-3.new _ (i + 2) (i + 3) _ known.element-lines-3.is omega known.push-3.ensures.value
+      (λ k. add binary64 known.element-lines-3.value.intercept ((known.dot_all-a.ensures.third ∙ ap (specs.dot row) known.deref-3.ensures.value) k))
+      (map_push f lines known.borrow-push.new known.borrow-push-2.new _ (i + 1) (i + 2) _ known.element-lines-2.is omega known.push-2.ensures.value
+      (λ k. add binary64 known.element-lines-2.value.intercept ((known.dot_all-a.ensures.second ∙ ap (specs.dot row) known.deref-2.ensures.value) k))
+      (map_push f lines known.fours.out known.borrow-push.new _ i (i + 1) _ known.element-lines.is refl known.push.ensures.value
+      (λ k. add binary64 known.element-lines.value.intercept ((known.dot_all-a.ensures.first ∙ ap (specs.dot row) known.deref.ensures.value) k))
+      (known.fours.invariant.1)))))
+
+pub heights-twos-preserved {𝓁} : heights-twos-preserved-goal {𝓁}
+heights-twos-preserved known =
+  let lines : List Linear = known.args.lines.now in
+  let row : List Spot = known.args.row.now in
+  let f : Linear → Float = specs.height row in
+  let i : ℕ = known.twos.i in
+  (omega only (known.i.is, known.twos-test.is, known.len-3.ensures.value),
+   map_push f lines known.borrow-push-5.new known.borrow-push-6.new _ (i + 1) known.i.result _ known.element-lines-2.is (omega only (known.i.is)) known.push-6.ensures.value
+      (λ k. add binary64 known.element-lines-2.value.intercept ((known.dot_all-a-2.ensures.second ∙ ap (specs.dot row) known.deref-6.ensures.value) k))
+      (map_push f lines known.twos.out known.borrow-push-5.new _ i (i + 1) _ known.element-lines.is refl known.push-5.ensures.value
+      (λ k. add binary64 known.element-lines.value.intercept ((known.dot_all-a-2.ensures.first ∙ ap (specs.dot row) known.deref-5.ensures.value) k))
+      (known.twos.invariant.1)))
+
+pub heights-loop-i-preserved {𝓁} : heights-loop-i-preserved-goal {𝓁}
+heights-loop-i-preserved known =
+  let lines : List Linear = known.args.lines.now in
+  let row : List Spot = known.args.row.now in
+  let f : Linear → Float = specs.height row in
+  let i : ℕ = known.loop-i.i in
+  (omega only (known.i.is, known.loop-i-test.is, known.len-4.ensures.value),
+   map_push f lines known.loop-i.out known.borrow-push-7.new _ i known.i.result _ known.element-lines.is known.i.is known.push-7.ensures.value
+      (λ k. add binary64 known.element-lines.value.intercept ((known.dot.ensures.value ∙ ap (specs.dot row) known.deref-7.ensures.value) k))
+      (known.loop-i.invariant.1))
+
+pub heights_all-returns {𝓁} : heights_all-returns-goal {𝓁}
+heights_all-returns known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let f : List Spot → List Float = specs.heights known.args.lines.now in
+  let (front, back) = known.join-first.ensures.value in
+  let n : ℕ = known.len.result / known.args.threads in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.heights_here.ensures ∙ ap (map f) known.split_at-front.ensures.front) i
+          ++ (back.lower.self-returns ∙ back.lower.heights_all.ensures ∙ ap (map f) known.split_at-front.ensures.rest) i)
+    ∙ map_split f rows n

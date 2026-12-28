@@ -1,0 +1,54 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.math.specs use chosen, item, ln, one, sum
+from Rattle.math.specs.Tables use over, table
+from Rattle.word_bayes.crate.given use class_sums-given, class_totals-given, less_log_shares-given, log_shares-given, ones-given, others-given, smoothed-given
+use Rattle.word_bayes.specs as specs
+from RattleGenerated.Prelude use drop, length, ◌++◌, ◌-◌, ◌≡◌
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use binary64
+from std.List use map
+
+abbrev pub class_sums {𝓁} : class_sums-given {𝓁, _}
+class_sums = record {
+  loop-i = λ now.
+    specs.sums_from now.class now.out (drop now.i now.rows.now) (drop now.i now.labels.now) (drop now.i now.weights.now)
+      ≡ specs.class_sums now.rows.now now.labels.now now.weights.now now.width now.class;
+  loop-i-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub others {𝓁} : others-given {𝓁, _}
+others = record {
+  loop-j = λ now.
+    now.out ++ over (λ j. sub binary64 (add binary64 (item j now.all.now) now.alpha) (item j now.sums.now)) now.j (length now.all.now - now.j)
+      ≡ specs.others now.all.now now.sums.now now.alpha;
+  loop-j-measure = λ now. length now.all - now.j;
+}
+
+abbrev pub smoothed {𝓁} : smoothed-given {𝓁, _}
+smoothed = record { loop-one = λ now. now.out ++ map (specs.more now.alpha) now.one-iterator ≡ map (specs.more now.alpha) now.sums.now }
+
+abbrev pub log_shares {𝓁} : log_shares-given {𝓁, _}
+log_shares = record {
+  loop-x = λ now. now.out ++ map (λ x. sub binary64 (ln x) now.total) now.x-iterator ≡ map (λ x. sub binary64 (ln x) now.total) now.xs.now;
+}
+
+abbrev pub less_log_shares {𝓁} : less_log_shares-given {𝓁, _}
+less_log_shares = record {
+  loop-x = λ now. now.out ++ map (λ x. sub binary64 now.total (ln x)) now.x-iterator ≡ map (λ x. sub binary64 now.total (ln x)) now.xs.now;
+}
+
+abbrev pub class_totals {𝓁} : class_totals-given {𝓁, _}
+class_totals = record {
+  loop-class = λ now.
+    now.out ++ over (λ class. sum (chosen class now.labels.now now.weights.now)) now.class (now.classes - now.class)
+      ≡ specs.class_totals now.labels.now now.weights.now now.classes;
+  loop-class-measure = λ now. now.classes - now.class;
+}
+
+abbrev pub ones {𝓁} : ones-given {𝓁, _}
+ones = record {
+  loop-i = λ now. now.out ++ over (λ _. one) now.i (now.size - now.i) ≡ specs.ones now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}

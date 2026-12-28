@@ -107,7 +107,9 @@ pub fn beside(left: &[Vec<F>], right: &[Vec<F>]) -> Vec<Vec<F>>
     out
 }
 
-impl<A: Transform + Drop, B: Transform + Drop> Transform for Divided<A, B> {
+impl<A: Transform<Input = F, Output = F> + Drop, B: Transform<Input = F, Output = F> + Drop> Transform for Divided<A, B> {
+    type Input = F;
+    type Output = F;
     ghost changed = {
         λ it row. A-Transform.changed it.chosen (specs.picked it.columns row) ++ B-Transform.changed it.rest (specs.picked it.others row)
     };
@@ -126,7 +128,9 @@ impl<A: Transform + Drop, B: Transform + Drop> Transform for Divided<A, B> {
     }
 }
 
-impl<A: Transformer + Drop, B: Transformer + Drop> Transformer for OnColumns<A, B> {
+impl<A: Transformer<Input = F, Output = F> + Drop, B: Transformer<Input = F, Output = F> + Drop> Transformer for OnColumns<A, B> {
+    type Input = F;
+    type Output = F;
     type Fitted = Divided<A::Fitted, B::Fitted>;
 
     ghost prepared = {
@@ -153,6 +157,8 @@ impl<A: Transformer + Drop, B: Transformer + Drop> Transformer for OnColumns<A, 
 }
 
 impl Transform for Unchanged {
+    type Input = F;
+    type Output = F;
     ghost changed = { λ _ row. row };
     ghost new_width = { λ _ width. width };
 
@@ -170,6 +176,8 @@ impl Transform for Unchanged {
 }
 
 impl Transformer for Unchanged {
+    type Input = F;
+    type Output = F;
     type Fitted = Unchanged;
 
     ghost prepared = { λ it _ _. it };
@@ -180,6 +188,8 @@ impl Transformer for Unchanged {
 }
 
 impl Transform for Nothing {
+    type Input = F;
+    type Output = F;
     ghost changed = { λ _ _. [] };
     ghost new_width = { λ _ _. 0 };
 
@@ -197,6 +207,8 @@ impl Transform for Nothing {
 }
 
 impl Transformer for Nothing {
+    type Input = F;
+    type Output = F;
     type Fitted = Nothing;
 
     ghost prepared = { λ it _ _. it };
@@ -219,11 +231,13 @@ pub struct Chained<A: Drop, B: Drop> {
     pub second: B,
 }
 
-impl<A: Transform + Drop, B: Transform + Drop> Transform for Chained<A, B> {
+impl<A: Transform + Drop, B: Transform<Input = A::Output> + Drop> Transform for Chained<A, B> {
+    type Input = A::Input;
+    type Output = B::Output;
     ghost changed = { λ it row. B-Transform.changed it.second (A-Transform.changed it.first row) };
     ghost new_width = { λ it width. B-Transform.new_width it.second (A-Transform.new_width it.first width) };
 
-    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+    fn transform_all(&self, rows: &[Vec<A::Input>]) -> Vec<Vec<B::Output>> {
         self.second.transform_all(&self.first.transform_all(rows))
     }
 
@@ -232,7 +246,9 @@ impl<A: Transform + Drop, B: Transform + Drop> Transform for Chained<A, B> {
     }
 }
 
-impl<A: Transformer + Drop, B: Transformer + Drop> Transformer for Chain<A, B> {
+impl<A: Transformer + Drop, B: Transformer<Input = A::Output> + Drop> Transformer for Chain<A, B> {
+    type Input = A::Input;
+    type Output = B::Output;
     type Fitted = Chained<A::Fitted, B::Fitted>;
 
     ghost prepared = {
@@ -244,7 +260,7 @@ impl<A: Transformer + Drop, B: Transformer + Drop> Transformer for Chain<A, B> {
           }
     };
 
-    fn fit(&self, rows: &[Vec<F>], width: usize) -> Chained<A::Fitted, B::Fitted> {
+    fn fit(&self, rows: &[Vec<A::Input>], width: usize) -> Chained<A::Fitted, B::Fitted> {
         let first = self.first.fit(rows, width);
         let second = self.second.fit(&first.transform_all(rows), first.width_after(width));
         Chained { first, second }

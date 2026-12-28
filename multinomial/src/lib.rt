@@ -12,7 +12,7 @@
 
 ghost { from std.List use map };
 
-use algebra::{column_sums, is_flat, line, plus_scaled, product, times};
+use algebra::{add_scaled, column_sums, is_flat, line, plus_scaled, product, times};
 use linear::{Linear, constant, first_inverse, front, grown, indicators, residuals, slope_of};
 use math::{F, count, dot, exp, four_exps, item, sum};
 use parallel::Job;
@@ -191,6 +191,17 @@ pub fn all_plus(xs: &[Vec<F>], factor: F, ys: &[Vec<F>], threads: usize) -> Vec<
     total_if { 2 < this-call.lock_limit }
 {
     parallel::run(&Adding { xs, factor, ys }, xs.len(), threads)
+}
+
+/// `all_plus` in place.
+pub fn all_grown(xs: &mut [Vec<F>], factor: F, ys: &[Vec<F>])
+    ensures { xs.new ≡ specs.all_plus xs.old factor ys.now }
+{
+    let mut k = 0;
+    while k < xs.len() {
+        add_scaled(&mut xs[k], factor, line(ys, k));
+        k += 1;
+    }
 }
 
 /// The sum of all products.

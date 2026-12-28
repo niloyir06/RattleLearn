@@ -1,0 +1,212 @@
+//! Naive Bayes for counts of words, as `MultinomialNB` and `ComplementNB` fit it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use length };
+ghost { from std.List use map };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::{column_sums, line, zeros};
+use linear::Linear;
+use math::{F, chosen, item, ln, sum};
+use model::{Estimator, Weighted};
+use parallel::Job;
+use spot_lines::SpotLines;
+use spots::{Spot, add_row};
+use weighing::usable;
+
+#[derive(Clone, Copy)]
+pub struct WordBayes {
+    pub classes: usize,
+    /// What is added to the count of each word in each class.
+    pub alpha: F,
+    /// Whether the line of a class is about the words of all other classes, as in `ComplementNB`. This suits classes of
+    /// unequal size.
+    pub rest: bool,
+    pub threads: usize,
+}
+
+/// Adds a row, times its weight, if its label is this class.
+fn add_if(sums: &mut [F], class: usize, label: usize, weight: F, row: &[Spot])
+    ensures { sums.new ≡ specs.added_if class sums.old label weight row.now }
+{
+    if label == class {
+        add_row(sums, weight, row);
+    }
+}
+
+/// The sum of each column over the rows of a class. A row without a label or without a weight is left out.
+fn class_sums(rows: &[Vec<Spot>], labels: &[usize], weights: &[F], width: usize, class: usize) -> Vec<F>
+    ensures { result ≡ specs.class_sums rows.now labels.now weights.now width class }
+{
+    let mut out = zeros(width);
+    let mut i = 0;
+    while (i < rows.len()) & (i < labels.len()) & (i < weights.len()) {
+        add_if(&mut out, class, labels[i], weights[i], &rows[i]);
+        i += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Summing<'a> {
+    rows: &'a [Vec<Spot>],
+    labels: &'a [usize],
+    weights: &'a [F],
+    width: usize,
+}
+
+impl Job for Summing<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it class. specs.class_sums it.rows.now it.labels.now it.weights.now it.width class };
+
+    #[partial]
+    fn make(&self, class: usize) -> Vec<F> {
+        class_sums(self.rows, self.labels, self.weights, self.width, class)
+    }
+}
+
+/// How often each word is in the other classes, and alpha.
+fn others(all: &[F], sums: &[F], alpha: F) -> Vec<F>
+    ensures { result ≡ specs.others all.now sums.now alpha }
+{
+    let mut out = Vec::with_capacity(all.len());
+    let mut j = 0;
+    while j < all.len() {
+        out.push(all[j] + alpha - item(sums, j));
+        j += 1;
+    }
+    out
+}
+
+/// How often each word is in a class, and alpha.
+fn smoothed(sums: &[F], alpha: F) -> Vec<F>
+    ensures { result ≡ map (specs.more alpha) sums.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    for &one in sums {
+        out.push(one + alpha);
+    }
+    out
+}
+
+/// The logarithm of each number's share in the sum of all.
+fn log_shares(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.log_shares xs.now }
+{
+    let total = ln(sum(xs));
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(ln(x) - total);
+    }
+    out
+}
+
+/// The same with the other sign.
+fn less_log_shares(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.less_log_shares xs.now }
+{
+    let total = ln(sum(xs));
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(total - ln(x));
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Lining<'a> {
+    by: WordBayes,
+    sums: &'a [Vec<F>],
+    all: &'a [F],
+    /// The logarithm of each class's share of the samples.
+    priors: &'a [F],
+}
+
+impl Job for Lining<'_> {
+    type Out = Linear;
+
+    ghost made = { λ it class. specs.line_of it.by it.sums.now it.all.now it.priors.now class };
+
+    #[partial]
+    fn make(&self, class: usize) -> Linear {
+        let sums = line(self.sums, class);
+        if self.by.rest {
+            Linear { weights: less_log_shares(&others(self.all, sums, self.by.alpha)), intercept: 0.0 }
+        } else {
+            Linear { weights: log_shares(&smoothed(sums, self.by.alpha)), intercept: item(self.priors, class) }
+        }
+    }
+}
+
+/// How much the samples of each class weigh together.
+fn class_totals(labels: &[usize], weights: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.class_totals labels.now weights.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(sum(&chosen(weights, labels, class)));
+        class += 1;
+    }
+    out
+}
+
+/// The same number over and over.
+fn ones(size: usize) -> Vec<F>
+    ensures { result ≡ specs.ones size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(F::new(1.0));
+        i += 1;
+    }
+    out
+}
+
+impl WordBayes {
+    /// The lines of the classes, where each row counts as much as its weight says.
+    fn fit_by(&self, rows: &[Vec<Spot>], labels: &[usize], weights: &[F], width: usize) -> SpotLines
+        ensures { result ≡ specs.fit self.now rows.now labels.now weights.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let sums = parallel::run(&Summing { rows, labels, weights, width }, self.classes, self.threads);
+        let all = column_sums(&sums, width);
+        let priors = log_shares(&class_totals(labels, weights, self.classes));
+        let job = Lining { by: *self, sums: &sums, all: &all, priors: &priors };
+        SpotLines { lines: parallel::run(&job, self.classes, self.threads), threads: self.threads }
+    }
+}
+
+/// The items of the rows may not be negative.
+impl Estimator for WordBayes {
+    type Item = Spot;
+    type Target = usize;
+    type Model = SpotLines;
+
+    ghost learned = { λ it rows targets width. Some (specs.fit it rows targets (specs.ones (length rows)) width) };
+
+    fn fit(&self, rows: &[Vec<Spot>], targets: &[usize], width: usize) -> Option<SpotLines>
+        total_if { 2 < this-call.lock_limit }
+    {
+        Some(self.fit_by(rows, targets, &ones(rows.len()), width))
+    }
+}
+
+impl Weighted for WordBayes {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (specs.fit it rows targets weights width)) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<Spot>], targets: &[usize], weights: &[F], width: usize) -> Option<SpotLines>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        Some(self.fit_by(rows, targets, weights, width))
+    }
+}

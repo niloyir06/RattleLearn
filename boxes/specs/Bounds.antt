@@ -1,0 +1,235 @@
+-- The computed distance of a box is at most that of any row in it.
+--
+-- Rounding never swaps two numbers. The gap to a box lies between 0 and the gap to a row in it, so its square, and each
+-- sum of such squares, comes out as no more, with the rounding of each step.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.boxes.specs use Between, Finite, Good, Inside, Side, bound, bound_from, gap
+from Rattle.math.specs use distance_from, fused, squared_distance, zero
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Order use le_of_lt, le_self, le_trans, lt_le_trans, not_le, number
+from RattleFloats.Proofs.Bounds use finite_between
+from RattleFloats.Proofs.Compare use le_iff
+from RattleFloats.Proofs.FloatOps use Made, mul_add_made, sub_made, val-zero
+from RattleFloats.Proofs.Fractions use zero-//
+from RattleFloats.Proofs.RoundRat use round_rat-//, round_rat-neg-//, round_rat_mono
+from RattleFloats.Proofs.Shapes use neg-round
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, square, ◌&◌, ◌✕◌
+from RattleFloats.Value use IsFinite, val
+from RattleIeee.Arithmetic use mul_add, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin, inf, is_nan, nan, neg as negated
+from RattleIeee.Round use round
+from RattleIntegers.Integer use pos
+from RattleTriples.Tests use T
+from native.List use length
+from reals.Rational.Rat use ℚ, 𝟘, neg, ◌*◌, ◌+◌, ◌-◌, ◌//◌, ◌≤◌
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+to_T : {b : Bool} → b ≡ true → T b
+to_T {b} holds = grind_qf
+
+of_T : (b : Bool) → T b → b ≡ true
+of_T true _ = refl
+of_T false never = absurd never
+
+-- ---- Rounding keeps the order
+
+-- That `r` is `x` rounded, but for the sign of a zero.
+Rounded : Float → ℚ → Type 0
+Rounded r x = (le r (round_rat binary64 x) ≡ true) × (le (round_rat binary64 x) r ≡ true)
+
+rounded_mono : (x y : ℚ) → x ≤ y → le (round_rat binary64 x) (round_rat binary64 y) ≡ true
+rounded_mono x y order = of_T _ (round_rat_mono binary64 x y order)
+
+same_rounded : (r : Float) (x : ℚ) → r ≡ round_rat binary64 x → Rounded r x
+unfolding Rounded
+same_rounded r x is =
+  let itself : le (round_rat binary64 x) (round_rat binary64 x) ≡ true = rounded_mono x x (lin (square 𝟘) (reify atom) unfold follows in tt) in
+  (subst (λ y. le y (round_rat binary64 x) ≡ true) (sym is) itself, subst (λ y. le (round_rat binary64 x) y ≡ true) (sym is) itself)
+
+nought_is : round_rat binary64 𝟘 ≡ zero
+nought_is = ap (round_rat binary64) (sym (zero-// 1)) ∙ round_rat-// binary64 0 1 omega
+
+made_rounded : (r : Float) (x : ℚ) → Made binary64 r x → Rounded r x
+made_rounded r x (false, a, c, C, is, e) = same_rounded r x (is ∙ sym (round_rat-// binary64 a c C) ∙ ap (round_rat binary64) (sym e))
+made_rounded r x (true, suc a, c, C, is, e) =
+  same_rounded r x (is ∙ sym (round_rat-neg-// binary64 (suc a) c omega C) ∙ ap (round_rat binary64) (sym e))
+made_rounded r x (true, none, c, C, is, e) =
+  let x_is : x ≡ 𝟘 = lin (e & zero-// c) (reify atom) unfold follows in tt in
+  let r_is : r ≡ negated zero =
+    is ∙ sym (neg-round binary64 false 0 c) ∙ ap negated (sym (round_rat-// binary64 0 c C) ∙ ap (round_rat binary64) (zero-// c) ∙ nought_is) in
+  subst (Rounded r) (sym x_is) (subst (λ y. Rounded y 𝟘) (sym r_is) signless)
+  where
+    signless : Rounded (negated zero) 𝟘
+    signless = unfold Rounded in (subst (λ y. le (negated zero) y ≡ true) (sym nought_is) refl, subst (λ y. le y (negated zero) ≡ true) (sym nought_is) refl)
+
+made_mono : (r : Float) (x : ℚ) (r' : Float) (x' : ℚ) → Made binary64 r x → Made binary64 r' x' → x ≤ x' → le r r' ≡ true
+unfolding Rounded
+made_mono r x r' x' made made' order =
+  le_trans r (round_rat binary64 x) r' (made_rounded r x made).0
+    (le_trans (round_rat binary64 x) (round_rat binary64 x') r' (rounded_mono x x' order) (made_rounded r' x' made').1)
+
+made_number : (r : Float) (x : ℚ) → Made binary64 r x → is_nan r ≡ false
+unfolding Rounded
+made_number r x made = number r (le_self r (round_rat binary64 x) (made_rounded r x made).0)
+
+zero_made : Made binary64 zero 𝟘
+zero_made = (false, 0, 1, omega, sym (sym (round_rat-// binary64 0 1 omega) ∙ ap (round_rat binary64) (zero-// 1) ∙ nought_is), sym (zero-// 1))
+
+val_zero : val zero ≡ 𝟘
+val_zero = val-zero false (pos 0)
+
+-- ---- One step of the sums
+
+finite_is : (x : Float) → Finite x → IsFinite x
+finite_is (fin _ _ _) _ = tt
+finite_is (inf false) held = absurd (grind_qf only (held.1))
+finite_is (inf true) held = absurd (grind_qf only (held.0))
+finite_is (nan _ _ _) held = absurd (grind_qf only (held.0))
+
+-- A number from 0 on is finite or infinity.
+size_of : (t : Float) → le zero t ≡ true → IsFinite t ⊎ (t ≡ inf false)
+size_of (fin _ _ _) _ = inl tt
+size_of (inf false) _ = inr refl
+size_of (inf true) held = absurd (grind_qf only (held))
+size_of (nan _ _ _) held = absurd (grind_qf only (held))
+
+under_top : (x : Float) → is_nan x ≡ false → le x (inf false) ≡ true
+under_top (fin _ _ _) _ = refl
+under_top (inf false) _ = refl
+under_top (inf true) _ = refl
+under_top (nan _ _ _) held = absurd (grind_qf only (held))
+
+top_not_under : (x : Float) → IsFinite x → le (inf false) x ≡ true → ⊥
+top_not_under (fin _ _ _) _ held = grind_qf only (held)
+top_not_under (inf _) never _ = never
+top_not_under (nan _ _ _) never _ = never
+
+fused_far : (g t : Float) → is_nan g ≡ false → (IsFinite g → ⊥) → le zero t ≡ true → fused g g t ≡ inf false
+fused_far (fin _ _ _) t _ far _ = absurd (far tt)
+fused_far (nan _ _ _) t held _ _ = absurd (grind_qf only (held))
+fused_far (inf false) (fin _ _ _) _ _ _ = refl
+fused_far (inf true) (fin _ _ _) _ _ _ = refl
+fused_far (inf false) (inf false) _ _ _ = refl
+fused_far (inf true) (inf false) _ _ _ = refl
+fused_far (inf false) (inf true) _ _ held = absurd (grind_qf only (held))
+fused_far (inf true) (inf true) _ _ held = absurd (grind_qf only (held))
+fused_far (inf false) (nan _ _ _) _ _ held = absurd (grind_qf only (held))
+fused_far (inf true) (nan _ _ _) _ _ held = absurd (grind_qf only (held))
+
+fused_onto_top : (g : Float) → is_nan g ≡ false → fused g g (inf false) ≡ inf false
+fused_onto_top (fin _ _ _) _ = refl
+fused_onto_top (inf false) _ = refl
+fused_onto_top (inf true) _ = refl
+fused_onto_top (nan _ _ _) held = absurd (grind_qf only (held))
+
+is_it_finite : (g : Float) → IsFinite g ⊎ (IsFinite g → ⊥)
+is_it_finite (fin _ _ _) = inl tt
+is_it_finite (inf _) = inr (λ never. never)
+is_it_finite (nan _ _ _) = inr (λ never. never)
+
+fused_number : (g t : Float) → is_nan g ≡ false → le zero t ≡ true → is_nan (fused g g t) ≡ false
+fused_number g t held t_from = elim (is_it_finite g) [
+    inr far ↦ ap is_nan (fused_far g t held far t_from)
+  | inl near ↦ elim (size_of t t_from) [
+        inl t_near ↦ made_number _ _ (mul_add_made binary64 g g t near near t_near)
+      | inr top ↦ ap (λ t. is_nan (fused g g t)) top ∙ ap is_nan (fused_onto_top g held) ] ]
+
+-- That a gap `g` is no larger than `h`.
+Nearer : (g h : Float) → Type 0
+Nearer g h = (is_nan g ≡ false) × (is_nan h ≡ false) × (IsFinite h → IsFinite g × (val g * val g ≤ val h * val h))
+
+fused_mono : (g h t u : Float) → Nearer g h → le zero t ≡ true → le t u ≡ true → le (fused g g t) (fused h h u) ≡ true
+unfolding Nearer
+fused_mono g h t u nearer t_from order =
+  let u_from : le zero u ≡ true = le_trans zero t u t_from order in
+  let below = under_top (fused g g t) (fused_number g t nearer.0 t_from) in
+  elim (is_it_finite h) [
+      inr far ↦ subst (λ y. le (fused g g t) y ≡ true) (sym (fused_far h u nearer.1 far u_from)) below
+    | inl near ↦ elim (size_of u u_from) [
+          inr top ↦ subst (λ y. le (fused g g t) y ≡ true) (sym (ap (fused h h) top ∙ fused_onto_top h nearer.1)) below
+        | inl u_near ↦ elim (size_of t t_from) [
+              inr top ↦ absurd (top_not_under u u_near (subst (λ y. le y u ≡ true) top order))
+            | inl t_near ↦
+                let g_near = nearer.2 near in
+                made_mono _ _ _ _ (mul_add_made binary64 g g t g_near.0 g_near.0 t_near) (mul_add_made binary64 h h u near near u_near)
+                  (lin (g_near.1 & (le_iff t u t_near u_near).0 (to_T order)) (reify atom) unfold follows in tt) ] ] ]
+
+fused_from : (g t : Float) → is_nan g ≡ false → le zero t ≡ true → le zero (fused g g t) ≡ true
+fused_from g t held t_from =
+  fused_mono zero g zero t (unfold Nearer in (refl, held, λ near. (tt, lin (square (val g) & multiple (val zero) val_zero) (reify atom) unfold follows in tt))) refl t_from
+
+-- ---- The gap to a box
+
+sub_number : (x y : Float) → IsFinite x → IsFinite y → is_nan (sub binary64 x y) ≡ false
+sub_number x y x_near y_near = made_number _ _ (sub_made binary64 x y x_near y_near)
+
+chosen : (P : Float → Type 0) (test : Bool) (a b : Float) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
+chosen P true a b one _ = one refl
+chosen P false a b _ other = other refl
+
+gap_nearer : (side : Side) (x y : Float) → Finite x → Between side y → Nearer (gap side x) (sub binary64 x y)
+unfolding Nearer
+gap_nearer side x y x_held (low, high, low_held, high_held, y_held) =
+  let X = finite_is x x_held in
+  let Y = finite_is y y_held in
+  let L = finite_is side.0 low_held in
+  let H = finite_is side.1 high_held in
+  let h : Float = sub binary64 x y in
+  let h_made = sub_made binary64 x y X Y in
+  let h_number = sub_number x y X Y in
+  let low_order = (le_iff side.0 y L Y).0 (to_T low) in
+  let high_order = (le_iff y side.1 Y H).0 (to_T high) in
+  chosen (λ g. Nearer g h) (lt x side.0) (sub binary64 x side.0) (cond (lt side.1 x) (sub binary64 x side.1) zero)
+    (λ left.
+      let g : Float = sub binary64 x side.0 in
+      let g_made = sub_made binary64 x side.0 X L in
+      let order = (le_iff x side.0 X L).0 (to_T (le_of_lt x side.0 left)) in
+      let one : le h g ≡ true = made_mono h _ g _ h_made g_made (lin (low_order) (reify atom) unfold follows in tt) in
+      let two : le g zero ≡ true = made_mono g _ zero _ g_made zero_made (lin (order) (reify atom) unfold follows in tt) in
+      (sub_number x side.0 X L, h_number, λ near.
+        let G : IsFinite g = finite_between h zero g near tt one two in
+        let a = (le_iff h g near G).0 (to_T one) in
+        let b : val g ≤ 𝟘 = subst (λ z. val g ≤ z) val_zero ((le_iff g zero G tt).0 (to_T two)) in
+        let c : val h ≤ 𝟘 = lin (a & b) (reify atom) unfold follows in tt in
+        (G, lin (a ✕ b & a ✕ c) (reify atom) unfold follows in tt)))
+    (λ _. chosen (λ g. Nearer g h) (lt side.1 x) (sub binary64 x side.1) zero
+      (λ right.
+        let g : Float = sub binary64 x side.1 in
+        let g_made = sub_made binary64 x side.1 X H in
+        let order = (le_iff side.1 x H X).0 (to_T (le_of_lt side.1 x right)) in
+        let one : le g h ≡ true = made_mono g _ h _ g_made h_made (lin (high_order) (reify atom) unfold follows in tt) in
+        let two : le zero g ≡ true = made_mono zero _ g _ zero_made g_made (lin (order) (reify atom) unfold follows in tt) in
+        (sub_number x side.1 X H, h_number, λ near.
+          let G : IsFinite g = finite_between zero h g tt near two one in
+          let a = (le_iff g h G near).0 (to_T one) in
+          let b : 𝟘 ≤ val g = subst (λ z. z ≤ val g) val_zero ((le_iff zero g tt G).0 (to_T two)) in
+          let c : 𝟘 ≤ val h = lin (a & b) (reify atom) unfold follows in tt in
+          (G, lin (a ✕ b & a ✕ c) (reify atom) unfold follows in tt)))
+      (λ _. (refl, h_number, λ near. (tt, lin (square (val h) & multiple (val zero) val_zero) (reify atom) unfold follows in tt))))
+
+-- ---- All steps
+
+bound_under : (point row : List Float) (sides : List Side) (t u : Float) → All Finite point → length point ≡ length row → Inside sides row →
+  le zero t ≡ true → le t u ≡ true → le (bound_from t point sides) (distance_from u point row) ≡ true
+unfolding Nearer
+bound_under [] row sides t u _ _ _ _ order = order
+bound_under (x ∷ point) [] sides t u _ long _ _ _ = absurd omega
+bound_under (x ∷ point) (y ∷ row) [] t u _ _ never _ _ = absurd never
+bound_under (x ∷ point) (y ∷ row) (side ∷ sides) t u good long inside from order =
+  let nearer = gap_nearer side x y good.0 inside.0 in
+  bound_under point row sides _ _ good.1 (omega only (long)) inside.1 (fused_from (gap side x) t nearer.0 from)
+    (fused_mono (gap side x) (sub binary64 x y) t u nearer from order)
+
+-- A row in a box that is too far away is too far away.
+pub left_out : (limit : Float) (point row : List Float) (sides : List Side) → All Finite point → length point ≡ length row → Inside sides row →
+  lt limit (bound point sides) ≡ true → le (squared_distance point row) limit ≡ false
+left_out limit point row sides good long inside far =
+  not_le (squared_distance point row) limit
+    (lt_le_trans limit (bound point sides) (squared_distance point row) far (bound_under point row sides zero zero good long inside refl refl))

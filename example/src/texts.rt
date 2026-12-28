@@ -1,0 +1,87 @@
+//! Sorts short messages to a shop by what they are about: it counts their words, lets rare ones count for more, finds the
+//! best settings on messages that the model hasn't seen, and keeps the model as bytes.
+
+#![dialect(Rust)]
+
+use columns::Chain;
+use math::F;
+use model::{Accuracy, Pipeline, Predictor};
+use random::Random;
+use saving::{pack, unpack};
+use selection::shuffled_stratified_folds;
+use spot_lines::SpotLines;
+use tfidf::plain_tfidf;
+use tuning::grid_search;
+use word_bayes::WordBayes;
+use words::{Counting, plain_counting};
+
+const TOPICS: [&str; 3] = ["delivery", "payment", "returns"];
+
+const MESSAGES: [(usize, &str); 24] = [
+    (0, "Where is my parcel? The tracking page says it is still in the warehouse."),
+    (0, "My order was supposed to arrive on Monday and the courier never came."),
+    (0, "Can you ship the parcel to my office instead of my home address?"),
+    (0, "The tracking number doesn't work. When will the order arrive?"),
+    (0, "The courier left my parcel with a neighbour that I don't know."),
+    (0, "How long does shipping to Norway take?"),
+    (0, "I need the order before Friday, is express shipping possible?"),
+    (0, "The delivery address is wrong, please change it before you ship."),
+    (1, "My card was charged twice for the same order."),
+    (1, "The payment failed, but the money is gone from my bank account."),
+    (1, "Can I pay by invoice instead of credit card?"),
+    (1, "I need an invoice with the name of my company on it."),
+    (1, "Why is there an extra fee on my credit card bill?"),
+    (1, "The discount code wasn't taken off the amount that I paid."),
+    (1, "Do you accept payment by bank transfer?"),
+    (1, "Your invoice shows the wrong tax amount."),
+    (2, "The shoes are too small, how do I send them back?"),
+    (2, "I want to return the jacket and get a refund."),
+    (2, "The lamp arrived broken. Can I exchange it for a new one?"),
+    (2, "How many days do I have to return something?"),
+    (2, "I sent the shirt back two weeks ago and still have no refund."),
+    (2, "Can I exchange the shoes for a larger size?"),
+    (2, "The zip of the jacket is broken, I would like to send it back."),
+    (2, "Where do I find the label to return the lamp?"),
+];
+
+type Start = Chain<Counting, tfidf::Tfidf>;
+type Sorter = model::Piped<columns::Chained<words::Counter, tfidf::Weights>, SpotLines>;
+
+/// A pipeline from texts to topics. A greater `alpha` trusts the counts less.
+fn sorter(alpha: f64) -> Pipeline<Start, WordBayes> {
+    let start = Chain { first: plain_counting(), second: plain_tfidf() };
+    Pipeline { transformer: start, estimator: WordBayes { classes: TOPICS.len(), alpha: F::new(alpha), rest: false, threads: 1 } }
+}
+
+fn main() {
+    let texts: Vec<Vec<u8>> = MESSAGES.iter().map(|(_, text)| text.as_bytes().to_vec()).collect();
+    let topics: Vec<usize> = MESSAGES.iter().map(|&(topic, _)| topic).collect();
+
+    // Each fold has as many messages of each topic. The words of a fold's messages stay unknown to the model that is tested
+    // on it, since the whole pipeline learns from the other folds.
+    let folds = shuffled_stratified_folds(&topics, 4, &mut Random::new(1));
+    let alphas = [1.0, 0.3, 0.1, 0.03];
+    let candidates: Vec<_> = alphas.iter().map(|&alpha| sorter(alpha)).collect();
+    // Texts have no width, so the 0 stands for nothing.
+    let found = grid_search(&candidates, &Accuracy, &texts, &topics, 0, &folds, 4);
+    for (alpha, mean) in alphas.iter().zip(&found.means) {
+        println!("alpha {}: accuracy {:.2} on unseen messages", alpha, f64::from_bits(mean.to_bits()));
+    }
+    println!("the best is alpha {}", alphas[found.best]);
+
+    let Some(model) = found.model else {
+        println!("no model");
+        return;
+    };
+    let bytes = pack(&model);
+    println!("it knows {} words and takes {} bytes", model.transform.first.dictionary.words.len(), bytes.len());
+    let Some(kept) = unpack::<Sorter>(&bytes) else {
+        println!("the bytes are damaged");
+        return;
+    };
+    let new = ["the courier lost my order", "you charged my bank account two times", "this jacket is broken, I want a refund"];
+    let rows: Vec<Vec<u8>> = new.iter().map(|text| text.as_bytes().to_vec()).collect();
+    for (text, topic) in new.iter().zip(kept.predict_all(&rows)) {
+        println!("{}: {}", TOPICS[topic], text);
+    }
+}

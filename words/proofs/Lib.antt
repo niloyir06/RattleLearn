@@ -1,0 +1,678 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Merges
+pub mod Sets
+pub mod Terms
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_set_same, drop_next, has_some
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.words.crate.needs use
+    split-returns-then-is_plain-goal, terms-loop-size-preserved-goal,
+    chosen-loop-j-preserved-goal, chosen-returns-goal, count_split-returns-goal, impl-Counting-dictionary-returns-goal, impl-Counting-dictionary-returns-then-least_texts-len-goal, number_at-returns-goal, ranks-loop-j-preserved-goal, ranks-returns-goal,
+    add_term-returns-goal, gather-returns-goal, gather_here-loop-term-preserved-goal, gather_here-loop-text-preserved-goal, hinted-returns-then-same-clause-there-goal,
+    joined-loop-left-preserved-goal, place-returns-goal, places-loop-term-preserved-goal, runs-loop-i-preserved-goal, runs-returns-goal,
+    terms-returns-then-len-size-goal, terms-returns-then-shortest-longest-goal, without-returns-then-len-eq0-goal,
+    before-loop-i-preserved-goal, before-returns-goal, before-returns-then-x-y-goal, distinct-returns-goal, distinct-returns-then-len-lt2-goal,
+    find-loop-low-init-goal, find-loop-low-preserved-goal, find-returns-goal, is_rising-loop-i-preserved-goal, is_rising-returns-then-not-before-goal,
+    merged-both-preserved-goal, merged-left-init-goal, take_word-returns-clause-word-goal
+from Rattle.binning.specs use key_at, key_of
+from Rattle.words.types use Dictionary, Reading
+from Rattle.spots.specs use holders
+from Rattle.spots.types use Spot
+from RattleIeee.Float use Float
+from std.Bool use not, ◌&&◌
+from Rattle.words.crate.proofs.Merges use Merging, take_both, take_left, take_right
+from Rattle.words.crate.proofs.Sets use
+    Lower, Upper, lower_next, rising_set, search_found, search_missing, set_append, set_short, union_nothing, upper_next
+from Rattle.words.crate.proofs.Sets use is_rising_is, same_word
+from Rattle.words.crate.proofs.Terms use all_split, grams_none, is_rising_yes, place_there, put_known, runs_one, set_front, set_snoc, without_none
+from Rattle.math.specs.Tables use over, table, table_push, table_done
+use Rattle.words.specs as specs
+from RattleGenerated.Prelude use ◌/◌, Bool, None, Option, Some, cond, eqb, false, inl, inr, length, ltb, refl, true, ◌++◌, ◌∷◌, ◌≡◌, ◌⊎◌
+from native.List use drop, drop_of_length-le, get_elem?, set, take, take-append-drop
+from std.List use List, map, [], append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+Word : Type 0
+Word = List ℕ
+
+-- ---- Order
+
+-- What is left of two words when one of them has ended.
+rest_of : (b : List ℕ) (i : ℕ) → specs.before [] (drop i b) ≡ ltb i (length b)
+rest_of [] zero = refl
+rest_of [] (suc i) = let e : false ≡ ltb (suc i) 0 = grind in e
+rest_of (y ∷ b) zero = let e : true ≡ ltb 0 (length (y ∷ b)) = grind in e
+rest_of (y ∷ b) (suc i) = rest_of b i ∙ (let e : ltb i (length b) ≡ ltb (suc i) (length (y ∷ b)) = grind in e)
+
+ends_as : (a b : List ℕ) (i : ℕ) → i ≤ length a → i ≤ length b → (length a ≤ i) ⊎ (length b ≤ i) →
+  specs.before (drop i a) (drop i b) ≡ ltb (length a) (length b)
+ends_as a b i in_a in_b past = elim past [
+    inl no_a ↦ ap (λ l. specs.before l (drop i b)) (drop_of_length-le a no_a) ∙ rest_of b i ∙ ap (λ n. ltb n (length b)) (let e : i ≡ length a = omega in e)
+  | inr no_b ↦ ap (specs.before (drop i a)) (drop_of_length-le b no_b) ∙ (let e : false ≡ ltb (length a) (length b) = grind in e)
+  ]
+
+pub before-returns-then-x-y {𝓁} : before-returns-then-x-y-goal {𝓁}
+before-returns-then-x-y known =
+  let a : List ℕ = known.args.a.now in
+  let b : List ℕ = known.args.b.now in
+  let i : ℕ = known.loop-i.i in
+  let split : specs.before (known.element-a.value ∷ drop (i + 1) a) (known.element-b.value ∷ drop (i + 1) b) ≡ specs.before a b =
+    (λ k. specs.before (sym (drop_next a i known.element-a.is) k) (sym (drop_next b i known.element-b.is) k)) ∙ known.loop-i.invariant.2 in
+  grind only (split, known.if-x-y.is)
+
+pub before-loop-i-preserved {𝓁} : before-loop-i-preserved-goal {𝓁}
+before-loop-i-preserved known =
+  let a : List ℕ = known.args.a.now in
+  let b : List ℕ = known.args.b.now in
+  let i : ℕ = known.loop-i.i in
+  let split : specs.before (known.element-a.value ∷ drop (i + 1) a) (known.element-b.value ∷ drop (i + 1) b) ≡ specs.before a b =
+    (λ k. specs.before (sym (drop_next a i known.element-a.is) k) (sym (drop_next b i known.element-b.is) k)) ∙ known.loop-i.invariant.2 in
+  let within : (i < length a) × (i < length b) = grind only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  (omega only (within.0, known.i.is), omega only (within.1, known.i.is),
+   (λ k. specs.before (drop (known.i.is k) a) (drop (known.i.is k) b))
+    ∙ sym (ap (λ t. cond t (specs.before (drop (i + 1) a) (drop (i + 1) b)) (ltb known.element-a.value known.element-b.value))
+        (let e : eqb known.element-a.value known.element-b.value ≡ true = grind only (known.if-x-y.is) in e))
+    ∙ split)
+
+pub before-returns {𝓁} : before-returns-goal {𝓁}
+before-returns known =
+  let a : List ℕ = known.args.a.now in
+  let b : List ℕ = known.args.b.now in
+  let i : ℕ = known.loop-i.i in
+  let past : (length a ≤ i) ⊎ (length b ≤ i) = grind only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  (λ k. ltb (known.len-3.ensures.value k) (known.len-4.ensures.value k))
+    ∙ sym (ends_as a b i known.loop-i.invariant.0 known.loop-i.invariant.1 past) ∙ known.loop-i.invariant.2
+
+set_past : (words : List (List ℕ)) (i : ℕ) (w : List ℕ) → drop (i + 1) (set words i w) ≡ drop (i + 1) words
+set_past [] i w = refl
+set_past (v ∷ words) zero w = refl
+set_past (v ∷ words) (suc i) w =
+  ap (λ n. drop n (v ∷ set words i w)) (let e : suc i + 1 ≡ suc (i + 1) = omega in e) ∙ set_past words i w
+    ∙ ap (λ n. drop n (v ∷ words)) (let e : suc (i + 1) ≡ suc i + 1 = omega in e)
+
+pub take_word-returns-clause-word {𝓁} : take_word-returns-clause-word-goal {𝓁}
+take_word-returns-clause-word known inside =
+  let words : List (List ℕ) = known.args.words.old in
+  let i : ℕ = known.args.i in
+  elim known.if-i-len.branch [
+    inl way ↦
+      let same : way.deref_mut.result.old ≡ words = way.deref_mut.ensures.before in
+      let after : known.args.words.new ≡ set words i way.borrow-take.new =
+        sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. set l i way.borrow-take.new) same in
+      drop_next words i (sym (ap (λ l. get_elem? l i) same) ∙ way.element-value.is)
+        ∙ (λ k. sym (way.value-is ∙ way.take.ensures.taken) k ∷ (sym (set_past words i way.borrow-take.new) ∙ ap (drop (i + 1)) (sym after)) k)
+  | inr way ↦ absurd (omega only (way.if-i-len.is, inside, known.len.ensures.value))
+  ]
+
+found_same : (words : List (List ℕ)) (i : ℕ) {v w : List ℕ} → get_elem? words i ≡ Some v → get_elem? words i ≡ Some w → v ≡ w
+found_same words i at_v at_w = grind_qf only (at_v, at_w)
+
+pub merged-both-preserved {𝓁} : merged-both-preserved-goal {𝓁}
+merged-both-preserved known up other =
+  let xs : List (List ℕ) = known.both.xs in
+  let ys : List (List ℕ) = known.both.ys in
+  let i : ℕ = known.both.i in
+  let j : ℕ = known.both.j in
+  let all : List (List ℕ) = specs.union known.args.xs known.args.ys in
+  let x : List ℕ = known.element-value.value in
+  let y : List ℕ = known.element-value-2.value in
+  let at_x : get_elem? xs i ≡ Some x = sym (ap (λ l. get_elem? l i) known.deref.ensures.value) ∙ known.element-value.is in
+  let at_y : get_elem? ys j ≡ Some y = sym (ap (λ l. get_elem? l j) known.deref-3.ensures.value) ∙ known.element-value-2.is in
+  let first : known.before-2.result ≡ specs.before x y =
+    known.before-2.ensures.value ∙ (λ k. specs.before (known.deref-2.ensures.value k) (known.deref-4.ensures.value k)) in
+  let so_far : Merging (drop i xs) (drop j ys) known.both.out all = known.both.invariant up other in
+  let within : (i < length xs) × (j < length ys) = grind only (known.both-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  elim known.if-before.branch [
+    inl way ↦
+      let next : Merging (drop (i + 1) way.borrow-take_word.new) (drop j ys) (known.both.out ++ [ way.take_word.result ]) all =
+        take_left xs way.borrow-take_word.new ys known.both.out all i j x y way.take_word.result at_x at_y (sym first ∙ way.if-before.is)
+          (way.take_word.ensures.word within.0) so_far in
+      subst (λ (s : List (List ℕ) × List (List ℕ) × List (List ℕ)). Merging s.0 s.1 s.2 all)
+        (λ k. (drop (sym (way.i-is ∙ way.i.is) k) (sym way.xs-is k), drop (sym way.j-is k) (sym way.ys-is k), sym (way.out-is ∙ way.push.ensures.value) k)) next
+  | inr way ↦
+      let second : way.before-else-before.result ≡ specs.before y x =
+        way.before-else-before.ensures.value
+          ∙ (λ k. specs.before
+              ((way.deref-else-before-2.ensures.value ∙ found_same ys j (sym (ap (λ l. get_elem? l j) way.deref-else-before.ensures.value) ∙ way.element-value-3.is) at_y) k)
+              ((way.deref-else-before-4.ensures.value ∙ found_same xs i (sym (ap (λ l. get_elem? l i) way.deref-else-before-3.ensures.value) ∙ way.element-value-4.is) at_x) k)) in
+      let new : List (List ℕ) = way.borrow-take_word-else-before.new in
+      let taken : List ℕ = way.take_word-else-before.result in
+      let next : Merging (drop way.if-not-before.i xs) (drop (j + 1) new) (known.both.out ++ [ taken ]) all = elim way.if-not-before.branch [
+          inl both ↦ subst (λ n. Merging (drop n xs) (drop (j + 1) new) (known.both.out ++ [ taken ]) all) (sym (both.i-is ∙ both.i.is))
+            (take_both xs ys new known.both.out all i j x y taken at_x at_y (sym first ∙ way.if-before.is) (sym second ∙ both.if-not-before.is)
+              (way.take_word-else-before.ensures.word within.1) so_far)
+        | inr right ↦ subst (λ n. Merging (drop n xs) (drop (j + 1) new) (known.both.out ++ [ taken ]) all) (sym right.i-is)
+            (take_right xs ys new known.both.out all i j x y taken at_x at_y (sym second ∙ right.if-not-before.is)
+              (way.take_word-else-before.ensures.word within.1) so_far)
+        ] in
+      subst (λ (s : List (List ℕ) × List (List ℕ) × List (List ℕ)). Merging s.0 s.1 s.2 all)
+        (λ k. (drop (sym way.i-is k) (sym way.xs-is k), drop (sym (way.j-is ∙ way.j.is) k) (sym way.ys-is k), sym (way.out-is ∙ way.push-else-before.ensures.value) k)) next
+  ]
+
+pub merged-left-init {𝓁} : merged-left-init-goal {𝓁}
+merged-left-init known up other =
+  let xs : List (List ℕ) = known.both.xs in
+  let ys : List (List ℕ) = known.both.ys in
+  let i : ℕ = known.both.i in
+  let j : ℕ = known.both.j in
+  let so_far = known.both.invariant up other in
+  let past : (length xs ≤ i) ⊎ (length ys ≤ j) = grind only (known.both-test.is, known.len.ensures.value, known.len-2.ensures.value) in
+  ap (λ l. known.both.out ++ l)
+    (elim past [
+      inl no_x ↦
+        let none : drop i xs ≡ [] = drop_of_length-le xs no_x in
+        ap (λ l. l ++ drop j ys) none ∙ ap (λ l. specs.union l (drop j ys)) (sym none)
+    | inr no_y ↦
+        let none : drop j ys ≡ [] = drop_of_length-le ys no_y in
+        ap (λ l. drop i xs ++ l) none ∙ append-nil (drop i xs) ∙ sym (union_nothing (drop i xs) so_far.0) ∙ ap (specs.union (drop i xs)) (sym none)
+    ]) ∙ so_far.2
+
+pub distinct-returns-then-len-lt2 {𝓁} : distinct-returns-then-len-lt2-goal {𝓁}
+distinct-returns-then-len-lt2 known = sym (set_short known.args.words (omega only (known.if-len-lt2.is, known.len.ensures.value)))
+
+pub distinct-returns {𝓁} : distinct-returns-goal {𝓁}
+distinct-returns known =
+  let words : List (List ℕ) = known.args.words in
+  let front : List (List ℕ) = known.borrow-split_off.new in
+  let rest : List (List ℕ) = known.split_off-rest.result in
+  known.merged.ensures.value (subst specs.Rising (sym known.distinct.ensures.value) (rising_set front))
+      (subst specs.Rising (sym known.distinct-2.ensures.value) (rising_set rest))
+    ∙ (λ k. specs.union (known.distinct.ensures.value k) (known.distinct-2.ensures.value k))
+    ∙ sym (set_append front rest)
+    ∙ ap specs.set_of ((λ k. known.split_off-rest.ensures.front k ++ known.split_off-rest.ensures.rest k) ∙ take-append-drop _ words)
+
+-- ---- Rising
+
+rising_next : (words : List (List ℕ)) (i : ℕ) (w v : List ℕ) → 1 ≤ i → get_elem? words (i - 1) ≡ Some w → get_elem? words i ≡ Some v →
+  specs.is_rising (drop (i - 1) words) ≡ cond (specs.before w v) (specs.is_rising (drop i words)) false
+rising_next words i w v some at_w at_v =
+  let after : i - 1 + 1 ≡ i = omega in
+  let ahead : drop i words ≡ v ∷ drop (i + 1) words = drop_next words i at_v in
+  ap specs.is_rising (drop_next words (i - 1) at_w ∙ ap (λ n. w ∷ drop n words) after ∙ ap (λ l. w ∷ l) ahead)
+    ∙ ap (λ l. cond (specs.before w v) (specs.is_rising l) false) (sym ahead)
+
+pub is_rising-returns-then-not-before {𝓁} : is_rising-returns-then-not-before-goal {𝓁}
+is_rising-returns-then-not-before known =
+  let words : List (List ℕ) = known.args.words.now in
+  let i : ℕ = known.loop-i.i in
+  let test : specs.before known.element-words.value known.element-words-2.value ≡ false =
+    (λ k. specs.before (sym known.deref.ensures.value k) (sym known.deref-2.ensures.value k)) ∙ sym known.before-2.ensures.value ∙ known.if-not-before.is in
+  sym (ap (λ t. cond t (specs.is_rising (drop i words)) false) test)
+    ∙ sym (rising_next words i _ _ known.loop-i.invariant.0 known.element-words.is known.element-words-2.is) ∙ known.loop-i.invariant.1
+
+pub is_rising-loop-i-preserved {𝓁} : is_rising-loop-i-preserved-goal {𝓁}
+is_rising-loop-i-preserved known =
+  let words : List (List ℕ) = known.args.words.now in
+  let i : ℕ = known.loop-i.i in
+  let test : specs.before known.element-words.value known.element-words-2.value ≡ true =
+    (λ k. specs.before (sym known.deref.ensures.value k) (sym known.deref-2.ensures.value k)) ∙ sym known.before-2.ensures.value ∙ known.if-not-before.is in
+  (omega only (known.i.is),
+   ap (λ n. specs.is_rising (drop n words)) (let e : known.i.result - 1 ≡ i = omega only (known.i.is) in e)
+     ∙ sym (ap (λ t. cond t (specs.is_rising (drop i words)) false) test)
+     ∙ sym (rising_next words i _ _ known.loop-i.invariant.0 known.element-words.is known.element-words-2.is) ∙ known.loop-i.invariant.1)
+
+-- ---- Search
+
+past_end : (words : List (List ℕ)) (k : ℕ) (w : List ℕ) → length words ≤ k → get_elem? words k ≡ Some w → ⊥
+past_end [] k w above at = absurd grind_qf
+past_end (v ∷ words) zero w above at = absurd omega
+past_end (v ∷ words) (suc k) w above at = past_end words k w omega at
+
+pub find-loop-low-init {𝓁} : find-loop-low-init-goal {𝓁}
+find-loop-low-init known =
+  let words : List (List ℕ) = known.args.words.now in
+  (omega, omega only (known.len-high.ensures.value), λ up. (λ k w below at. absurd omega, λ k w above at. absurd (past_end words k w (omega only (known.len-high.ensures.value, above)) at)))
+
+pub find-loop-low-preserved {𝓁} : find-loop-low-preserved-goal {𝓁}
+find-loop-low-preserved known =
+  let words : List (List ℕ) = known.args.words.now in
+  let word : List ℕ = known.args.word.now in
+  let low : ℕ = known.loop-low.low in
+  let high : ℕ = known.loop-low.high in
+  let middle : ℕ = known.middle.result in
+  let kept = known.loop-low.invariant in
+  let test : known.before-2.result ≡ specs.before known.element-words.value word =
+    known.before-2.ensures.value ∙ ap (λ a. specs.before a word) known.deref.ensures.value in
+  let within : (low ≤ middle) × (middle < high) = (omega only (known.middle.is), omega only (known.middle.is, known.loop-low-test.is)) in
+  elim known.if-before.branch [
+    inl way ↦
+      (omega only (way.low-is, way.high-is, way.low.is, within.1), omega only (way.high-is, kept.1),
+       λ up. (lower_next words word known.element-words.value middle known.if-before.low up known.element-words.is (sym test ∙ way.if-before.is) (way.low-is ∙ way.low.is),
+         subst (Upper words word) (sym way.high-is) (kept.2 up).1))
+  | inr way ↦
+      (omega only (way.low-is, way.high-is, within.0), omega only (way.high-is, kept.1, within.1),
+       λ up. (subst (Lower words word) (sym way.low-is) (kept.2 up).0,
+         subst (Upper words word) (sym way.high-is)
+           (upper_next words word known.element-words.value middle up known.element-words.is (sym test ∙ way.if-before.is))))
+  ]
+
+pub find-returns {𝓁} : find-returns-goal {𝓁}
+find-returns known up =
+  let words : List (List ℕ) = known.args.words.now in
+  let word : List ℕ = known.args.word.now in
+  let low : ℕ = known.loop-low.low in
+  let kept = known.loop-low.invariant in
+  let lower : Lower words word low = (kept.2 up).0 in
+  let upper : Upper words word low = subst (Upper words word) (let e : known.loop-low.high ≡ low = omega only (kept.0, known.loop-low-test.is) in e) (kept.2 up).1 in
+  elim known.after-if-low-len.branch [
+    inl way ↦ way.value-is
+      ∙ search_found words word way.element-words.value low lower way.element-words.is
+          (ap (λ a. list_eq eqb a word) (sym way.deref-then-low-len.ensures.value) ∙ sym way.same.ensures.value ∙ way.if-same.is)
+  | inr way ↦ way.value-is ∙ search_missing words word low lower upper up
+      (λ w at. elim way.not-then-low-len.branch [
+        inl short ↦ absurd (past_end words low w (omega only (short.if-low-len.is, known.len.ensures.value)) at)
+      | inr other ↦
+          ap (λ a. list_eq eqb a word) (found_same words low at other.element-words.is ∙ sym other.deref-then-low-len.ensures.value)
+            ∙ sym other.same.ensures.value ∙ other.if-same.is
+      ])
+  ]
+
+plain_same : (lowers : Bool) (a b : ℕ) (text : List ℕ) → specs.is_plain text ≡ true → specs.tidied lowers 0 a b text ≡ text
+plain_same lowers a b [] _ = refl
+plain_same lowers a b (byte ∷ text) plain =
+  let first : ltb byte 192 ≡ true = grind only (plain) in
+  let rest : specs.is_plain text ≡ true = grind only (plain) in
+  ap (λ t. cond t ([ byte ] ++ specs.tidied lowers 0 a b text) (specs.tidied lowers 1 byte b text)) first ∙ ap (λ l. byte ∷ l) (plain_same lowers a b text rest)
+
+pub split-returns-then-is_plain {𝓁} : split-returns-then-is_plain-goal {𝓁}
+split-returns-then-is_plain known =
+  known.split_tidy.ensures.value
+    ∙ ap (specs.split_from known.args.lowers known.args.least [])
+        (sym (plain_same known.args.lowers 0 0 known.args.text.now (sym known.is_plain.ensures.value ∙ known.if-is_plain.is)))
+
+pub place-returns {𝓁} : place-returns-goal {𝓁}
+place-returns known tested = elim known.if-rising.branch [
+    inl way ↦ way.value-is ∙ way.find.ensures.value (is_rising_is known.args.words.now (sym tested ∙ way.if-rising.is))
+  | inr way ↦ way.value-is ∙ way.seek.ensures.value
+  ]
+
+-- ---- Terms
+
+pub without-returns-then-len-eq0 {𝓁} : without-returns-then-len-eq0-goal {𝓁}
+without-returns-then-len-eq0 known =
+  let none : known.args.stops.now ≡ [] = grind_qf only (known.if-len-eq0.is, known.len.ensures.value) in
+  sym (ap (λ s. specs.without s known.args.words) none ∙ without_none known.args.words)
+
+next_joined : (size left l : ℕ) (out mid new w : List ℕ) (rest : List (List ℕ)) {all : List ℕ} → left ≡ suc l → left ≤ size → new ≡ mid ++ w →
+  ((left < size) × (mid ≡ out ++ [ 32 ])) ⊎ ((size ≤ left) × (mid ≡ out)) →
+  out ++ cond (ltb left size) (specs.joined_on left (w ∷ rest)) (specs.joined left (w ∷ rest)) ≡ all →
+  new ++ cond (ltb l size) (specs.joined_on l rest) (specs.joined l rest) ≡ all
+next_joined size left l out mid new w rest left_is within new_is cases so_far =
+  ap (λ t. new ++ cond t (specs.joined_on l rest) (specs.joined l rest)) (let e : ltb l size ≡ true = grind only (left_is, within) in e)
+    ∙ ap (λ o. o ++ specs.joined_on l rest) new_is
+    ∙ append_assoc mid w (specs.joined_on l rest)
+    ∙ elim cases [
+        inl way ↦ ap (λ o. o ++ (w ++ specs.joined_on l rest)) way.1 ∙ append_assoc out [ 32 ] (w ++ specs.joined_on l rest)
+          ∙ sym (ap (λ n. out ++ specs.joined_on n (w ∷ rest)) left_is)
+          ∙ sym (ap (λ t. out ++ cond t (specs.joined_on left (w ∷ rest)) (specs.joined left (w ∷ rest))) (let e : ltb left size ≡ true = grind only (way.0) in e))
+      | inr way ↦ ap (λ o. o ++ (w ++ specs.joined_on l rest)) way.1
+          ∙ sym (ap (λ n. out ++ specs.joined n (w ∷ rest)) left_is)
+          ∙ sym (ap (λ t. out ++ cond t (specs.joined_on left (w ∷ rest)) (specs.joined left (w ∷ rest))) (let e : ltb left size ≡ false = grind only (way.0) in e))
+      ]
+    ∙ so_far
+
+pub joined-loop-left-preserved {𝓁} : joined-loop-left-preserved-goal {𝓁}
+joined-loop-left-preserved known =
+  let words : List (List ℕ) = known.args.words.now in
+  let size : ℕ = known.args.size in
+  let i : ℕ = known.loop-left.i in
+  let left : ℕ = known.loop-left.left in
+  let l : ℕ = known.left.result in
+  let w : List ℕ = known.element-words.value in
+  let some : 0 < left = grind only (known.loop-left-test.is) in
+  let left_is : left ≡ suc l = omega only (known.left.is, some) in
+  let ahead : drop i words ≡ w ∷ drop (i + 1) words = drop_next words i known.element-words.is in
+  let written : known.borrow-write.new ≡ known.if-left-size.out ++ w = known.write.ensures.value ∙ ap (λ v. known.if-left-size.out ++ v) known.deref.ensures.value in
+  let step = next_joined size left l known.loop-left.out known.if-left-size.out known.borrow-write.new w (drop (i + 1) words) left_is known.loop-left.invariant.0 written
+    (elim known.if-left-size.branch [
+      inl way ↦ inl (way.if-left-size.is, way.out-is ∙ way.push.ensures.value)
+    | inr way ↦ inr (way.if-left-size.is, way.out-is)
+    ])
+    (ap (λ r. known.loop-left.out ++ cond (ltb left size) (specs.joined_on left r) (specs.joined left r)) (sym ahead) ∙ known.loop-left.invariant.1) in
+  (omega only (left_is, known.loop-left.invariant.0),
+   ap (λ n. known.borrow-write.new ++ cond (ltb l size) (specs.joined_on l (drop n words)) (specs.joined l (drop n words))) known.i.is ∙ step)
+
+pub runs-loop-i-preserved {𝓁} : runs-loop-i-preserved-goal {𝓁}
+runs-loop-i-preserved known =
+  let words : List (List ℕ) = known.args.words.now in
+  (omega only (known.i.is, known.loop-i-test.is),
+   table_push (λ i. specs.joined known.args.size (drop i words)) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result (known.many.result + 1)
+     known.joined.result (omega only (known.loop-i-test.is)) known.i.is known.push.ensures.value known.joined.ensures.value known.loop-i.invariant.1)
+
+pub runs-returns {𝓁} : runs-returns-goal {𝓁}
+runs-returns known =
+  let words : List (List ℕ) = known.args.words.now in
+  let size : ℕ = known.args.size in
+  let many : ℕ = known.many.result in
+  let f : ℕ → List ℕ = λ i. specs.joined size (drop i words) in
+  let at_end : known.loop-i.i ≡ many = omega only (known.loop-i.invariant.0, known.loop-i-test.is) in
+  let one : known.many.result + 1 - known.loop-i.i ≡ 1 = omega only (at_end) in
+  known.push-2.ensures.value ∙ ap (λ w. known.loop-i.out ++ [ w ]) known.joined-2.ensures.value
+    ∙ (λ k. known.loop-i.out ++ over f (sym at_end k) (sym one k)) ∙ known.loop-i.invariant.1
+    ∙ ap (λ n. table f (n + 1)) (known.many.is ∙ ap (λ n. n - size) known.len-2.ensures.value)
+    ∙ sym (ap (λ t. cond t [] (table f (length words - size + 1))) (let e : ltb (length words) size ≡ false = grind only (known.if-len-size.is, known.len.ensures.value) in e))
+
+pub terms-returns-then-shortest-longest {𝓁} : terms-returns-then-shortest-longest-goal {𝓁}
+terms-returns-then-shortest-longest known =
+  let ws : List (List ℕ) = known.without-words.result in
+  let ones : (known.args.reading.now.shortest ≡ 1) × (known.args.reading.now.longest ≡ 1) = grind only (known.if-shortest-longest.is) in
+  let made : ws ≡ specs.without known.args.reading.now.stops (specs.split known.args.reading.now.lowers known.args.reading.now.least known.args.text.now) =
+    known.without-words.ensures.value ∙ (λ k. specs.without (known.deref.ensures.value k) (known.split.ensures.value k)) in
+  sym (append-nil ws ∙ refl) ∙ ap (λ l. l ++ []) (sym (runs_one ws))
+    ∙ (λ k. specs.grams (sym ones.0 k) ((let e : 1 ≡ known.args.reading.now.longest + 1 - known.args.reading.now.shortest = omega only (ones) in e) k) (made k))
+
+pub terms-loop-size-preserved {𝓁} : terms-loop-size-preserved-goal {𝓁}
+terms-loop-size-preserved known =
+  let ws : List (List ℕ) = known.without-words.result in
+  let size : ℕ = known.loop-size.size in
+  let longest : ℕ = known.args.reading.now.longest in
+  let many_is : longest + 1 - size ≡ suc (longest + 1 - (size + 1)) = omega only (known.loop-size-test.is) in
+  (λ k. (known.append.ensures.elements ∙ ap (λ l. known.loop-size.out ++ l) (known.runs-more.ensures.value ∙ ap (specs.runs size) known.deref-2.ensures.value)) k
+      ++ specs.grams (known.size.is k) (longest + 1 - known.size.is k) ws)
+    ∙ append_assoc known.loop-size.out (specs.runs size ws) (specs.grams (size + 1) (longest + 1 - (size + 1)) ws)
+    ∙ ap (λ n. known.loop-size.out ++ specs.grams size n ws) (sym many_is)
+    ∙ known.loop-size.invariant
+
+pub terms-returns-then-len-size {𝓁} : terms-returns-then-len-size-goal {𝓁}
+terms-returns-then-len-size known =
+  let ws : List (List ℕ) = known.without-words.result in
+  let size : ℕ = known.loop-size.size in
+  let many : ℕ = known.args.reading.now.longest + 1 - size in
+  let m : ℕ = known.args.reading.now.longest - size in
+  let many_is : many ≡ suc m = omega only (known.loop-size-test.is) in
+  let last : specs.grams (size + 1) m ws ≡ [] = grams_none (size + 1) m ws (omega only (known.if-len-size.is, known.len.ensures.value)) in
+  known.append.ensures.elements
+    ∙ ap (λ l. known.loop-size.out ++ l) (known.runs-more.ensures.value ∙ ap (specs.runs size) known.deref-2.ensures.value ∙ sym (append-nil (specs.runs size ws))
+        ∙ ap (λ l. specs.runs size ws ++ l) (sym last) ∙ ap (λ n. specs.grams size n ws) (sym many_is))
+    ∙ known.loop-size.invariant
+
+-- ---- Hints
+
+pub hinted-returns-then-same-clause-there {𝓁} : hinted-returns-then-same-clause-there-goal {𝓁}
+hinted-returns-then-same-clause-there known i is =
+  let at : known.element-hints.value ≡ i = grind_qf only (is) in
+  let equal : known.element-words.value ≡ known.args.word.now =
+    sym known.deref.ensures.value ∙ same_word known.deref.result.now known.args.word.now (sym known.same.ensures.value ∙ known.if-same.is) in
+  ap (get_elem? known.args.words.now) (sym at) ∙ known.element-words.is ∙ ap Some equal
+
+pub add_term-returns {𝓁} : add_term-returns-goal {𝓁}
+add_term-returns known =
+  let seen : List (List ℕ) = known.args.seen.old in
+  let term : List ℕ = known.args.term in
+  elim known.match-found.branch [
+    inl way ↦
+      let at : get_elem? seen way.in-Some.field-0 ≡ Some term =
+        ap (λ l. get_elem? l way.in-Some.field-0) (sym known.deref.ensures.value) ∙ known.hinted-found.ensures.there way.in-Some.field-0 way.in-Some.is ∙ ap Some known.deref-3.ensures.value in
+      ap specs.set_of way.end-seen ∙ sym (set_snoc seen term ∙ put_known seen term way.in-Some.field-0 at)
+  | inr way ↦ ap specs.set_of way.push.ensures.value
+  ]
+
+pub gather_here-loop-term-preserved {𝓁} : gather_here-loop-term-preserved-goal {𝓁}
+gather_here-loop-term-preserved known = 
+  let rest : List (List ℕ) = known.borrow-next-2.new in
+  let ahead : known.loop-term.term-iterator ≡ known.in-Some-next.field-0 ∷ rest = grind_qf only (known.next-2.ensures, known.in-Some-next.is) in
+  set_front known.borrow-add_term.new (known.loop-term.seen ++ [ known.in-Some-next.field-0 ]) rest known.add_term.ensures.value
+    ∙ ap specs.set_of (append_assoc known.loop-term.seen [ known.in-Some-next.field-0 ] rest ∙ ap (λ l. known.loop-term.seen ++ l) (sym ahead))
+    ∙ known.loop-term.invariant
+
+pub gather_here-loop-text-preserved {𝓁} : gather_here-loop-text-preserved-goal {𝓁}
+gather_here-loop-text-preserved known = 
+  let reading = known.args.reading.now in
+  let text : List ℕ = known.in-Some.field-0.now in
+  let rest : List (List ℕ) = specs.all_terms reading known.borrow-next.new in
+  let ahead : known.loop-text.text-iterator ≡ text ∷ known.borrow-next.new = grind_qf only (known.next.ensures, known.in-Some.is) in
+  let ended : known.loop-term.term-iterator ≡ [] = grind_qf only (known.next-2.ensures, known.in-None.is) in
+  let same : specs.set_of known.loop-term.seen ≡ specs.set_of (known.loop-text.seen ++ specs.terms reading text) =
+    ap specs.set_of (sym (append-nil known.loop-term.seen) ∙ ap (λ l. known.loop-term.seen ++ l) (sym ended)) ∙ known.loop-term.invariant in
+  set_front known.loop-term.seen (known.loop-text.seen ++ specs.terms reading text) rest same
+    ∙ ap specs.set_of (append_assoc known.loop-text.seen (specs.terms reading text) rest ∙ ap (λ l. known.loop-text.seen ++ specs.all_terms reading l) (sym ahead))
+    ∙ known.loop-text.invariant
+
+pub gather-returns {𝓁} : gather-returns-goal {𝓁}
+gather-returns known =
+  let texts : List (List ℕ) = known.args.texts.now in
+  let reading = known.args.reading.now in
+  let (front, back) = known.join-first.ensures.value in
+  let front_is = front.lower.self-returns ∙ front.lower.gather_here.ensures ∙ ap (λ t. specs.set_of (specs.all_terms reading t)) known.split_at-front.ensures.front in
+  let back_is = back.lower.self-returns ∙ back.lower.gather.ensures ∙ ap (λ t. specs.set_of (specs.all_terms reading t)) known.split_at-front.ensures.rest in
+  let n : ℕ = known.len.result / known.args.threads in
+  let one : List (List ℕ) = specs.all_terms reading (take n texts) in
+  let other : List (List ℕ) = specs.all_terms reading (drop n texts) in
+  known.merged.ensures.value (subst specs.Rising (sym front_is) (rising_set one)) (subst specs.Rising (sym back_is) (rising_set other))
+    ∙ (λ k. specs.union (front_is k) (back_is k)) ∙ sym (set_append one other) ∙ ap specs.set_of (all_split reading texts n)
+
+hint_rises : (rising is : Bool) → rising ≡ is → (rising ≡ false → ⊥) → is ≡ true
+hint_rises true is same _ = sym same
+hint_rises false is same not_off = absurd (not_off refl)
+
+pub places-loop-term-preserved {𝓁} : places-loop-term-preserved-goal {𝓁}
+places-loop-term-preserved known tested no_hint = 
+  let words : List (List ℕ) = known.args.words.now in
+  let term : List ℕ = known.in-Some.field-0.now in
+  let ahead : known.loop-term.term-iterator ≡ term ∷ known.borrow-next.new = grind_qf only (known.next.ensures, known.in-Some.is) in
+  let pushed : known.match-quick.out ≡ known.loop-term.out ++ specs.listed (specs.place_from 0 term words) = elim known.match-quick.branch [
+      inl way ↦
+        let at : get_elem? words way.in-Some-quick.field-0 ≡ Some term =
+          known.hinted-quick.ensures.there way.in-Some-quick.field-0 way.in-Some-quick.is ∙ ap Some known.deref.ensures.value in
+        let up : specs.Rising words = is_rising_is words (hint_rises known.args.rising (specs.is_rising words) tested
+          (λ off. absurd (grind_qf only (known.hinted-quick.ensures.empty (no_hint off), way.in-Some-quick.is)))) in
+        way.out-is ∙ way.push.ensures.value ∙ ap (λ p. known.loop-term.out ++ specs.listed p) (sym (place_there words way.in-Some-quick.field-0 term up at))
+    | inr way ↦
+        let is : way.place.result ≡ specs.place_from 0 term words = way.place.ensures.value tested ∙ ap (λ w. specs.place_from 0 w words) way.deref-in-None.ensures.value in
+        way.out-is ∙ elim way.after-match-place.branch [
+            inl hit ↦ hit.out-is ∙ hit.push-in-Some.ensures.value ∙ ap (λ p. known.loop-term.out ++ specs.listed p) (sym hit.in-Some-place.is ∙ is)
+          | inr miss ↦ miss.out-is ∙ sym (append-nil known.loop-term.out) ∙ ap (λ p. known.loop-term.out ++ specs.listed p) (sym miss.in-None-place.is ∙ is)
+          ]
+    ] in
+  ap (λ o. o ++ specs.places words known.borrow-next.new) pushed
+    ∙ append_assoc known.loop-term.out (specs.listed (specs.place_from 0 term words)) (specs.places words known.borrow-next.new)
+    ∙ ap (λ l. known.loop-term.out ++ specs.places words l) (sym ahead)
+    ∙ known.loop-term.invariant tested no_hint
+
+map_split : {A B : Type 0} (f : A → B) (xs : List A) (n : ℕ) → map f (take n xs) ++ map f (drop n xs) ≡ map f xs
+map_split f xs zero = refl
+map_split f [] (suc n) = refl
+map_split f (x ∷ xs) (suc n) = ap (λ l. f x ∷ l) (map_split f xs n)
+
+pub count_split-returns {𝓁} : count_split-returns-goal {𝓁}
+count_split-returns known tested no_hint =
+  let texts : List (List ℕ) = known.args.texts.now in
+  let f : List ℕ → List Spot = specs.counted known.args.reading.now known.args.words.now in
+  let (front, back) = known.join-first.ensures.value in
+  let n : ℕ = known.len.result / known.args.threads in
+  known.append.ensures.elements
+    ∙ (λ i. (front.lower.self-returns ∙ front.lower.count_here.ensures tested no_hint ∙ ap (map f) known.split_at-front.ensures.front) i
+          ++ (back.lower.self-returns ∙ back.lower.count_split.ensures tested no_hint ∙ ap (map f) known.split_at-front.ensures.rest) i)
+    ∙ map_split f texts n
+
+-- ---- Which words get a column
+
+both_there : (i n m : ℕ) → (ltb i n && ltb i m) ≡ true → (i < n) × (i < m)
+both_there i n m is = grind only (is)
+
+one_past : (i n m : ℕ) → (ltb i n && ltb i m) ≡ false → (n ≤ i) ⊎ (m ≤ i)
+one_past i n m is = grind only (is)
+
+pub ranks-loop-j-preserved {𝓁} : ranks-loop-j-preserved-goal {𝓁}
+ranks-loop-j-preserved known =
+  let args = known.args in
+  let j : ℕ = known.loop-j.j in
+  let often : ℕ = known.element-holders.value in
+  let within = both_there j known.len-2.result known.len-3.result known.loop-j-test.is in
+  let there : j < length args.totals.now = omega only (within.1, known.len-3.ensures.value) in
+  let (total, at) = has_some args.totals.now j there in
+  let rank : known.if-allowed-1.value ≡ cond (specs.allowed args.least args.most args.texts often) (key_of total) 0 = elim known.if-allowed-1.branch [
+      inl way ↦ way.value-is ∙ way.key_of.ensures.value ∙ ap key_of (let e : way.element-totals.value ≡ total = grind_qf only (way.element-totals.is, at) in e)
+        ∙ sym (ap (λ t. cond t (key_of total) 0) (sym known.allowed.ensures.value ∙ way.if-allowed-1.is))
+    | inr way ↦ way.value-is ∙ sym (ap (λ t. cond t (key_of total) 0) (sym known.allowed.ensures.value ∙ way.if-allowed-1.is))
+    ] in
+  (λ k. (known.push.ensures.value ∙ ap (λ r. known.loop-j.out ++ [ r ]) rank) k
+      ++ specs.ranks args.least args.most args.texts (drop (known.j.is k) args.holders.now) (drop (known.j.is k) args.totals.now))
+    ∙ append_assoc known.loop-j.out [ cond (specs.allowed args.least args.most args.texts often) (key_of total) 0 ] _
+    ∙ (λ k. known.loop-j.out ++ specs.ranks args.least args.most args.texts (sym (drop_next args.holders.now j known.element-holders.is) k) (sym (drop_next args.totals.now j at) k))
+    ∙ known.loop-j.invariant
+
+no_ranks : (least most texts : ℕ) (holders : List ℕ) → specs.ranks least most texts holders [] ≡ []
+no_ranks least most texts [] = refl
+no_ranks least most texts (often ∷ holders) = refl
+
+pub ranks-returns {𝓁} : ranks-returns-goal {𝓁}
+ranks-returns known =
+  let args = known.args in
+  let j : ℕ = known.loop-j.j in
+  let holders : List ℕ = args.holders.now in
+  let totals : List Float = args.totals.now in
+  let none : specs.ranks args.least args.most args.texts (drop j holders) (drop j totals) ≡ [] =
+    elim (one_past j known.len-2.result known.len-3.result known.loop-j-test.is) [
+      inl past ↦ ap (λ l. specs.ranks args.least args.most args.texts l (drop j totals)) (drop_of_length-le holders (omega only (past, known.len-2.ensures.value)))
+    | inr past ↦ ap (specs.ranks args.least args.most args.texts (drop j holders)) (drop_of_length-le totals (omega only (past, known.len-3.ensures.value)))
+        ∙ no_ranks args.least args.most args.texts (drop j holders)
+    ] in
+  sym (append-nil known.loop-j.out) ∙ ap (λ l. known.loop-j.out ++ l) (sym none) ∙ known.loop-j.invariant
+
+no_choice : (cut room : ℕ) (ranks : List ℕ) → specs.chosen cut room ranks [] ≡ []
+no_choice cut room [] = refl
+no_choice cut room (rank ∷ ranks) = refl
+
+pub chosen-returns {𝓁} : chosen-returns-goal {𝓁}
+chosen-returns known =
+  let args = known.args in
+  let j : ℕ = known.loop-j.j in
+  let ranks : List ℕ = args.ranks.now in
+  let words : List (List ℕ) = known.loop-j.words in
+  let none : specs.chosen args.cut known.loop-j.room (drop j ranks) (drop j words) ≡ [] =
+    elim (one_past j known.len.result known.len-2.result known.loop-j-test.is) [
+      inl past ↦ ap (λ l. specs.chosen args.cut known.loop-j.room l (drop j words)) (drop_of_length-le ranks (omega only (past, known.len.ensures.value)))
+    | inr past ↦ ap (specs.chosen args.cut known.loop-j.room (drop j ranks)) (drop_of_length-le words (omega only (past, known.len-2.ensures.value)))
+        ∙ no_choice args.cut known.loop-j.room (drop j ranks)
+    ] in
+  sym (append-nil known.loop-j.out) ∙ ap (λ l. known.loop-j.out ++ l) (sym none) ∙ known.loop-j.invariant.1
+
+-- What happens to one word: it is taken because of its rank, or as one of the first at the cut, or left out.
+choose_above : (cut room rank : ℕ) (ranks : List ℕ) (w : List ℕ) (words : List (List ℕ)) → cut < rank →
+  specs.chosen cut room (rank ∷ ranks) (w ∷ words) ≡ w ∷ specs.chosen cut room ranks words
+choose_above cut room rank ranks w words more =
+  ap (λ t. cond t (w ∷ specs.chosen cut room ranks words)
+      (cond (eqb rank cut && ltb 0 rank && ltb 0 room) (w ∷ specs.chosen cut (room - 1) ranks words) (specs.chosen cut room ranks words)))
+    (let e : ltb cut rank ≡ true = grind only (more) in e)
+
+choose_level : (cut room rank : ℕ) (ranks : List ℕ) (w : List ℕ) (words : List (List ℕ)) (test : Bool) → rank ≤ cut →
+  (eqb rank cut && ltb 0 rank && ltb 0 room) ≡ test →
+  specs.chosen cut room (rank ∷ ranks) (w ∷ words) ≡ cond test (w ∷ specs.chosen cut (room - 1) ranks words) (specs.chosen cut room ranks words)
+choose_level cut room rank ranks w words test less is =
+  ap (λ t. cond t (w ∷ specs.chosen cut room ranks words)
+      (cond (eqb rank cut && ltb 0 rank && ltb 0 room) (w ∷ specs.chosen cut (room - 1) ranks words) (specs.chosen cut room ranks words)))
+    (let e : ltb cut rank ≡ false = grind only (less) in e)
+    ∙ ap (λ t. cond t (w ∷ specs.chosen cut (room - 1) ranks words) (specs.chosen cut room ranks words)) is
+
+regroup : (a b c t : Bool) → ((a && b) && c) ≡ t → (a && b && c) ≡ t
+regroup a b c t is = grind_qf
+
+pub chosen-loop-j-preserved {𝓁} : chosen-loop-j-preserved-goal {𝓁}
+chosen-loop-j-preserved known =
+  let args = known.args in
+  let cut : ℕ = args.cut in
+  let room : ℕ = known.loop-j.room in
+  let j : ℕ = known.loop-j.j in
+  let ranks : List ℕ = args.ranks.now in
+  let rank : ℕ = known.element-ranks.value in
+  let words : List (List ℕ) = known.loop-j.words in
+  let out : List (List ℕ) = known.loop-j.out in
+  let all : List (List ℕ) = specs.chosen cut args.room ranks args.words in
+  let within = both_there j known.len.result known.len-2.result known.loop-j-test.is in
+  let there : j < length words = omega only (within.1, known.len-2.ensures.value) in
+  let size : length words ≡ length args.words = known.loop-j.invariant.0 in
+  let ranks_ahead : drop j ranks ≡ rank ∷ drop (j + 1) ranks = drop_next ranks j known.element-ranks.is in
+  let so_far : out ++ specs.chosen cut room (rank ∷ drop (j + 1) ranks) (drop j words) ≡ all =
+    ap (λ r. out ++ specs.chosen cut room r (drop j words)) (sym ranks_ahead) ∙ known.loop-j.invariant.1 in
+  let Goal : List (List ℕ) × List (List ℕ) × ℕ × ℕ → Type 0 =
+    λ s. (length s.0 ≡ length args.words) × (s.1 ++ specs.chosen cut s.2 (drop s.3 ranks) (drop s.3 s.0) ≡ all) in
+  elim known.if-cut-rank.branch [
+    inl way ↦
+      let w : List ℕ = way.take_word.result in
+      let new : List (List ℕ) = way.borrow-take_word.new in
+      let done : Goal (new, out ++ [ w ], room, j + 1) =
+        (way.take_word.ensures.size ∙ size,
+         append_assoc out [ w ] (specs.chosen cut room (drop (j + 1) ranks) (drop (j + 1) new))
+           ∙ ap (λ l. out ++ l) (sym (choose_above cut room rank (drop (j + 1) ranks) w (drop (j + 1) new) way.if-cut-rank.is))
+           ∙ ap (λ l. out ++ specs.chosen cut room (rank ∷ drop (j + 1) ranks) l) (sym (way.take_word.ensures.word there)) ∙ so_far) in
+      subst Goal (λ k. (sym way.words-is k, sym (way.out-is ∙ way.push.ensures.value) k, sym way.room-is k, sym known.j.is k)) done
+  | inr way ↦ elim way.if-rank-room.branch [
+      inl some ↦
+        let w : List ℕ = some.take_word-then-rank-room.result in
+        let new : List (List ℕ) = some.borrow-take_word-then-rank-room.new in
+        let test = regroup (eqb rank cut) (ltb 0 rank) (ltb 0 room) true some.if-rank-room.is in
+        let done : Goal (new, out ++ [ w ], room - 1, j + 1) =
+          (some.take_word-then-rank-room.ensures.size ∙ size,
+           append_assoc out [ w ] (specs.chosen cut (room - 1) (drop (j + 1) ranks) (drop (j + 1) new))
+             ∙ ap (λ l. out ++ l) (sym (choose_level cut room rank (drop (j + 1) ranks) w (drop (j + 1) new) true way.if-cut-rank.is test))
+             ∙ ap (λ l. out ++ specs.chosen cut room (rank ∷ drop (j + 1) ranks) l) (sym (some.take_word-then-rank-room.ensures.word there)) ∙ so_far) in
+        subst Goal (λ k. (sym (way.words-is ∙ some.words-is) k, sym (way.out-is ∙ some.out-is ∙ some.push-then-rank-room.ensures.value) k,
+          sym (way.room-is ∙ some.room-is ∙ some.room.is) k, sym known.j.is k)) done
+    | inr none ↦
+        let (w, at) = has_some words j there in
+        let test = regroup (eqb rank cut) (ltb 0 rank) (ltb 0 room) false none.if-rank-room.is in
+        let done : Goal (words, out, room, j + 1) =
+          (size,
+           ap (λ l. out ++ l) (sym (choose_level cut room rank (drop (j + 1) ranks) w (drop (j + 1) words) false way.if-cut-rank.is test))
+             ∙ ap (λ l. out ++ specs.chosen cut room (rank ∷ drop (j + 1) ranks) l) (sym (drop_next words j at)) ∙ so_far) in
+        subst Goal (λ k. (sym (way.words-is ∙ none.words-is) k, sym (way.out-is ∙ none.out-is) k, sym (way.room-is ∙ none.room-is) k, sym known.j.is k)) done
+    ]
+  ]
+
+number_there : (numbers : List ℕ) (i number : ℕ) → get_elem? numbers i ≡ Some number → number ≡ key_at i numbers
+number_there [] i number at = absurd grind
+number_there (k ∷ numbers) zero number at = grind
+number_there (k ∷ numbers) (suc i) number at = number_there numbers i number at
+
+number_past : (numbers : List ℕ) (i : ℕ) → length numbers ≤ i → 0 ≡ key_at i numbers
+number_past [] i past = refl
+number_past (k ∷ numbers) zero past = absurd omega
+number_past (k ∷ numbers) (suc i) past = number_past numbers i omega
+
+pub number_at-returns {𝓁} : number_at-returns-goal {𝓁}
+number_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ number_there known.args.numbers.now known.args.i way.element-numbers.value way.element-numbers.is
+  | inr way ↦ way.value-is ∙ number_past known.args.numbers.now known.args.i (grind only (way.if-i-len.is, known.len.ensures.value))
+  ]
+
+pub impl-Counting-dictionary-returns-then-least_texts-len {𝓁} : impl-Counting-dictionary-returns-then-least_texts-len-goal {𝓁}
+impl-Counting-dictionary-returns-then-least_texts-len known =
+  let counting = known.args.self.now in
+  let texts : List (List ℕ) = known.args.texts.now in
+  let made : known.gather-words.result ≡ specs.all_words counting texts = known.gather-words.ensures.value in
+  let test : specs.leaves_none_out counting (length texts) (length (specs.all_words counting texts)) ≡ true =
+    (λ k. specs.leaves_none_out counting (sym known.len.ensures.value k) (sym (known.len-2.ensures.value ∙ ap length made) k)) ∙ known.if-least_texts-len.is in
+  λ i. record {
+    reading = known.copy_of.ensures.value i;
+    words = (made ∙ sym (ap (λ t. cond t (specs.all_words counting texts) (specs.limited counting texts (specs.all_words counting texts))) test)) i
+  }
+
+pub impl-Counting-dictionary-returns {𝓁} : impl-Counting-dictionary-returns-goal {𝓁}
+impl-Counting-dictionary-returns known =
+  let counting = known.args.self.now in
+  let texts : List (List ℕ) = known.args.texts.now in
+  let every : List (List ℕ) = specs.all_words counting texts in
+  let made : known.gather-words.result ≡ every = known.gather-words.ensures.value in
+  let test : specs.leaves_none_out counting (length texts) (length every) ≡ false =
+    (λ k. specs.leaves_none_out counting (sym known.len.ensures.value k) (sym (known.len-2.ensures.value ∙ ap length made) k)) ∙ known.if-least_texts-len.is in
+  let rows : known.count-rows.result ≡ map (specs.counted counting.reading every) texts =
+    known.count-rows.ensures.value ∙ (λ k. map (specs.counted (known.copy_of.ensures.value k) (made k)) texts) in
+  let width : known.len-width.result ≡ length every = known.len-width.ensures.value ∙ ap length made in
+  let ranks_are : known.ranks-ranks.result ≡ specs.ranks counting.least_texts counting.most_texts (length texts)
+      (holders (length every) (map (specs.counted counting.reading every) texts)) (specs.totals (length every) (map (specs.counted counting.reading every) texts)) =
+    known.ranks-ranks.ensures.value
+      ∙ (λ k. specs.ranks counting.least_texts counting.most_texts (known.len-3.ensures.value k)
+          ((known.deref-2.ensures.value ∙ known.holders.ensures.value ∙ (λ k. holders (width k) ((known.deref.ensures.value ∙ rows) k))) k)
+          ((known.deref-4.ensures.value ∙ known.totals.ensures.value ∙ (λ k. specs.totals (width k) ((known.deref-3.ensures.value ∙ rows) k))) k)) in
+  let best_is : known.best.result ≡ specs.limited counting texts every =
+    known.best.ensures.value ∙ (λ k. specs.best counting.most_words ((known.deref-5.ensures.value ∙ ranks_are) k) (made k)) in
+  λ i. record {
+    reading = known.copy_of.ensures.value i;
+    words = (best_is ∙ sym (ap (λ t. cond t every (specs.limited counting texts every)) test)) i
+  }

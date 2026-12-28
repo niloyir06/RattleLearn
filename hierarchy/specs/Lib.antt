@@ -1,0 +1,188 @@
+-- Clusters that grow by joins. This says which ones are joined, not how the nearest ones are found.
+
+pub mod Least
+pub mod Going
+
+pub from Rattle.boxes.specs use plains
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.hierarchy.types use Average, Complete, Count, Join, Joins, Limit, Linkage, Near, Single, Until, Ward
+from Rattle.math.specs use argmin, count, fused, item, squared_distance, zero
+from Rattle.math.specs.Tables use table
+from Rattle.neighbors.specs use all_reaches
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, ltb
+from native.List use length, set, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub one : Float
+one = count 1
+
+abbrev pub top : Float
+top = inf false
+
+-- ---- Gaps
+
+abbrev pub joined : Linkage → (first last between a b other : Float) → Float
+joined Ward first last between a b other =
+  div binary64 (sub binary64 (fused (add binary64 a other) first (mul binary64 (add binary64 b other) last)) (mul binary64 other between))
+    (add binary64 (add binary64 a b) other)
+joined Average first last between a b other = div binary64 (fused a first (mul binary64 b last)) (add binary64 a b)
+joined Complete first last between a b other = cond (lt first last) last first
+joined Single first last between a b other = cond (lt last first) last first
+
+-- Only for `Average` a gap is a distance. Otherwise it is the square of one.
+abbrev pub gap_of : Linkage → Float → Float
+gap_of Ward square = square
+gap_of Average square = sqrt binary64 square
+gap_of Complete square = square
+gap_of Single square = square
+
+abbrev pub shown : Linkage → Float → Float
+shown Ward gap = sqrt binary64 gap
+shown Average gap = gap
+shown Complete gap = sqrt binary64 gap
+shown Single gap = sqrt binary64 gap
+
+abbrev pub first_gaps : Linkage → List (List Float) → ℕ → List Float
+first_gaps linkage rows i = table (λ j. cond (eqb j i) top (gap_of linkage (squared_distance (line i rows) (line j rows)))) (length rows)
+
+-- The same from the packed rows.
+abbrev pub quick_gaps : Linkage → List (List (List Float)) → List Float → (size i : ℕ) → List Float
+quick_gaps linkage packed row size i = set (map (gap_of linkage) (take size (all_reaches packed row))) i top
+
+abbrev pub start : Linkage → List (List Float) → List (List Float)
+start linkage rows = table (first_gaps linkage rows) (length rows)
+
+-- ---- Joining
+
+abbrev pub least : List Float → Float
+least gaps = item (argmin gaps) gaps
+
+abbrev pub leasts : List (List Float) → List Float
+leasts gaps = map least gaps
+
+abbrev pub least_at : List (List Float) → ℕ → ℕ × Float
+least_at [] i = (0, top)
+least_at (row ∷ _) none = (argmin row, least row)
+least_at (_ ∷ gaps) (suc i) = least_at gaps i
+
+-- A cluster that is gone has the size 0.
+abbrev pub gone : ℕ → List Float → Bool
+gone k sizes = le (item k sizes) zero
+
+abbrev pub new_gaps : Linkage → (first last sizes : List Float) → (a b : ℕ) → List Float
+new_gaps linkage first last sizes a b =
+  table (λ k. cond ((eqb k a || eqb k b) || gone k sizes) top (joined linkage (item k first) (item k last) (item b first) (item a sizes) (item b sizes) (item k sizes)))
+    (length sizes)
+
+-- What stays of a cluster that is gone. So it is never the nearest one.
+abbrev pub nothing : List Float
+nothing = [ top ]
+
+abbrev pub changed : List Float → (a b : ℕ) → Float → List Float
+changed gaps a b x = set (set gaps a x) b top
+
+-- The new cluster is at `a`, and at `b` there is none any more.
+abbrev pub next_row : List (List Float) → (new sizes : List Float) → (a b k : ℕ) → List Float
+next_row gaps new sizes a b k =
+  cond (eqb k a) new (cond (eqb k b) nothing (cond (gone k sizes) (line k gaps) (changed (line k gaps) a b (item k new))))
+
+abbrev pub next_gaps : List (List Float) → (new sizes : List Float) → (a b : ℕ) → List (List Float)
+next_gaps gaps new sizes a b = table (next_row gaps new sizes a b) (length gaps)
+
+abbrev pub next_sizes : List Float → (a b : ℕ) → List Float
+next_sizes sizes a b = set (set sizes a (add binary64 (item a sizes) (item b sizes))) b zero
+
+-- Which two clusters are the nearest. Of equally near ones, those with the first rows.
+abbrev pub nearest_first : List (List Float) → ℕ
+nearest_first gaps = argmin (leasts gaps)
+
+abbrev pub nearest_other : List (List Float) → ℕ
+nearest_other gaps = (least_at gaps (nearest_first gaps)).0
+
+abbrev pub nearest_gap : List (List Float) → Float
+nearest_gap gaps = (least_at gaps (nearest_first gaps)).1
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser p q = cond (ltb p q) p q
+
+abbrev pub greater : ℕ → ℕ → ℕ
+greater p q = cond (ltb p q) q p
+
+abbrev pub into_of : List (List Float) → ℕ
+into_of gaps = lesser (nearest_first gaps) (nearest_other gaps)
+
+abbrev pub from_of : List (List Float) → ℕ
+from_of gaps = greater (nearest_first gaps) (nearest_other gaps)
+
+abbrev pub joins : Linkage → ℕ → (gaps : List (List Float)) → (sizes : List Float) → List Join
+joins linkage none gaps sizes = []
+joins linkage (suc left) gaps sizes =
+  let a : ℕ = into_of gaps in
+  let b : ℕ = from_of gaps in
+  cond (ltb a b)
+    (cond (lt (nearest_gap gaps) top)
+      (record { into = a; from = b; gap = shown linkage (nearest_gap gaps) }
+        ∷ joins linkage left (next_gaps gaps (new_gaps linkage (line a gaps) (line b gaps) sizes a b) sizes a b) (next_sizes sizes a b))
+      [])
+    []
+
+abbrev pub ones : ℕ → List Float
+ones size = table (λ _. one) size
+
+abbrev pub hierarchy : Linkage → List (List Float) → Joins
+hierarchy linkage rows =
+  record { joins = joins linkage (length rows - 1) (start linkage rows) (ones (length rows)); size = length rows }
+
+-- ---- Labels
+
+abbrev pub renamed : (from into : ℕ) → List ℕ → List ℕ
+renamed from into owners = map (λ owner. cond (eqb owner from) into owner) owners
+
+abbrev pub owners_from : List Join → List ℕ → List ℕ
+owners_from [] owners = owners
+owners_from (join ∷ rest) owners = owners_from rest (renamed join.from join.into owners)
+
+abbrev pub owners : ℕ → List Join → List ℕ
+owners size joins = owners_from joins (table (λ i. i) size)
+
+-- How many clusters have their first row among some rows, the first of which is row `i`.
+abbrev pub starts : ℕ → List ℕ → ℕ
+starts i [] = 0
+starts i (owner ∷ rest) = cond (eqb owner i) (suc (starts (i + 1) rest)) (starts (i + 1) rest)
+
+abbrev pub ranks : List ℕ → List ℕ
+ranks owners = table (λ i. starts 0 (take i owners)) (length owners)
+
+abbrev pub rank_at : ℕ → List ℕ → ℕ
+rank_at _ [] = 0
+rank_at none (rank ∷ _) = rank
+rank_at (suc i) (_ ∷ ranks) = rank_at i ranks
+
+abbrev pub numbered : List ℕ → List ℕ
+numbered owners = map (λ owner. rank_at owner (ranks owners)) owners
+
+abbrev pub labels : Joins → ℕ → List ℕ
+labels it count = numbered (owners it.size (take (it.size - count) it.joins))
+
+-- The joins up to the first one that isn't under the limit.
+abbrev pub under : Float → List Join → List Join
+under limit [] = []
+under limit (join ∷ rest) = cond (lt join.gap limit) (join ∷ under limit rest) []
+
+abbrev pub labels_within : Joins → Float → List ℕ
+labels_within it limit = numbered (owners it.size (under limit it.joins))
+
+abbrev pub stopped : Until → Joins → List ℕ
+stopped (Count most) joins = labels joins most
+stopped (Limit limit) joins = labels_within joins limit
+
+-- ---- What the program keeps
+
+abbrev pub near : List Float → Near
+near gaps = record { gaps = gaps; at = argmin gaps; least = least gaps }

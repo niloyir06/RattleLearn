@@ -1,0 +1,346 @@
+//! Rows sorted into boxes, so that a search for the rows near a point can leave out most of them, as in scikit-learn's
+//! `KDTree`.
+//!
+//! The answers are the same as after a comparison with every row. A box is left out only if the distance to it is above the
+//! limit, and that distance is computed in the same steps as those to the rows. So rounding can't make it too large.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map, ◌++◌ };
+
+use algebra::{copied, line};
+use binning::in_order;
+use math::{F, fused, item, plain, squared_distance};
+use neighbors::groups;
+use std::simd::num::SimdFloat;
+use std::simd::{Simd, StdFloat};
+
+/// So many rows, or fewer, aren't divided any more.
+const FEW: usize = 32;
+
+/// How often rows are divided at most.
+const DEEP: usize = 60;
+
+/// Some rows. If there are many, they are in two boxes, each of which has the least and the greatest item of each column.
+#[derive(Drop)]
+pub enum Tree {
+    /// The places of the rows, and their items, packed in groups of 8.
+    Few(Vec<usize>, Vec<Vec<[f64; 8]>>),
+    Two(Vec<(F, F)>, Box<Tree>, Vec<(F, F)>, Box<Tree>),
+}
+
+// ---- Boxes
+
+fn side_at(sides: &[(F, F)], j: usize) -> (F, F)
+    ensures { result ≡ specs.side_at j sides.now }
+{
+    if j < sides.len() { sides[j] } else { (0.0, 0.0) }
+}
+
+/// Makes a box large enough for a row.
+fn widen(sides: &mut [(F, F)], row: &[F])
+    ensures { sides.new ≡ specs.widened sides.old row.now }
+{
+    let mut j = 0;
+    while j < sides.len() {
+        let (low, high) = sides[j];
+        let x = item(row, j);
+        sides[j] = (if x < low { x } else { low }, if high < x { x } else { high });
+        j += 1;
+    }
+}
+
+/// The box that has just this row.
+fn point_box(row: &[F]) -> Vec<(F, F)>
+    ensures { result ≡ specs.point_box row.now }
+{
+    let mut out = Vec::with_capacity(row.len());
+    for &x in row {
+        out.push((x, x));
+    }
+    out
+}
+
+/// The least box with the rows at these places.
+fn box_of(rows: &[Vec<F>], places: &[usize]) -> Vec<(F, F)>
+    ensures { result ≡ specs.box_of rows.now places.now }
+{
+    if places.len() == 0 {
+        return Vec::new();
+    }
+    let mut out = point_box(line(rows, places[0]));
+    for &place in places {
+        widen(&mut out, line(rows, place));
+    }
+    out
+}
+
+/// The squared distance of a point from a box, which is 0 inside.
+fn bound(point: &[F], sides: &[(F, F)]) -> F
+    ensures { result ≡ specs.bound point.now sides.now }
+{
+    let mut total: F = 0.0;
+    let mut j = 0;
+    while (j < point.len()) & (j < sides.len()) {
+        let gap = gap_of(sides[j], point[j]);
+        total = fused(gap, gap, total);
+        j += 1;
+    }
+    total
+}
+
+/// How far a number is from the nearer end of an interval, or 0 within it.
+fn gap_of(side: (F, F), x: F) -> F
+    ensures { result ≡ specs.gap side x }
+{
+    let (low, high) = side;
+    if x < low {
+        x - low
+    } else if high < x {
+        x - high
+    } else {
+        0.0
+    }
+}
+
+// ---- Dividing
+
+/// The places that are in a box up to `cut` in a column, and the others.
+fn parted(rows: &[Vec<F>], places: &[usize], column: usize, cut: F) -> (Vec<usize>, Vec<usize>)
+    ensures low { result.0 ≡ specs.kept (specs.is_low rows.now column cut) places.now }
+    ensures high { result.1 ≡ specs.kept (specs.is_high rows.now column cut) places.now }
+{
+    let mut low = Vec::with_capacity(places.len());
+    let mut high = Vec::with_capacity(places.len());
+    for &place in places {
+        if item(line(rows, place), column) <= cut {
+            low.push(place);
+        } else {
+            high.push(place);
+        }
+    }
+    (low, high)
+}
+
+/// The column in which a box is the widest.
+fn widest(sides: &[(F, F)]) -> usize {
+    let mut best = 0;
+    let mut most: F = 0.0;
+    let mut j = 0;
+    while j < sides.len() {
+        let width = sides[j].1 - sides[j].0;
+        if most < width {
+            most = width;
+            best = j;
+        }
+        j += 1;
+    }
+    best
+}
+
+/// Copies of the rows at some places.
+fn lines(rows: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.lines rows.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(copied(line(rows, place)));
+    }
+    out
+}
+
+fn leaf(rows: &[Vec<F>], places: Vec<usize>, width: usize) -> Tree
+    ensures members { specs.members result ≡ places }
+    ensures fits { specs.AllGood width rows.now places → specs.Fits width rows.now result }
+{
+    let packed = groups(&lines(rows, &places), width);
+    Tree::Few(places, packed)
+}
+
+/// Divides the rows at some places, whose box is `sides`, at most `depth` times.
+fn grow(rows: &[Vec<F>], places: Vec<usize>, sides: &[(F, F)], width: usize, depth: usize) -> Tree
+    ensures members { specs.Moved places (specs.members result) }
+    ensures fits { specs.AllGood width rows.now places → specs.Fits width rows.now result }
+{
+    if (depth == 0) | (places.len() <= FEW) {
+        return leaf(rows, places, width);
+    }
+    let column = widest(sides);
+    let (from, to) = side_at(sides, column);
+    let (low, high) = parted(rows, &places, column, from + (to - from) * F::new(0.5));
+    if (low.len() == 0) | (high.len() == 0) {
+        return leaf(rows, places, width);
+    }
+    let (a, b) = (box_of(rows, &low), box_of(rows, &high));
+    let first = grow(rows, low, &a, width, depth - 1);
+    let last = grow(rows, high, &b, width, depth - 1);
+    Tree::Two(a, Box::new(first), b, Box::new(last))
+}
+
+/// Whether a row has this many items, all of them finite.
+fn is_good(row: &[F], width: usize) -> bool
+    ensures { result ≡ true → specs.Good width row.now }
+{
+    if row.len() != width {
+        return false;
+    }
+    let least = F::new(f64::NEG_INFINITY);
+    let most = F::new(f64::INFINITY);
+    let mut j = 0;
+    while j < row.len() {
+        if !((least < row[j]) & (row[j] < most)) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// A tree of all rows. It gives `None` if they aren't equally long, or if an item isn't finite.
+pub fn plant(rows: &[Vec<F>]) -> Option<Tree>
+    ensures { specs.Planted rows.now result }
+{
+    let width = line(rows, 0).len();
+    let mut places = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        if !is_good(&rows[i], width) {
+            return None;
+        }
+        places.push(i);
+        i += 1;
+    }
+    let sides = box_of(rows, &places);
+    Some(grow(rows, places, &sides, width, DEEP))
+}
+
+// ---- Searching
+
+/// The squared distances of a point from 8 packed rows.
+pub fn reach_one(point: &[F], some: &[[f64; 8]]) -> [f64; 8]
+    ensures { specs.plains result ≡ specs.group_reaches some.now point.now }
+{
+    let mut a: Simd<f64, 8> = Simd::splat(0.0);
+    let mut j = 0;
+    while (j < point.len()) & (j < some.len()) {
+        let row: Simd<f64, 8> = Simd::from_array(some[j]);
+        let gap = Simd::splat(plain(point[j])) - row;
+        a = gap.mul_add(gap, a);
+        j += 1;
+    }
+    a.to_array()
+}
+
+/// Adds the places, from `at` on, whose distance is at most the limit.
+fn take_near(out: &mut Vec<usize>, places: &[usize], at: usize, distances: &[f64; 8], limit: F)
+    ensures { out.new ≡ out.old ++ specs.picked limit (drop at places.now) (specs.plains distances.now) }
+{
+    if places.len() <= at {
+        return;
+    }
+    let left = places.len() - at;
+    let size = if left < 8 { left } else { 8 };
+    let mut i = 0;
+    while i < size {
+        if F::new(distances[i]) <= limit {
+            out.push(places[at + i]);
+        }
+        i += 1;
+    }
+}
+
+/// Adds the places of a tree whose rows are within the limit from a point.
+fn gather(out: &mut Vec<usize>, tree: &Tree, point: &[F], limit: F)
+    ensures {
+        (rows : _) → (width : ℕ) → specs.Good width point.now → specs.Fits width rows tree.now →
+          out.new ≡ out.old ++ specs.kept (specs.near point.now rows limit) (specs.members tree.now)
+    }
+{
+    match tree {
+        Tree::Few(places, packed) => {
+            let mut at: usize = 0;
+            for some in packed {
+                take_near(out, places, at, &reach_one(point, some), limit);
+                at = if at < places.len() { at + 8 } else { at };
+            }
+        }
+        Tree::Two(a, first, b, last) => {
+            if !(limit < bound(point, a)) {
+                gather(out, first, point, limit);
+            }
+            if !(limit < bound(point, b)) {
+                gather(out, last, point, limit);
+            }
+        }
+    }
+}
+
+/// The places of the rows within the limit from a point, by a comparison with each.
+fn within_slowly(rows: &[Vec<F>], point: &[F], limit: F) -> Vec<usize>
+    ensures { result ≡ specs.within rows.now limit point.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if squared_distance(point, &rows[i]) <= limit {
+            out.push(i);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The places of the rows whose squared distance from a point is at most `limit`, in order. The tree has to be that of the
+/// rows.
+pub fn within(rows: &[Vec<F>], tree: &Option<Tree>, point: &[F], limit: F) -> Vec<usize>
+    ensures { specs.Planted rows.now tree.now → result ≡ specs.within rows.now limit point.now }
+{
+    if let Some(tree) = tree {
+        if is_good(point, line(rows, 0).len()) {
+            let mut out = Vec::new();
+            gather(&mut out, tree, point, limit);
+            return in_order(out);
+        }
+    }
+    within_slowly(rows, point, limit)
+}
+
+/// `within` for each point.
+fn all_within_here(rows: &[Vec<F>], tree: &Option<Tree>, points: &[Vec<F>], limit: F) -> Vec<Vec<usize>>
+    ensures { specs.Planted rows.now tree.now → result ≡ map (specs.within rows.now limit) points.now }
+{
+    let mut out = Vec::with_capacity(points.len());
+    for point in points {
+        out.push(within(rows, tree, point, limit));
+    }
+    out
+}
+
+/// The same on several threads.
+fn all_within_split(rows: &[Vec<F>], tree: &Option<Tree>, points: &[Vec<F>], limit: F, threads: usize) -> Vec<Vec<usize>>
+    ensures { specs.Planted rows.now tree.now → result ≡ map (specs.within rows.now limit) points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return all_within_here(rows, tree, points, limit);
+    }
+    let (front, back) = points.split_at(points.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || all_within_here(rows, tree, front, limit),
+        move || total_if { 2 < this-call.lock_limit } { all_within_split(rows, tree, back, limit, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+/// For each point, the places of the rows whose squared distance from it is at most `limit`, in order.
+pub fn all_within(rows: &[Vec<F>], points: &[Vec<F>], limit: F, threads: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ map (specs.within rows.now limit) points.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let tree = plant(rows);
+    all_within_split(rows, &tree, points, limit, if points.len() < 256 { 1 } else { threads })
+}

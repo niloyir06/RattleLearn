@@ -12,8 +12,8 @@ from harness import (
     close, floats, fma, matrix, of_word, plain_chain, plain_distance, plain_dot, plain_sum, ragged, run, same_bits, wild)
 
 
-def principal(x, points, count, threads=1):
-    return f"principal {threads} {count} {x.shape[1]} {matrix(x)} {matrix(points)}"
+def principal(x, points, count, threads=1, exact=False):
+    return f"principal {int(exact)} {threads} {count} {x.shape[1]} {matrix(x)} {matrix(points)}"
 
 
 def read(line, x, points):
@@ -44,7 +44,8 @@ def check(x, points, count, line):
         close(back, points, rtol=0, atol=1e-10 * (size + np.abs(points).max()))
 
 
-def test_principal_components():
+@pytest.mark.parametrize("exact", [False, True])
+def test_principal_components(exact):
     rng = np.random.default_rng(1)
     cases = []
     for _ in range(80):
@@ -52,26 +53,28 @@ def test_principal_components():
         height = int(rng.integers(width + 2, 80))
         x = rng.normal(size=(height, width)) @ rng.normal(size=(width, width)) + rng.normal(size=width) * 5
         cases.append((x, x[:5] + 0.5, int(rng.integers(1, width + 1))))
-    for (x, points, count), line in zip(cases, run([principal(*case) for case in cases])):
+    for (x, points, count), line in zip(cases, run([principal(*case, exact=exact) for case in cases])):
         check(x, points, count, line)
 
 
+@pytest.mark.parametrize("exact", [False, True])
 @pytest.mark.parametrize("load", [load_iris, load_wine, load_breast_cancer, load_digits])
-def test_real_data(load):
+def test_real_data(load, exact):
     x = load().data
     x = (x - x.mean(0)) / np.where(x.std(0) == 0, 1, x.std(0))
     for count in [2, x.shape[1]]:
-        one, four = run([principal(x, x[:40], count), principal(x, x[:40], count, threads=4)])
+        one, four = run([principal(x, x[:40], count, exact=exact), principal(x, x[:40], count, threads=4, exact=exact)])
         assert one == four
         check(x, x[:40], count, one)
 
 
-def test_columns_that_depend_on_others():
+@pytest.mark.parametrize("exact", [False, True])
+def test_columns_that_depend_on_others(exact):
     """Then some variances are 0, but the directions still stand at right angles."""
     rng = np.random.default_rng(2)
     base = rng.normal(size=(50, 3))
     x = np.column_stack([base, base @ rng.normal(size=(3, 4)), np.full(50, 2.0)])
-    check(x, x[:5], 8, run([principal(x, x[:5], 8)])[0])
+    check(x, x[:5], 8, run([principal(x, x[:5], 8, exact=exact)])[0])
 
 
 def awkward(rng):
@@ -90,9 +93,10 @@ def awkward(rng):
         yield f"all near {size}", rng.normal(size=(40, 7)) * size
 
 
-def test_awkward_tables():
+@pytest.mark.parametrize("exact", [False, True])
+def test_awkward_tables(exact):
     names, cases = zip(*awkward(np.random.default_rng(5)))
-    lines = run([principal(x, x[:3], x.shape[1]) for x in cases])
+    lines = run([principal(x, x[:3], x.shape[1], exact=exact) for x in cases])
     for name, x, line in zip(names, cases, lines):
         variances, total, directions, there, back = read(line, x, x[:3])
         theirs = PCA(svd_solver="covariance_eigh").fit(x) if len(x) >= x.shape[1] else None
@@ -106,6 +110,72 @@ def test_awkward_tables():
         close(back / size, x[:3] / size, rtol=0, atol=1e-13 * width)
         if theirs is not None and 1e-100 <= size <= 1e100:
             close(ours, theirs.explained_variance_ / size / size, rtol=0, atol=1e-13 * width * max(exact.max(), 1e-3))
+
+
+def precise_variances(x):
+    """From one-sided turns in extended precision, which has 11 more binary digits."""
+    columns = x.astype(np.longdouble)
+    columns = list((columns - columns.mean(0)).T)
+    for _ in range(40):
+        moved = False
+        for p in range(len(columns)):
+            for q in range(p + 1, len(columns)):
+                a, b, both = columns[p] @ columns[p], columns[q] @ columns[q], columns[p] @ columns[q]
+                if abs(both) <= 1e-18 * np.sqrt(a * b):
+                    continue
+                moved, half = True, (b - a) / (2 * both)
+                slope = (1 if half >= 0 else -1) / (abs(half) + np.sqrt(half * half + 1))
+                cosine = 1 / np.sqrt(slope * slope + 1)
+                columns[p], columns[q] = cosine * columns[p] - cosine * slope * columns[q], cosine * slope * columns[p] + cosine * columns[q]
+        if not moved:
+            break
+    return np.sort(np.array([column @ column for column in columns]))[::-1] / (len(x) - 1)
+
+
+def test_columns_of_very_different_sizes():
+    """The exact way gets all digits even of variances 10^-24 times the greatest. The columns' products have lost them."""
+    rng = np.random.default_rng(8)
+    cases = [rng.normal(size=(60, width)) * 10.0 ** -rng.permutation(width) for width in range(2, 13)]
+    cases = [x - x.mean(0) for x in cases]
+    for x, line in zip(cases, run([principal(x, x[:2], x.shape[1], exact=True) for x in cases])):
+        close(read(line, x, x[:2])[0], precise_variances(x).astype(float), rtol=1e-12, atol=0)
+
+
+def test_directions_with_hardly_any_variance():
+    """Here each column has a part of the large directions, so 10^-15 of the greatest deviation is the limit of any way."""
+    rng = np.random.default_rng(9)
+    cases = []
+    for width in range(2, 13):
+        turn = np.linalg.qr(rng.normal(size=(width, width)))[0]
+        cases.append(rng.normal(size=(60, width)) * 10.0 ** -np.arange(width) @ turn)
+    for x, line in zip(cases, run([principal(x, x[:2], x.shape[1], exact=True) for x in cases])):
+        exact = np.sqrt(precise_variances(x).astype(float))
+        ours, theirs = np.sqrt(read(line, x, x[:2])[0]), np.sqrt(PCA(svd_solver="full").fit(x).explained_variance_)
+        close(ours, exact, rtol=0, atol=2e-15 * exact[0])
+        close(ours, theirs, rtol=0, atol=4e-15 * exact[0])
+
+
+def test_wide_tables():
+    """More columns than rows: the directions past the rank still stand at right angles, and have no variance."""
+    rng = np.random.default_rng(10)
+    cases = [rng.normal(size=(height, width)) for height, width in [(1, 4), (2, 9), (5, 40), (30, 90), (3, 150)]]
+    for x, line in zip(cases, run([principal(x, x, x.shape[1], exact=True) for x in cases])):
+        with np.errstate(all="ignore"):
+            variances, total, directions, _, back = read(line, x, x)
+        close(directions @ directions.T, np.eye(x.shape[1]), rtol=0, atol=1e-12)
+        if len(x) > 1:
+            theirs = PCA(svd_solver="full").fit(x).explained_variance_
+            close(variances[: len(x)], theirs, rtol=0, atol=1e-13 * total)
+            assert (variances[len(x) :] <= 1e-28 * total).all()
+            close(back, x, rtol=0, atol=1e-12 * np.abs(x).max())
+
+
+def test_many_rows_and_columns():
+    """From 256 columns on, the blocks are larger."""
+    x = np.random.default_rng(11).normal(size=(8400, 256)) * np.linspace(1, 3, 256)
+    one, four = run([principal(x, x[:3], 5, exact=True), principal(x, x[:3], 5, threads=4, exact=True)])
+    assert one == four
+    close(read(one, x, x[:3])[0], PCA(5, svd_solver="full").fit(x).explained_variance_, rtol=1e-12)
 
 
 def mixed(a, xs, b, ys):
@@ -167,17 +237,62 @@ def principal_by_definition(x, count):
                 sides[i + 1], heights[i + 1], height = long, near + shift, cosine * far - b
                 turns[i], turns[i + 1] = mixed(cosine, turns[i], 0.0 - sine, turns[i + 1]), mixed(sine, turns[i], cosine, turns[i + 1])
             heights[first], sides[first], sides[end] = heights[first] - shift, height, 0.0
-    lengths = [0.0 if value < 0 else value * top for value in heights]
+    return chosen_directions([0.0 if value < 0 else value * top for value in heights], turns, count, count_of_rows), means
+
+
+def chosen_directions(lengths, turns, count, count_of_rows):
     left, places = list(lengths), []
     for _ in range(count):
         places.append(int(np.argmax(left)))
         left[places[-1]] = -math.inf
     signs = [-1.0 if row[int(np.argmax(np.abs(row)))] < 0 else 1.0 for row in turns]
     directions = [[signs[place] * value for value in turns[place]] for place in places]
-    return [lengths[place] / (count_of_rows - 1) for place in places], plain_sum(lengths) / (count_of_rows - 1), directions, means
+    return [lengths[place] / (count_of_rows - 1) for place in places], plain_sum(lengths) / (count_of_rows - 1), directions
 
 
-def test_the_definition_to_the_bit():
+def triangle_by_definition(cols):
+    height = len(cols[0])
+    for k, left in zip(range(len(cols) - 1, -1, -1), range(height, 0, -1)):
+        across = cols[k][:left]
+        long = math.sqrt(plain_dot(across, across))
+        across[-1] -= long if across[-1] < 0 else 0.0 - long
+        size = plain_dot(across, across)
+        if 0 < size:
+            by = 2.0 / size
+            for j in range(k + 1):
+                there = plain_dot(cols[j], across)
+                cols[j] = scaled_onto(cols[j][:left], 0.0 - by * there, across) + cols[j][left:]
+    return [col[max(height - len(cols), 0) :] for col in cols]
+
+
+def exact_by_definition(x, count):
+    """What `exactly` in `reduction/specs/Lib.antt` says, step by step. This is for fewer than 256 columns."""
+    count_of_rows, width = len(x), len(x[0])
+    means = [plain_sum(column) / count_of_rows for column in zip(*x)]
+    blocks = [x[at : at + 1024] for at in range(0, count_of_rows + 1, 1024)]
+    parts = [triangle_by_definition([[row[j] - means[j] for row in block] for j in range(width)]) for block in blocks]
+    cols = triangle_by_definition([[value for part in parts for value in part[j]] for j in range(width)])
+    turns = [[float(i == j) for j in range(width)] for i in range(width)]
+    for _ in range(60):
+        moved = False
+        for p in range(width):
+            for q in range(p + 1, width):
+                a, b, both = plain_dot(cols[p], cols[p]), plain_dot(cols[q], cols[q]), plain_dot(cols[p], cols[q])
+                if 2.0**-960 < a and 2.0**-960 < b and 2.0**-50 * (math.sqrt(a) * math.sqrt(b)) < abs(both):
+                    half = (b - a) / (2.0 * both)
+                    root = math.sqrt(half * half + 1.0)
+                    slope = 1.0 / (half - root if half < 0 else half + root)
+                    cosine = 1.0 / math.sqrt(slope * slope + 1.0)
+                    sine, moved = cosine * slope, True
+                    for rows in (cols, turns):
+                        rows[p], rows[q] = mixed(cosine, rows[p], 0.0 - sine, rows[q]), mixed(sine, rows[p], cosine, rows[q])
+        if not moved:
+            break
+    return chosen_directions([plain_dot(col, col) for col in cols], turns, count, count_of_rows), means
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_the_definition_to_the_bit(exact):
     rng = np.random.default_rng(6)
     cases = []
     for width in [*range(1, 14), 17, 24]:
@@ -188,22 +303,25 @@ def test_the_definition_to_the_bit():
             if kind == 2:
                 x = x[:, :1] @ rng.normal(size=(1, width))
             cases.append((x, x[:4], int(rng.integers(1, width + 1))))
-    for (x, points, count), line in zip(cases, run([principal(*case) for case in cases])):
+    if exact:
+        cases += [(x, x[:2], 2) for x in (rng.normal(size=(height, 3)) for height in (1023, 1024, 1025, 2048, 2500))]
+    for (x, points, count), line in zip(cases, run([principal(*case, exact=exact) for case in cases])):
         variances, total, directions, there, _ = read(line, x, points)
-        expected = principal_by_definition(x.tolist(), count)
+        expected, means = (exact_by_definition if exact else principal_by_definition)(x.tolist(), count)
         same_bits(variances, expected[0])
         same_bits(total, expected[1])
         same_bits(directions.ravel(), np.ravel(expected[2]))
-        same_bits(there.ravel(), [plain_dot(line, point) + (0.0 - plain_dot(line, expected[3])) for point in points for line in expected[2]])
+        same_bits(there.ravel(), [plain_dot(line, point) + (0.0 - plain_dot(line, means)) for point in points for line in expected[2]])
 
 
-def test_wild_tables_survive():
+@pytest.mark.parametrize("exact", [0, 1])
+def test_wild_tables_survive(exact):
     rng = np.random.default_rng(3)
     requests = []
     for _ in range(60):
         width = int(rng.integers(0, 6))
         rows = ragged(rng, wild(rng, int(rng.integers(0, 12)), width), width)
-        requests.append(f"principal 1 3 {width} {matrix(rows)} {matrix(rows[:3])}")
+        requests.append(f"principal {exact} 1 3 {width} {matrix(rows)} {matrix(rows[:3])}")
     assert len(run(requests)) == len(requests)
 
 

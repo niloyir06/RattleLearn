@@ -1,0 +1,285 @@
+-- Words, dictionaries, and how often a text has each word.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from Rattle.binning.specs use key_at, key_of, sorted
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.math.specs use count, one, zero as nought
+from Rattle.math.specs.Tables use table
+from Rattle.spots.specs use holders, rows_added
+from Rattle.spots.types use Spot
+from Rattle.words.types use Counting, Dictionary, Reading
+from RattleIeee.Float use Float
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Word : Type 0
+Word = List ℕ
+
+-- ---- Words
+
+abbrev pub in_word : ℕ → Bool
+in_word byte =
+  (leb 97 byte && leb byte 122) || (leb 65 byte && leb byte 90) || (leb 48 byte && leb byte 57) || eqb byte 95 || leb 128 byte
+
+abbrev pub lowered : ℕ → ℕ
+lowered byte = cond (leb 65 byte && leb byte 90) (byte + 32) byte
+
+abbrev pub is_sign : (a b : ℕ) → Bool
+is_sign a b =
+  cond (eqb a 194) (not (eqb b 170 || eqb b 178 || eqb b 179 || eqb b 181 || eqb b 185 || eqb b 186 || leb 188 b && leb b 190))
+    (eqb a 195 && (eqb b 151 || eqb b 183) || eqb a 204 || eqb a 205 && leb b 175)
+
+abbrev pub may_be_mark : (a b : ℕ) → Bool
+may_be_mark a b =
+  eqb a 226 && (leb b 131 || leb 134 b && leb b 145 || leb 148 b && leb b 175) || eqb a 227 && eqb b 128 || eqb a 239 && eqb b 184
+    || eqb a 240 && eqb b 159
+
+abbrev pub is_mark : (a b c : ℕ) → Bool
+is_mark a b c =
+  cond (eqb a 226)
+    (cond (eqb b 129) (leb c 175 || leb 186 c && leb c 190)
+      (cond (eqb b 130) (leb 160 c || leb 138 c && leb c 143)
+        (cond (eqb b 134) (leb 144 c) (cond (eqb b 145) (leb c 159) (cond (eqb b 157) (leb c 181) (cond (eqb b 158) (leb 148 c) true))))))
+    (cond (eqb a 227) (leb c 131 || leb 136 c && leb c 145) (cond (eqb a 240) (leb 140 c && leb c 171) true))
+
+-- The lower case of a letter of two bytes: Latin after 195 to 197, Greek after 206, Cyrillic after 208. After 196 and 197, most
+-- capitals come right before their small letters, at even places or at odd ones.
+abbrev pub is_even : ℕ → Bool
+is_even n = eqb (n % 2) 0
+
+abbrev pub is_odd : ℕ → Bool
+is_odd n = eqb (n % 2) 1
+
+abbrev pub small_after_196 : (b : ℕ) → ℕ × ℕ
+small_after_196 b =
+  cond (eqb b 191) (197, 128)
+    (cond ((leb b 175 || leb 178 b && leb b 183) && is_even b || leb 185 b && leb b 191 && is_odd b) (196, b + 1) (196, b))
+
+abbrev pub small_after_197 : (b : ℕ) → ℕ × ℕ
+small_after_197 b =
+  cond (eqb b 184) (195, 191)
+    (cond ((leb 129 b && leb b 136 || leb 185 b && leb b 190) && is_odd b || leb 138 b && leb b 183 && is_even b) (197, b + 1) (197, b))
+
+abbrev pub small : (a b : ℕ) → ℕ × ℕ
+small a b =
+  cond (eqb a 195) (cond (leb 128 b && leb b 158) (195, b + 32) (a, b))
+    (cond (eqb a 196) (small_after_196 b) (cond (eqb a 197) (small_after_197 b) (cond (eqb a 206)
+      (cond (eqb b 134) (206, 172)
+        (cond (leb 136 b && leb b 138) (206, b + 37)
+          (cond (eqb b 140) (207, 140)
+            (cond (leb 142 b && leb b 143) (207, b - 1)
+              (cond (leb 145 b && leb b 159) (206, b + 32) (cond (leb 160 b && leb b 171) (207, b - 32) (a, b)))))))
+      (cond (eqb a 208)
+        (cond (leb 128 b && leb b 143) (209, b + 16)
+          (cond (leb 144 b && leb b 159) (208, b + 32) (cond (leb 160 b && leb b 175) (209, b - 32) (a, b)))) (a, b)))))
+
+abbrev pub is_plain : List ℕ → Bool
+is_plain [] = true
+is_plain (byte ∷ rest) = ltb byte 128 && is_plain rest
+
+abbrev pub pair : (ℕ × ℕ) → List ℕ
+pair two = [ two.0, two.1 ]
+
+-- The text with spaces for the characters outside ASCII that aren't part of words. `held` bytes of a character were read and
+-- not written: none, `a`, or `a` and `b`. 3 stands for a mark whose last byte is left.
+abbrev pub tidied : (lowers : Bool) (held a b : ℕ) → List ℕ → List ℕ
+tidied lowers zero a b [] = []
+tidied lowers (suc zero) a b [] = [ a ]
+tidied lowers (suc (suc zero)) a b [] = [ a, b ]
+tidied lowers (suc (suc (suc _))) a b [] = []
+tidied lowers zero a b (byte ∷ rest) = cond (ltb byte 192) ([ byte ] ++ tidied lowers 0 a b rest) (tidied lowers 1 byte b rest)
+tidied lowers (suc zero) a b (byte ∷ rest) =
+  cond (is_sign a byte) ([ 32, 32 ] ++ tidied lowers 0 a b rest)
+    (cond (may_be_mark a byte) (tidied lowers 2 a byte rest) (pair (cond lowers (small a byte) (a, byte)) ++ tidied lowers 0 a b rest))
+tidied lowers (suc (suc zero)) a b (byte ∷ rest) =
+  cond (is_mark a b byte) ([ 32, 32, 32 ] ++ cond (eqb a 240) (tidied lowers 3 a b rest) (tidied lowers 0 a b rest))
+    ([ a, b, byte ] ++ tidied lowers 0 a b rest)
+tidied lowers (suc (suc (suc _))) a b (byte ∷ rest) = [ 32 ] ++ tidied lowers 0 a b rest
+
+-- In UTF-8, a byte from 128 to 191 goes on with a character.
+abbrev pub characters : Word → ℕ
+characters [] = 0
+characters (byte ∷ rest) = cond (ltb byte 128 || leb 192 byte) 1 0 + characters rest
+
+-- A word that ends here, if it is long enough.
+abbrev pub ended : (least : ℕ) → Word → List Word
+ended least word = cond (ltb 0 (length word) && leb least (characters word)) [ word ] []
+
+abbrev pub written : (lowers : Bool) → ℕ → ℕ
+written lowers byte = cond lowers (lowered byte) byte
+
+abbrev pub split_from : (lowers : Bool) (least : ℕ) (word : Word) → List ℕ → List Word
+split_from lowers least word [] = ended least word
+split_from lowers least word (byte ∷ rest) =
+  cond (in_word byte) (split_from lowers least (word ++ [ written lowers byte ]) rest)
+    (ended least word ++ split_from lowers least [] rest)
+
+abbrev pub split : (lowers : Bool) (least : ℕ) → List ℕ → List Word
+split lowers least text = split_from lowers least [] (tidied lowers 0 0 0 text)
+
+-- ---- Order
+
+abbrev pub before : Word → Word → Bool
+before a [] = false
+before [] (y ∷ b) = true
+before (x ∷ a) (y ∷ b) = cond (eqb x y) (before a b) (ltb x y)
+
+-- A dictionary with one more word, which goes where it belongs. If it is there already, nothing changes.
+abbrev pub put : Word → List Word → List Word
+put w [] = [ w ]
+put w (v ∷ vs) = cond (before w v) (w ∷ v ∷ vs) (cond (before v w) (v ∷ put w vs) (v ∷ vs))
+
+abbrev pub union : List Word → List Word → List Word
+union [] ys = ys
+union (x ∷ xs) ys = put x (union xs ys)
+
+-- The different words of a list, in order.
+abbrev pub set_of : List Word → List Word
+set_of [] = []
+set_of (w ∷ ws) = put w (set_of ws)
+
+abbrev pub Above : Word → List Word → Type 0
+Above w [] = Unit {0}
+Above w (v ∷ vs) = (before w v ≡ true) × Above w vs
+
+-- Each word comes before all that follow.
+abbrev pub Rising : List Word → Type 0
+Rising [] = Unit {0}
+Rising (w ∷ ws) = Above w ws × Rising ws
+
+abbrev pub rising_from : Word → List Word → Bool
+rising_from w [] = true
+rising_from w (v ∷ vs) = cond (before w v) (rising_from v vs) false
+
+abbrev pub is_rising : List Word → Bool
+is_rising [] = true
+is_rising (w ∷ ws) = rising_from w ws
+
+abbrev pub place_from : (i : ℕ) (word : Word) → List Word → Option ℕ
+place_from i word [] = none
+place_from i word (w ∷ ws) = cond (list_eq eqb w word) (some i) (place_from (i + 1) word ws)
+
+-- ---- Terms
+
+abbrev pub missing : Option ℕ → Bool
+missing none = true
+missing (some _) = false
+
+-- The words that aren't among `stops`.
+abbrev pub without : (stops : List Word) → List Word → List Word
+without stops [] = []
+without stops (w ∷ ws) = cond (missing (place_from 0 w stops)) [ w ] [] ++ without stops ws
+
+abbrev pub joined_on : (size : ℕ) → List Word → Word
+joined_on zero ws = []
+joined_on (suc size) [] = []
+joined_on (suc size) (w ∷ ws) = [ 32 ] ++ w ++ joined_on size ws
+
+-- The first words of a list, with a space between them.
+abbrev pub joined : (size : ℕ) → List Word → Word
+joined zero ws = []
+joined (suc size) [] = []
+joined (suc size) (w ∷ ws) = w ++ joined_on size ws
+
+abbrev pub runs : (size : ℕ) → List Word → List Word
+runs size ws = cond (ltb (length ws) size) [] (table (λ i. joined size (drop i ws)) (length ws - size + 1))
+
+abbrev pub grams : (size many : ℕ) → List Word → List Word
+grams size zero ws = []
+grams size (suc many) ws = runs size ws ++ grams (size + 1) many ws
+
+abbrev pub terms : Reading → List ℕ → List Word
+terms reading text =
+  grams reading.shortest (reading.longest + 1 - reading.shortest) (without reading.stops (split reading.lowers reading.least text))
+
+abbrev pub plain_reading : Reading
+plain_reading = record { lowers = true; least = 2; stops = []; shortest = 1; longest = 1 }
+
+abbrev pub all_terms : Reading → List (List ℕ) → List Word
+all_terms reading [] = []
+all_terms reading (text ∷ texts) = terms reading text ++ all_terms reading texts
+
+-- ---- Counts
+
+abbrev pub listed : Option ℕ → List ℕ
+listed none = []
+listed (some i) = [ i ]
+
+abbrev pub places : (words : List Word) → List Word → List ℕ
+places words [] = []
+places words (term ∷ terms) = listed (place_from 0 term words) ++ places words terms
+
+-- How often each number occurs in a sorted list, if `last` came `often` times before it.
+abbrev pub tallied_from : (last often : ℕ) → List ℕ → List Spot
+tallied_from last often [] = cond (ltb 0 often) [ record { at = last; value = count often } ] []
+tallied_from last often (x ∷ xs) =
+  cond (ltb 0 often && not (eqb x last)) ([ record { at = last; value = count often } ] ++ tallied_from x 1 xs) (tallied_from x (often + 1) xs)
+
+abbrev pub tallied : List ℕ → List Spot
+tallied xs = tallied_from 0 0 xs
+
+abbrev pub counted : Reading → (words : List Word) → List ℕ → List Spot
+counted reading words text = tallied (sorted (places words (terms reading text)))
+
+-- ---- Which words get a column
+
+abbrev pub totals : (width : ℕ) → List (List Spot) → List Float
+totals width rows = rows_added (table (λ _. nought) width) (table (λ _. one) (length rows)) rows
+
+-- Each word is in one text at least and in all texts at most, so a limit of 1 or of all texts leaves none out.
+abbrev pub allowed : (least most texts often : ℕ) → Bool
+allowed least most texts often = (leb least 1 || leb least often) && (leb texts most || leb often most)
+
+-- The key of a float that isn't negative is above 0, and greater for a greater one.
+abbrev pub ranks : (least most texts : ℕ) → (holders : List ℕ) → (totals : List Float) → List ℕ
+ranks least most texts [] totals = []
+ranks least most texts (often ∷ holders) [] = []
+ranks least most texts (often ∷ holders) (total ∷ totals) =
+  cond (allowed least most texts often) (key_of total) 0 ∷ ranks least most texts holders totals
+
+abbrev pub above : (cut : ℕ) → List ℕ → ℕ
+above cut [] = 0
+above cut (rank ∷ ranks) = cond (ltb cut rank) 1 0 + above cut ranks
+
+abbrev pub chosen : (cut room : ℕ) → (ranks : List ℕ) → List Word → List Word
+chosen cut room [] words = []
+chosen cut room (rank ∷ ranks) [] = []
+chosen cut room (rank ∷ ranks) (word ∷ words) =
+  cond (ltb cut rank) (word ∷ chosen cut room ranks words)
+    (cond (eqb rank cut && ltb 0 rank && ltb 0 room) (word ∷ chosen cut (room - 1) ranks words) (chosen cut room ranks words))
+
+-- The `limit` words with the greatest ranks.
+abbrev pub best : (limit : ℕ) → (ranks : List ℕ) → List Word → List Word
+best limit ranks words =
+  cond (leb (length ranks) limit) (chosen 0 0 ranks words)
+    (cond (eqb limit 0) []
+      (let cut : ℕ = key_at (length ranks - limit) (sorted ranks) in chosen cut (limit - above cut ranks) ranks words))
+
+abbrev pub all_words : Counting → List (List ℕ) → List Word
+all_words counting texts = set_of (all_terms counting.reading texts)
+
+abbrev pub leaves_none_out : Counting → (texts words : ℕ) → Bool
+leaves_none_out counting texts words = (leb counting.least_texts 1 && leb texts counting.most_texts) && leb words counting.most_words
+
+abbrev pub limited : Counting → (texts : List (List ℕ)) → List Word → List Word
+limited counting texts words =
+  let rows : List (List Spot) = map (counted counting.reading words) texts in
+  best counting.most_words
+    (ranks counting.least_texts counting.most_texts (length texts) (holders (length words) rows) (totals (length words) rows)) words
+
+abbrev pub dictionary : Counting → List (List ℕ) → Dictionary
+dictionary counting texts =
+  record {
+    reading = counting.reading;
+    words =
+      cond (leaves_none_out counting (length texts) (length (all_words counting texts))) (all_words counting texts)
+        (limited counting texts (all_words counting texts))
+  }
+
+abbrev pub plain_counting : Counting
+plain_counting =
+  record { reading = plain_reading; least_texts = 1; most_texts = 18446744073709551615; most_words = 18446744073709551615; threads = 1 }

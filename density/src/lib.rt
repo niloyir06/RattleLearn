@@ -1,0 +1,155 @@
+//! Clusters of rows that lie close together, as `DBSCAN` finds them. They can have any shape, and rows far from all others
+//! are in none.
+//!
+//! A row with enough rows near it, itself included, is a core. A cluster starts at a core and has all rows that can be
+//! reached from there by steps to a near row, each of them from a core. A row that several clusters reach is in the first.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use boxes::all_within;
+use math::F;
+use model::Grouper;
+
+#[derive(Clone, Copy)]
+pub struct Density {
+    /// How far from each other two near rows may be: `eps` in scikit-learn.
+    pub reach: F,
+    /// How many rows have to be near a core, itself included: `min_samples` in scikit-learn.
+    pub least: usize,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+pub struct Clusters {
+    /// The cluster of each row. A row without one is noise, for which scikit-learn has the label -1.
+    pub labels: Vec<Option<usize>>,
+    /// The first core of each cluster. The clusters are in the order of these.
+    pub seeds: Vec<usize>,
+    pub cores: Vec<bool>,
+}
+
+fn label_at(labels: &[Option<usize>], i: usize) -> Option<usize>
+    ensures { result ≡ specs.label_at i labels.now }
+{
+    if i < labels.len() { labels[i] } else { None }
+}
+
+fn core_at(cores: &[bool], i: usize) -> bool
+    ensures { result ≡ specs.core_at i cores.now }
+{
+    if i < cores.len() { cores[i] } else { false }
+}
+
+fn is_free(label: Option<usize>) -> bool
+    ensures { result ≡ specs.is_free label }
+{
+    match label {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+/// Puts a row into a cluster, if it isn't in one, and has it wait for its turn if it is a core.
+fn visit(labels: &mut [Option<usize>], waiting: &mut Vec<usize>, cores: &[bool], k: usize, j: usize)
+    ensures labels { labels.new ≡ specs.visited labels.old k j }
+    ensures waiting { waiting.new ≡ waiting.old ++ specs.joining labels.old cores.now j }
+{
+    if j < labels.len() && is_free(labels[j]) {
+        labels[j] = Some(k);
+        if core_at(cores, j) {
+            waiting.push(j);
+        }
+    }
+}
+
+/// Puts all rows that can be reached from a core, and aren't in a cluster, into cluster `k`.
+fn spread(labels: &mut [Option<usize>], near: &[Vec<usize>], cores: &[bool], start: usize, k: usize)
+    ensures { specs.Ready near.now cores.now labels.old start k → specs.Spread near.now cores.now labels.old labels.new start k }
+{
+    let mut waiting = Vec::new();
+    waiting.push(start);
+    while let Some(m) = waiting.pop() {
+        if m < near.len() {
+            for &j in &near[m] {
+                visit(labels, &mut waiting, cores, k, j);
+            }
+        }
+    }
+}
+
+fn nobody(size: usize) -> Vec<Option<usize>>
+    ensures { result ≡ specs.nobody size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(None);
+        i += 1;
+    }
+    out
+}
+
+/// Starts a cluster at a row if it is a core without one.
+fn consider(labels: &mut [Option<usize>], seeds: &mut Vec<usize>, near: &[Vec<usize>], cores: &[bool], i: usize)
+    ensures {
+        specs.Standing near.now cores.now labels.old seeds.old i → i < length cores.now →
+          specs.Standing near.now cores.now labels.new seeds.new (i + 1)
+    }
+{
+    if core_at(cores, i) & is_free(label_at(labels, i)) {
+        let k = seeds.len();
+        seeds.push(i);
+        let mut unused = Vec::new();
+        visit(labels, &mut unused, cores, k, i);
+        spread(labels, near, cores, i, k);
+    }
+}
+
+/// The clusters, given which rows are near each one and which rows are cores.
+pub fn grouped(near: &[Vec<usize>], cores: Vec<bool>) -> Clusters
+    ensures { specs.Grouped near.now cores result }
+{
+    let mut labels = nobody(cores.len());
+    let mut seeds: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < cores.len() {
+        consider(&mut labels, &mut seeds, near, &cores, i);
+        i += 1;
+    }
+    Clusters { labels, seeds, cores }
+}
+
+/// Which rows have enough rows near them.
+fn cores_of(near: &[Vec<usize>], least: usize) -> Vec<bool>
+    ensures { result ≡ specs.cores_of least near.now }
+{
+    let mut out = Vec::with_capacity(near.len());
+    for some in near {
+        out.push(least <= some.len());
+    }
+    out
+}
+
+impl Density {
+    pub fn fit(&self, rows: &[Vec<F>]) -> Clusters
+        ensures { specs.Clustered self.now rows.now result }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let near = all_within(rows, rows, self.reach * self.reach, self.threads);
+        let cores = cores_of(&near, self.least);
+        grouped(&near, cores)
+    }
+}
+
+/// A row that is noise is in no group.
+impl Grouper for Density {
+    ghost Grouping = { λ it rows groups. (found : types.Clusters) × specs.Clustered it rows found × (groups ≡ found.labels) };
+
+    fn groups(&self, rows: &[Vec<F>]) -> Vec<Option<usize>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Clusters { labels, .. } = self.fit(rows);
+        labels
+    }
+}

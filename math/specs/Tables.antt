@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from native.List use drop, drop_of_length-le, get_elem?, length, length-append, length-drop, set, take, take-append-drop, take-take
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -27,6 +27,11 @@ over_append f start (suc m) n =
   ap (λ l. f start ∷ l) (ap (λ s. over f (start + 1) m ++ over f s n) (let e : start + suc m ≡ start + 1 + m = omega in e) ∙ over_append f (start + 1) m n)
     ∙ ap (over f start) (let e : suc (m + n) ≡ suc m + n = omega in e)
 
+drop_found : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop (i + 1) xs
+drop_found [] i there = absurd grind_qf
+drop_found (y ∷ xs) zero there = grind_qf only (there)
+drop_found (y ∷ xs) (suc i) {x = x} there = drop_found xs i there ∙ ap (λ j. x ∷ drop j (y ∷ xs)) (let e : suc (i + 1) ≡ suc i + 1 = omega in e)
+
 -- The step of a loop that pushes `f i`.
 pub table_step : {A : Type 0} (f : ℕ → A) (done : List A) (i n : ℕ) → i < n →
   (done ++ [ f i ]) ++ over f (i + 1) (n - (i + 1)) ≡ done ++ over f i (n - i)
@@ -48,6 +53,14 @@ table_push_four f done one two three new i next n a b c d inside step p q r s a_
     (table_push f two three (i + 2) (i + 3) n c omega omega r c_is
       (table_push f one two (i + 1) (i + 2) n b omega omega q b_is
         (table_push f done one i (i + 1) n a omega refl p a_is so_far)))
+
+-- A loop that pushes `f` of each item of a list.
+pub map_push : {A B : Type 0} (f : A → B) (xs : List A) (done new all : List B) (i next : ℕ) (y : B) {x : A} → get_elem? xs i ≡ some x → next ≡ i + 1 →
+  new ≡ done ++ [ y ] → y ≡ f x → done ++ map f (drop i xs) ≡ all → new ++ map f (drop next xs) ≡ all
+map_push f xs done new all i next y {x = x} there next_is pushed is so_far =
+  (λ k. (pushed ∙ ap (λ y. done ++ [ y ]) is) k ++ map f (drop (next_is k) xs))
+    ∙ append_assoc done [ f x ] (map f (drop (i + 1) xs))
+    ∙ ap (λ rest. done ++ map f rest) (sym (drop_found xs i there)) ∙ so_far
 
 -- Its end.
 pub table_done : {A : Type 0} (f : ℕ → A) (done : List A) (i n : ℕ) → n - i ≡ 0 → done ++ over f i (n - i) ≡ done

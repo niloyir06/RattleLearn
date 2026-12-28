@@ -1,0 +1,208 @@
+-- What the program's loops keep.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.hierarchy.specs use
+    changed, first_gaps, from_of, gap_of, gone, into_of, joins, least, least_at, leasts, near, nearest_gap, next_row, nothing, quick_gaps, rank_at, starts, top, under
+from Rattle.hierarchy.types use Join, Linkage, Near
+from Rattle.math.specs use argmin, item, squared_distance
+from Rattle.math.specs.Tables use Filled, fill_step, over, over_next, over_same, over_shift, table
+from Rattle.neighbors.specs use ArePacked, all_reaches, group_reaches, is_full
+from Rattle.neighbors.specs.Packing use reaches_are
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, length, length-map, length-append, length-take, set, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Gaps
+
+pub next_a : (gaps : List (List Float)) (new sizes : List Float) (a b k : ℕ) → k ≡ a → next_row gaps new sizes a b k ≡ new
+next_a gaps new sizes a b k same =
+  let t : eqb k a ≡ true = grind only (same) in
+  ap (λ t. cond t new (cond (eqb k b) nothing (cond (gone k sizes) (line k gaps) (changed (line k gaps) a b (item k new))))) t
+
+pub next_b : (gaps : List (List Float)) (new sizes : List Float) (a b k : ℕ) → (k ≡ a → ⊥) → k ≡ b → next_row gaps new sizes a b k ≡ nothing
+next_b gaps new sizes a b k apart same =
+  let s : eqb k a ≡ false = grind only (apart) in
+  let t : eqb k b ≡ true = grind only (same) in
+  λ i. cond (s i) new (cond (t i) nothing (cond (gone k sizes) (line k gaps) (changed (line k gaps) a b (item k new))))
+
+pub next_c : (gaps : List (List Float)) (new sizes : List Float) (a b k : ℕ) (is_gone : Bool) → (k ≡ a → ⊥) → (k ≡ b → ⊥) → gone k sizes ≡ is_gone →
+  next_row gaps new sizes a b k ≡ cond is_gone (line k gaps) (changed (line k gaps) a b (item k new))
+next_c gaps new sizes a b k is_gone apart apart' is =
+  let s : eqb k a ≡ false = grind only (apart) in
+  let t : eqb k b ≡ false = grind only (apart') in
+  λ i. cond (s i) new (cond (t i) nothing (cond (is i) (line k gaps) (changed (line k gaps) a b (item k new))))
+
+set_same : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x → set xs i x ≡ xs
+set_same [] i _ = refl
+set_same (y ∷ xs) none {x = x} found = let same : y ≡ x = grind_qf only (found) in ap (λ z. z ∷ xs) (sym same)
+set_same (y ∷ xs) (suc i) found = ap (λ l. y ∷ l) (set_same xs i found)
+
+-- A loop that has nothing to change at `i`.
+pub fill_keep : {A : Type 0} (f : ℕ → A) (now old : List A) (i next : ℕ) → Filled f now old i → i < length old → get_elem? now i ≡ some (f i) →
+  next ≡ i + 1 → Filled f now old next
+fill_keep f now old i next filled inside is step =
+  subst (Filled f now old) (sym step) (subst (λ l. Filled f l old (i + 1)) (set_same now i is) (fill_step f now old i filled inside))
+
+-- ---- Packed rows
+
+map_table : (f : List Float → Float) (rows : List (List Float)) → map f rows ≡ over (λ j. f (line j rows)) 0 (length rows)
+map_table f [] = refl
+map_table f (row ∷ rows) = ap (λ l. f row ∷ l) (map_table f rows ∙ sym (over_shift (λ j. f (line j (row ∷ rows))) 0 (length rows)))
+
+set_table : (f : List Float → Float) (rows : List (List Float)) (i : ℕ) →
+  set (map f rows) i top ≡ over (λ j. cond (eqb j i) top (f (line j rows))) 0 (length rows)
+set_table f [] i = refl
+set_table f (row ∷ rows) none =
+  ap (λ l. top ∷ l)
+    (map_table f rows ∙ over_same (λ j. f (line j rows)) (λ j. cond (eqb (suc j) none) top (f (line j rows))) 0 (length rows)
+         (λ j _ _. let e : eqb (suc j) none ≡ false = grind in sym (ap (λ t. cond t top (f (line j rows))) e))
+       ∙ sym (over_shift (λ j. cond (eqb j none) top (f (line j (row ∷ rows)))) 0 (length rows)))
+set_table f (row ∷ rows) (suc i) =
+  ap (λ l. f row ∷ l)
+    (set_table f rows i ∙ over_same (λ j. cond (eqb j i) top (f (line j rows))) (λ j. cond (eqb (suc j) (suc i)) top (f (line j rows))) 0 (length rows)
+         (λ j _ _. let e : eqb j i ≡ eqb (suc j) (suc i) = grind in ap (λ t. cond t top (f (line j rows))) e)
+       ∙ sym (over_shift (λ j. cond (eqb j (suc i)) top (f (line j (row ∷ rows)))) 0 (length rows)))
+    ∙ (let e : eqb none (suc i) ≡ false = grind in
+       sym (ap (λ t. cond t top (f row) ∷ over (λ j. cond (eqb j (suc i)) top (f (line j (row ∷ rows)))) (none + 1) (length rows)) e))
+
+map_twice : (g : Float → Float) (f : List Float → Float) (rows : List (List Float)) → map g (map f rows) ≡ map (λ row. g (f row)) rows
+map_twice g f [] = refl
+map_twice g f (row ∷ rows) = ap (λ l. g (f row) ∷ l) (map_twice g f rows)
+
+pub quick_is : (linkage : Linkage) (rows : List (List Float)) (packed : List (List (List Float))) (i : ℕ) → ArePacked (length (line i rows)) rows packed →
+  is_full rows (length (line i rows)) ≡ true → quick_gaps linkage packed (line i rows) (length rows) i ≡ first_gaps linkage rows i
+quick_is linkage rows packed i are full =
+  ap (λ l. set (map (gap_of linkage) l) i top) (reaches_are rows packed (line i rows) are full)
+    ∙ ap (λ l. set l i top) (map_twice (gap_of linkage) (squared_distance (line i rows)) rows)
+    ∙ set_table (λ row. gap_of linkage (squared_distance (line i rows) row)) rows i
+
+-- Pushing the first ones of some more.
+take_parts : (m : ℕ) (xs ys : List Float) → take m (xs ++ ys) ≡ take m xs ++ take (m - length xs) ys
+take_parts none [] ys = refl
+take_parts (suc m) [] ys = ap (λ n. take n ys) (let e : suc m ≡ suc m - 0 = omega in e)
+take_parts none (x ∷ xs) ys = ap (λ n. take n ys) (let e : 0 ≡ 0 - suc (length xs) = omega in e)
+take_parts (suc m) (x ∷ xs) ys = ap (λ l. x ∷ l) (take_parts m xs ys) ∙ ap (λ n. x ∷ (take m xs ++ take n ys)) (let e : m - length xs ≡ suc m - suc (length xs) = omega in e)
+
+map_append : (g : Float → Float) (xs ys : List Float) → map g (xs ++ ys) ≡ map g xs ++ map g ys
+map_append g [] ys = refl
+map_append g (x ∷ xs) ys = ap (λ l. g x ∷ l) (map_append g xs ys)
+
+took_left : (size l m : ℕ) (xs : List Float) → m ≡ size - l → size - (l + length (take m xs)) ≡ m - length xs
+took_left size l m xs m_is = grind only (m_is, length-take m xs)
+
+pub push_one : (g : Float → Float) (f : ℕ → Float) (size : ℕ) (out new all : List Float) (t next : ℕ) (y : Float) → t < 8 → length out < size → next ≡ t + 1 →
+  new ≡ out ++ [ y ] → y ≡ g (f t) → out ++ map g (take (size - length out) (over f t (8 - t))) ≡ all →
+  new ++ map g (take (size - length new) (over f next (8 - next))) ≡ all
+push_one g f size out new all t next y inside room step new_is y_is so_far =
+  let long : length new ≡ length out + 1 = ap length new_is ∙ length-append out [ y ] in
+  let left : size - length out ≡ suc (size - length new) = omega only (long, room) in
+  (λ k. new_is k ++ map g (take (size - length new) (over f (step k) (8 - step k))))
+    ∙ append_assoc out [ y ] (map g (take (size - length new) (over f (t + 1) (8 - (t + 1)))))
+    ∙ ap (λ z. out ++ z ∷ map g (take (size - length new) (over f (t + 1) (8 - (t + 1))))) y_is
+    ∙ ap (λ l. out ++ map g l) (sym (λ k. take (left k) (over_next f t 8 inside k))) ∙ so_far
+
+pub push_more : (g : Float → Float) (size : ℕ) (out new xs ys all : List Float) → new ≡ out ++ map g (take (size - length out) xs) →
+  out ++ map g (take (size - length out) (xs ++ ys)) ≡ all → new ++ map g (take (size - length new) ys) ≡ all
+push_more g size out new xs ys all new_is so_far =
+  let m = size - length out in
+  let long : length new ≡ length out + length (take m xs) =
+    ap length new_is ∙ length-append out (map g (take m xs)) ∙ ap (λ n. length out + n) (length-map (take m xs) g) in
+  let left : size - length new ≡ m - length xs = ap (λ n. size - n) long ∙ took_left size (length out) m xs refl in
+  (λ k. new_is k ++ map g (take (left k) ys)) ∙ append_assoc out (map g (take m xs)) (map g (take (m - length xs) ys))
+    ∙ ap (λ l. out ++ l) (sym (map_append g (take m xs) (take (m - length xs) ys)) ∙ ap (map g) (sym (take_parts m xs ys))) ∙ so_far
+
+pub near_found : (gaps : List (List Float)) (i : ℕ) {it : Near} → get_elem? (map near gaps) i ≡ some it → it ≡ near (line i gaps)
+near_found [] i found = absurd grind_qf
+near_found (_ ∷ _) none found = grind_qf only (found)
+near_found (_ ∷ gaps) (suc i) found = near_found gaps i found
+
+pub near_there : (gaps : List (List Float)) (i : ℕ) → i < length gaps → get_elem? (map near gaps) i ≡ some (near (line i gaps))
+near_there [] i inside = absurd omega
+near_there (_ ∷ _) none _ = refl
+near_there (_ ∷ gaps) (suc i) inside = near_there gaps i omega
+
+pub line_past : (gaps : List (List Float)) (i : ℕ) → length gaps ≤ i → [] ≡ line i gaps
+line_past [] i _ = refl
+line_past (_ ∷ _) none past = absurd omega
+line_past (_ ∷ gaps) (suc i) past = line_past gaps i omega
+
+pub least_is : (gaps : List (List Float)) (i : ℕ) → i < length gaps → (argmin (line i gaps), least (line i gaps)) ≡ least_at gaps i
+least_is [] i inside = absurd omega
+least_is (_ ∷ _) none _ = refl
+least_is (_ ∷ gaps) (suc i) inside = least_is gaps i omega
+
+pub least_past : (gaps : List (List Float)) (i : ℕ) → length gaps ≤ i → (0, top) ≡ least_at gaps i
+least_past [] i _ = refl
+least_past (_ ∷ _) none past = absurd omega
+least_past (_ ∷ gaps) (suc i) past = least_past gaps i omega
+
+pub leasts_near : (gaps : List (List Float)) → map (λ one. one.least) (map near gaps) ≡ leasts gaps
+leasts_near [] = refl
+leasts_near (row ∷ gaps) = ap (λ l. least row ∷ l) (leasts_near gaps)
+
+pub map_over : {A B : Type 0} (g : A → B) (f : ℕ → A) (start count : ℕ) → over (λ k. g (f k)) start count ≡ map g (over f start count)
+map_over g f start none = refl
+map_over g f start (suc count) = ap (λ l. g (f start) ∷ l) (map_over g f (start + 1) count)
+
+pub joins_end : (linkage : Linkage) (left : ℕ) (gaps : List (List Float)) (sizes : List Float) →
+  ltb (into_of gaps) (from_of gaps) && lt (nearest_gap gaps) top ≡ false → joins linkage left gaps sizes ≡ []
+joins_end linkage none gaps sizes stop = refl
+joins_end linkage (suc left) gaps sizes stop = two (ltb (into_of gaps) (from_of gaps)) (lt (nearest_gap gaps) top) _ stop
+  where
+    two : (p q : Bool) (l : List Join) → p && q ≡ false → cond p (cond q l []) [] ≡ []
+    two false q l _ = refl
+    two true false l _ = refl
+    two true true l never = absurd (grind_qf only (never))
+
+-- ---- Labels
+
+pub map_set : (f : ℕ → ℕ) (old : List ℕ) (j : ℕ) {y : ℕ} → get_elem? (map f (take j old) ++ drop j old) j ≡ some y →
+  set (map f (take j old) ++ drop j old) j (f y) ≡ map f (take (j + 1) old) ++ drop (j + 1) old
+map_set f [] none found = absurd grind_qf
+map_set f [] (suc j) found = absurd grind_qf
+map_set f (x ∷ old) none {y = y} found = let same : y ≡ x = grind_qf only (found) in ap (λ z. f z ∷ old) same
+map_set f (x ∷ old) (suc j) found =
+  ap (λ l. f x ∷ l) (map_set f old j found) ∙ ap (λ n. map f (take n (x ∷ old)) ++ drop n (x ∷ old)) (let e : suc (j + 1) ≡ suc j + 1 = omega in e)
+
+pub starts_next : (start i : ℕ) (owners : List ℕ) {owner : ℕ} → get_elem? owners i ≡ some owner →
+  starts start (take (i + 1) owners) ≡ cond (eqb owner (start + i)) (suc (starts start (take i owners))) (starts start (take i owners))
+starts_next start i [] found = absurd grind_qf
+starts_next start none (x ∷ owners) {owner = owner} found =
+  let same : x ≡ owner = grind_qf only (found) in
+  let here : start ≡ start + none = omega in
+  λ k. cond (eqb (same k) (here k)) 1 0
+starts_next start (suc i) (x ∷ owners) {owner = owner} found =
+  ap (λ n. starts start (take n (x ∷ owners))) (let e : suc i + 1 ≡ suc (i + 1) = omega in e)
+    ∙ ap (λ s. cond (eqb x start) (suc s) s)
+        (starts_next (start + 1) i owners found
+          ∙ ap (λ n. cond (eqb owner n) (suc rest) rest) (let e : start + 1 + i ≡ start + suc i = omega in e))
+    ∙ swap (eqb x start) (eqb owner (start + suc i))
+  where
+    rest : ℕ
+    rest = starts (start + 1) (take i owners)
+    swap : (p q : Bool) → cond p (suc (cond q (suc rest) rest)) (cond q (suc rest) rest) ≡ cond q (suc (cond p (suc rest) rest)) (cond p (suc rest) rest)
+    swap true true = refl
+    swap true false = refl
+    swap false true = refl
+    swap false false = refl
+
+pub rank_found : (ranks : List ℕ) (i : ℕ) {rank : ℕ} → get_elem? ranks i ≡ some rank → rank ≡ rank_at i ranks
+rank_found [] i found = absurd grind_qf
+rank_found (_ ∷ _) none found = grind_qf only (found)
+rank_found (_ ∷ ranks) (suc i) found = rank_found ranks i found
+
+pub rank_past : (ranks : List ℕ) (i : ℕ) → length ranks ≤ i → 0 ≡ rank_at i ranks
+rank_past [] i _ = refl
+rank_past (_ ∷ _) none past = absurd omega
+rank_past (_ ∷ ranks) (suc i) past = rank_past ranks i omega
+
+pub under_step : (limit : Float) (join : Join) (rest : List Join) (test : Bool) → lt join.gap limit ≡ test →
+  under limit (join ∷ rest) ≡ cond test (join ∷ under limit rest) []
+under_step limit join rest test is = ap (λ test. cond test (join ∷ under limit rest) []) is

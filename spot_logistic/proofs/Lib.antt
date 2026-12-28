@@ -1,0 +1,183 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs use item, one, zero
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use fill_next, fill_reads, table_push
+from Rattle.multinomial.specs use all_flat, all_plus
+from Rattle.spot_logistic.crate.needs use
+    climb-loop-round-preserved-goal, climb-returns-goal, eased-loop-j-preserved-goal, reach-loop-done-preserved-goal, reach-returns-goal,
+    searched-loop-done-preserved-goal, searched-returns-goal, spreads-loop-i-preserved-goal, stepped-returns-goal, tilt-loop-j-preserved-goal, tilt-quick-preserved-goal
+use Rattle.spot_logistic.specs as specs
+from Rattle.spot_logistic.types use Place, Problem, Search
+from RattleGenerated.Prelude use cond, false, inl, inr, length, true, ◌<◌, ◌≡◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Loops that fill a list
+
+pub tilt-quick-preserved {𝓁} : tilt-quick-preserved-goal {𝓁}
+tilt-quick-preserved known =
+  let sums : List Float = known.args.sums.old in
+  let j : ℕ = known.quick.j in
+  let tilted : ℕ → Float = λ j. add binary64 (item j sums) (mul binary64 known.args.factor (mul binary64 (item j known.args.penalties.now) (item j known.args.xs.now))) in
+  let inside : j < length sums = omega only (known.quick-test.is, known.len-size.ensures.value) in
+  let old_is : known.element-sums.value ≡ item j sums = item_found sums j (sym (fill_reads tilted known.quick.sums sums j known.quick.invariant inside) ∙ known.element-sums.is) in
+  fill_next tilted known.quick.sums sums j known.j.result _ known.quick.invariant inside
+    (λ k. add binary64 (old_is k) (mul binary64 known.args.factor (mul binary64 (item_found known.args.penalties.now j known.element-penalties.is k) (item_found known.args.xs.now j known.element-xs.is k)))) known.j.is
+
+pub tilt-loop-j-preserved {𝓁} : tilt-loop-j-preserved-goal {𝓁}
+tilt-loop-j-preserved known =
+  let sums : List Float = known.args.sums.old in
+  let j : ℕ = known.loop-j.j in
+  let tilted : ℕ → Float = λ j. add binary64 (item j sums) (mul binary64 known.args.factor (mul binary64 (item j known.args.penalties.now) (item j known.args.xs.now))) in
+  let inside : j < length sums = omega only (known.loop-j-test.is, known.len-size.ensures.value) in
+  let old_is : known.element-sums.value ≡ item j sums = item_found sums j (sym (fill_reads tilted known.loop-j.sums sums j known.loop-j.invariant inside) ∙ known.element-sums.is) in
+  fill_next tilted known.loop-j.sums sums j known.j.result _ known.loop-j.invariant inside
+    (λ k. add binary64 (old_is k) (mul binary64 known.args.factor (mul binary64 (known.item.ensures.value k) (known.item-2.ensures.value k)))) known.j.is
+
+pub spreads-loop-i-preserved {𝓁} : spreads-loop-i-preserved-goal {𝓁}
+spreads-loop-i-preserved known =
+  let chances : List Float = known.args.chances.now in
+  let i : ℕ = known.loop-i.i in
+  table_push (λ i. mul binary64 (item i known.args.scales.now) (mul binary64 (item i chances) (sub binary64 one (item i chances))))
+    known.loop-i.out known.borrow-push.new i known.i.result (length chances) _
+    (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value
+    (λ k. mul binary64 (known.item.ensures.value k)
+        (mul binary64 (item_found chances i known.element-chances.is k) (sub binary64 one (item_found chances i known.element-chances.is k)))) known.loop-i.invariant
+
+pub eased-loop-j-preserved {𝓁} : eased-loop-j-preserved-goal {𝓁}
+eased-loop-j-preserved known =
+  let by : List Float = known.args.by.now in
+  let xs : List Float = known.args.xs.now in
+  let j : ℕ = known.loop-j.j in
+  let over : Float = known.item-over.result in
+  let over_is : over ≡ item j by = known.item-over.ensures.value in
+  let value_is : known.if-none-over.value ≡ cond (lt zero over) (div binary64 (item j xs) over) (item j xs) = elim known.if-none-over.branch [
+      inl way ↦ way.value-is ∙ (λ k. cond (sym way.if-none-over.is k) (div binary64 (item_found xs j way.element-xs.is k) over) (item j xs))
+    | inr way ↦ way.value-is ∙ (λ k. cond (sym way.if-none-over.is k) (div binary64 (item j xs) over) (item_found xs j way.element-xs.is k))
+    ] in
+  table_push (λ j. cond (lt zero (item j by)) (div binary64 (item j xs) (item j by)) (item j xs))
+    known.loop-j.out known.borrow-push.new j known.j.result (length xs) _
+    (omega only (known.loop-j-test.is, known.len-2.ensures.value)) known.j.is known.push.ensures.value
+    (value_is ∙ (λ k. cond (lt zero (over_is k)) (div binary64 (item j xs) (over_is k)) (item j xs))) known.loop-j.invariant
+
+-- ---- Conjugate gradients
+
+mod _ (problem : Problem) (chances by : List (List Float)) (goal : Float) where
+  search_on : (n next : ℕ) (at there : Search) → n ≡ suc next → lt goal at.worth ≡ true → there ≡ specs.turn problem chances by at →
+    specs.searched problem chances by goal n at ≡ specs.searched problem chances by goal next there
+  search_on n next at there n_is more there_is =
+    ap (λ m. specs.searched problem chances by goal m at) n_is
+      ∙ (λ k. cond (more k) (specs.searched problem chances by goal next (sym there_is k)) at)
+
+  search_ends : (n : ℕ) (at : Search) → lt goal at.worth ≡ false → specs.searched problem chances by goal n at ≡ at
+  search_ends none at less = refl
+  search_ends (suc n) at less = ap (λ test. cond test (specs.searched problem chances by goal n (specs.turn problem chances by at)) at) less
+
+pub searched-loop-done-preserved {𝓁} : searched-loop-done-preserved-goal {𝓁}
+searched-loop-done-preserved known =
+  sym (search_on known.args.problem.now known.args.chances.now known.args.by.now known.goal.result (200 - known.loop-done.done) (200 - known.done.result) known.loop-done.at
+      known.turn-at.result (omega only (known.done.is, known.if-done-lt200.is)) known.if-goal-worth.is known.turn-at.ensures.value)
+    ∙ known.loop-done.invariant
+
+pub searched-returns {𝓁} : searched-returns-goal {𝓁}
+searched-returns known =
+  let problem : Problem = known.args.problem.now in
+  let chances : List (List Float) = known.args.chances.now in
+  let by : List (List Float) = known.args.by.now in
+  let at : Search = known.loop-done.at in
+  let ended : specs.searched problem chances by known.goal.result (200 - known.loop-done.done) at ≡ at = elim known.not-then-done-lt200.branch [
+      inl way ↦ ap (λ n. specs.searched problem chances by known.goal.result n at) (let over : 200 - known.loop-done.done ≡ 0 = omega only (way.if-done-lt200.is) in over)
+    | inr way ↦ search_ends problem chances by known.goal.result (200 - known.loop-done.done) at way.if-goal-worth.is
+    ] in
+  sym ended ∙ known.loop-done.invariant
+
+-- ---- Halving a step
+
+mod _ (problem : Problem) (at : Place) (found : Search) (limit : Float) where
+  halve_on : (n next : ℕ) (far less : Float) → n ≡ suc next → lt (specs.still problem at found far) limit ≡ true → less ≡ mul binary64 far specs.half →
+    specs.halved problem at found limit n far ≡ specs.halved problem at found limit next less
+  halve_on n next far less n_is steep less_is =
+    ap (λ m. specs.halved problem at found limit m far) n_is
+      ∙ (λ k. cond (steep k) (specs.halved problem at found limit next (sym less_is k)) far)
+
+  halve_ends : (n : ℕ) (far : Float) → lt (specs.still problem at found far) limit ≡ false → specs.halved problem at found limit n far ≡ far
+  halve_ends none far flat = refl
+  halve_ends (suc n) far flat = ap (λ test. cond test (specs.halved problem at found limit n (mul binary64 far specs.half)) far) flat
+
+pub reach-loop-done-preserved {𝓁} : reach-loop-done-preserved-goal {𝓁}
+reach-loop-done-preserved known =
+  let limit : Float = known.limit.result in
+  sym (halve_on known.args.problem.now known.args.at.now known.args.found.now limit (30 - known.loop-done.done) (30 - known.done.result) known.loop-done.far known.far.result
+      (omega only (known.done.is, known.if-done-lt30.is)) (sym (ap (λ slope. lt slope limit) known.still.ensures.value) ∙ known.if-still-limit.is)
+      (known.far.is ∙ ap (mul binary64 known.loop-done.far) known.new.ensures.value))
+    ∙ known.loop-done.invariant
+
+pub reach-returns {𝓁} : reach-returns-goal {𝓁}
+reach-returns known =
+  let problem : Problem = known.args.problem.now in
+  let at : Place = known.args.at.now in
+  let found : Search = known.args.found.now in
+  let limit : Float = known.limit.result in
+  let far : Float = known.loop-done.far in
+  let ended : specs.halved problem at found limit (30 - known.loop-done.done) far ≡ far = elim known.not-then-done-lt30.branch [
+      inl way ↦ ap (λ n. specs.halved problem at found limit n far) (let over : 30 - known.loop-done.done ≡ 0 = omega only (way.if-done-lt30.is) in over)
+    | inr way ↦ halve_ends problem at found limit (30 - known.loop-done.done) far (sym (ap (λ slope. lt slope limit) way.still.ensures.value) ∙ way.if-still-limit.is)
+    ] in
+  sym ended ∙ known.loop-done.invariant
+
+-- ---- The fit
+
+mod _ (problem : Problem) where
+  climb_on : (n next : ℕ) (at there : Place) → n ≡ suc next → all_flat problem.bounds at.slopes ≡ false → there ≡ specs.place problem (specs.stepped problem at) →
+    specs.climb problem n at ≡ specs.climb problem next there
+  climb_on n next at there n_is steep there_is =
+    ap (λ m. specs.climb problem m at) n_is ∙ (λ k. cond (steep k) at (specs.climb problem next (sym there_is k)))
+
+  climb_ends : (n : ℕ) (at : Place) → all_flat problem.bounds at.slopes ≡ true → specs.climb problem n at ≡ at
+  climb_ends none at flat = refl
+  climb_ends (suc n) at flat = ap (λ test. cond test at (specs.climb problem n (specs.place problem (specs.stepped problem at)))) flat
+
+pub climb-loop-round-preserved {𝓁} : climb-loop-round-preserved-goal {𝓁}
+climb-loop-round-preserved known =
+  let problem : Problem = known.args.problem.now in
+  let at : Place = known.loop-round.at in
+  sym (climb_on problem (known.args.rounds - known.loop-round.round) (known.args.rounds - known.round.result) at known.place-at.result
+      (omega only (known.round.is, known.if-round-rounds.is))
+      (sym (known.all_flat.ensures.value ∙ (λ k. all_flat (known.deref-then-round-rounds.ensures.value k) (known.deref.ensures.value k))) ∙ known.if-not-all_flat.is)
+      (known.place-at.ensures.value ∙ ap (specs.place problem) known.stepped-weights.ensures.value))
+    ∙ known.loop-round.invariant
+
+pub climb-returns {𝓁} : climb-returns-goal {𝓁}
+climb-returns known =
+  let problem : Problem = known.args.problem.now in
+  let at : Place = known.loop-round.at in
+  let left : ℕ = known.args.rounds - known.loop-round.round in
+  let ended : specs.climb problem left at ≡ at = elim known.not-then-round-rounds.branch [
+      inl way ↦ ap (λ n. specs.climb problem n at) (let over : left ≡ 0 = omega only (way.if-round-rounds.is) in over)
+    | inr way ↦ climb_ends problem left at
+        (sym (way.all_flat.ensures.value ∙ (λ k. all_flat (way.deref-then-round-rounds.ensures.value k) (way.deref.ensures.value k))) ∙ way.if-not-all_flat.is)
+    ] in
+  sym ended ∙ known.loop-round.invariant
+
+pub stepped-returns {𝓁} : stepped-returns-goal {𝓁}
+stepped-returns known =
+  let problem : Problem = known.args.problem.now in
+  let at : Place = known.args.at.now in
+  let by_is : known.diagonals-by.result ≡ specs.diagonals problem at.chances = known.diagonals-by.ensures.value ∙ ap (specs.diagonals problem) known.deref.ensures.value in
+  let begun_is : known.begun.result ≡ specs.begun problem (specs.diagonals problem at.chances) at.slopes =
+    known.begun.ensures.value ∙ (λ k. specs.begun problem ((known.deref-4.ensures.value ∙ by_is) k) (known.deref-5.ensures.value k)) in
+  let found_is : known.searched-found.result ≡ specs.found_by problem at (specs.diagonals problem at.chances) =
+    known.searched-found.ensures.value
+      ∙ (λ k. specs.searched problem (known.deref-2.ensures.value k) ((known.deref-3.ensures.value ∙ by_is) k) (specs.goal_of (begun_is k)) 200 (begun_is k)) in
+  known.all_plus.ensures.value
+    ∙ (λ k. all_plus (known.deref-6.ensures.value k) (known.reach-far.ensures.value k) (known.deref-7.ensures.value k))
+    ∙ ap (specs.moved problem at) found_is

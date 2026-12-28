@@ -4,7 +4,7 @@
 
 PROGRAM is the built `bench`. For each operation and size this prints the median time of the library, of scikit-learn
 on one thread, and then of the library on some threads and of scikit-learn as it comes, which is on as many threads as it
-likes (forests get `n_jobs=-1`). In the library only what is in `THREADED` can use more than one, so all else has one time. Both are timed inside their own process with the data already in memory, so neither reading the data nor starting
+likes (forests and `DBSCAN` get `n_jobs=-1`). In the library only what is in `THREADED` can use more than one, so all else has one time. Both are timed inside their own process with the data already in memory, so neither reading the data nor starting
 a program counts. Each row also checks that the two computed the same thing.
 """
 
@@ -17,16 +17,17 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-from sklearn.cluster import KMeans, kmeans_plusplus
+from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans, kmeans_plusplus
 from sklearn.decomposition import PCA
 from sklearn.ensemble import (
     HistGradientBoostingClassifier, HistGradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor,
 )
+from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from sklearn.metrics import accuracy_score, confusion_matrix, mean_squared_error, r2_score, roc_auc_score
 from sklearn.multiclass import OneVsRestClassifier
-from sklearn.naive_bayes import GaussianNB
+from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures, RobustScaler, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
@@ -180,6 +181,59 @@ def neighbors(d, program):
     return [f"KNeighborsClassifier, {len(d.points)} points"], theirs, mine
 
 
+def density(d, program, width=3):
+    rng = np.random.default_rng(d.n)
+    centers = rng.uniform(-10, 10, size=(12, width))
+    rows = centers[rng.integers(0, 12, d.n)] + rng.normal(size=(d.n, width))
+    # About as many near rows whatever the size is.
+    reach = 0.6 * (1000 / d.n) ** (1 / width)
+
+    def theirs(jobs):
+        spent, model = timed(lambda: DBSCAN(eps=reach, min_samples=5, n_jobs=jobs).fit(rows))
+        return [spent], model.labels_
+
+    def mine(result, threads):
+        times, words = ours(program, "density", threads, to_word(reach), 5, matrix(rows))
+        return times, agreement(ints(words) - 1, result, 1)
+    return [f"DBSCAN, {width} columns"], theirs, mine
+
+
+def density_wide(d, program):
+    return density(d, program, 10)
+
+
+def in_order(labels):
+    """The same clusters, numbered in the order of their first rows."""
+    _, first, back = np.unique(labels, return_index=True, return_inverse=True)
+    return np.argsort(np.argsort(first))[back]
+
+
+def joining(d, program, linkage="ward"):
+    rows = d.x[:, :8]
+    name = ["ward", "average", "complete", "single"].index(linkage)
+
+    def theirs():
+        spent, model = timed(lambda: AgglomerativeClustering(8, linkage=linkage).fit(rows))
+        return [spent], in_order(model.labels_)
+
+    def mine(result, threads):
+        times, words = ours(program, "hierarchy", threads, name, 8, matrix(rows))
+        return times, agreement(ints(words), result, 1)
+    return [f"AgglomerativeClustering, {linkage}"], theirs, mine
+
+
+def joining_average(d, program):
+    return joining(d, program, "average")
+
+
+def joining_complete(d, program):
+    return joining(d, program, "complete")
+
+
+def joining_single(d, program):
+    return joining(d, program, "single")
+
+
 def kmeans(d, program):
     def theirs():
         make = lambda: KMeans(8, init=d.start, n_init=1, max_iter=30, tol=0, algorithm="lloyd")
@@ -312,9 +366,71 @@ def principal(d, program):
         return [fit, use], there[-1]
 
     def mine(result, threads):
-        times, words = ours(program, "principal", threads, WIDTH, 5, matrix(d.blobs))
+        times, words = ours(program, "principal", 0, threads, WIDTH, 5, matrix(d.blobs))
         return times, close(np.abs(floats(words)), np.abs(result), 1e-6)
     return ["PCA (5) fit", "PCA transform"], theirs, mine
+
+
+def exact_principal(d, program):
+    def theirs():
+        fit, model = timed(lambda: PCA(5, svd_solver="full").fit(d.blobs))
+        return [fit], model.transform(d.blobs[-1:])[0]
+
+    def mine(result, threads):
+        times, words = ours(program, "principal", 1, threads, WIDTH, 5, matrix(d.blobs))
+        return times[:1], close(np.abs(floats(words)), np.abs(result), 1e-6)
+    return ["PCA (5, full) fit"], theirs, mine
+
+
+def texts(d, program):
+    # 200 words each, about as common as in a language.
+    rng = np.random.default_rng(d.n)
+    names = np.array([f"{int(i) * 7919 % 1000003:x}w"[:: 1 if i % 2 else -1] for i in range(1, 50_001)])
+    shares = 1 / np.arange(1, 50_001)
+    items = [" ".join(row) for row in names[rng.choice(50_000, size=(d.n, 200), p=shares / shares.sum())]]
+
+    def theirs():
+        first, model = timed(lambda: CountVectorizer().fit(items))
+        second, table = timed(lambda: model.transform(items))
+        third, weights = timed(lambda: TfidfTransformer().fit(table))
+        fourth, there = timed(lambda: weights.transform(table))
+        last = there[-1]
+        last.sort_indices()
+        return [first, second, third, fourth], (table.shape[1], last)
+
+    def mine(result, threads):
+        times, words = ours(program, "texts", threads, d.n, *("x" + item.encode().hex() for item in items))
+        width, last = result
+        assert int(words[0]) == width and [int(word) for word in words[1::2]] == last.indices.tolist()
+        return times, close(floats(words[2::2]), last.data)
+    return ["Word list fit", "Word counts", "TF-IDF fit", "TF-IDF transform"], theirs, mine
+
+
+def text_classes(d, program, classes=8):
+    # The classes differ in how common some of the words are.
+    rng = np.random.default_rng(d.n)
+    names = np.array([f"{int(i) * 7919 % 1000003:x}w" for i in range(1, 50_001)])
+    shares = 1 / np.arange(1, 50_001) * rng.gamma(1.0, size=(classes, 50_000))
+    labels = rng.integers(0, classes, d.n)
+    items = [" ".join(names[rng.choice(50_000, size=100, p=shares[label] / shares[label].sum())]) for label in labels]
+
+    def theirs():
+        table = TfidfVectorizer().fit_transform(items)
+        first, model = timed(lambda: MultinomialNB().fit(table, labels))
+        second, guess = timed(lambda: model.predict(table))
+        third, model = timed(lambda: LogisticRegression().fit(table, labels))
+        fourth, other = timed(lambda: model.predict(table))
+        return [first, second, third, fourth], np.concatenate([guess, other])
+
+    def mine(result, threads):
+        times, words = ours(program, "text_classes", threads, classes, to_word(1e-4), d.n, *("x" + item.encode().hex() for item in items), counts(labels))
+        return times, agreement(ints(words), result, 0.99)
+    kind = f"({classes} classes of texts)"
+    return [f"MultinomialNB {kind} fit", "MultinomialNB predict", f"LogisticRegression {kind} fit", "LogisticRegression predict"], theirs, mine
+
+
+def text_pairs(d, program):
+    return text_classes(d, program, 2)
 
 
 def lasso(d, program):
@@ -382,13 +498,17 @@ OPERATIONS = {
     scaler: 100_000, classification: 100_000, regression: 100_000, squares: 100_000, ridge: 100_000,
     logistic: 100_000, neighbors: 100_000, kmeans: 100_000, bayes: 100_000, tree: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
-    prepare: 100_000, principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
+    prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
+    texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
+    density: 100_000, density_wide: 100_000,
+    joining: 10_000, joining_average: 10_000, joining_complete: 10_000, joining_single: 10_000,
 }
 THREADED = {
     squares, ridge, neighbors, kmeans, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
-    principal, lasso, one_vs_rest, multinomial, spread,
+    principal, exact_principal, lasso, one_vs_rest, multinomial, spread, texts, text_classes, text_pairs,
+    density, density_wide, joining, joining_average, joining_complete, joining_single,
 }
-JOBS = {forest_classes, forest_numbers}  # These take scikit-learn's `n_jobs`.
+JOBS = {forest_classes, forest_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
 
 
 def pretty(seconds):

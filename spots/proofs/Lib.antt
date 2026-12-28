@@ -1,0 +1,307 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use fused, item, zero as none
+from Rattle.math.specs.Reading use item_found, map_at
+from Rattle.math.specs.Tables use map_push, over_shift, table
+use Rattle.spots.specs as specs
+from Rattle.spots.crate.needs use
+    dot_each-loop-j-preserved-goal, dot_on-loop-j-preserved-goal, dots-fours-preserved-goal, dots-loop-i-preserved-goal,
+    add_all_squares-loop-i-preserved-goal, add_at-returns-goal, add_rows-loop-i-preserved-goal, count_up-returns-goal,
+    four_add_at-returns-clause-first-goal, four_add_at-returns-clause-fourth-goal, four_add_at-returns-clause-second-goal, four_add_at-returns-clause-third-goal,
+    four_add_rows-loop-i-preserved-goal,
+    four_gathered-returns-clause-first-goal, four_gathered-returns-clause-second-goal,
+    four_gathered-returns-clause-third-goal, four_gathered-returns-clause-fourth-goal, four_at-returns-clause-first-goal, four_at-returns-clause-fourth-goal, four_at-returns-clause-second-goal,
+    four_at-returns-clause-third-goal
+from Rattle.spots.types use Four, Spot
+from RattleGenerated.Prelude use Some, inl, inr, length, ℕ, ◌%◌, ◌+◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, length-map, map-set, set, set_of_length-le
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
+from Prim.Native.Nat use suc, zero
+
+pub map-append : {A B : Type 0} (f : A → B) (xs ys : List A) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+map-append f [] ys = refl
+map-append f (x ∷ xs) ys = ap (λ l. f x ∷ l) (map-append f xs ys)
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, map-append)
+
+pub add_at-returns {𝓁} : add_at-returns-goal {𝓁}
+add_at-returns known =
+  let xs : List Float = known.args.xs.old in
+  let at : ℕ = known.args.at in
+  known.end-xs ∙ elim known.if-at-len.branch [
+    inl way ↦ way.xs-is ∙ ap (set xs at) (way.fused-xs.ensures.value ∙ ap (fused known.args.factor known.args.value) (item_found xs at way.element-xs.is))
+  | inr way ↦ way.xs-is ∙ sym (set_of_length-le xs at (fused known.args.factor known.args.value (item at xs)) (grind only (way.if-at-len.is, known.len.ensures.value)))
+  ]
+
+count_found : (counts : List ℕ) (i : ℕ) {n : ℕ} → get_elem? counts i ≡ Some n → n ≡ specs.count_at i counts
+count_found [] i found = absurd grind_qf
+count_found (m ∷ counts) zero found = grind_qf only (found)
+count_found (m ∷ counts) (suc i) found = count_found counts i found
+
+pub count_up-returns {𝓁} : count_up-returns-goal {𝓁}
+count_up-returns known =
+  let counts : List ℕ = known.args.counts.old in
+  let at : ℕ = known.args.at in
+  known.end-counts ∙ elim known.if-at-len.branch [
+    inl way ↦ way.counts-is ∙ ap (set counts at)
+      (way.wrapping_add-counts.ensures.value
+        ∙ (λ k. (count_found counts at way.element-counts.is k + 1) % (sym known.target-width ∙ known.wide_words.address_space) k))
+  | inr way ↦ way.counts-is ∙ sym (set_of_length-le counts at ((specs.count_at at counts + 1) % 18446744073709551616) (grind only (way.if-at-len.is, known.len.ensures.value)))
+  ]
+
+pub add_rows-loop-i-preserved {𝓁} : add_rows-loop-i-preserved-goal {𝓁}
+add_rows-loop-i-preserved known =
+  let factors : List Float = known.args.factors.now in
+  let rows : List (List Spot) = known.args.rows.now in
+  let i : ℕ = known.loop-i.i in
+  (λ k. specs.rows_added
+      ((known.add_row.ensures.value ∙ ap (specs.row_added known.loop-i.sums known.element-factors.value) known.deref.ensures.value) k)
+      (drop (known.i.is k) factors) (drop (known.i.is k) rows))
+    ∙ (λ k. specs.rows_added known.loop-i.sums (sym (drop_next factors i known.element-factors.is) k) (sym (drop_next rows i known.element-rows.is) k))
+    ∙ known.loop-i.invariant
+
+pub add_all_squares-loop-i-preserved {𝓁} : add_all_squares-loop-i-preserved-goal {𝓁}
+add_all_squares-loop-i-preserved known =
+  let factors : List Float = known.args.factors.now in
+  let rows : List (List Spot) = known.args.rows.now in
+  let i : ℕ = known.loop-i.i in
+  (λ k. specs.all_squares_added
+      ((known.add_squares.ensures.value ∙ ap (specs.squares_added known.loop-i.sums known.element-factors.value) known.deref.ensures.value) k)
+      (drop (known.i.is k) factors) (drop (known.i.is k) rows))
+    ∙ (λ k. specs.all_squares_added known.loop-i.sums (sym (drop_next factors i known.element-factors.is) k) (sym (drop_next rows i known.element-rows.is) k))
+    ∙ known.loop-i.invariant
+
+-- ---- Products
+
+dot_step : (row : List Spot) (weights : List Float) (total new weight : Float) (j next : ℕ) {all : Float} {spot : Spot} → get_elem? row j ≡ Some spot → next ≡ j + 1 →
+  weight ≡ item spot.at weights → new ≡ fused spot.value weight total → specs.dot_from total (drop j row) weights ≡ all → specs.dot_from new (drop next row) weights ≡ all
+dot_step row weights total new weight j next {spot = spot} there next_is weight_is new_is so_far =
+  (λ k. specs.dot_from ((new_is ∙ ap (λ w. fused spot.value w total) weight_is) k) (drop (next_is k) row) weights)
+    ∙ ap (λ rest. specs.dot_from total rest weights) (sym (drop_next row j there)) ∙ so_far
+
+pub dot_on-loop-j-preserved {𝓁} : dot_on-loop-j-preserved-goal {𝓁}
+dot_on-loop-j-preserved known =
+  dot_step known.args.row.now known.args.weights.now known.loop-j.total known.fused-total.result known.item.result known.loop-j.j known.j.result known.element-row.is
+    known.j.is known.item.ensures.value known.fused-total.ensures.value known.loop-j.invariant
+
+pub dot_each-loop-j-preserved {𝓁} : dot_each-loop-j-preserved-goal {𝓁}
+dot_each-loop-j-preserved known =
+  let weights : List Float = known.args.weights.now in
+  let j : ℕ = known.loop-j.j in
+  let next : ℕ = known.j.result in
+  (dot_step known.args.p.now weights known.loop-j.a known.fused-a.result known.item.result j next known.element-p.is known.j.is known.item.ensures.value known.fused-a.ensures.value known.loop-j.invariant.0,
+   dot_step known.args.q.now weights known.loop-j.b known.fused-b.result known.item-2.result j next known.element-q.is known.j.is known.item-2.ensures.value known.fused-b.ensures.value known.loop-j.invariant.1,
+   dot_step known.args.r.now weights known.loop-j.c known.fused-c.result known.item-3.result j next known.element-r.is known.j.is known.item-3.ensures.value known.fused-c.ensures.value known.loop-j.invariant.2,
+   dot_step known.args.s.now weights known.loop-j.d known.fused-d.result known.item-4.result j next known.element-s.is known.j.is known.item-4.ensures.value known.fused-d.ensures.value known.loop-j.invariant.3)
+
+pub dots-fours-preserved {𝓁} : dots-fours-preserved-goal {𝓁}
+dots-fours-preserved known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let weights : List Float = known.args.weights.now in
+  let i : ℕ = known.fours.i in
+  let f : List Spot → Float = λ row. specs.dot row weights in
+  (omega only (known.i.is, known.fours-test.is, known.len-2.ensures.value),
+   map_push f rows known.borrow-push-3.new known.borrow-push-4.new _ (i + 3) known.i.result _ known.element-rows-4.is (omega only (known.i.is)) known.push-4.ensures.value
+     (known.dot_each-a.ensures.fourth ∙ ap f known.deref-4.ensures.value)
+     (map_push f rows known.borrow-push-2.new known.borrow-push-3.new _ (i + 2) (i + 3) _ known.element-rows-3.is omega known.push-3.ensures.value
+       (known.dot_each-a.ensures.third ∙ ap f known.deref-3.ensures.value)
+       (map_push f rows known.borrow-push.new known.borrow-push-2.new _ (i + 1) (i + 2) _ known.element-rows-2.is omega known.push-2.ensures.value
+         (known.dot_each-a.ensures.second ∙ ap f known.deref-2.ensures.value)
+         (map_push f rows known.fours.out known.borrow-push.new _ i (i + 1) _ known.element-rows.is refl known.push.ensures.value
+           (known.dot_each-a.ensures.first ∙ ap f known.deref.ensures.value) known.fours.invariant.1))))
+
+pub dots-loop-i-preserved {𝓁} : dots-loop-i-preserved-goal {𝓁}
+dots-loop-i-preserved known =
+  let f : List Spot → Float = λ row. specs.dot row known.args.weights.now in
+  (omega only (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+   map_push f known.args.rows.now known.loop-i.out known.borrow-push-5.new _ known.loop-i.i known.i.result known.dot.result known.element-rows.is known.i.is known.push-5.ensures.value
+     (known.dot.ensures.value ∙ ap f known.deref-5.ensures.value) known.loop-i.invariant.1)
+
+-- ---- Four lists side by side
+
+item_past : (xs : List Float) (i : ℕ) → length xs ≤ i → item i xs ≡ none
+item_past [] i past = refl
+item_past (x ∷ xs) zero past = absurd (omega past)
+item_past (x ∷ xs) (suc i) past = item_past xs i (omega only (past))
+
+lane_past : (lane : Four → Float) (xs : List Four) (i size : ℕ) → size ≡ length xs → size ≤ i → item i (map lane xs) ≡ none
+lane_past lane xs i size size_is past = item_past (map lane xs) i (omega only (size_is, past, length-map xs lane))
+
+-- One lane of the four sums, where `new` is written at a place.
+lane_added : (lane : Four → Float) (sums : List Four) (at : ℕ) (factor value found : Float) (old new : Four) → get_elem? sums at ≡ Some old →
+  found ≡ fused factor value (lane old) → lane new ≡ found → map lane (set sums at new) ≡ specs.added_at (map lane sums) at factor value
+lane_added lane sums at factor value found old new there found_is new_is =
+  map-set lane sums at new
+    ∙ ap (set (map lane sums) at) (new_is ∙ found_is ∙ ap (fused factor value) (item_found (map lane sums) at (map_at lane sums at there)))
+
+lane_kept : (lane : Four → Float) (sums : List Four) (at size : ℕ) (factor value : Float) → size ≡ length sums → size ≤ at →
+  map lane sums ≡ specs.added_at (map lane sums) at factor value
+lane_kept lane sums at size factor value size_is past =
+  sym (set_of_length-le (map lane sums) at _ (omega only (size_is, past, length-map sums lane)))
+
+lane_row : (lane : Four → Float) (factors : List Four) (rows : List (List Spot)) (i next : ℕ) (sums : List Float) (new : List Float) {all : List Float}
+  {factor : Four} {row there : List Spot} → get_elem? factors i ≡ Some factor → get_elem? rows i ≡ Some row → next ≡ i + 1 → there ≡ row →
+  new ≡ specs.row_added sums (lane factor) there → specs.rows_added sums (drop i (map lane factors)) (drop i rows) ≡ all →
+  specs.rows_added new (drop next (map lane factors)) (drop next rows) ≡ all
+lane_row lane factors rows i next sums new {factor = factor} {row = row} at_factor at_row next_is there_is new_is so_far =
+  (λ k. specs.rows_added ((new_is ∙ ap (specs.row_added sums (lane factor)) there_is) k) (drop (next_is k) (map lane factors)) (drop (next_is k) rows))
+    ∙ (λ k. specs.rows_added sums (sym (drop_next (map lane factors) i (map_at lane factors i at_factor)) k) (sym (drop_next rows i at_row) k))
+    ∙ so_far
+
+pub four_at-returns-clause-first {𝓁} : four_at-returns-clause-first-goal {𝓁}
+four_at-returns-clause-first known =
+  let xs : List Four = known.args.xs.now in
+  let i : ℕ = known.args.i in
+  elim known.if-i-len.branch [
+    inl way ↦ ap specs.first way.value-is ∙ item_found (map specs.first xs) i (map_at specs.first xs i way.element-xs.is)
+  | inr way ↦ ap specs.first way.value-is ∙ sym (lane_past specs.first xs i known.len.result known.len.ensures.value way.if-i-len.is)
+  ]
+
+pub four_at-returns-clause-second {𝓁} : four_at-returns-clause-second-goal {𝓁}
+four_at-returns-clause-second known =
+  let xs : List Four = known.args.xs.now in
+  let i : ℕ = known.args.i in
+  elim known.if-i-len.branch [
+    inl way ↦ ap specs.second way.value-is ∙ item_found (map specs.second xs) i (map_at specs.second xs i way.element-xs.is)
+  | inr way ↦ ap specs.second way.value-is ∙ sym (lane_past specs.second xs i known.len.result known.len.ensures.value way.if-i-len.is)
+  ]
+
+pub four_at-returns-clause-third {𝓁} : four_at-returns-clause-third-goal {𝓁}
+four_at-returns-clause-third known =
+  let xs : List Four = known.args.xs.now in
+  let i : ℕ = known.args.i in
+  elim known.if-i-len.branch [
+    inl way ↦ ap specs.third way.value-is ∙ item_found (map specs.third xs) i (map_at specs.third xs i way.element-xs.is)
+  | inr way ↦ ap specs.third way.value-is ∙ sym (lane_past specs.third xs i known.len.result known.len.ensures.value way.if-i-len.is)
+  ]
+
+pub four_at-returns-clause-fourth {𝓁} : four_at-returns-clause-fourth-goal {𝓁}
+four_at-returns-clause-fourth known =
+  let xs : List Four = known.args.xs.now in
+  let i : ℕ = known.args.i in
+  elim known.if-i-len.branch [
+    inl way ↦ ap specs.fourth way.value-is ∙ item_found (map specs.fourth xs) i (map_at specs.fourth xs i way.element-xs.is)
+  | inr way ↦ ap specs.fourth way.value-is ∙ sym (lane_past specs.fourth xs i known.len.result known.len.ensures.value way.if-i-len.is)
+  ]
+
+pub four_add_at-returns-clause-first {𝓁} : four_add_at-returns-clause-first-goal {𝓁}
+four_add_at-returns-clause-first known =
+  let sums : List Four = known.args.sums.old in
+  let at : ℕ = known.args.at in
+  ap (map specs.first) known.end-sums ∙ elim known.if-at-len.branch [
+    inl way ↦ ap (map specs.first) way.sums-is
+      ∙ lane_added specs.first sums at known.args.factors.a known.args.value way.fused.result way.element-sums.value _ way.element-sums.is way.fused.ensures.value refl
+  | inr way ↦ ap (map specs.first) way.sums-is ∙ lane_kept specs.first sums at known.len.result known.args.factors.a known.args.value known.len.ensures.value way.if-at-len.is
+  ]
+
+pub four_add_at-returns-clause-second {𝓁} : four_add_at-returns-clause-second-goal {𝓁}
+four_add_at-returns-clause-second known =
+  let sums : List Four = known.args.sums.old in
+  let at : ℕ = known.args.at in
+  ap (map specs.second) known.end-sums ∙ elim known.if-at-len.branch [
+    inl way ↦ ap (map specs.second) way.sums-is
+      ∙ lane_added specs.second sums at known.args.factors.b known.args.value way.fused-then-at-len.result way.element-sums.value _ way.element-sums.is way.fused-then-at-len.ensures.value refl
+  | inr way ↦ ap (map specs.second) way.sums-is ∙ lane_kept specs.second sums at known.len.result known.args.factors.b known.args.value known.len.ensures.value way.if-at-len.is
+  ]
+
+pub four_add_at-returns-clause-third {𝓁} : four_add_at-returns-clause-third-goal {𝓁}
+four_add_at-returns-clause-third known =
+  let sums : List Four = known.args.sums.old in
+  let at : ℕ = known.args.at in
+  ap (map specs.third) known.end-sums ∙ elim known.if-at-len.branch [
+    inl way ↦ ap (map specs.third) way.sums-is
+      ∙ lane_added specs.third sums at known.args.factors.c known.args.value way.fused-then-at-len-2.result way.element-sums.value _ way.element-sums.is way.fused-then-at-len-2.ensures.value refl
+  | inr way ↦ ap (map specs.third) way.sums-is ∙ lane_kept specs.third sums at known.len.result known.args.factors.c known.args.value known.len.ensures.value way.if-at-len.is
+  ]
+
+pub four_add_at-returns-clause-fourth {𝓁} : four_add_at-returns-clause-fourth-goal {𝓁}
+four_add_at-returns-clause-fourth known =
+  let sums : List Four = known.args.sums.old in
+  let at : ℕ = known.args.at in
+  ap (map specs.fourth) known.end-sums ∙ elim known.if-at-len.branch [
+    inl way ↦ ap (map specs.fourth) way.sums-is
+      ∙ lane_added specs.fourth sums at known.args.factors.d known.args.value way.fused-then-at-len-3.result way.element-sums.value _ way.element-sums.is way.fused-then-at-len-3.ensures.value refl
+  | inr way ↦ ap (map specs.fourth) way.sums-is ∙ lane_kept specs.fourth sums at known.len.result known.args.factors.d known.args.value known.len.ensures.value way.if-at-len.is
+  ]
+
+pub four_add_rows-loop-i-preserved {𝓁} : four_add_rows-loop-i-preserved-goal {𝓁}
+four_add_rows-loop-i-preserved known =
+  let factors : List Four = known.args.factors.now in
+  let rows : List (List Spot) = known.args.rows.now in
+  let i : ℕ = known.loop-i.i in
+  let next : ℕ = known.i.result in
+  let sums : List Four = known.loop-i.sums in
+  let new : List Four = known.borrow-four_add_row.new in
+  (lane_row specs.first factors rows i next (map specs.first sums) (map specs.first new) known.element-factors.is known.element-rows.is known.i.is known.deref.ensures.value known.four_add_row.ensures.first known.loop-i.invariant.0,
+   lane_row specs.second factors rows i next (map specs.second sums) (map specs.second new) known.element-factors.is known.element-rows.is known.i.is known.deref.ensures.value known.four_add_row.ensures.second known.loop-i.invariant.1,
+   lane_row specs.third factors rows i next (map specs.third sums) (map specs.third new) known.element-factors.is known.element-rows.is known.i.is known.deref.ensures.value known.four_add_row.ensures.third known.loop-i.invariant.2,
+   lane_row specs.fourth factors rows i next (map specs.fourth sums) (map specs.fourth new) known.element-factors.is known.element-rows.is known.i.is known.deref.ensures.value known.four_add_row.ensures.fourth known.loop-i.invariant.3)
+
+-- All items of a list.
+kept_all : (xs : List Float) → specs.kept (length xs) xs ≡ xs
+kept_all [] = refl
+kept_all (x ∷ xs) = ap (λ l. x ∷ l) (over_shift (λ i. item i (x ∷ xs)) 0 (length xs) ∙ kept_all xs)
+
+-- One of the lists that come out together. Before the rows there are zeros, which is what an empty list has everywhere.
+lane_gathered : (lane : Four → Float) (rows : List (List Spot)) (xs : List Float) (width size : ℕ) (factors sums new : List Four) →
+  length xs ≡ size → map lane factors ≡ specs.kept size xs → map lane sums ≡ specs.kept width [] →
+  map lane new ≡ specs.rows_added (map lane sums) (map lane factors) rows → map lane new ≡ specs.gathered rows xs width
+lane_gathered lane rows xs width size factors sums new size_is factors_are sums_are new_is =
+  new_is ∙ (λ k. specs.rows_added (sums_are k) ((factors_are ∙ (λ i. specs.kept (sym size_is i) xs) ∙ kept_all xs) k) rows)
+
+pub four_gathered-returns-clause-first {𝓁} : four_gathered-returns-clause-first-goal {𝓁}
+four_gathered-returns-clause-first known = elim known.if-len-len.branch [
+    inl way ↦
+      let size_is : length known.args.a.now ≡ known.len-size.result = grind_qf only (way.if-len-len.is, known.len.ensures.value) in
+      let new_is : map specs.first way.borrow-deref_mut.new ≡ specs.rows_added (map specs.first way.woven-sums.result) (map specs.first way.woven-factors.result) known.args.rows.now =
+        ap (map specs.first) (sym way.deref_mut.ensures.after) ∙ way.four_add_rows.ensures.first
+          ∙ (λ i. specs.rows_added (map specs.first (way.deref_mut.ensures.before i)) (map specs.first (way.deref.ensures.value i)) known.args.rows.now) in
+      ap (λ t. t.0) way.value-is ∙ way.unwoven.ensures.first ∙ ap (map specs.first) way.deref-then-len-len.ensures.value
+        ∙ lane_gathered specs.first known.args.rows.now known.args.a.now known.args.width known.len-size.result way.woven-factors.result way.woven-sums.result
+            way.borrow-deref_mut.new size_is way.woven-factors.ensures.first way.woven-sums.ensures.first new_is
+  | inr way ↦ ap (λ t. t.0) way.value-is ∙ way.gathered.ensures.value
+  ]
+
+pub four_gathered-returns-clause-second {𝓁} : four_gathered-returns-clause-second-goal {𝓁}
+four_gathered-returns-clause-second known = elim known.if-len-len.branch [
+    inl way ↦
+      let size_is : length known.args.b.now ≡ known.len-size.result = grind_qf only (way.if-len-len.is, known.len-2.ensures.value) in
+      let new_is : map specs.second way.borrow-deref_mut.new ≡ specs.rows_added (map specs.second way.woven-sums.result) (map specs.second way.woven-factors.result) known.args.rows.now =
+        ap (map specs.second) (sym way.deref_mut.ensures.after) ∙ way.four_add_rows.ensures.second
+          ∙ (λ i. specs.rows_added (map specs.second (way.deref_mut.ensures.before i)) (map specs.second (way.deref.ensures.value i)) known.args.rows.now) in
+      ap (λ t. t.1) way.value-is ∙ way.unwoven.ensures.second ∙ ap (map specs.second) way.deref-then-len-len.ensures.value
+        ∙ lane_gathered specs.second known.args.rows.now known.args.b.now known.args.width known.len-size.result way.woven-factors.result way.woven-sums.result
+            way.borrow-deref_mut.new size_is way.woven-factors.ensures.second way.woven-sums.ensures.second new_is
+  | inr way ↦ ap (λ t. t.1) way.value-is ∙ way.gathered-else-len-len.ensures.value
+  ]
+
+pub four_gathered-returns-clause-third {𝓁} : four_gathered-returns-clause-third-goal {𝓁}
+four_gathered-returns-clause-third known = elim known.if-len-len.branch [
+    inl way ↦
+      let size_is : length known.args.c.now ≡ known.len-size.result = grind_qf only (way.if-len-len.is, known.len-3.ensures.value) in
+      let new_is : map specs.third way.borrow-deref_mut.new ≡ specs.rows_added (map specs.third way.woven-sums.result) (map specs.third way.woven-factors.result) known.args.rows.now =
+        ap (map specs.third) (sym way.deref_mut.ensures.after) ∙ way.four_add_rows.ensures.third
+          ∙ (λ i. specs.rows_added (map specs.third (way.deref_mut.ensures.before i)) (map specs.third (way.deref.ensures.value i)) known.args.rows.now) in
+      ap (λ t. t.2) way.value-is ∙ way.unwoven.ensures.third ∙ ap (map specs.third) way.deref-then-len-len.ensures.value
+        ∙ lane_gathered specs.third known.args.rows.now known.args.c.now known.args.width known.len-size.result way.woven-factors.result way.woven-sums.result
+            way.borrow-deref_mut.new size_is way.woven-factors.ensures.third way.woven-sums.ensures.third new_is
+  | inr way ↦ ap (λ t. t.2) way.value-is ∙ way.gathered-else-len-len-2.ensures.value
+  ]
+
+pub four_gathered-returns-clause-fourth {𝓁} : four_gathered-returns-clause-fourth-goal {𝓁}
+four_gathered-returns-clause-fourth known = elim known.if-len-len.branch [
+    inl way ↦
+      let size_is : length known.args.d.now ≡ known.len-size.result = grind_qf only (way.if-len-len.is, known.len-4.ensures.value) in
+      let new_is : map specs.fourth way.borrow-deref_mut.new ≡ specs.rows_added (map specs.fourth way.woven-sums.result) (map specs.fourth way.woven-factors.result) known.args.rows.now =
+        ap (map specs.fourth) (sym way.deref_mut.ensures.after) ∙ way.four_add_rows.ensures.fourth
+          ∙ (λ i. specs.rows_added (map specs.fourth (way.deref_mut.ensures.before i)) (map specs.fourth (way.deref.ensures.value i)) known.args.rows.now) in
+      ap (λ t. t.3) way.value-is ∙ way.unwoven.ensures.fourth ∙ ap (map specs.fourth) way.deref-then-len-len.ensures.value
+        ∙ lane_gathered specs.fourth known.args.rows.now known.args.d.now known.args.width known.len-size.result way.woven-factors.result way.woven-sums.result
+            way.borrow-deref_mut.new size_is way.woven-factors.ensures.fourth way.woven-sums.ensures.fourth new_is
+  | inr way ↦ ap (λ t. t.3) way.value-is ∙ way.gathered-else-len-len-3.ensures.value
+  ]

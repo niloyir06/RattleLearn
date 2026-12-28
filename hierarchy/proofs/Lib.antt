@@ -1,0 +1,383 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.hierarchy.crate.needs use
+    all_near-returns-then-is_full-goal, push_gaps-loop-t-preserved-goal, quick_gaps-loop-some-preserved-goal, change-returns-goal, change_all-loop-k-preserved-goal, change_all-returns-goal, first_gaps-loop-j-preserved-goal, impl-Hierarchy-fit-returns-goal,
+    impl-Joins-labels-returns-goal, impl-Joins-labels_within-loop-taken-preserved-goal, impl-Joins-labels_within-returns-goal,
+    join_all-returns-then-not-a-gap-goal, joined_gaps-returns-goal, least_at-returns-goal, leasts-returns-goal, new_gaps-loop-k-preserved-goal,
+    numbered-loop-owner-preserved-goal, put-returns-goal, ranks-loop-i-preserved-goal, rename-loop-j-preserved-goal, rename-returns-goal
+use Rattle.hierarchy.specs as specs
+from Rattle.hierarchy.specs.Going use
+    fill_keep, joins_end, least_is, least_past, leasts_near, line_past, map_over, map_set, near_found, near_there, next_a, next_b, next_c, push_more, push_one, quick_is, rank_found, rank_past, starts_next, under_step
+from Rattle.hierarchy.specs.Least use stayed, took
+from Rattle.hierarchy.types use Join, Near
+from Rattle.math.specs use argmin, forget_nan_bits, item, squared_distance, zero
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use fill_done, fill_next, fill_reads, Filled, length-over, table, table_push, table_same
+from Rattle.neighbors.specs use ArePacked, all_reaches, group_reaches, is_full
+from Rattle.neighbors.specs.Rows use full_line
+from RattleGenerated.Prelude use Some, Bool, cond, drop, eqb, false, inl, inr, length, ltb, refl, take, true, ◌&&◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌||◌
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float
+from native.List use drop_of_length-le, get_elem?, length-map, length-set, set, set_of_length-le, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Gaps
+
+pub first_gaps-loop-j-preserved {𝓁} : first_gaps-loop-j-preserved-goal {𝓁}
+first_gaps-loop-j-preserved known =
+  let rows : List (List Float) = known.args.rows.now in
+  let i = known.args.i in
+  let j = known.loop-j.j in
+  let gap : (ℕ → Float) = λ j. specs.gap_of known.args.linkage (squared_distance (line i rows) (line j rows)) in
+  let is : known.if-j-i.value ≡ cond (eqb j i) specs.top (gap j) =
+    elim known.if-j-i.branch [
+        inl way ↦ (let t : eqb j i ≡ true = grind only (way.if-j-i.is) in way.value-is ∙ way.new.ensures.value ∙ sym (ap (λ t. cond t specs.top (gap j)) t))
+      | inr way ↦
+          (let t : eqb j i ≡ false = grind only (way.if-j-i.is) in
+           way.value-is ∙ way.gap_of.ensures.value
+             ∙ ap (specs.gap_of known.args.linkage)
+                 (way.squared_distance.ensures.value
+                   ∙ (λ k. squared_distance (way.line.ensures.value k) ((way.deref.ensures.value ∙ line_found rows j way.element-rows.is) k)))
+             ∙ sym (ap (λ t. cond t specs.top (gap j)) t)) ] in
+  table_push (λ j. cond (eqb j i) specs.top (gap j)) known.loop-j.out known.borrow-push.new j known.j.result (length rows) known.if-j-i.value
+    (omega only (known.loop-j-test.is, known.len-2.ensures.value)) known.j.is known.push.ensures.value is known.loop-j.invariant
+
+pub new_gaps-loop-k-preserved {𝓁} : new_gaps-loop-k-preserved-goal {𝓁}
+new_gaps-loop-k-preserved known =
+  let linkage = known.args.linkage in
+  let first : List Float = known.args.first.now in
+  let last : List Float = known.args.last.now in
+  let sizes : List Float = known.args.sizes.now in
+  let a = known.args.a in
+  let b = known.args.b in
+  let k = known.loop-k.k in
+  let gap : (ℕ → Float) = λ k. specs.joined linkage (item k first) (item k last) (item b first) (item a sizes) (item b sizes) (item k sizes) in
+  let gone_is : (eqb k a || eqb k b) || specs.gone k sizes ≡ (eqb k a || eqb k b) || le known.element-sizes.value zero =
+    ap (λ x. (eqb k a || eqb k b) || le x zero) (sym (item_found sizes k known.element-sizes.is)) in
+  let is : known.if-k-sizes.value ≡ cond ((eqb k a || eqb k b) || specs.gone k sizes) specs.top (gap k) =
+    elim known.if-k-sizes.branch [
+        inl way ↦ way.value-is ∙ way.new.ensures.value ∙ sym (ap (λ t. cond t specs.top (gap k)) (gone_is ∙ way.if-k-sizes.is))
+      | inr way ↦
+          way.value-is ∙ way.joined.ensures.value
+            ∙ (λ i. specs.joined linkage (way.item-else-k-sizes.ensures.value i) (way.item-else-k-sizes-2.ensures.value i) (known.item-between.ensures.value i)
+                 (known.item.ensures.value i) (known.item-2.ensures.value i) (item_found sizes k known.element-sizes.is i))
+            ∙ sym (ap (λ t. cond t specs.top (gap k)) (gone_is ∙ way.if-k-sizes.is)) ] in
+  table_push (λ k. cond ((eqb k a || eqb k b) || specs.gone k sizes) specs.top (gap k)) known.loop-k.out known.borrow-push.new k known.k.result (length sizes) known.if-k-sizes.value
+    (omega only (known.loop-k-test.is, known.len-2.ensures.value)) known.k.is known.push.ensures.value is known.loop-k.invariant
+
+pub push_gaps-loop-t-preserved {𝓁} : push_gaps-loop-t-preserved-goal {𝓁}
+push_gaps-loop-t-preserved known =
+  let t = known.loop-t.t in
+  let inside : (t < 8) × (length known.loop-t.out < known.args.size) = grind only (known.loop-t-test.is, known.len.ensures.value) in
+  push_one (specs.gap_of known.args.linkage) (λ t. forget_nan_bits (item t known.args.squares.now)) known.args.size known.loop-t.out known.borrow-push.new _ t known.t.result
+    known.gap_of.result inside.0 inside.1 known.t.is known.push.ensures.value
+    (known.gap_of.ensures.value
+      ∙ ap (specs.gap_of known.args.linkage) (known.new.ensures.value ∙ ap forget_nan_bits (item_found known.args.squares.now t known.element-squares.is)))
+    known.loop-t.invariant
+
+pub quick_gaps-loop-some-preserved {𝓁} : quick_gaps-loop-some-preserved-goal {𝓁}
+quick_gaps-loop-some-preserved known =
+  let g : (Float → Float) = specs.gap_of known.args.linkage in
+  let row : List Float = known.args.row.now in
+  let size = known.args.size in
+  let out : List Float = known.loop-some.out in
+  let some : List (List Float) = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let split : known.loop-some.some-iterator ≡ some ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let reached : specs.plains known.reach_one.result ≡ group_reaches some row = known.reach_one.ensures.value ∙ ap (λ g. group_reaches g row) known.deref.ensures.value in
+  push_more g size out known.borrow-push_gaps.new (group_reaches some row) (all_reaches rest row) _
+    (known.push_gaps.ensures.value ∙ ap (λ l. out ++ map g (take (size - length out) l)) reached)
+    (ap (λ l. out ++ map g (take (size - length out) (all_reaches l row))) (sym split) ∙ known.loop-some.invariant)
+
+pub all_near-returns-then-is_full {𝓁} : all_near-returns-then-is_full-goal {𝓁}
+all_near-returns-then-is_full known =
+  let linkage = known.args.linkage in
+  let rows : List (List Float) = known.args.rows.now in
+  let packed : List (List (List Float)) = known.deref.result.now in
+  let width = known.len-width.result in
+  let full : is_full rows width ≡ true = sym known.is_full.ensures.value ∙ known.if-is_full.is in
+  let are : ArePacked width rows packed = subst (ArePacked width rows) (sym known.deref.ensures.value) known.groups-packed.ensures.value in
+  known.run.ensures.value ∙ ap (table (λ i. specs.near (specs.quick_gaps linkage packed (line i rows) (length rows) i))) known.len.ensures.value
+    ∙ table_same _ (λ i. specs.near (specs.first_gaps linkage rows i)) (length rows) (λ i inside.
+        let long : length (line i rows) ≡ width = full_line rows width i full inside in
+        ap specs.near (quick_is linkage rows packed i (subst (λ n. ArePacked n rows packed) (sym long) are) (ap (is_full rows) long ∙ full)))
+    ∙ map_over specs.near (specs.first_gaps linkage rows) 0 (length rows)
+
+pub put-returns {𝓁} : put-returns-goal {𝓁}
+put-returns known = known.end-xs ∙ elim known.if-at-len.branch [
+    inl way ↦ way.xs-is
+  | inr way ↦ way.xs-is ∙ sym (set_of_length-le known.args.xs.old known.args.at known.args.x (omega only (way.if-at-len.is, known.len.ensures.value)))
+  ]
+
+pub change-returns {𝓁} : change-returns-goal {𝓁}
+change-returns known order was =
+  let gaps : List Float = known.args.it.old.gaps in
+  let a = known.args.a in
+  let b = known.args.b in
+  let x = known.args.x in
+  let at_is : known.args.it.old.at ≡ argmin gaps = ap (λ it. it.at) was in
+  let old_is : known.args.it.old.least ≡ specs.least gaps = ap (λ it. it.least) was in
+  let one : known.borrow-deref_mut.new ≡ set gaps a x =
+    grind_qf only (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.put.ensures.value) in
+  let two : known.borrow-deref_mut-2.new ≡ set known.borrow-deref_mut.new b known.new.result =
+    grind_qf only (known.deref_mut-2.ensures.before, known.deref_mut-2.ensures.after, known.put-2.ensures.value) in
+  let new : known.borrow-deref_mut-2.new ≡ specs.changed gaps a b x = two ∙ (λ k. set (one k) b (known.new.ensures.value k)) in
+  let size : known.len.result ≡ length gaps = grind only (known.len.ensures.value, known.deref_mut.range-last_length, new, length-changed gaps a b x) in
+  let is : (known.if-a-x.it-at ≡ argmin (specs.changed gaps a b x)) × (known.if-a-x.it-least ≡ specs.least (specs.changed gaps a b x)) =
+    elim known.if-a-x.branch [
+        inl way ↦
+          (let held = took gaps a b known.args.it.old.at known.len.result x known.args.it.old.least order at_is old_is size way.if-a-x.is in
+           (way.it-at-is ∙ sym held.0, way.it-least-is ∙ sym held.1))
+      | inr way ↦
+          elim way.if-at-least.branch [
+              inl same ↦
+                (let held = stayed gaps a b known.args.it.old.at known.len.result x known.args.it.old.least order at_is old_is size way.if-a-x.is same.if-at-least.is in
+                 (way.it-at-is ∙ same.it-at-is ∙ held.0, way.it-least-is ∙ same.it-least-is ∙ held.1))
+            | inr again ↦
+                (let at' : again.argmin-at.result ≡ argmin (specs.changed gaps a b x) = again.argmin-at.ensures.value ∙ ap argmin (again.deref.ensures.value ∙ new) in
+                 (way.it-at-is ∙ again.it-at-is ∙ at',
+                  way.it-least-is ∙ again.it-least-is ∙ again.item-least.ensures.value ∙ (λ k. item (at' k) ((again.deref-else-at-least.ensures.value ∙ new) k)))) ] ] in
+  known.end-it ∙ (λ k. record { gaps = new k; at = is.0 k; least = is.1 k })
+  where
+    length-changed : (gaps : List Float) (a b : ℕ) (x : Float) → length (specs.changed gaps a b x) ≡ length gaps
+    length-changed gaps a b x = length-set (set gaps a x) b specs.top ∙ length-set gaps a x
+
+pub change_all-loop-k-preserved {𝓁} : change_all-loop-k-preserved-goal {𝓁}
+change_all-loop-k-preserved known gaps order was =
+  let old : List Near = known.args.all.old in
+  let now : List Near = known.loop-k.all in
+  let new : List Float = known.args.new.now in
+  let a = known.args.a in
+  let b = known.args.b in
+  let k = known.loop-k.k in
+  let sizes : List Float = known.args.sizes.now in
+  let f : (ℕ → Near) = λ k. specs.near (specs.next_row gaps new sizes a b k) in
+  let filled = known.loop-k.invariant gaps order was in
+  let inside : k < length old = omega only (known.loop-k-test.is, known.len.ensures.value, known.loop-k.all-keeps_length) in
+  let step : (x : Near) → known.if-k-a.all ≡ set now k x → x ≡ f k → Filled f known.if-k-a.all old known.k.result =
+    λ x are is. subst (λ l. Filled f l old known.k.result) (sym are) (fill_next f now old k known.k.result x filled inside is known.k.is) in
+  elim known.if-k-a.branch [
+      inl way ↦
+        step way.near-all.result way.all-is (way.near-all.ensures.value ∙ ap specs.near (way.copied.ensures.value ∙ sym (next_a gaps new sizes a b k way.if-k-a.is)))
+    | inr way ↦
+        elim way.if-k-b.branch [
+            inl gone ↦
+              step gone.near-all-then-k-b.result (way.all-is ∙ gone.all-is)
+                (gone.near-all-then-k-b.ensures.value
+                  ∙ ap specs.near (gone.nothing.ensures.value ∙ sym (next_b gaps new sizes a b k way.if-k-a.is gone.if-k-b.is)))
+          | inr other ↦
+              elim other.if-item-le0.branch [
+                  inl left ↦
+                    subst (λ l. Filled f l old known.k.result) (sym (way.all-is ∙ other.all-is ∙ left.all-is))
+                      (fill_keep f now old k known.k.result filled inside
+                        (fill_reads f now old k filled inside ∙ ap (λ l. get_elem? l k) was
+                          ∙ near_there gaps k (omega only (inside, ap length was, length-map gaps specs.near))
+                          ∙ ap (λ row. Some (specs.near row))
+                              (sym (next_c gaps new sizes a b k true way.if-k-a.is other.if-k-b.is (ap (λ x. le x zero) (sym other.item.ensures.value) ∙ left.if-item-le0.is))))
+                        known.k.is)
+                | inr live ↦
+                    (let it : Near = live.element-all.value in
+                     let it_is : it ≡ specs.near (line k gaps) =
+                       near_found gaps k (sym (ap (λ l. get_elem? l k) was) ∙ sym (fill_reads f now old k filled inside) ∙ live.element-all.is) in
+                     let row_is : it.gaps ≡ line k gaps = ap (λ it. it.gaps) it_is in
+                     step live.borrow-change.new (way.all-is ∙ other.all-is ∙ live.all-is)
+                       (live.change.ensures.value order (it_is ∙ sym (ap specs.near row_is))
+                         ∙ (λ i. specs.near (specs.changed (row_is i) a b (live.item-else-item-le0.ensures.value i)))
+                         ∙ sym (ap specs.near (next_c gaps new sizes a b k false way.if-k-a.is other.if-k-b.is (ap (λ x. le x zero) (sym other.item.ensures.value) ∙ live.if-item-le0.is))))) ] ] ]
+
+pub change_all-returns {𝓁} : change_all-returns-goal {𝓁}
+change_all-returns known gaps order was =
+  let f : (ℕ → Near) = λ k. specs.near (specs.next_row gaps known.args.new.now known.args.sizes.now known.args.a known.args.b k) in
+  known.end-all
+    ∙ fill_done f known.loop-k.all known.args.all.old known.loop-k.k (known.loop-k.invariant gaps order was)
+        (omega only (known.loop-k-test.is, known.len.ensures.value, known.loop-k.all-keeps_length))
+    ∙ ap (table f) (ap length was ∙ length-map gaps specs.near)
+    ∙ map_over specs.near (specs.next_row gaps known.args.new.now known.args.sizes.now known.args.a known.args.b) 0 (length gaps)
+
+pub leasts-returns {𝓁} : leasts-returns-goal {𝓁}
+leasts-returns known gaps was =
+  let last : known.loop-one.one-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  sym (append-nil known.loop-one.out) ∙ sym (ap (λ l. known.loop-one.out ++ map (λ one. one.least) l) last) ∙ known.loop-one.invariant
+    ∙ ap (map (λ one. one.least)) was ∙ leasts_near gaps
+
+pub least_at-returns {𝓁} : least_at-returns-goal {𝓁}
+least_at-returns known gaps was =
+  let i = known.args.i in
+  let size : length known.args.all.now ≡ length gaps = ap length was ∙ length-map gaps specs.near in
+  elim known.if-i-len.branch [
+      inl way ↦
+        (let it_is : way.element-all.value ≡ specs.near (line i gaps) = near_found gaps i (sym (ap (λ l. get_elem? l i) was) ∙ way.element-all.is) in
+         way.value-is ∙ (λ k. ((it_is k).at, (it_is k).least)) ∙ least_is gaps i (omega only (way.if-i-len.is, known.len.ensures.value, size)))
+    | inr way ↦ way.value-is ∙ (λ k. (0, way.new.ensures.value k)) ∙ least_past gaps i (omega only (way.if-i-len.is, known.len.ensures.value, size))
+    ]
+
+pub joined_gaps-returns {𝓁} : joined_gaps-returns-goal {𝓁}
+joined_gaps-returns known gaps was =
+  let size : length known.args.all.now ≡ length gaps = ap length was ∙ length-map gaps specs.near in
+  let found : (i : ℕ) (it : Near) → get_elem? known.args.all.now i ≡ get_elem? (map specs.near gaps) i = λ i it. ap (λ l. get_elem? l i) was in
+  let first : known.if-a-len.first.now ≡ line known.args.a gaps =
+    elim known.if-a-len.branch [
+        inl way ↦ ap (λ l. l.now) way.first-is ∙ ap (λ it. it.gaps) (near_found gaps known.args.a (sym (found known.args.a way.element-all.value) ∙ way.element-all.is))
+      | inr way ↦
+          ap (λ l. l.now) way.first-is ∙ known.new-none.ensures.value ∙ line_past gaps known.args.a (omega only (way.if-a-len.is, known.len.ensures.value, size)) ] in
+  let last : known.if-b-len.last.now ≡ line known.args.b gaps =
+    elim known.if-b-len.branch [
+        inl way ↦ ap (λ l. l.now) way.last-is ∙ ap (λ it. it.gaps) (near_found gaps known.args.b (sym (found known.args.b way.element-all.value) ∙ way.element-all.is))
+      | inr way ↦
+          ap (λ l. l.now) way.last-is ∙ known.new-none.ensures.value ∙ line_past gaps known.args.b (omega only (way.if-b-len.is, known.len-2.ensures.value, size)) ] in
+  known.new_gaps.ensures.value
+    ∙ (λ k. specs.new_gaps known.args.linkage ((known.deref.ensures.value ∙ first) k) ((known.deref-2.ensures.value ∙ last) k) known.args.sizes.now known.args.a known.args.b)
+
+-- ---- Joining
+
+pub join_all-returns-then-not-a-gap {𝓁} : join_all-returns-then-not-a-gap-goal {𝓁}
+join_all-returns-then-not-a-gap known gaps was =
+  let (here, now_is, so_far) = known.loop-left.invariant gaps was in
+  let p = known.argmin-p.result in
+  let p_is : p ≡ specs.nearest_first here = known.argmin-p.ensures.value ∙ ap argmin (known.deref.ensures.value ∙ known.leasts.ensures.value here now_is) in
+  let q_is : known.least_at-q.result ≡ specs.least_at here (specs.nearest_first here) = known.least_at-q.ensures.value here now_is ∙ ap (specs.least_at here) p_is in
+  let q : ℕ = known.least_at-q.result.0 in
+  let q_is' : q ≡ specs.nearest_other here = ap (λ l. l.0) q_is in
+  let into : known.if-p-q.value-field-0 ≡ specs.into_of here =
+    elim known.if-p-q.branch [
+        inl way ↦ (let t : ltb p q ≡ true = grind only (way.if-p-q.is) in way.value-field-0-is ∙ sym (ap (λ t. cond t p q) t))
+      | inr way ↦ (let t : ltb p q ≡ false = grind only (way.if-p-q.is) in way.value-field-0-is ∙ sym (ap (λ t. cond t p q) t)) ]
+      ∙ (λ k. specs.lesser (p_is k) (q_is' k)) in
+  let from : known.if-p-q.value-field-1 ≡ specs.from_of here =
+    elim known.if-p-q.branch [
+        inl way ↦ (let t : ltb p q ≡ true = grind only (way.if-p-q.is) in way.value-field-1-is ∙ sym (ap (λ t. cond t q p) t))
+      | inr way ↦ (let t : ltb p q ≡ false = grind only (way.if-p-q.is) in way.value-field-1-is ∙ sym (ap (λ t. cond t q p) t)) ]
+      ∙ (λ k. specs.greater (p_is k) (q_is' k)) in
+  let stop : ltb (specs.into_of here) (specs.from_of here) && lt (specs.nearest_gap here) specs.top ≡ false =
+    sym (λ k. ltb (into k) (from k) && lt ((q_is k).1) (known.new.ensures.value k)) ∙ known.if-not-a-gap.is in
+  sym (append-nil known.loop-left.out) ∙ sym (ap (λ l. known.loop-left.out ++ l) (joins_end known.args.linkage known.loop-left.left here known.loop-left.sizes stop)) ∙ so_far
+
+pub impl-Hierarchy-fit-returns {𝓁} : impl-Hierarchy-fit-returns-goal {𝓁}
+impl-Hierarchy-fit-returns known =
+  let linkage = known.args.self.now.linkage in
+  let rows : List (List Float) = known.args.rows.now in
+  let start : List (List Float) = specs.start linkage rows in
+  let sizes_are : known.deref_mut-2.result.old ≡ specs.ones (length rows) =
+    known.deref_mut-2.ensures.before ∙ known.ones-sizes.ensures.value ∙ ap specs.ones known.len.ensures.value in
+  let count : length known.deref_mut-2.result.old ≡ length rows = ap length sizes_are ∙ length-over (λ _. specs.one) 0 (length rows) in
+  let joins_are = known.join_all-joins.ensures.value start (known.deref_mut.ensures.before ∙ known.all_near-all.ensures.value) ∙ (λ k. specs.joins linkage (count k - 1) start (sizes_are k)) in
+  λ k. record { joins = joins_are k; size = known.len-2.ensures.value k }
+
+-- ---- Labels
+
+pub rename-loop-j-preserved {𝓁} : rename-loop-j-preserved-goal {𝓁}
+rename-loop-j-preserved known =
+  let old : List ℕ = known.args.owners.old in
+  let j = known.loop-j.j in
+  let from = known.args.from in
+  let into = known.args.into in
+  let f : (ℕ → ℕ) = λ owner. cond (eqb owner from) into owner in
+  let owner = known.element-owners.value in
+  let is : known.if-owners-from.value ≡ f owner =
+    elim known.if-owners-from.branch [
+        inl way ↦ (let t : eqb owner from ≡ true = grind only (way.if-owners-from.is) in way.value-is ∙ sym (ap (λ t. cond t into owner) t))
+      | inr way ↦ (let t : eqb owner from ≡ false = grind only (way.if-owners-from.is) in way.value-is ∙ sym (ap (λ t. cond t into owner) t)) ] in
+  (λ k. set (known.loop-j.invariant k) j (is k)) ∙ map_set f old j (sym (ap (λ l. get_elem? l j) known.loop-j.invariant) ∙ known.element-owners.is)
+    ∙ ap (λ n. map f (take n old) ++ drop n old) (sym known.j.is)
+
+pub rename-returns {𝓁} : rename-returns-goal {𝓁}
+rename-returns known =
+  let old : List ℕ = known.args.owners.old in
+  let f : (ℕ → ℕ) = λ owner. cond (eqb owner known.args.from) known.args.into owner in
+  let past : length old ≤ known.loop-j.j = omega only (known.loop-j-test.is, known.len.ensures.value, known.loop-j.owners-keeps_length) in
+  known.end-owners ∙ known.loop-j.invariant ∙ (λ k. map f (take_of_length-le old past k) ++ drop_of_length-le old past k) ∙ append-nil (map f old)
+
+pub ranks-loop-i-preserved {𝓁} : ranks-loop-i-preserved-goal {𝓁}
+ranks-loop-i-preserved known =
+  let owners : List ℕ = known.args.owners.now in
+  let i = known.loop-i.i in
+  let owner = known.element-owners.value in
+  let seen = known.loop-i.seen in
+  let held = known.loop-i.invariant in
+  let next : known.if-owners-i.seen ≡ cond (eqb owner i) (seen + 1) seen =
+    elim known.if-owners-i.branch [
+        inl way ↦ (let t : eqb owner i ≡ true = grind only (way.if-owners-i.is) in way.seen-is ∙ way.seen.is ∙ sym (ap (λ t. cond t (seen + 1) seen) t))
+      | inr way ↦ (let t : eqb owner i ≡ false = grind only (way.if-owners-i.is) in way.seen-is ∙ sym (ap (λ t. cond t (seen + 1) seen) t)) ] in
+  let zero_plus : i ≡ 0 + i = omega in
+  let more : seen + 1 ≡ suc (specs.starts 0 (take i owners)) = omega only (held.0) in
+  (next ∙ (λ k. cond (eqb owner (zero_plus k)) (more k) (held.0 k)) ∙ sym (starts_next 0 i owners known.element-owners.is)
+     ∙ ap (λ n. specs.starts 0 (take n owners)) (sym known.i.is),
+   grind only (next, held.1, known.i.is),
+   table_push (λ i. specs.starts 0 (take i owners)) known.loop-i.out known.borrow-push.new i known.i.result (length owners) seen
+     (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value held.0 held.2)
+
+pub numbered-loop-owner-preserved {𝓁} : numbered-loop-owner-preserved-goal {𝓁}
+numbered-loop-owner-preserved known =
+  let owners : List ℕ = known.args.owners.now in
+  let ranks : List ℕ = specs.ranks owners in
+  let f : (ℕ → ℕ) = λ owner. specs.rank_at owner ranks in
+  let owner : ℕ = known.in-Some.field-0.now in
+  let rest = known.borrow-next.new in
+  let out : List ℕ = known.loop-owner.out in
+  let split : known.loop-owner.owner-iterator ≡ owner ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let is : known.if-owner-len.value ≡ f owner =
+    elim known.if-owner-len.branch [
+        inl way ↦
+          way.value-is ∙ rank_found ranks owner (sym (ap (λ l. get_elem? l owner) (way.deref.ensures.value ∙ known.ranks-ranks.ensures.value)) ∙ way.element-value.is)
+      | inr way ↦
+          way.value-is ∙ rank_past ranks owner (omega only (way.if-owner-len.is, known.len-2.ensures.value, ap length known.ranks-ranks.ensures.value)) ] in
+  ap (λ l. l ++ map f rest) (known.push.ensures.value ∙ ap (λ y. out ++ [ y ]) is) ∙ append_assoc out [ f owner ] (map f rest)
+    ∙ ap (λ l. out ++ map f l) (sym split) ∙ known.loop-owner.invariant
+
+pub impl-Joins-labels-returns {𝓁} : impl-Joins-labels-returns-goal {𝓁}
+impl-Joins-labels-returns known =
+  let joins : List Join = known.args.self.now.joins in
+  let size : ℕ = known.args.self.now.size in
+  let count = known.args.count in
+  let most : known.if-count-size.most ≡ size - count =
+    elim known.if-count-size.branch [ inl way ↦ way.most-is ∙ way.most.is | inr way ↦ omega only (way.most-is, way.if-count-size.is) ] in
+  let part : take known.if-len-most.taken joins ≡ take (size - count) joins =
+    elim known.if-len-most.branch [
+        inl way ↦
+          take_of_length-le joins (omega only (way.taken-is, way.len-taken.ensures.value))
+            ∙ sym (take_of_length-le joins (omega only (way.if-len-most.is, known.len.ensures.value, most)))
+      | inr way ↦ ap (λ n. take n joins) (way.taken-is ∙ most) ] in
+  known.numbered.ensures.value
+    ∙ ap specs.numbered
+        (known.deref-2.ensures.value ∙ known.owners.ensures.value ∙ ap (specs.owners size) (known.index.ensures.value ∙ ap (take known.if-len-most.taken) known.deref.ensures.value ∙ part))
+
+pub impl-Joins-labels_within-loop-taken-preserved {𝓁} : impl-Joins-labels_within-loop-taken-preserved-goal {𝓁}
+impl-Joins-labels_within-loop-taken-preserved known =
+  let joins : List Join = known.args.self.now.joins in
+  let limit = known.args.limit in
+  let taken = known.loop-taken.taken in
+  let join : Join = known.element-value.value in
+  let found : get_elem? joins taken ≡ Some join = sym (ap (λ l. get_elem? l taken) known.deref.ensures.value) ∙ known.element-value.is in
+  let rest : List Join = specs.under limit (drop (taken + 1) joins) in
+  (omega only (known.taken.is, known.loop-taken-test.is, known.len.ensures.value),
+   ap (λ n. take n joins ++ specs.under limit (drop n joins)) known.taken.is
+     ∙ ap (λ l. l ++ rest) (take_next joins taken found) ∙ append_assoc (take taken joins) [ join ] rest
+     ∙ ap (λ l. take taken joins ++ l)
+         (sym (ap (specs.under limit) (drop_next joins taken found) ∙ under_step limit join (drop (taken + 1) joins) true known.if-not-gap-limit.is))
+     ∙ known.loop-taken.invariant.1)
+
+pub impl-Joins-labels_within-returns {𝓁} : impl-Joins-labels_within-returns-goal {𝓁}
+impl-Joins-labels_within-returns known =
+  let joins : List Join = known.args.self.now.joins in
+  let limit = known.args.limit in
+  let taken = known.loop-taken.taken in
+  let last : specs.under limit (drop taken joins) ≡ [] =
+    elim known.after-loop-taken.branch [
+        inl way ↦
+          (let found : get_elem? joins taken ≡ Some way.element-value.value = sym (ap (λ l. get_elem? l taken) way.deref.ensures.value) ∙ way.element-value.is in
+           ap (specs.under limit) (drop_next joins taken found) ∙ under_step limit way.element-value.value (drop (taken + 1) joins) false way.if-not-gap-limit.is)
+      | inr way ↦ ap (specs.under limit) (drop_of_length-le joins (omega only (way.loop-taken-test.is, known.len.ensures.value))) ] in
+  let part : take taken joins ≡ specs.under limit joins = sym (append-nil (take taken joins)) ∙ sym (ap (λ l. take taken joins ++ l) last) ∙ known.loop-taken.invariant.1 in
+  known.numbered.ensures.value
+    ∙ ap specs.numbered
+        (known.deref-3.ensures.value ∙ known.owners.ensures.value
+          ∙ ap (specs.owners known.args.self.now.size) (known.index.ensures.value ∙ ap (take taken) known.deref-2.ensures.value ∙ part))

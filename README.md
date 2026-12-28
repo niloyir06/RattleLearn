@@ -20,7 +20,9 @@ This is an experiment, not a finished product. It has no Python interface: you u
 |---|---|
 | **Linear models** | least squares, ridge, lasso, elastic net, logistic regression for two or more classes |
 | **Trees** | decision trees, random forests, histogram gradient boosting with early stopping |
-| **Other models** | nearest neighbours, Gaussian naive Bayes, k-means with k-means++ |
+| **Other models** | nearest neighbours, Gaussian naive Bayes |
+| **Clustering** | k-means with k-means++, DBSCAN, hierarchical clustering (Ward, average, complete and single linkage) |
+| **Text** | word counts and TF-IDF as sparse rows, with naive Bayes and logistic regression for them. Pipelines, cross-validation and grid search take texts too |
 | **Preparing data** | scalers, filling gaps, one-hot and ordinal encoding, polynomial features, PCA, transformers for each column |
 | **Choosing a model** | pipelines, cross-validation, grid search, permutation importance, partial dependence |
 | **Scores** | accuracy, precision, recall, F1, ROC AUC, log loss, R², MSE, MAE |
@@ -38,6 +40,7 @@ let scores = cross_val_score(&estimator, &Accuracy, &rows, &labels, width, &fold
 
 [`example/src/main.rt`](example/src/main.rt) is a short complete program.
 [`example/src/table.rt`](example/src/table.rt) goes from a CSV text with gaps to a tuned model that is saved and loaded again.
+[`example/src/texts.rt`](example/src/texts.rt) sorts short messages by topic.
 
 ## What is proved
 
@@ -54,18 +57,22 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 672 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 300 bugs, one at a time, and checks that the build refuses each of them.
+- 816 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 501 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 
 With an `o3` build, the library was faster than scikit-learn 1.9.1 in most of the operations timed, on random tables of 100
-to 100,000 rows and 20 to 100 columns. On small tables that is mostly because scikit-learn spends time in Python. It was
+to 100,000 rows and 3 to 100 columns, and random texts. On small tables that is mostly because scikit-learn spends time in Python. It was
 slower at these:
 
 - polynomial features of tables with 50 or 100 columns, from 1,000 rows on: about 1.8 times as long
 - at 100,000 rows of 20 columns, about 1.1 times as long: fitting a one-hot encoder, fitting boosting with 4 threads, and
   the PCA transform and one-vs-rest predictions with one thread
+- hierarchical clustering with single linkage: about 1.6 times as long at 1,000 rows, and 4 to 5 times at 10,000
+- exact PCA of tables with few rows and many columns: 3 to 4 times as long for 100 rows of 100 columns
+- text: TF-IDF weights took 1.2 times as long to fit, and some predictions for 10,000 sparse rows up to 1.5 times with one
+  thread
 
 `bench/speed.py` repeats the comparison.
 
@@ -76,7 +83,7 @@ You need x86-64 Linux with AVX2, and Rattle built from source, which takes a few
 1. Clone this repository next to Rattle's, so that the folders `rattle` and `RattleLearn` are side by side. If Rattle is
    elsewhere, change its path in `MODULE.bazel`.
 2. Prove and build everything: `bazel build //...`
-3. Run the examples: `bazel run //example` and `bazel run //example:table`
+3. Run the examples: `bazel run //example`, `bazel run //example:table` and `bazel run //example:texts`
 
 For the tests, install `pytest`, `numpy`, `pandas` and `scikit-learn`, and run this from the project's folder:
 
@@ -93,7 +100,8 @@ versions.
   Compare their scores, not their trees.
 - A fit returns `None` if it doesn't get within its tolerance, instead of giving a warning.
 - Models don't accept missing values. Fill them first, with `Fill`.
-- There are no sparse matrices, text features, support vector machines or neural networks, and k-means is the only clustering.
+- Sparse rows work with the text features, naive Bayes and logistic regression, not with the other models.
+- There are no support vector machines or neural networks.
 
 ## Layout
 

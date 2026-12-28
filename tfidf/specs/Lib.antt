@@ -1,0 +1,40 @@
+-- What a count of a word turns into.
+
+from Prim.Native.Nat use ℕ
+from Rattle.math.specs use count, item, ln, one, zero
+from Rattle.spots.specs use holders, length_of
+from Rattle.spots.types use Spot
+from Rattle.tfidf.types use Tfidf, Weights
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, map
+
+abbrev pub plain_tfidf : Tfidf
+plain_tfidf = record { rarity = true; smooth = true; sublinear = false; unit = true }
+
+abbrev pub factor : (smooth : Bool) → (texts often : ℕ) → Float
+factor smooth texts often =
+  add binary64 (ln (div binary64 (add binary64 (count texts) (cond smooth one zero)) (add binary64 (count often) (cond smooth one zero)))) one
+
+abbrev pub factor_for : Tfidf → (texts often : ℕ) → Float
+factor_for by texts often = cond by.rarity (factor by.smooth texts often) one
+
+abbrev pub weights : Tfidf → (width : ℕ) → List (List Spot) → Weights
+weights by width rows =
+  record { factors = map (factor_for by (length rows)) (holders width rows); sublinear = by.sublinear; unit = by.unit }
+
+abbrev pub divided : Float → Spot → Spot
+divided by spot = record { at = spot.at; value = div binary64 spot.value by }
+
+abbrev pub scaled : List Spot → List Spot
+scaled row = cond (lt zero (length_of row)) (map (divided (length_of row)) row) row
+
+abbrev pub weighed_spot : Weights → Spot → Spot
+weighed_spot by spot =
+  record { at = spot.at; value = mul binary64 (cond by.sublinear (add binary64 (ln spot.value) one) spot.value) (item spot.at by.factors) }
+
+abbrev pub weighed : Weights → List Spot → List Spot
+weighed by row = cond by.unit (scaled (map (weighed_spot by) row)) (map (weighed_spot by) row)

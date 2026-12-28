@@ -1,0 +1,932 @@
+//! Texts as tables: a column for each word, and how often a text has it.
+//!
+//! A text is a list of bytes, in UTF-8. Letters, digits and `_` make up words. Outside ASCII, so does every character but
+//! the signs of Latin-1, accents that are characters of their own, dashes, quotes, spaces and symbols (U+2000 to U+2BFF,
+//! without the letters and numbers there), pictures (U+1F300 to U+1FAFF) and the most common marks of Chinese and Japanese.
+//! Capital letters have a lower case here if they are Latin (up to U+017F, but for `İ`), Greek or Cyrillic (up to U+042F).
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.binning.specs use key_at, sorted };
+ghost { from Rattle.core.specs.Traits.Cmp use list_eq };
+ghost { from Rattle.math.specs.Tables use table };
+ghost { from native.List use drop, get_elem?, length };
+ghost { from std.List use map, ◌++◌ };
+
+use binning::{in_order, key_of, sorted_keys};
+use math::{F, count};
+use model::{Transform, Transformer};
+use spots::{Spot, add_rows, holders};
+
+// ---- Words
+
+/// Whether a byte belongs to a word.
+fn in_word(byte: u8) -> bool
+    ensures { result ≡ specs.in_word byte }
+{
+    (b'a' <= byte && byte <= b'z') || (b'A' <= byte && byte <= b'Z') || (b'0' <= byte && byte <= b'9') || byte == b'_' || 128 <= byte
+}
+
+/// A letter from A to Z in lower case, and any other byte as it is.
+fn lowered(byte: u8) -> u8
+    ensures { result ≡ specs.lowered byte }
+{
+    if b'A' <= byte && byte <= b'Z' { byte + 32 } else { byte }
+}
+
+/// Whether two bytes are a character that isn't part of a word: the signs of Latin-1, without `ª²³µ¹º¼½¾`, which are, and
+/// accents (U+0300 to U+036F).
+fn is_sign(a: u8, b: u8) -> bool
+    ensures { result ≡ specs.is_sign a b }
+{
+    if a == 194 {
+        !((b == 170) | (b == 178) | (b == 179) | (b == 181) | (b == 185) | (b == 186) | ((188 <= b) & (b <= 190)))
+    } else {
+        ((a == 195) & ((b == 151) | (b == 183))) | (a == 204) | ((a == 205) & (b <= 175))
+    }
+}
+
+/// Whether two bytes may be the start of a mark that `is_mark` knows.
+fn may_be_mark(a: u8, b: u8) -> bool
+    ensures { result ≡ specs.may_be_mark a b }
+{
+    ((a == 226) & ((b <= 131) | ((134 <= b) & (b <= 145)) | ((148 <= b) & (b <= 175))))
+        | ((a == 227) & (b == 128))
+        | ((a == 239) & (b == 184))
+        | ((a == 240) & (b == 159))
+}
+
+/// Whether three bytes, the first two of which passed `may_be_mark`, are a character that isn't part of a word, or, after
+/// 240, the start of one.
+fn is_mark(a: u8, b: u8, c: u8) -> bool
+    ensures { result ≡ specs.is_mark a b c }
+{
+    if a == 226 {
+        if b == 129 {
+            (c <= 175) | ((186 <= c) & (c <= 190))
+        } else if b == 130 {
+            (160 <= c) | ((138 <= c) & (c <= 143))
+        } else if b == 134 {
+            144 <= c
+        } else if b == 145 {
+            c <= 159
+        } else if b == 157 {
+            c <= 181
+        } else if b == 158 {
+            148 <= c
+        } else {
+            true
+        }
+    } else if a == 227 {
+        (c <= 131) | ((136 <= c) & (c <= 145))
+    } else if a == 240 {
+        (140 <= c) & (c <= 171)
+    } else {
+        true
+    }
+}
+
+/// The lower case of a letter of two bytes, or the same bytes.
+fn small(a: u8, b: u8) -> (u8, u8)
+    ensures { result ≡ specs.small a b }
+{
+    if a == 195 {
+        if (128 <= b) & (b <= 158) { (195, b + 32) } else { (a, b) }
+    } else if a == 196 {
+        // Most capitals come right before their small letters here: at even places first, and then at odd ones.
+        if b == 191 {
+            (197, 128)
+        } else if (((b <= 175) | ((178 <= b) & (b <= 183))) & (b % 2 == 0)) | ((185 <= b) & (b <= 191) & (b % 2 == 1)) {
+            (196, b + 1)
+        } else {
+            (a, b)
+        }
+    } else if a == 197 {
+        if b == 184 {
+            (195, 191)
+        } else if ((((129 <= b) & (b <= 136)) | ((185 <= b) & (b <= 190))) & (b % 2 == 1)) | ((138 <= b) & (b <= 183) & (b % 2 == 0)) {
+            (197, b + 1)
+        } else {
+            (a, b)
+        }
+    } else if a == 206 {
+        if b == 134 {
+            (206, 172)
+        } else if (136 <= b) & (b <= 138) {
+            (206, b + 37)
+        } else if b == 140 {
+            (207, 140)
+        } else if (142 <= b) & (b <= 143) {
+            (207, b - 1)
+        } else if (145 <= b) & (b <= 159) {
+            (206, b + 32)
+        } else if (160 <= b) & (b <= 171) {
+            (207, b - 32)
+        } else {
+            (a, b)
+        }
+    } else if a == 208 {
+        if (128 <= b) & (b <= 143) {
+            (209, b + 16)
+        } else if (144 <= b) & (b <= 159) {
+            (208, b + 32)
+        } else if (160 <= b) & (b <= 175) {
+            (209, b - 32)
+        } else {
+            (a, b)
+        }
+    } else {
+        (a, b)
+    }
+}
+
+/// Whether all bytes are ASCII.
+fn is_plain(text: &[u8]) -> bool
+    ensures { result ≡ specs.is_plain text.now }
+{
+    let mut out = true;
+    for &byte in text {
+        out = out & (byte < 128);
+    }
+    out
+}
+
+/// The text with spaces for all characters outside ASCII that aren't part of words, and, if asked for, with the lower case of
+/// the letters outside ASCII.
+fn tidied(text: &[u8], lowers: bool) -> Vec<u8>
+    ensures { result ≡ specs.tidied lowers 0 0 0 text.now }
+{
+    let mut out = Vec::with_capacity(text.len());
+    // How many bytes of a character were read and not written, and those bytes. 3 stands for a mark whose last byte is left.
+    let mut held: usize = 0;
+    let mut a = 0;
+    let mut b = 0;
+    for &byte in text {
+        if held == 0 {
+            if byte < 192 {
+                out.push(byte);
+            } else {
+                a = byte;
+                held = 1;
+            }
+        } else if held == 1 {
+            if is_sign(a, byte) {
+                push_two(&mut out, b' ', b' ');
+                held = 0;
+            } else if may_be_mark(a, byte) {
+                b = byte;
+                held = 2;
+            } else {
+                let (c, d) = if lowers { small(a, byte) } else { (a, byte) };
+                push_two(&mut out, c, d);
+                held = 0;
+            }
+        } else if held == 2 {
+            if is_mark(a, b, byte) {
+                push_two(&mut out, b' ', b' ');
+                out.push(b' ');
+                held = if a == 240 { 3 } else { 0 };
+            } else {
+                push_two(&mut out, a, b);
+                out.push(byte);
+                held = 0;
+            }
+        } else {
+            out.push(b' ');
+            held = 0;
+        }
+    }
+    if held == 1 {
+        out.push(a);
+    } else if held == 2 {
+        push_two(&mut out, a, b);
+    }
+    out
+}
+
+fn push_two(out: &mut Vec<u8>, a: u8, b: u8)
+    ensures { out.new ≡ out.old ++ [ a, b ] }
+{
+    out.push(a);
+    out.push(b);
+}
+
+/// How many characters a text has: its bytes, but for those that go on with a character.
+fn characters(text: &[u8]) -> usize
+    ensures { result ≡ specs.characters text.now }
+{
+    let mut out = 0;
+    for &byte in text {
+        if byte < 128 || 192 <= byte {
+            out += 1;
+        }
+    }
+    out
+}
+
+/// The words of a text with at least so many characters, in their order.
+pub fn split(text: &[u8], lowers: bool, least: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.split lowers least text.now }
+{
+    if is_plain(text) {
+        return split_tidy(text, lowers, least);
+    }
+    split_tidy(&tidied(text, lowers), lowers, least)
+}
+
+/// The same for a tidied text.
+fn split_tidy(text: &[u8], lowers: bool, least: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.split_from lowers least [] text.now }
+{
+    let mut out = Vec::new();
+    let mut word = Vec::new();
+    for &byte in text {
+        if in_word(byte) {
+            word.push(if lowers { lowered(byte) } else { byte });
+        } else if 0 < word.len() {
+            if least <= characters(&word) {
+                out.push(word);
+            }
+            word = Vec::new();
+        }
+    }
+    if 0 < word.len() && least <= characters(&word) {
+        out.push(word);
+    }
+    out
+}
+
+// ---- Order
+
+/// Whether a word comes before another one in a dictionary that goes by bytes.
+pub fn before(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ specs.before a.now b.now }
+{
+    let mut i = 0;
+    while (i < a.len()) & (i < b.len()) {
+        let (x, y) = (a[i], b[i]);
+        if x != y {
+            return x < y;
+        }
+        i += 1;
+    }
+    a.len() < b.len()
+}
+
+/// Takes a word out of a list, and leaves an empty one there.
+fn take_word(words: &mut Vec<Vec<u8>>, i: usize) -> Vec<u8>
+    ensures size { length words.new ≡ length words.old }
+    ensures word { i < length words.old → drop i words.old ≡ result ∷ drop (i + 1) words.new }
+{
+    if i < words.len() { std::mem::take(&mut words[i]) } else { Vec::new() }
+}
+
+/// Two dictionaries as one. A word that is in both is there once.
+fn merged(xs: Vec<Vec<u8>>, ys: Vec<Vec<u8>>) -> Vec<Vec<u8>>
+    ensures { specs.Rising xs → specs.Rising ys → result ≡ specs.union xs ys }
+{
+    let mut xs = xs;
+    let mut ys = ys;
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    'both: while (i < xs.len()) & (j < ys.len()) {
+        if before(&xs[i], &ys[j]) {
+            out.push(take_word(&mut xs, i));
+            i += 1;
+        } else {
+            if !before(&ys[j], &xs[i]) {
+                i += 1;
+            }
+            out.push(take_word(&mut ys, j));
+            j += 1;
+        }
+    }
+    'left: while i < xs.len() {
+        out.push(take_word(&mut xs, i));
+        i += 1;
+    }
+    'right: while j < ys.len() {
+        out.push(take_word(&mut ys, j));
+        j += 1;
+    }
+    out
+}
+
+/// The different words of a list, in order.
+pub fn distinct(words: Vec<Vec<u8>>) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.set_of words }
+{
+    if words.len() < 2 {
+        return words;
+    }
+    let mut words = words;
+    let rest = words.split_off(words.len() / 2);
+    merged(distinct(words), distinct(rest))
+}
+
+/// Whether each word comes before the next one.
+pub fn is_rising(words: &[Vec<u8>]) -> bool
+    ensures { result ≡ specs.is_rising words.now }
+{
+    let mut i = 1;
+    while i < words.len() {
+        if !before(&words[i - 1], &words[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether two words are the same.
+fn same(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ list_eq eqb a.now b.now }
+{
+    a == b
+}
+
+/// The place of a word in a dictionary.
+fn find(words: &[Vec<u8>], word: &[u8]) -> Option<usize>
+    ensures { specs.Rising words.now → result ≡ specs.place_from 0 word.now words.now }
+{
+    let mut low = 0;
+    let mut high = words.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if before(&words[middle], word) {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    if low < words.len() && same(&words[low], word) { Some(low) } else { None }
+}
+
+/// The place of a word in any list.
+fn seek(words: &[Vec<u8>], word: &[u8]) -> Option<usize>
+    ensures { result ≡ specs.place_from 0 word.now words.now }
+{
+    let mut i = 0;
+    for one in words {
+        if same(one, word) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The place of a word in a list, which is found faster if the list is a dictionary.
+fn place(words: &[Vec<u8>], rising: bool, word: &[u8]) -> Option<usize>
+    ensures { rising ≡ specs.is_rising words.now → result ≡ specs.place_from 0 word.now words.now }
+{
+    if rising { find(words, word) } else { seek(words, word) }
+}
+
+// ---- Terms
+
+/// How texts are read.
+#[derive(Clone, Drop)]
+pub struct Reading {
+    /// Whether A to Z count as a to z.
+    pub lowers: bool,
+    /// How many characters a word needs to count.
+    pub least: usize,
+    /// Words that don't count. They are found faster if they are in order.
+    pub stops: Vec<Vec<u8>>,
+    /// How many words that follow each other make up a term: at least so many, and at most so many.
+    pub shortest: usize,
+    pub longest: usize,
+}
+
+/// Words of two characters or more, in lower case, each by itself. These are the choices of scikit-learn.
+pub fn plain_reading() -> Reading
+    ensures { result ≡ specs.plain_reading }
+{
+    Reading { lowers: true, least: 2, stops: Vec::new(), shortest: 1, longest: 1 }
+}
+
+/// The words that aren't among `stops`.
+fn without(words: Vec<Vec<u8>>, stops: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.without stops.now words }
+{
+    if stops.len() == 0 {
+        return words;
+    }
+    let rising = is_rising(stops);
+    let mut out = Vec::new();
+    for word in words {
+        match place(stops, rising, &word) {
+            Some(_) => {}
+            None => out.push(word),
+        }
+    }
+    out
+}
+
+/// Writes a word after some text.
+fn write(out: &mut Vec<u8>, word: &[u8])
+    ensures { out.new ≡ out.old ++ word.now }
+{
+    out.extend_from_slice(word);
+}
+
+/// Some words that follow each other, with a space between them.
+fn joined(words: &[Vec<u8>], start: usize, size: usize) -> Vec<u8>
+    ensures { result ≡ specs.joined size (drop start words.now) }
+{
+    let mut out = Vec::new();
+    let mut i = start;
+    let mut left = size;
+    while (0 < left) & (i < words.len()) {
+        if left < size {
+            out.push(b' ');
+        }
+        write(&mut out, &words[i]);
+        i += 1;
+        left -= 1;
+    }
+    out
+}
+
+/// All runs of so many words.
+fn runs(words: &[Vec<u8>], size: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.runs size words.now }
+{
+    let mut out = Vec::new();
+    if words.len() < size {
+        return out;
+    }
+    let many = words.len() - size;
+    let mut i = 0;
+    while i < many {
+        out.push(joined(words, i, size));
+        i += 1;
+    }
+    out.push(joined(words, many, size));
+    out
+}
+
+/// The terms of a text.
+pub fn terms(text: &[u8], reading: &Reading) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.terms reading.now text.now }
+{
+    let words = without(split(text, reading.lowers, reading.least), &reading.stops);
+    if (reading.shortest == 1) & (reading.longest == 1) {
+        return words;
+    }
+    let mut out = Vec::new();
+    let mut size = reading.shortest;
+    while size <= reading.longest {
+        let mut more = runs(&words, size);
+        out.append(&mut more);
+        if words.len() <= size {
+            return out;
+        }
+        size += 1;
+    }
+    out
+}
+
+/// The same words once more.
+fn copied_words(words: &[Vec<u8>]) -> Vec<Vec<u8>>
+    ensures { result ≡ words.now }
+{
+    let mut out = Vec::with_capacity(words.len());
+    for word in words {
+        let mut one = Vec::with_capacity(word.len());
+        write(&mut one, word);
+        out.push(one);
+    }
+    out
+}
+
+fn copy_of(reading: &Reading) -> Reading
+    ensures { result ≡ reading.now }
+{
+    Reading {
+        lowers: reading.lowers,
+        least: reading.least,
+        stops: copied_words(&reading.stops),
+        shortest: reading.shortest,
+        longest: reading.longest,
+    }
+}
+
+// ---- Hints
+
+/// How many places of a table of hints are looked at for a word.
+const TRIES: usize = 8;
+
+/// A number that is likely to differ between two words.
+fn hash(word: &[u8]) -> usize {
+    let mut mix: u64 = 14695981039346656037;
+    for &byte in word {
+        mix = (mix ^ (byte as u64)).wrapping_mul(1099511628211);
+    }
+    (mix ^ (mix >> 32)) as usize
+}
+
+/// Where a table of hints says that a word is, and the first free place that was seen in it. A free place holds a number
+/// that is no place in the list. The hints may be wrong: what counts is that the word is there.
+fn hinted(words: &[Vec<u8>], hints: &[usize], word: &[u8]) -> (Option<usize>, usize)
+    ensures there { (i : ℕ) → result.0 ≡ Some i → get_elem? words.now i ≡ Some word.now }
+    ensures empty { hints.now ≡ [] → result.0 ≡ None }
+{
+    if hints.len() == 0 {
+        return (None, 0);
+    }
+    let mut at = hash(word) % hints.len();
+    let mut tries = 0;
+    while (tries < TRIES) & (at < hints.len()) {
+        let i = hints[at];
+        if words.len() <= i {
+            return (None, at);
+        }
+        if same(&words[i], word) {
+            return (Some(i), at);
+        }
+        at += 1;
+        tries += 1;
+    }
+    (None, hints.len())
+}
+
+/// Writes down where a word is, if there is a free place for it.
+fn note(hints: &mut Vec<usize>, at: usize, i: usize)
+    ensures { ⊤ }
+{
+    if at < hints.len() {
+        hints[at] = i;
+    }
+}
+
+/// A table without hints.
+fn no_hints(size: usize) -> Vec<usize>
+    ensures { ⊤ }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(usize::MAX);
+        i += 1;
+    }
+    out
+}
+
+/// A table with the places of these words, and room for so many times more.
+fn hints_for(words: &[Vec<u8>], room: usize) -> Vec<usize>
+    ensures { ⊤ }
+{
+    let mut hints = no_hints(words.len().saturating_mul(room));
+    let mut i = 0;
+    while i < words.len() {
+        let (_, at) = hinted(words, &hints, &words[i]);
+        note(&mut hints, at, i);
+        i += 1;
+    }
+    hints
+}
+
+// ---- The dictionary of some texts
+
+/// Puts a term with the others, unless the hints say that it is there.
+fn add_term(seen: &mut Vec<Vec<u8>>, hints: &mut Vec<usize>, term: Vec<u8>)
+    ensures { specs.set_of seen.new ≡ specs.set_of (seen.old ++ [ term ]) }
+{
+    let (found, at) = hinted(seen, hints, &term);
+    match found {
+        Some(_) => {}
+        None => {
+            note(hints, at, seen.len());
+            seen.push(term);
+        }
+    }
+}
+
+/// `distinct` for the terms of all texts.
+fn gather_here(texts: &[Vec<u8>], reading: &Reading) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.set_of (specs.all_terms reading.now texts.now) }
+{
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    let mut hints = no_hints(1024);
+    for text in texts {
+        let found = terms(text, reading);
+        for term in found {
+            add_term(&mut seen, &mut hints, term);
+        }
+        if hints.len() / 2 < seen.len() {
+            hints = hints_for(&seen, 8);
+        }
+    }
+    distinct(seen)
+}
+
+/// The same on several threads.
+fn gather(texts: &[Vec<u8>], reading: &Reading, threads: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.set_of (specs.all_terms reading.now texts.now) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return gather_here(texts, reading);
+    }
+    let (front, back) = texts.split_at(texts.len() / threads);
+    let others = threads - 1;
+    let (first, last) = std::thread::join(
+        move || gather_here(front, reading),
+        move || total_if { 2 < this-call.lock_limit } { gather(back, reading, others) },
+    );
+    merged(first, last)
+}
+
+// ---- Counts
+
+/// The places of terms in a list of words, without those that it doesn't have. Only a dictionary can have hints.
+fn places(terms: &[Vec<u8>], words: &[Vec<u8>], rising: bool, hints: &[usize]) -> Vec<usize>
+    ensures { rising ≡ specs.is_rising words.now → (rising ≡ false → hints.now ≡ []) → result ≡ specs.places words.now terms.now }
+{
+    let mut out = Vec::with_capacity(terms.len());
+    for term in terms {
+        let (quick, _) = hinted(words, hints, term);
+        match quick {
+            Some(i) => out.push(i),
+            None => {
+                if let Some(i) = place(words, rising, term) {
+                    out.push(i);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// How often each number is there, in the order of the numbers.
+fn tallied(numbers: Vec<usize>) -> Vec<Spot>
+    ensures { result ≡ specs.tallied (sorted numbers) }
+{
+    let numbers = in_order(numbers);
+    let mut out = Vec::new();
+    let mut last = 0;
+    let mut often = 0;
+    for &number in &numbers {
+        if (0 < often) & (number != last) {
+            out.push(Spot { at: last, value: count(often) });
+            often = 0;
+        }
+        last = number;
+        often += 1;
+    }
+    if 0 < often {
+        out.push(Spot { at: last, value: count(often) });
+    }
+    out
+}
+
+/// How often each word is in a text.
+fn counted(text: &[u8], reading: &Reading, words: &[Vec<u8>], rising: bool, hints: &[usize]) -> Vec<Spot>
+    ensures { rising ≡ specs.is_rising words.now → (rising ≡ false → hints.now ≡ []) → result ≡ specs.counted reading.now words.now text.now }
+{
+    tallied(places(&terms(text, reading), words, rising, hints))
+}
+
+/// `counted` for each text.
+fn count_here(texts: &[Vec<u8>], reading: &Reading, words: &[Vec<u8>], rising: bool, hints: &[usize]) -> Vec<Vec<Spot>>
+    ensures {
+        rising ≡ specs.is_rising words.now → (rising ≡ false → hints.now ≡ []) → result ≡ map (specs.counted reading.now words.now) texts.now
+    }
+{
+    let mut out = Vec::with_capacity(texts.len());
+    for text in texts {
+        out.push(counted(text, reading, words, rising, hints));
+    }
+    out
+}
+
+/// The same on several threads.
+fn count_split(texts: &[Vec<u8>], reading: &Reading, words: &[Vec<u8>], rising: bool, hints: &[usize], threads: usize) -> Vec<Vec<Spot>>
+    ensures {
+        rising ≡ specs.is_rising words.now → (rising ≡ false → hints.now ≡ []) → result ≡ map (specs.counted reading.now words.now) texts.now
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return count_here(texts, reading, words, rising, hints);
+    }
+    let (front, back) = texts.split_at(texts.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || count_here(front, reading, words, rising, hints),
+        move || total_if { 2 < this-call.lock_limit } { count_split(back, reading, words, rising, hints, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+/// The words that have a column, and how texts are read. The words are in order after a fit, and are found faster then.
+#[derive(Clone, Drop)]
+pub struct Dictionary {
+    pub reading: Reading,
+    pub words: Vec<Vec<u8>>,
+}
+
+impl Dictionary {
+    /// A row for each text, with how often it has each word. Words without a column don't count.
+    pub fn count(&self, texts: &[Vec<u8>], threads: usize) -> Vec<Vec<Spot>>
+        ensures { result ≡ map (specs.counted self.now.reading self.now.words) texts.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let rising = is_rising(&self.words);
+        let hints = if rising { hints_for(&self.words, 4) } else { Vec::new() };
+        count_split(texts, &self.reading, &self.words, rising, &hints, threads)
+    }
+}
+
+// ---- Which words get a column
+
+/// So many times the same number.
+fn repeated(x: F, size: usize) -> Vec<F>
+    ensures { result ≡ table (λ _. x) size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(x);
+        i += 1;
+    }
+    out
+}
+
+/// The sum of each column.
+fn totals(rows: &[Vec<Spot>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.totals width rows.now }
+{
+    let mut out = repeated(0.0, width);
+    add_rows(&mut out, &repeated(1.0, rows.len()), rows);
+    out
+}
+
+/// Whether a word is in enough of the texts, and not in too many.
+fn allowed(often: usize, texts: usize, least: usize, most: usize) -> bool
+    ensures { result ≡ specs.allowed least most texts often }
+{
+    (least <= 1 || least <= often) && (texts <= most || often <= most)
+}
+
+/// A number for each word that is greater if the word occurs more often. It is 0 if the word isn't allowed.
+fn ranks(holders: &[usize], totals: &[F], texts: usize, least: usize, most: usize) -> Vec<usize>
+    ensures { result ≡ specs.ranks least most texts holders.now totals.now }
+{
+    let mut out = Vec::with_capacity(holders.len());
+    let mut j = 0;
+    while (j < holders.len()) & (j < totals.len()) {
+        out.push(if allowed(holders[j], texts, least, most) { key_of(totals[j]) as usize } else { 0 });
+        j += 1;
+    }
+    out
+}
+
+/// How many numbers are greater than this one.
+fn above(ranks: &[usize], cut: usize) -> usize
+    ensures { result ≡ specs.above cut ranks.now }
+{
+    let mut out = 0;
+    for &rank in ranks {
+        if cut < rank {
+            out += 1;
+        }
+    }
+    out
+}
+
+/// The words with a rank above the cut, and the first few of those at it.
+fn chosen(words: Vec<Vec<u8>>, ranks: &[usize], cut: usize, room: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.chosen cut room ranks.now words }
+{
+    let mut room = room;
+    let mut words = words;
+    let mut out = Vec::new();
+    let mut j = 0;
+    while (j < ranks.len()) & (j < words.len()) {
+        let rank = ranks[j];
+        if cut < rank {
+            out.push(take_word(&mut words, j));
+        } else if (rank == cut) & (0 < rank) & (0 < room) {
+            out.push(take_word(&mut words, j));
+            room -= 1;
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The words with the greatest ranks, at most so many. Of two words with the same rank, the first one goes first.
+fn best(words: Vec<Vec<u8>>, ranks: &[usize], limit: usize) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.best limit ranks.now words }
+{
+    if ranks.len() <= limit {
+        return chosen(words, ranks, 0, 0);
+    }
+    if limit == 0 {
+        return Vec::new();
+    }
+    let ordered = in_order(copied(ranks));
+    let cut = number_at(&ordered, ranks.len() - limit);
+    chosen(words, ranks, cut, limit.saturating_sub(above(ranks, cut)))
+}
+
+fn number_at(numbers: &[usize], i: usize) -> usize
+    ensures { result ≡ key_at i numbers.now }
+{
+    if i < numbers.len() { numbers[i] } else { 0 }
+}
+
+fn copied(numbers: &[usize]) -> Vec<usize>
+    ensures { result ≡ numbers.now }
+{
+    let mut out = Vec::with_capacity(numbers.len());
+    for &number in numbers {
+        out.push(number);
+    }
+    out
+}
+
+/// Makes a dictionary of texts.
+#[derive(Clone, Drop)]
+pub struct Counting {
+    pub reading: Reading,
+    /// In how many of the texts a word has to be, and in how many it may be.
+    pub least_texts: usize,
+    pub most_texts: usize,
+    /// How many words get a column: those that occur most often.
+    pub most_words: usize,
+    pub threads: usize,
+}
+
+/// Every word gets a column.
+pub fn plain_counting() -> Counting
+    ensures { result ≡ specs.plain_counting }
+{
+    Counting { reading: plain_reading(), least_texts: 1, most_texts: usize::MAX, most_words: usize::MAX, threads: 1 }
+}
+
+impl Counting {
+    /// The words of these texts that get a column.
+    pub fn dictionary(&self, texts: &[Vec<u8>]) -> Dictionary
+        ensures { result ≡ specs.dictionary self.now texts.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let words = gather(texts, &self.reading, self.threads);
+        let every = Dictionary { reading: copy_of(&self.reading), words };
+        if (self.least_texts <= 1) & (texts.len() <= self.most_texts) & (every.words.len() <= self.most_words) {
+            return every;
+        }
+        let rows = every.count(texts, self.threads);
+        let width = every.words.len();
+        let ranks = ranks(&holders(&rows, width), &totals(&rows, width), texts.len(), self.least_texts, self.most_texts);
+        let Dictionary { reading, words } = every;
+        Dictionary { reading, words: best(words, &ranks, self.most_words) }
+    }
+}
+
+/// A dictionary, and on how many threads it counts.
+#[derive(Drop)]
+pub struct Counter {
+    pub dictionary: Dictionary,
+    pub threads: usize,
+}
+
+/// A text becomes a row with the counts of its words.
+impl Transform for Counter {
+    type Input = u8;
+    type Output = Spot;
+
+    ghost changed = { λ it text. specs.counted it.dictionary.reading it.dictionary.words text };
+    ghost new_width = { λ it _. length it.dictionary.words };
+
+    fn transform_all(&self, texts: &[Vec<u8>]) -> Vec<Vec<Spot>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.dictionary.count(texts, self.threads)
+    }
+
+    fn width_after(&self, _width: usize) -> usize {
+        self.dictionary.words.len()
+    }
+}
+
+/// The words come from the texts of the fit alone. A text has no width, so any will do.
+impl Transformer for Counting {
+    type Input = u8;
+    type Output = Spot;
+    type Fitted = Counter;
+
+    ghost prepared = { λ it texts _. record { dictionary = specs.dictionary it texts; threads = it.threads } };
+
+    fn fit(&self, texts: &[Vec<u8>], _width: usize) -> Counter
+        total_if { 2 < this-call.lock_limit }
+    {
+        Counter { dictionary: self.dictionary(texts), threads: self.threads }
+    }
+}

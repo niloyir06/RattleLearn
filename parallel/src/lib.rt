@@ -69,6 +69,89 @@ pub fn run<J: Job + Sync>(job: &J, count: usize, threads: usize) -> Vec<J::Out>
     run_split(job, 0, count, if threads < count { threads } else { count })
 }
 
+// ---- Four parts at once
+
+/// Work whose parts are lists of numbers that are made faster four at a time, because a processor adds four numbers as
+/// fast as one.
+pub trait Quads {
+    ghost quad: { Self → ℕ → List Float };
+
+    /// Does part `i`.
+    fn one(&self, i: usize) -> Vec<F>
+        spec { λ run. total (λ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _. ⊤) run (λ _ self i result. result ≡ quad self.now i) };
+
+    /// Does the parts `a`, `b`, `c` and `d`, where some of them may be the same.
+    fn four(&self, a: usize, b: usize, c: usize, d: usize) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+        spec {
+            λ run. total (λ _ _ _ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _ _ _ _. ⊤) run
+              (λ _ self a b c d result. result ≡ (quad self.now a, quad self.now b, quad self.now c, quad self.now d))
+        };
+}
+
+/// Parts `start` to `end` on one thread.
+fn quads_here<J: Quads>(job: &J, start: usize, end: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.over (J-Quads.quad job.now) start (end - start) }
+    total_if { ⊤ }
+    panics_only_if { ⊥ }
+{
+    let mut out = Vec::new();
+    let mut i = start;
+    'fours: while (i < end) && (4 <= end - i) {
+        let (a, b, c, d) = job.four(i, i + 1, i + 2, i + 3);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    let left = if i < end { end - i } else { 0 };
+    if left == 3 {
+        let (a, b, c, _) = job.four(i, i + 1, i + 2, i + 2);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+    } else if left == 2 {
+        let (a, b, _, _) = job.four(i, i + 1, i + 1, i + 1);
+        out.push(a);
+        out.push(b);
+    } else if left == 1 {
+        out.push(job.one(i));
+    }
+    out
+}
+
+/// Parts `start` to `end`, where each thread but one gets a multiple of four.
+fn quads_split<J: Quads + Sync>(job: &J, start: usize, end: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.over (J-Quads.quad job.now) start (end - start) }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    if end <= start {
+        return Vec::new();
+    }
+    if (threads < 2) | (end - start < 5) {
+        return quads_here(job, start, end);
+    }
+    let share = (end - start - 1) / 4 / threads * 4 + 4;
+    let middle = start + share;
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || total_if { ⊤ } panics_only_if { ⊥ } { quads_here(job, start, middle) },
+        move || total_if { 2 < this-call.lock_limit } panics_only_if { ⊥ } { quads_split(job, middle, end, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+/// Does all parts of a job, on at most this many threads.
+pub fn run_quads<J: Quads + Sync>(job: &J, count: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.table (J-Quads.quad job.now) count }
+    total_if { 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    quads_split(job, 0, count, threads)
+}
+
 /// How many rows are answered at a time. That much stays in a processor's cache.
 const BLOCK: usize = 1024;
 

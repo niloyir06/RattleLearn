@@ -1,0 +1,177 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.density.crate.needs use
+    consider-returns-goal, core_at-returns-goal, grouped-loop-i-init-goal, grouped-returns-goal, label_at-returns-goal, nobody-loop-i-preserved-goal,
+    spread-loop-j-init-goal, spread-loop-j-preserved-goal, spread-loop-waiting-init-goal, spread-loop-waiting-preserved-goal, spread-returns-goal,
+    visit-returns-clause-labels-goal, visit-returns-clause-waiting-goal
+use Rattle.density.specs as specs
+from Rattle.density.specs.Growing use
+    Rests, Visits, consider_new, consider_old, core_found, core_past, free_here, free_past, frees, frees_visit, label_found, label_past, last_split, near_found, near_past,
+    rests_done, rests_start, standing_done, standing_start, visits_done, visits_next, visits_start
+from Rattle.math.specs.Tables use table_push
+from RattleGenerated.Prelude use Bool, None, Option, Some, cond, false, inl, inr, length, refl, true, ◌&&◌, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, length-append, set
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both a b held = grind_qf
+
+not_both : (a b : Bool) → a && b ≡ false → a ≡ true → b ≡ false
+not_both a b held one = grind_qf
+
+pub label_at-returns {𝓁} : label_at-returns-goal {𝓁}
+label_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ sym (label_found {labels = known.args.labels.now} known.args.i way.element-labels.is)
+  | inr way ↦ way.value-is ∙ sym (label_past known.args.labels.now known.args.i (omega only (way.if-i-len.is, known.len.ensures.value)))
+  ]
+
+pub core_at-returns {𝓁} : core_at-returns-goal {𝓁}
+core_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ way.value-is ∙ sym (core_found known.args.cores.now known.args.i way.element-cores.is)
+  | inr way ↦ way.value-is ∙ sym (core_past known.args.cores.now known.args.i (omega only (way.if-i-len.is, known.len.ensures.value)))
+  ]
+
+pub visit-returns-clause-labels {𝓁} : visit-returns-clause-labels-goal {𝓁}
+visit-returns-clause-labels known =
+  let labels : List (Option ℕ) = known.args.labels.old in
+  let j = known.args.j in
+  let new : List (Option ℕ) = set labels j (Some known.args.k) in
+  known.end-labels ∙ elim known.after-if-j-len.branch [
+      inl way ↦
+        way.labels-is ∙ sym (ap (λ test. cond test new labels)
+          (free_here labels j way.element-labels.is (omega only (way.if-j-len.is, known.len.ensures.value)) ∙ sym way.is_free.ensures.value ∙ way.if-is_free.is))
+    | inr way ↦
+        way.labels-is ∙ sym (ap (λ test. cond test new labels) (elim way.not-then-j-len.branch [
+            inl past ↦ free_past labels j (omega only (past.if-j-len.is, known.len.ensures.value))
+          | inr taken ↦ free_here labels j taken.element-labels.is (omega only (taken.if-j-len.is, known.len.ensures.value)) ∙ sym taken.is_free.ensures.value ∙ taken.if-is_free.is
+          ]))
+    ]
+
+pub visit-returns-clause-waiting {𝓁} : visit-returns-clause-waiting-goal {𝓁}
+visit-returns-clause-waiting known =
+  let labels : List (Option ℕ) = known.args.labels.old in
+  let j = known.args.j in
+  let old : List ℕ = known.args.waiting.old in
+  let is_core : Bool = specs.core_at j known.args.cores.now in
+  let joins : (free core' : Bool) → specs.free_at labels j ≡ free → is_core ≡ core' → cond free (cond core' [ j ] []) [] ≡ specs.joining labels known.args.cores.now j =
+    λ free core' free_is core_is. sym (λ k. cond (free_is k) (cond (core_is k) [ j ] []) []) in
+  elim known.after-if-j-len.branch [
+      inl way ↦
+        (let free = free_here labels j way.element-labels.is (omega only (way.if-j-len.is, known.len.ensures.value)) ∙ sym way.is_free.ensures.value ∙ way.if-is_free.is in
+         elim way.if-core_at.branch [
+             inl core ↦ core.push.ensures.value ∙ ap (λ l. old ++ l) (joins true true free (sym way.core_at.ensures.value ∙ core.if-core_at.is))
+           | inr plain ↦ plain.end-waiting ∙ sym (append-nil old) ∙ ap (λ l. old ++ l) (joins true false free (sym way.core_at.ensures.value ∙ plain.if-core_at.is))
+           ])
+    | inr way ↦
+        way.end-waiting ∙ sym (append-nil old) ∙ ap (λ l. old ++ l) (joins false is_core (elim way.not-then-j-len.branch [
+            inl past ↦ free_past labels j (omega only (past.if-j-len.is, known.len.ensures.value))
+          | inr taken ↦ free_here labels j taken.element-labels.is (omega only (taken.if-j-len.is, known.len.ensures.value)) ∙ sym taken.is_free.ensures.value ∙ taken.if-is_free.is
+          ]) refl)
+    ]
+
+pub nobody-loop-i-preserved {𝓁} : nobody-loop-i-preserved-goal {𝓁}
+nobody-loop-i-preserved known =
+  table_push (λ _. None) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result known.args.size None known.loop-i-test.is known.i.is known.push.ensures.value refl
+    known.loop-i.invariant
+
+-- ---- One cluster
+
+pub spread-loop-waiting-init {𝓁} : spread-loop-waiting-init-goal {𝓁}
+spread-loop-waiting-init known ready =
+  subst (λ w. Rests known.args.near.now known.args.cores.now known.args.labels.old known.args.labels.old known.args.start known.args.k w)
+    (sym (known.push.ensures.value ∙ ap (λ l. l ++ [ known.args.start ]) known.new-waiting.ensures.value))
+    (rests_start known.args.near.now known.args.cores.now known.args.labels.old known.args.start known.args.k ready)
+
+pub spread-loop-j-init {𝓁} : spread-loop-j-init-goal {𝓁}
+spread-loop-j-init known =
+  let waiting : List ℕ = known.loop-waiting.waiting in
+  let m = known.in-Some.field-0 in
+  let split : waiting ≡ known.borrow-pop.new ++ [ m ] =
+    last_split waiting m (sym known.pop.ensures.last ∙ known.in-Some.is) ∙ ap (λ l. l ++ [ m ]) (sym known.pop.ensures.rest) in
+  (omega, λ ready.
+    visits_start known.args.near.now known.args.cores.now known.args.labels.old known.loop-waiting.labels known.args.start known.args.k waiting known.borrow-pop.new m
+      _ split (near_found known.args.near.now m known.element-near.is ∙ sym known.into_iter.ensures.value) (known.loop-waiting.invariant ready))
+
+pub spread-loop-j-preserved {𝓁} : spread-loop-j-preserved-goal {𝓁}
+spread-loop-j-preserved known =
+  let near : List (List ℕ) = known.args.near.now in
+  let cores : List Bool = known.args.cores.now in
+  let old : List (Option ℕ) = known.args.labels.old in
+  let now : List (Option ℕ) = known.loop-j.labels in
+  let waiting : List ℕ = known.loop-j.waiting in
+  let k = known.args.k in
+  let m = known.in-Some.field-0 in
+  let j = known.in-Some-next.field-0.now in
+  let rest = known.borrow-next.new in
+  let split : known.loop-j.j-iterator ≡ j ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some-next.is) in
+  let size : length known.borrow-visit.new ≡ length waiting + length (specs.joining now cores j) =
+    ap length known.visit.ensures.waiting ∙ length-append waiting (specs.joining now cores j) in
+  (omega only (known.loop-j.invariant.0, ap frees known.visit.ensures.labels, size, frees_visit now cores k j),
+   λ ready.
+     subst (λ l. Visits near cores old l known.args.start k known.borrow-visit.new m rest) (sym known.visit.ensures.labels)
+       (subst (λ w. Visits near cores old (specs.visited now k j) known.args.start k w m rest) (sym known.visit.ensures.waiting)
+         (visits_next near cores old now known.args.start k waiting m j rest ready.0
+           (subst (Visits near cores old now known.args.start k waiting m) split (known.loop-j.invariant.1 ready)))))
+
+pub spread-loop-waiting-preserved {𝓁} : spread-loop-waiting-preserved-goal {𝓁}
+spread-loop-waiting-preserved known ready =
+  let near : List (List ℕ) = known.args.near.now in
+  let cores : List Bool = known.args.cores.now in
+  let old : List (Option ℕ) = known.args.labels.old in
+  let start = known.args.start in
+  let k = known.args.k in
+  let m = known.in-Some.field-0 in
+  elim known.if-m-len.branch [
+      inl way ↦
+        (let last : way.loop-j.j-iterator ≡ [] = grind_qf only (way.next.ensures.value, way.in-None-next.is) in
+         subst (λ l. Rests near cores old l start k known.if-m-len.waiting) (sym way.labels-is)
+           (subst (Rests near cores old way.loop-j.labels start k) (sym way.waiting-is)
+             (visits_done near cores old way.loop-j.labels start k way.loop-j.waiting m
+               (subst (Visits near cores old way.loop-j.labels start k way.loop-j.waiting m) last (way.loop-j.invariant.1 ready)))))
+    | inr way ↦
+        (let waiting : List ℕ = known.loop-waiting.waiting in
+         let split : waiting ≡ known.borrow-pop.new ++ [ m ] =
+           last_split waiting m (sym known.pop.ensures.last ∙ known.in-Some.is) ∙ ap (λ l. l ++ [ m ]) (sym known.pop.ensures.rest) in
+         subst (λ l. Rests near cores old l start k known.if-m-len.waiting) (sym way.labels-is)
+           (subst (Rests near cores old known.loop-waiting.labels start k) (sym way.waiting-is)
+             (visits_done near cores old known.loop-waiting.labels start k known.borrow-pop.new m
+               (visits_start near cores old known.loop-waiting.labels start k waiting known.borrow-pop.new m [] split
+                 (near_past near m (omega only (way.if-m-len.is, known.len.ensures.value))) (known.loop-waiting.invariant ready)))))
+    ]
+
+-- ---- All clusters
+
+pub consider-returns {𝓁} : consider-returns-goal {𝓁}
+consider-returns known standing inside =
+  let near : List (List ℕ) = known.args.near.now in
+  let cores : List Bool = known.args.cores.now in
+  let labels : List (Option ℕ) = known.args.labels.old in
+  let i = known.args.i in
+  let core_is : specs.core_at i cores ≡ known.core_at.result = sym known.core_at.ensures.value in
+  let free_is : specs.is_free (specs.label_at i labels) ≡ known.is_free.result = sym (known.is_free.ensures.value ∙ ap specs.is_free known.label_at.ensures.value) in
+  elim known.if-core_at-is_free.branch [
+      inl way ↦
+        (let tests = both known.core_at.result known.is_free.result way.if-core_at-is_free.is in
+         consider_new near cores labels way.borrow-visit-then-core_at-is_free.new way.borrow-spread.new known.args.labels.new known.args.seeds.old known.args.seeds.new i way.len-k.result
+           way.len-k.ensures.value way.visit.ensures.labels way.spread.ensures.value way.push.ensures.value (known.end-labels ∙ way.labels-is) inside
+           (core_is ∙ tests.0) (free_is ∙ tests.1) standing)
+    | inr way ↦
+        consider_old near cores labels known.args.labels.new known.args.seeds.old known.args.seeds.new i way.end-seeds (known.end-labels ∙ way.labels-is)
+          (λ core. free_is ∙ not_both known.core_at.result known.is_free.result way.if-core_at-is_free.is (sym core_is ∙ core)) standing
+    ]
+
+pub grouped-loop-i-init {𝓁} : grouped-loop-i-init-goal {𝓁}
+grouped-loop-i-init known =
+  subst (λ l. specs.Standing known.args.near.now known.args.cores l known.new-seeds.result 0) (sym (known.nobody-labels.ensures.value ∙ ap specs.nobody known.len.ensures.value))
+    (subst (λ s. specs.Standing known.args.near.now known.args.cores (specs.nobody (length known.args.cores)) s 0) (sym known.new-seeds.ensures.value)
+      (standing_start known.args.near.now known.args.cores))
+
+pub grouped-returns {𝓁} : grouped-returns-goal {𝓁}
+grouped-returns known =
+  standing_done known.args.near.now known.args.cores known.loop-i.labels known.loop-i.seeds known.loop-i.i (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.loop-i.invariant

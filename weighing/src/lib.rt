@@ -122,6 +122,7 @@ pub struct Balanced<E: Drop> {
 }
 
 impl<E: Weighted<Target = usize> + Drop> Estimator for Balanced<E> {
+    type Item = E::Item;
     type Target = usize;
     type Model = E::Model;
 
@@ -129,7 +130,7 @@ impl<E: Weighted<Target = usize> + Drop> Estimator for Balanced<E> {
         λ it rows targets width. E-Weighted.learned_weighted it.estimator rows targets (specs.by_class (specs.balanced targets it.classes) targets) width
     };
 
-    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<E::Model> {
+    fn fit(&self, rows: &[Vec<E::Item>], targets: &[usize], width: usize) -> Option<E::Model> {
         self.estimator.fit_weighted(rows, targets, &by_class(targets, &balanced(targets, self.classes)), width)
     }
 }
@@ -144,7 +145,7 @@ impl<E: Weighted<Target = usize> + Drop> Weighted for Balanced<E> {
             None
     };
 
-    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<E::Model> {
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[usize], weights: &[F], width: usize) -> Option<E::Model> {
         if !usable(weights, targets.len()) {
             return None;
         }
@@ -161,12 +162,13 @@ pub struct ClassWeighted<E: Drop> {
 }
 
 impl<E: Weighted<Target = usize> + Drop> Estimator for ClassWeighted<E> {
+    type Item = E::Item;
     type Target = usize;
     type Model = E::Model;
 
     ghost learned = { λ it rows targets width. E-Weighted.learned_weighted it.estimator rows targets (specs.by_class it.weights targets) width };
 
-    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<E::Model> {
+    fn fit(&self, rows: &[Vec<E::Item>], targets: &[usize], width: usize) -> Option<E::Model> {
         self.estimator.fit_weighted(rows, targets, &by_class(targets, &self.weights), width)
     }
 }
@@ -178,7 +180,7 @@ impl<E: Weighted<Target = usize> + Drop> Weighted for ClassWeighted<E> {
             (E-Weighted.learned_weighted it.estimator rows targets (specs.times weights (specs.by_class it.weights targets)) width) None
     };
 
-    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<E::Model> {
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[usize], weights: &[F], width: usize) -> Option<E::Model> {
         if !usable(weights, targets.len()) {
             return None;
         }

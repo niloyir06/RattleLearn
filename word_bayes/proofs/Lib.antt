@@ -1,0 +1,44 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use item
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use table_push
+from Rattle.spots.types use Spot
+from Rattle.word_bayes.crate.needs use class_sums-loop-i-preserved-goal, others-loop-j-preserved-goal
+use Rattle.word_bayes.specs as specs
+from RattleGenerated.Prelude use length, ◌≡◌
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop
+from std.List use List, append-nil, append_assoc, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub class_sums-loop-i-preserved {𝓁} : class_sums-loop-i-preserved-goal {𝓁}
+class_sums-loop-i-preserved known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let labels : List ℕ = known.args.labels.now in
+  let weights : List Float = known.args.weights.now in
+  let class : ℕ = known.args.class in
+  let i : ℕ = known.loop-i.i in
+  let added : known.borrow-deref_mut.new ≡ specs.added_if class known.loop-i.out known.element-labels.value known.element-weights.value known.element-rows.value =
+    sym known.deref_mut.ensures.after ∙ known.add_if.ensures.value
+      ∙ (λ k. specs.added_if class (known.deref_mut.ensures.before k) known.element-labels.value known.element-weights.value (known.deref.ensures.value k)) in
+  (λ k. specs.sums_from class (added k) (drop (known.i.is k) rows) (drop (known.i.is k) labels) (drop (known.i.is k) weights))
+    ∙ (λ k. specs.sums_from class known.loop-i.out (sym (drop_next rows i known.element-rows.is) k) (sym (drop_next labels i known.element-labels.is) k)
+        (sym (drop_next weights i known.element-weights.is) k))
+    ∙ known.loop-i.invariant
+
+pub others-loop-j-preserved {𝓁} : others-loop-j-preserved-goal {𝓁}
+others-loop-j-preserved known =
+  let all : List Float = known.args.all.now in
+  let sums : List Float = known.args.sums.now in
+  let j : ℕ = known.loop-j.j in
+  table_push (λ j. sub binary64 (add binary64 (item j all) known.args.alpha) (item j sums)) known.loop-j.out known.borrow-push.new j known.j.result (length all) _
+    (omega only (known.loop-j-test.is, known.len-2.ensures.value)) known.j.is known.push.ensures.value
+    (λ k. sub binary64 (add binary64 (item_found all j known.element-all.is k) known.args.alpha) (known.item.ensures.value k)) known.loop-j.invariant

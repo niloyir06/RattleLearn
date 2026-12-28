@@ -4,6 +4,9 @@
 //! `Transform`, which changes rows, and a `Pipeline` puts one in front of an estimator. A `Score` compares predictions
 //! with the truth.
 //!
+//! A row is a list of items. For most models an item is a number, `F`. For sparse rows it is a `Spot`, and a text is a row
+//! of bytes. So a pipeline can start with texts, and whatever works with any model works with that pipeline too.
+//!
 //! Each trait has a ghost function that says what an implementation computes. So the contract of generic code can say
 //! exactly what comes out, whichever model it is given.
 
@@ -18,43 +21,47 @@ use math::F;
 
 /// A model that has learned something, and has an answer for each row: a class or a number.
 pub trait Predictor {
+    /// What a row is made of.
+    type Item: Copy;
     type Answer: Copy;
 
-    ghost answer: { Self → List Float → Self-Answer };
+    ghost answer: { Self → List Self-Item → Self-Answer };
 
     /// The answer for each row.
-    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<Self::Answer>
+    fn predict_all(&self, rows: &[Vec<Self::Item>]) -> Vec<Self::Answer>
         ensures { result ≡ map (answer self.now) rows.now };
 }
 
 /// The settings of a model that learns from rows and their targets.
 pub trait Estimator {
+    /// What a row is made of.
+    type Item: Copy;
     type Target: Copy;
-    type Model: Predictor<Answer = Self::Target> + Drop;
+    type Model: Predictor<Item = Self::Item, Answer = Self::Target> + Drop;
 
-    ghost learned: { Self → List (List Float) → List Self-Target → ℕ → Option Self-Model };
+    ghost learned: { Self → List (List Self-Item) → List Self-Target → ℕ → Option Self-Model };
 
     /// The model for these rows of `width` columns. It is `None` if there is no good one.
-    fn fit(&self, rows: &[Vec<F>], targets: &[Self::Target], width: usize) -> Option<Self::Model>
+    fn fit(&self, rows: &[Vec<Self::Item>], targets: &[Self::Target], width: usize) -> Option<Self::Model>
         ensures { result ≡ learned self.now rows.now targets.now width };
 }
 
 /// An estimator that can count some rows more than others.
 pub trait Weighted: Estimator {
-    ghost learned_weighted: { Self → List (List Float) → List Self-Target → (weights : List Float) → ℕ → Option Self-Model };
+    ghost learned_weighted: { Self → List (List Self-Item) → List Self-Target → (weights : List Float) → ℕ → Option Self-Model };
 
     /// The model for these rows, where each counts as much as its weight says. A row of weight 2 counts as if it were
     /// there twice.
     ///
     /// It is `None` if there is no good one, and also if the weights aren't usable: there has to be one for each row, and
     /// none may be negative or a NaN, and their sum may be neither 0 nor infinite.
-    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[Self::Target], weights: &[F], width: usize) -> Option<Self::Model>
+    fn fit_weighted(&self, rows: &[Vec<Self::Item>], targets: &[Self::Target], weights: &[F], width: usize) -> Option<Self::Model>
         ensures { result ≡ learned_weighted self.now rows.now targets.now weights.now width };
 }
 
 /// The settings of a model that finds groups of rows by itself.
 pub trait Clusterer {
-    type Model: Predictor<Answer = usize> + Drop;
+    type Model: Predictor<Item = F, Answer = usize> + Drop;
 
     ghost grouped: { Self → List (List Float) → ℕ → Self-Model };
 
@@ -62,13 +69,27 @@ pub trait Clusterer {
         ensures { result ≡ grouped self.now rows.now width };
 }
 
+/// The settings of something that finds groups among the rows that it gets, but has no answer for others.
+pub trait Grouper {
+    /// Which answers are right for these rows.
+    ghost Grouping: { Self → List (List Float) → (groups : List (Option ℕ)) → Type 0 };
+
+    /// The group of each row, a number from 0. It is `None` for a row that is in no group.
+    fn groups(&self, rows: &[Vec<F>]) -> Vec<Option<usize>>
+        ensures { Grouping self.now rows.now result };
+}
+
 /// Something that has learned how to change a row.
 pub trait Transform {
-    ghost changed: { Self → List Float → List Float };
+    /// What a row is made of, before and after.
+    type Input: Copy;
+    type Output: Copy;
+
+    ghost changed: { Self → List Self-Input → List Self-Output };
     ghost new_width: { Self → ℕ → ℕ };
 
     /// Each row, changed.
-    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+    fn transform_all(&self, rows: &[Vec<Self::Input>]) -> Vec<Vec<Self::Output>>
         ensures { result ≡ map (changed self.now) rows.now };
 
     /// How many columns come out if `width` of them go in.
@@ -78,11 +99,14 @@ pub trait Transform {
 
 /// The settings of something that learns from rows how to change them.
 pub trait Transformer {
-    type Fitted: Transform + Drop;
+    /// What a row is made of, before and after.
+    type Input: Copy;
+    type Output: Copy;
+    type Fitted: Transform<Input = Self::Input, Output = Self::Output> + Drop;
 
-    ghost prepared: { Self → List (List Float) → ℕ → Self-Fitted };
+    ghost prepared: { Self → List (List Self-Input) → ℕ → Self-Fitted };
 
-    fn fit(&self, rows: &[Vec<F>], width: usize) -> Self::Fitted
+    fn fit(&self, rows: &[Vec<Self::Input>], width: usize) -> Self::Fitted
         ensures { result ≡ prepared self.now rows.now width };
 }
 
@@ -115,17 +139,19 @@ pub struct Piped<T: Drop, M: Drop> {
     pub model: M,
 }
 
-impl<T: Transform + Drop, M: Predictor + Drop> Predictor for Piped<T, M> {
+impl<T: Transform + Drop, M: Predictor<Item = T::Output> + Drop> Predictor for Piped<T, M> {
+    type Item = T::Input;
     type Answer = M::Answer;
 
     ghost answer = { λ it row. M-Predictor.answer it.model (T-Transform.changed it.transform row) };
 
-    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<M::Answer> {
+    fn predict_all(&self, rows: &[Vec<T::Input>]) -> Vec<M::Answer> {
         self.model.predict_all(&self.transform.transform_all(rows))
     }
 }
 
-impl<T: Transformer + Drop, E: Estimator + Drop> Estimator for Pipeline<T, E> {
+impl<T: Transformer + Drop, E: Estimator<Item = T::Output> + Drop> Estimator for Pipeline<T, E> {
+    type Item = T::Input;
     type Target = E::Target;
     type Model = Piped<T::Fitted, E::Model>;
 
@@ -138,7 +164,7 @@ impl<T: Transformer + Drop, E: Estimator + Drop> Estimator for Pipeline<T, E> {
             (E-Estimator.learned it.estimator) rows targets width
     };
 
-    fn fit(&self, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> Option<Piped<T::Fitted, E::Model>> {
+    fn fit(&self, rows: &[Vec<T::Input>], targets: &[E::Target], width: usize) -> Option<Piped<T::Fitted, E::Model>> {
         let transform = self.transformer.fit(rows, width);
         let changed = transform.transform_all(rows);
         match self.estimator.fit(&changed, targets, transform.width_after(width)) {
@@ -149,7 +175,7 @@ impl<T: Transformer + Drop, E: Estimator + Drop> Estimator for Pipeline<T, E> {
 }
 
 /// The weights go to the estimator. The transformer learns from all rows alike.
-impl<T: Transformer + Drop, E: Weighted + Drop> Weighted for Pipeline<T, E> {
+impl<T: Transformer + Drop, E: Weighted<Item = T::Output> + Drop> Weighted for Pipeline<T, E> {
     ghost learned_weighted = {
         λ it rows targets weights width.
           specs.joined
@@ -161,7 +187,7 @@ impl<T: Transformer + Drop, E: Weighted + Drop> Weighted for Pipeline<T, E> {
 
     fn fit_weighted(
         &self,
-        rows: &[Vec<F>],
+        rows: &[Vec<T::Input>],
         targets: &[E::Target],
         weights: &[F],
         width: usize,

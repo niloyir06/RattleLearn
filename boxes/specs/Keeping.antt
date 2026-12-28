@@ -1,0 +1,339 @@
+-- What dividing rows, sorting places and leaving out boxes keep.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.binning.specs use sorted
+from Rattle.binning.specs.Sorting use Rising, Starts, sorted_moves, sorted_rising
+from Rattle.boxes.specs use
+    AllGood, Between, Finite, Good, Holds, Inside, Moved, Side, bound, bound_from, box_of, gap, is_high, is_low, kept, lines, near, picked, places, point_box, side_at, widened, widened_by,
+    wider, within
+from Rattle.boxes.specs.Bounds use left_out
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, has_some
+from Rattle.math.specs use forget_nan_bits, fused, item, squared_distance, zero
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Order use le_of_lt, le_self, le_trans, lt_of_not_le
+from Rattle.math.specs.Tables use length-over, over, over_next, over_shift, table, table_same
+from Rattle.core.specs.Numbers.Simd use floats
+from Rattle.neighbors.specs use group_reaches, is_full, reach
+from Rattle.neighbors.specs.Packing use Reaching, floats_table
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, fin, inf, nan
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, length, take
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, Permᴰ, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+use std.List.Permᴰ as Permᴰ
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Keeping some places
+
+pub kept_append : (test : ℕ → Bool) (xs ys : List ℕ) → kept test (xs ++ ys) ≡ kept test xs ++ kept test ys
+kept_append test [] ys = refl
+kept_append test (x ∷ xs) ys = go (kept_append test xs ys) (test x)
+  where
+    go : kept test (xs ++ ys) ≡ kept test xs ++ kept test ys → (here : Bool) →
+      cond here (x ∷ kept test (xs ++ ys)) (kept test (xs ++ ys)) ≡ cond here (x ∷ kept test xs) (kept test xs) ++ kept test ys
+    go rest true = ap (λ l. x ∷ l) rest
+    go rest false = rest
+
+pub kept_none : (test : ℕ → Bool) (xs : List ℕ) → All (λ x. test x ≡ false) xs → kept test xs ≡ []
+kept_none test [] _ = refl
+kept_none test (x ∷ xs) all = ap (λ here. cond here (x ∷ kept test xs) (kept test xs)) all.0 ∙ kept_none test xs all.1
+
+pub kept_moves : (test : ℕ → Bool) {xs ys : List ℕ} → Permᴰ xs ys → Permᴰ (kept test xs) (kept test ys)
+kept_moves test Permᴰ.nil = Permᴰ.nil
+kept_moves test (Permᴰ.cons {a} {b} {l₁} {l₂} same rest) =
+  subst (λ y. Permᴰ (kept test (a ∷ l₁)) (kept test (y ∷ l₂))) same (go (kept_moves test rest) (test a))
+  where
+    go : Permᴰ (kept test l₁) (kept test l₂) → (here : Bool) → Permᴰ (cond here (a ∷ kept test l₁) (kept test l₁)) (cond here (a ∷ kept test l₂) (kept test l₂))
+    go moved true = Permᴰ.cons refl moved
+    go moved false = moved
+kept_moves test (Permᴰ.swap {a} {b} {a'} {b'} {l} one other) =
+  subst (λ y. Permᴰ (kept test (a ∷ b ∷ l)) (kept test (y ∷ b' ∷ l))) other
+    (subst (λ y. Permᴰ (kept test (a ∷ b ∷ l)) (kept test (b ∷ y ∷ l))) one (go (test a) (test b)))
+  where
+    go : (here there : Bool) →
+      Permᴰ (cond here (a ∷ cond there (b ∷ kept test l) (kept test l)) (cond there (b ∷ kept test l) (kept test l)))
+        (cond there (b ∷ cond here (a ∷ kept test l) (kept test l)) (cond here (a ∷ kept test l) (kept test l)))
+    go true true = Permᴰ.swap refl refl
+    go true false = Permᴰ.refl _
+    go false true = Permᴰ.refl _
+    go false false = Permᴰ.refl _
+kept_moves test (Permᴰ.trans first second) = Permᴰ.trans (kept_moves test first) (kept_moves test second)
+
+starts_kept : (test : ℕ → Bool) (x start count : ℕ) → x ≤ start → Starts x (kept test (over (λ i. i) start count))
+starts_kept test x start none _ = tt
+starts_kept test x start (suc count) low = go (starts_kept test x (start + 1) count omega) (test start)
+  where
+    go : Starts x (kept test (over (λ i. i) (start + 1) count)) → (here : Bool) →
+      Starts x (cond here (start ∷ kept test (over (λ i. i) (start + 1) count)) (kept test (over (λ i. i) (start + 1) count)))
+    go rest true = low
+    go rest false = rest
+
+rising_kept : (test : ℕ → Bool) (start count : ℕ) → Rising (kept test (over (λ i. i) start count))
+rising_kept test start none = tt
+rising_kept test start (suc count) = go (rising_kept test (start + 1) count) (test start)
+  where
+    go : Rising (kept test (over (λ i. i) (start + 1) count)) → (here : Bool) → Rising (cond here (start ∷ kept test (over (λ i. i) (start + 1) count)) (kept test (over (λ i. i) (start + 1) count)))
+    go rest true = (starts_kept test start (start + 1) count omega, rest)
+    go rest false = rest
+
+-- The places that a tree gives, in order, are those that a search through all rows gives.
+pub sorted_kept : (test : ℕ → Bool) (count : ℕ) (found : List ℕ) → Moved (places count) found → sorted (kept test found) ≡ kept test (places count)
+sorted_kept test count found moved =
+  sym (sorted_moves (kept_moves test moved)) ∙ sorted_rising (kept test (places count)) (rising_kept test 0 count)
+
+-- ---- Dividing
+
+pub parted_moves : (test : ℕ → Bool) (xs : List ℕ) → Moved xs (kept test xs ++ kept (λ x. not (test x)) xs)
+parted_moves test [] = Permᴰ.nil
+parted_moves test (x ∷ xs) = go (parted_moves test xs) (test x)
+  where
+    others : List ℕ
+    others = kept (λ x. not (test x)) xs
+    go : Permᴰ xs (kept test xs ++ others) → (here : Bool) → Permᴰ (x ∷ xs) (cond here (x ∷ kept test xs) (kept test xs) ++ cond (not here) (x ∷ others) others)
+    go rest true = Permᴰ.cons refl rest
+    go rest false = Permᴰ.trans (Permᴰ.cons refl rest) (Permᴰ.symm (Permᴰ.middle x (kept test xs) others))
+
+pub all_moves : (Q : ℕ → Type 0) {xs ys : List ℕ} → Permᴰ xs ys → All Q xs → All Q ys
+all_moves Q Permᴰ.nil all = tt
+all_moves Q (Permᴰ.cons same rest) all = (subst Q same all.0, all_moves Q rest all.1)
+all_moves Q (Permᴰ.swap one other) all = (subst Q other all.1.0, (subst Q one all.0, all.1.1))
+all_moves Q (Permᴰ.trans first second) all = all_moves Q second (all_moves Q first all)
+
+pub all_kept : (Q : ℕ → Type 0) (test : ℕ → Bool) (xs : List ℕ) → All Q xs → All Q (kept test xs)
+all_kept Q test [] _ = tt
+all_kept Q test (x ∷ xs) all = go (all_kept Q test xs all.1) (test x)
+  where
+    go : All Q (kept test xs) → (here : Bool) → All Q (cond here (x ∷ kept test xs) (kept test xs))
+    go rest true = (all.0, rest)
+    go rest false = rest
+
+pub all_over : (Q : ℕ → Type 0) (start count : ℕ) → ((i : ℕ) → start ≤ i → i < start + count → Q i) → All Q (over (λ i. i) start count)
+all_over Q start none _ = tt
+all_over Q start (suc count) each = (each start omega omega, all_over Q (start + 1) count (λ i low high. each i omega omega))
+
+-- Both parts of a list may be moved.
+moved_front : {xs ys : List ℕ} (more : List ℕ) → Permᴰ xs ys → Permᴰ (xs ++ more) (ys ++ more)
+moved_front more Permᴰ.nil = Permᴰ.refl more
+moved_front more (Permᴰ.cons same rest) = Permᴰ.cons same (moved_front more rest)
+moved_front more (Permᴰ.swap one other) = Permᴰ.swap one other
+moved_front more (Permᴰ.trans first second) = Permᴰ.trans (moved_front more first) (moved_front more second)
+
+moved_back : (front : List ℕ) {xs ys : List ℕ} → Permᴰ xs ys → Permᴰ (front ++ xs) (front ++ ys)
+moved_back [] moved = moved
+moved_back (x ∷ front) moved = Permᴰ.cons refl (moved_back front moved)
+
+pub parts_move : (test : ℕ → Bool) (xs : List ℕ) {low high : List ℕ} → Moved (kept test xs) low → Moved (kept (λ x. not (test x)) xs) high → Moved xs (low ++ high)
+parts_move test xs {low = low} moved moved' =
+  Permᴰ.trans (parted_moves test xs) (Permᴰ.trans (moved_front (kept (λ x. not (test x)) xs) moved) (moved_back low moved'))
+
+-- ---- Boxes
+
+itself : (x : Float) → Finite x → le x x ≡ true
+itself (fin false _ _) _ = grind_qf
+itself (fin true _ _) _ = grind_qf
+itself (inf _) _ = grind_qf
+itself (nan _ _ _) held = absurd (grind_qf only (held.0))
+
+le_of_not_lt : (x y : Float) → Finite x → Finite y → lt x y ≡ false → le y x ≡ true
+le_of_not_lt x y x_held y_held fails = go (le y x) refl
+  where
+    go : (test : Bool) → le y x ≡ test → test ≡ true
+    go true _ = refl
+    go false below = absurd (grind_qf only (lt_of_not_le y x (itself y y_held) (itself x x_held) below, fails))
+
+chosen : (P : Float → Type 0) (test : Bool) (a b : Float) → (test ≡ true → P a) → (test ≡ false → P b) → P (cond test a b)
+chosen P true a b one _ = one refl
+chosen P false a b _ other = other refl
+
+-- A wider interval still has what the old one had.
+between_keeps : (side : Side) (x y : Float) → Finite x → Between side y → Between (wider side x) y
+between_keeps side x y x_held (low, high, low_held, high_held, y_held) =
+  (chosen (λ z. le z y ≡ true) (lt x side.0) x side.0 (λ below. le_trans x side.0 y (le_of_lt x side.0 below) low) (λ _. low),
+   chosen (λ z. le y z ≡ true) (lt side.1 x) x side.1 (λ above. le_trans y side.1 x high (le_of_lt side.1 x above)) (λ _. high),
+   chosen Finite (lt x side.0) x side.0 (λ _. x_held) (λ _. low_held),
+   chosen Finite (lt side.1 x) x side.1 (λ _. x_held) (λ _. high_held), y_held)
+
+between_takes : (side : Side) (x : Float) → Finite x → Finite side.0 → Finite side.1 → Between (wider side x) x
+between_takes side x x_held low_held high_held =
+  (chosen (λ z. le z x ≡ true) (lt x side.0) x side.0 (λ _. itself x x_held) (λ fails. le_of_not_lt x side.0 x_held low_held fails),
+   chosen (λ z. le x z ≡ true) (lt side.1 x) x side.1 (λ _. itself x x_held) (λ fails. le_of_not_lt side.1 x high_held x_held fails),
+   chosen Finite (lt x side.0) x side.0 (λ _. x_held) (λ _. low_held),
+   chosen Finite (lt side.1 x) x side.1 (λ _. x_held) (λ _. high_held), x_held)
+
+widened_step : (side : Side) (sides : List Side) (x : Float) (row : List Float) → widened (side ∷ sides) (x ∷ row) ≡ wider side x ∷ widened sides row
+widened_step side sides x row =
+  ap (λ l. wider side x ∷ l) (over_shift (λ j. wider (side_at j (side ∷ sides)) (item j (x ∷ row))) 0 (length sides))
+
+Valid : List Side → Type 0
+Valid sides = All (λ side. Finite side.0 × Finite side.1) sides
+
+inside_valid : (sides : List Side) (row : List Float) → Inside sides row → Valid sides × (length sides ≡ length row)
+unfolding Valid
+inside_valid [] [] _ = (tt, refl)
+inside_valid [] (_ ∷ _) never = absurd never
+inside_valid (_ ∷ _) [] never = absurd never
+inside_valid (side ∷ sides) (x ∷ row) inside =
+  let rest = inside_valid sides row inside.1 in
+  (((inside.0.2, inside.0.3), rest.0), ap suc rest.1)
+
+inside_keeps : (sides : List Side) (row other : List Float) → All Finite row → length row ≡ length sides → Inside sides other → Inside (widened sides row) other
+inside_keeps [] row [] _ _ _ = tt
+inside_keeps [] row (_ ∷ _) _ _ never = absurd never
+inside_keeps (_ ∷ _) row [] _ _ never = absurd never
+inside_keeps (_ ∷ _) [] (_ ∷ _) _ long _ = absurd omega
+inside_keeps (side ∷ sides) (x ∷ row) (y ∷ other) good long inside =
+  subst (λ l. Inside l (y ∷ other)) (sym (widened_step side sides x row))
+    (between_keeps side x y good.0 inside.0, inside_keeps sides row other good.1 (omega only (long)) inside.1)
+
+inside_takes : (sides : List Side) (row : List Float) → All Finite row → length row ≡ length sides → Valid sides → Inside (widened sides row) row
+unfolding Valid
+inside_takes [] [] _ _ _ = tt
+inside_takes [] (_ ∷ _) _ long _ = absurd omega
+inside_takes (_ ∷ _) [] _ long _ = absurd omega
+inside_takes (side ∷ sides) (x ∷ row) good long valid =
+  subst (λ l. Inside l (x ∷ row)) (sym (widened_step side sides x row))
+    (between_takes side x good.0 valid.0.0 valid.0.1, inside_takes sides row good.1 (omega only (long)) valid.1)
+
+point_inside : (row : List Float) → All Finite row → Inside (point_box row) row
+point_inside [] _ = tt
+point_inside (x ∷ row) good = ((itself x good.0, itself x good.0, good.0, good.0, good.0), point_inside row good.1)
+
+widened_keeps : (width : ℕ) (rows : List (List Float)) (sides : List Side) (row : List Float) (rest : List ℕ) → length row ≡ width → AllGood width rows rest →
+  Inside sides row → Inside (widened_by sides rows rest) row
+widened_keeps width rows sides row [] _ _ inside = inside
+widened_keeps width rows sides row (i ∷ rest) long good inside =
+  widened_keeps width rows (widened sides (line i rows)) row rest long good.1
+    (inside_keeps sides (line i rows) row good.0.1 (good.0.0 ∙ sym long ∙ sym (inside_valid sides row inside).1) inside)
+
+widened_all : (width : ℕ) (rows : List (List Float)) (sides : List Side) (rest : List ℕ) → Valid sides → length sides ≡ width → AllGood width rows rest →
+  All (Holds width rows (widened_by sides rows rest)) rest
+widened_all width rows sides [] _ _ _ = tt
+widened_all width rows sides (i ∷ rest) valid long good =
+  let taken : Inside (widened sides (line i rows)) (line i rows) = inside_takes sides (line i rows) good.0.1 (good.0.0 ∙ sym long) valid in
+  let after = inside_valid (widened sides (line i rows)) (line i rows) taken in
+  ((widened_keeps width rows (widened sides (line i rows)) (line i rows) rest good.0.0 good.1 taken, good.0.0),
+   widened_all width rows (widened sides (line i rows)) rest after.0 (after.1 ∙ good.0.0) good.1)
+
+pub box_holds : (width : ℕ) (rows : List (List Float)) (xs : List ℕ) → AllGood width rows xs → All (Holds width rows (box_of rows xs)) xs
+box_holds width rows [] _ = tt
+box_holds width rows (i ∷ rest) good =
+  let start = inside_valid (point_box (line i rows)) (line i rows) (point_inside (line i rows) good.0.1) in
+  widened_all width rows (point_box (line i rows)) (i ∷ rest) start.0 (start.1 ∙ good.0.0) good
+
+-- ---- Searching
+
+pub box_left_out : (width : ℕ) (rows : List (List Float)) (point : List Float) (limit : Float) (sides : List Side) (xs : List ℕ) → Good width point →
+  All (Holds width rows sides) xs → lt limit (bound point sides) ≡ true → kept (near point rows limit) xs ≡ []
+box_left_out width rows point limit sides xs good inside far = kept_none (near point rows limit) xs (go xs inside)
+  where
+    go : (xs : List ℕ) → All (Holds width rows sides) xs → All (λ i. near point rows limit i ≡ false) xs
+    go [] _ = tt
+    go (i ∷ xs) all = (left_out limit point (line i rows) sides good.1 (good.0 ∙ sym all.0.1) all.0.0 far, go xs all.1)
+
+pub picked_nothing : (limit : Float) (xs : List ℕ) → picked limit xs [] ≡ []
+picked_nothing limit [] = refl
+picked_nothing limit (_ ∷ _) = refl
+
+pub picked_append : (limit : Float) (xs : List ℕ) (ds es : List Float) →
+  picked limit xs (ds ++ es) ≡ picked limit xs ds ++ picked limit (drop (length ds) xs) es
+picked_append limit [] [] es = refl
+picked_append limit [] (_ ∷ _) es = refl
+picked_append limit (x ∷ xs) [] es = refl
+picked_append limit (x ∷ xs) (d ∷ ds) es = go (picked_append limit xs ds es) (le d limit)
+  where
+    go : picked limit xs (ds ++ es) ≡ picked limit xs ds ++ picked limit (drop (length ds) xs) es → (here : Bool) → cond here (x ∷ picked limit xs (ds ++ es)) (picked limit xs (ds ++ es))
+      ≡ cond here (x ∷ picked limit xs ds) (picked limit xs ds) ++ picked limit (drop (length ds) xs) es
+    go rest true = ap (λ l. x ∷ l) rest
+    go rest false = rest
+
+picked_take : (limit : Float) (xs : List ℕ) (ds : List Float) → picked limit xs ds ≡ picked limit xs (take (length xs) ds)
+picked_take limit [] ds = refl
+picked_take limit (x ∷ xs) [] = refl
+picked_take limit (x ∷ xs) (d ∷ ds) = ap (λ l. cond (le d limit) (x ∷ l) l) (picked_take limit xs ds)
+
+picked_kept : (limit : Float) (rows : List (List Float)) (point : List Float) (xs : List ℕ) →
+  picked limit xs (map (squared_distance point) (lines rows xs)) ≡ kept (near point rows limit) xs
+picked_kept limit rows point [] = refl
+picked_kept limit rows point (x ∷ xs) = ap (λ l. cond (near point rows limit x) (x ∷ l) l) (picked_kept limit rows point xs)
+
+pub length-lines : (rows : List (List Float)) (xs : List ℕ) → length (lines rows xs) ≡ length xs
+length-lines rows [] = refl
+length-lines rows (x ∷ xs) = ap suc (length-lines rows xs)
+
+-- One distance, for the place at `n`.
+pub picked_one : (limit : Float) (xs : List ℕ) (n x : ℕ) (d : Float) (more : List Float) → get_elem? xs n ≡ some x → le d limit ≡ true →
+  picked limit (drop n xs) (d ∷ more) ≡ x ∷ picked limit (drop (n + 1) xs) more
+picked_one limit xs n x d more there under =
+  ap (λ l. picked limit l (d ∷ more)) (drop_next xs n there) ∙ ap (λ test. cond test (x ∷ picked limit (drop (n + 1) xs) more) (picked limit (drop (n + 1) xs) more)) under
+
+pub picked_none : (limit : Float) (xs : List ℕ) (n : ℕ) (d : Float) (more : List Float) → n < length xs → le d limit ≡ false →
+  picked limit (drop n xs) (d ∷ more) ≡ picked limit (drop (n + 1) xs) more
+picked_none limit xs n d more inside over =
+  let there = has_some xs n inside in
+  ap (λ l. picked limit l (d ∷ more)) (drop_next xs n there.1) ∙ ap (λ test. cond test (there.0 ∷ picked limit (drop (n + 1) xs) more) (picked limit (drop (n + 1) xs) more)) over
+
+pub drop_past : (xs : List ℕ) (m n : ℕ) → (m ≡ n) ⊎ ((length xs ≤ m) × (length xs ≤ n)) → drop m xs ≡ drop n xs
+drop_past xs m n (inl same) = ap (λ n. drop n xs) same
+drop_past xs m n (inr past) = drop_of_length-le xs past.0 ∙ sym (drop_of_length-le xs past.1)
+
+-- A loop that keeps some indices.
+pub kept_step : (test : ℕ → Bool) (out new all : List ℕ) (i next n : ℕ) (b : Bool) → i < n → next ≡ i + 1 → test i ≡ b → new ≡ out ++ cond b [ i ] [] →
+  out ++ kept test (over (λ i. i) i (n - i)) ≡ all → new ++ kept test (over (λ i. i) next (n - next)) ≡ all
+kept_step test out new all i next n b inside step is new_is so_far =
+  (λ k. new_is k ++ kept test (over (λ i. i) (step k) (n - step k)))
+    ∙ append_assoc out (cond b [ i ] []) (kept test (over (λ i. i) (i + 1) (n - (i + 1))))
+    ∙ ap (λ l. out ++ l) (split b ∙ sym (ap (λ b. cond b (i ∷ later) later) is) ∙ sym (ap (kept test) (over_next (λ i. i) i n inside)))
+    ∙ so_far
+  where
+    later : List ℕ
+    later = kept test (over (λ i. i) (i + 1) (n - (i + 1)))
+    split : (b : Bool) → cond b [ i ] [] ++ later ≡ cond b (i ∷ later) later
+    split true = refl
+    split false = refl
+
+pub side_found : (sides : List Side) (j : ℕ) {side : Side} → get_elem? sides j ≡ some side → side_at j sides ≡ side
+side_found [] j found = absurd grind_qf
+side_found (_ ∷ _) none found = grind_qf only (found)
+side_found (_ ∷ sides) (suc j) found = side_found sides j found
+
+pub side_past : (sides : List Side) (j : ℕ) → length sides ≤ j → side_at j sides ≡ (zero, zero)
+side_past [] j _ = refl
+side_past (_ ∷ _) none past = absurd omega
+side_past (_ ∷ sides) (suc j) past = side_past sides j omega
+
+pub bound_next : (point : List Float) (sides : List Side) (total total' all x : Float) (j next : ℕ) {side : Side} → get_elem? point j ≡ some x → get_elem? sides j ≡ some side →
+  next ≡ j + 1 → total' ≡ fused (gap side x) (gap side x) total → bound_from total (drop j point) (drop j sides) ≡ all →
+  bound_from total' (drop next point) (drop next sides) ≡ all
+bound_next point sides total total' all x j next at_point at_sides step is so_far =
+  (λ k. bound_from (is k) (drop (step k) point) (drop (step k) sides))
+    ∙ sym (λ k. bound_from total (drop_next point j at_point k) (drop_next sides j at_sides k)) ∙ so_far
+
+-- At the end of either list, the sums are the distances.
+pub reaching_ended : (p out x : List Float) (packed : List (List Float)) (j : ℕ) → Reaching p x packed j → (length x ≤ j) ⊎ (length packed ≤ j) →
+  out ≡ p → length p ≡ 8 → table (λ i. forget_nan_bits (item i out)) 8 ≡ group_reaches packed x
+reaching_ended p out x packed j reaching ends out_is eight =
+  sym (ap (table (λ i. forget_nan_bits (item i out))) (ap length out_is ∙ eight)) ∙ sym (floats_table out) ∙ ap floats out_is ∙ reaching.1
+    ∙ table_same _ _ 8 (λ i _. sym (stop (reaching.0 i) (drop j x) (drop j packed) i (elim ends [
+        inl past ↦ inl (drop_of_length-le x past)
+      | inr past ↦ inr (drop_of_length-le packed past) ])) ∙ reaching.2 i)
+  where
+    stop : (total : Float) (x : List Float) (packed : List (List Float)) (i : ℕ) → (x ≡ []) ⊎ (packed ≡ []) → reach total x packed i ≡ total
+    stop total [] packed i _ = refl
+    stop total (_ ∷ _) [] i _ = refl
+    stop total (_ ∷ _) (_ ∷ _) i never = absurd (elim never [ inl is ↦ grind_qf only (is) | inr is ↦ grind_qf only (is) ])
+
+-- What the packed distances of a leaf say.
+pub leaf_kept : (limit : Float) (rows : List (List Float)) (point : List Float) (xs : List ℕ) (ds : List Float) →
+  take (length (lines rows xs)) ds ≡ map (squared_distance point) (lines rows xs) → picked limit xs ds ≡ kept (near point rows limit) xs
+leaf_kept limit rows point xs ds are =
+  picked_take limit xs ds ∙ ap (λ n. picked limit xs (take n ds)) (sym (length-lines rows xs)) ∙ ap (picked limit xs) are ∙ picked_kept limit rows point xs
+
+pub lines_full : (width : ℕ) (rows : List (List Float)) (xs : List ℕ) → AllGood width rows xs → is_full (lines rows xs) width ≡ true
+lines_full width rows [] _ = refl
+lines_full width rows (x ∷ xs) good =
+  ap (λ test. cond test (is_full (lines rows xs) width) false) (let e : eqb (length (line x rows)) width ≡ true = grind only (good.0.0) in e)
+    ∙ lines_full width rows xs good.1

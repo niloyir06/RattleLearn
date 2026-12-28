@@ -1,7 +1,7 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, min, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.algebra.specs use add_scaled, line, product, zeros
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.math.specs use argmax, fused, item
@@ -11,14 +11,17 @@ from Rattle.algebra.specs.Sums use scale_all
 from Rattle.math.specs.Tables use Filled, fill_done, fill_length, fill_next, fill_reads, length-over, over, table_push
 from Rattle.reduction.crate.needs use
     impl-Projection-change-fours-preserved-goal, impl-Projection-change-ones-preserved-goal,
+    add_ahead-returns-goal, cross-returns-goal, reflect-loop-i-preserved-goal,
     greatest-loop-k-preserved-goal, mixed-in_bounds-value-2-goal, mixed-in_bounds-value-goal, mixed-long-preserved-goal, mixed-returns-goal,
     mixed-returns-then-len-size-goal, mixed-short-preserved-goal, put-returns-goal, turn_both-loop-j-preserved-goal, turn-returns-then-len-len-goal, put_item-returns-goal, front_of-returns-goal, add_front-returns-goal, strike-loop-i-preserved-goal, strike-returns-goal, flip-loop-i-preserved-goal, flip-returns-goal, bent-loop-k-preserved-goal, chase-loop-first-preserved-goal
 use Rattle.reduction.specs as specs
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Rattle.linear.types use Linear
+from Rattle.reduction.types use Paired
 from native.List use drop, get_elem?
-from RattleGenerated.Prelude use Some, Bool, [], cond, false, inl, inr, length, refl, true, ◌++◌, ◌∷◌, ◌≡◌
-from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleGenerated.Prelude use Some, Bool, [], cond, false, inl, inr, length, refl, true, ◌&&◌, ◌++◌, ◌∷◌, ◌≡◌
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from Rattle.core.specs.Numbers.F64 use abs
 from RattleIeee.Compare use lt
 from native.Bool use leb
 from RattleGenerated.Prelude use ◌⊎◌
@@ -382,3 +385,127 @@ chase-loop-first-preserved known =
      ∙ ap (λ n. specs.waves first n (known.loop-first.at, known.loop-first.wave))
          (let e : suc (now - first) ≡ next - first = omega only (low, known.loop-first-test.is, known.i.is) in e)
      ∙ known.loop-first.invariant.1)
+
+-- ---- The exact way
+
+pub add_ahead-returns {𝓁} : add_ahead-returns-goal {𝓁}
+add_ahead-returns known =
+  let row : List Float = known.args.row.old in
+  let count : ℕ = known.args.count in
+  let added : List Float → List Float = λ l. add_scaled l known.args.factor known.args.xs.now in
+  elim known.if-count-len.branch [
+    inl way ↦ known.end-row ∙ way.row-is ∙ way.index.ensures.value.1
+      ∙ ap (λ l. l ++ drop count row) (way.end-value ∙ way.add_scaled.ensures.value ∙ ap added way.index.ensures.value.0)
+  | inr way ↦
+      let past : length row ≤ count = omega only (way.if-count-len.is, known.len.ensures.value) in
+      known.end-row ∙ way.row-is ∙ way.add_scaled-else-count-len.ensures.value ∙ sym (append-nil (added row))
+        ∙ (λ k. added (sym (take_of_length-le row {i = count} past) k) ++ sym (drop_of_length-le row {i = count} past) k)
+  ]
+
+pub reflect-loop-i-preserved {𝓁} : reflect-loop-i-preserved-goal {𝓁}
+reflect-loop-i-preserved known =
+  let cols : List (List Float) = known.args.cols.old in
+  let across : List Float = known.args.across.now in
+  let i : ℕ = known.loop-i.i in
+  let f = specs.reflected_line across known.product-there.result known.args.by cols in
+  let before : i < known.args.count = grind only (known.loop-i-test.is) in
+  let within : i < known.len.result = grind only (known.loop-i-test.is) in
+  let inside : i < length cols = omega only (within, known.len.ensures.value, known.loop-i.cols-keeps_length) in
+  let filled : Filled f known.loop-i.cols cols i = known.loop-i.invariant.1 in
+  let old : line i cols ≡ known.element-cols.value =
+    line_found cols i (sym (fill_reads f known.loop-i.cols cols i filled inside) ∙ known.element-cols.is) in
+  (omega only (before, known.i.is),
+   fill_next f known.loop-i.cols cols i known.i.result _ filled inside
+    (sym known.deref_mut.ensures.after ∙ known.add_ahead.ensures.value
+      ∙ (λ k. specs.ahead_added (known.len-2.ensures.value k)
+          ((known.factor.is
+            ∙ (λ j. sub binary64 (known.new.ensures.value j) (mul binary64 known.args.by ((known.item.ensures.value ∙ ap (item i) known.deref.ensures.value) j)))) k)
+          across ((known.deref_mut.ensures.before ∙ sym old) k)))
+    known.i.is)
+
+-- A place past the greatest number is past the end of any list.
+drop_capped : (rows : List (List Float)) (start most : ℕ) → length rows ≤ most → drop (min start most) rows ≡ drop start rows
+drop_capped rows start most short =
+  let cases : (start ≤ most) ⊎ (most < start) = omega in
+  elim cases [
+    inl low ↦ ap (λ n. drop n rows) (let e : min start most ≡ start = grind in e)
+  | inr high ↦
+      drop_of_length-le rows (let e : length rows ≤ min start most = grind in e) ∙ sym (drop_of_length-le rows (let e : length rows ≤ start = omega in e))
+  ]
+
+pub cross-returns {𝓁} : cross-returns-goal {𝓁}
+cross-returns known =
+  let at : Paired = known.args.at.old in
+  let p : ℕ = known.args.p in
+  let q : ℕ = known.args.q in
+  let xs : List Float = line p at.cols in
+  let ys : List Float = line q at.cols in
+  let xs_is : known.line.result.now ≡ xs = known.line.ensures.value ∙ ap (line p) known.deref.ensures.value in
+  let ys_is : known.line-2.result.now ≡ ys = known.line-2.ensures.value ∙ ap (line q) known.deref-2.ensures.value in
+  let a : known.dot.result ≡ math.dot xs xs = known.dot.ensures.value ∙ (λ k. math.dot (xs_is k) (xs_is k)) in
+  let b : known.dot-2.result ≡ math.dot ys ys = known.dot-2.ensures.value ∙ (λ k. math.dot (ys_is k) (ys_is k)) in
+  let both : known.dot-3.result ≡ math.dot xs ys = known.dot-3.ensures.value ∙ (λ k. math.dot (xs_is k) (ys_is k)) in
+  let slope : Float = specs.slope_for (specs.half_of (math.dot xs xs) (math.dot ys ys) (math.dot xs ys)) in
+  let answer : Bool → Paired = λ t. cond t (specs.crossed_by p q slope at) at in
+  let long : lt known.new.result known.dot.result && lt known.new-2.result known.dot-2.result
+      ≡ lt specs.tiny (math.dot xs xs) && lt specs.tiny (math.dot ys ys) =
+    λ k. lt (known.new.ensures.value k) (a k) && lt (known.new-2.ensures.value k) (b k) in
+  known.end-at ∙ elim known.if-new-new.branch [
+    inl way ↦
+      let skew : lt (mul binary64 way.new-then-new-new.result (mul binary64 way.sqrt.result way.sqrt-then-new-new.result)) way.abs.result
+          ≡ lt (mul binary64 specs.slack (mul binary64 (sqrt binary64 (math.dot xs xs)) (sqrt binary64 (math.dot ys ys)))) (abs (math.dot xs ys)) =
+        λ k. lt (mul binary64 (way.new-then-new-new.ensures.value k)
+            (mul binary64 ((way.sqrt.ensures.value ∙ ap (sqrt binary64) a) k) ((way.sqrt-then-new-new.ensures.value ∙ ap (sqrt binary64) b) k)))
+          ((way.abs.ensures.value ∙ ap abs both) k) in
+      elim way.if-new-abs.branch [
+        inl skewed ↦
+          let half : Float = specs.half_of (math.dot xs xs) (math.dot ys ys) (math.dot xs ys) in
+          let half_is : skewed.half.result ≡ half =
+            skewed.half.is ∙ (λ k. div binary64 (sub binary64 (b k) (a k)) (mul binary64 (skewed.new-then-new-abs.ensures.value k) (both k))) in
+          let test : true ≡ specs.is_skew (math.dot xs xs) (math.dot ys ys) (math.dot xs ys) =
+            λ k. (sym way.if-new-new.is ∙ long) k && (sym skewed.if-new-abs.is ∙ skew) k in
+          let root : skewed.sqrt-root.result ≡ sqrt binary64 (add binary64 (mul binary64 half half) math.one) =
+            skewed.sqrt-root.ensures.value ∙ (λ k. sqrt binary64 (add binary64 (mul binary64 (half_is k) (half_is k)) (skewed.new-then-new-abs-2.ensures.value k))) in
+          let far : skewed.if-half-new.value ≡ specs.far_from half = elim skewed.if-half-new.branch [
+              inl low ↦ low.value-is ∙ (λ k. sub binary64 (half_is k) (root k))
+                ∙ sym (ap (λ t. cond t (sub binary64 half (sqrt binary64 (add binary64 (mul binary64 half half) math.one)))
+                    (add binary64 half (sqrt binary64 (add binary64 (mul binary64 half half) math.one))))
+                  ((λ k. lt (sym half_is k) (sym skewed.new-then-new-abs-4.ensures.value k)) ∙ low.if-half-new.is))
+            | inr high ↦ high.value-is ∙ (λ k. add binary64 (half_is k) (root k))
+                ∙ sym (ap (λ t. cond t (sub binary64 half (sqrt binary64 (add binary64 (mul binary64 half half) math.one)))
+                    (add binary64 half (sqrt binary64 (add binary64 (mul binary64 half half) math.one))))
+                  ((λ k. lt (sym half_is k) (sym skewed.new-then-new-abs-4.ensures.value k)) ∙ high.if-half-new.is))
+            ] in
+          let slope_is : skewed.slope.result ≡ slope =
+            skewed.slope.is ∙ (λ k. div binary64 (skewed.new-then-new-abs-3.ensures.value k) (far k)) in
+          let cosine_is : skewed.cosine.result ≡ specs.cosine_for slope =
+            skewed.cosine.is
+              ∙ (λ k. div binary64 (skewed.new-then-new-abs-5.ensures.value k)
+                  ((skewed.sqrt-then-new-abs.ensures.value
+                    ∙ (λ i. sqrt binary64 (add binary64 (mul binary64 (slope_is i) (slope_is i)) (skewed.new-then-new-abs-6.ensures.value i)))) k)) in
+          let sine_is : skewed.sine.result ≡ mul binary64 (specs.cosine_for slope) slope =
+            skewed.sine.is ∙ (λ k. mul binary64 (cosine_is k) (slope_is k)) in
+          let cols : skewed.borrow-deref_mut.new ≡ (specs.crossed_by p q slope at).cols =
+            sym skewed.deref_mut.ensures.after ∙ skewed.turn.ensures.value
+              ∙ (λ k. specs.turn p q (cosine_is k) (sine_is k) (skewed.deref_mut.ensures.before k)) in
+          let turns : skewed.borrow-deref_mut-then-new-abs.new ≡ (specs.crossed_by p q slope at).turns =
+            sym skewed.deref_mut-then-new-abs.ensures.after ∙ skewed.turn-then-new-abs.ensures.value
+              ∙ (λ k. specs.turn p q (cosine_is k) (sine_is k) (skewed.deref_mut-then-new-abs.ensures.before k)) in
+          (λ k. record {
+            cols = (way.at-cols-is ∙ skewed.at-cols-is ∙ cols) k;
+            turns = (way.at-turns-is ∙ skewed.at-turns-is ∙ turns) k;
+            moved = (way.at-moved-is ∙ skewed.at-moved-is) k
+          }) ∙ ap answer test
+      | inr flat ↦
+          let test : false ≡ specs.is_skew (math.dot xs xs) (math.dot ys ys) (math.dot xs ys) =
+            λ k. (sym way.if-new-new.is ∙ long) k && (sym flat.if-new-abs.is ∙ skew) k in
+          (λ k. record {
+            cols = (way.at-cols-is ∙ flat.at-cols-is) k; turns = (way.at-turns-is ∙ flat.at-turns-is) k; moved = (way.at-moved-is ∙ flat.at-moved-is) k
+          }) ∙ ap answer test
+      ]
+  | inr way ↦
+      let test : false ≡ specs.is_skew (math.dot xs xs) (math.dot ys ys) (math.dot xs ys) =
+        λ k. (sym way.if-new-new.is ∙ long) k
+          && lt (mul binary64 specs.slack (mul binary64 (sqrt binary64 (math.dot xs xs)) (sqrt binary64 (math.dot ys ys)))) (abs (math.dot xs ys)) in
+      (λ k. record { cols = way.at-cols-is k; turns = way.at-turns-is k; moved = way.at-moved-is k }) ∙ ap answer test
+  ]

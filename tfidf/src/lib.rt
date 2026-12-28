@@ -1,0 +1,117 @@
+//! Weights for the counts of words, such that a word counts for more if few texts have it.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use math::{F, count, item, ln};
+use model::{Transform, Transformer};
+use spots::{Spot, holders, length_of};
+
+/// How counts turn into weights.
+#[derive(Clone, Copy)]
+pub struct Tfidf {
+    /// Whether a word that few of the texts have counts for more.
+    pub rarity: bool,
+    /// Whether the texts count as one more that has every word. No word is in none of them then.
+    pub smooth: bool,
+    /// Whether 1 plus the logarithm of a count takes its place.
+    pub sublinear: bool,
+    /// Whether each row is divided by its length.
+    pub unit: bool,
+}
+
+/// The choices of scikit-learn.
+pub fn plain_tfidf() -> Tfidf
+    ensures { result ≡ specs.plain_tfidf }
+{
+    Tfidf { rarity: true, smooth: true, sublinear: false, unit: true }
+}
+
+/// What a word counts for that is in so many of the texts.
+fn factor(often: usize, texts: usize, smooth: bool) -> F
+    ensures { result ≡ specs.factor smooth texts often }
+{
+    let more: F = if smooth { 1.0 } else { 0.0 };
+    ln((count(texts) + more) / (count(often) + more)) + F::new(1.0)
+}
+
+/// It learns the factor of each word from the counts of some texts.
+impl Transformer for Tfidf {
+    type Input = Spot;
+    type Output = Spot;
+    type Fitted = Weights;
+
+    ghost prepared = { λ it rows width. specs.weights it width rows };
+
+    fn fit(&self, rows: &[Vec<Spot>], width: usize) -> Weights {
+        let often = holders(rows, width);
+        let mut factors = Vec::with_capacity(often.len());
+        for &one in &often {
+            factors.push(if self.rarity { factor(one, rows.len(), self.smooth) } else { F::new(1.0) });
+        }
+        Weights { factors, sublinear: self.sublinear, unit: self.unit }
+    }
+}
+
+/// The factor of each word, and what else happens to a row. A word without a factor counts as 0.
+#[derive(Drop)]
+pub struct Weights {
+    pub factors: Vec<F>,
+    pub sublinear: bool,
+    pub unit: bool,
+}
+
+/// Divides each item by a number.
+fn divided(row: Vec<Spot>, by: F) -> Vec<Spot>
+    ensures { result ≡ map (specs.divided by) row }
+{
+    let mut out = Vec::with_capacity(row.len());
+    for spot in row {
+        out.push(Spot { at: spot.at, value: spot.value / by });
+    }
+    out
+}
+
+/// A row that has the length 1, unless all of it is 0.
+pub fn scaled(row: Vec<Spot>) -> Vec<Spot>
+    ensures { result ≡ specs.scaled row }
+{
+    let length = length_of(&row);
+    if F::new(0.0) < length { divided(row, length) } else { row }
+}
+
+impl Weights {
+    /// The weights of a row of counts.
+    pub fn weigh(&self, row: &[Spot]) -> Vec<Spot>
+        ensures { result ≡ specs.weighed self.now row.now }
+    {
+        let mut out = Vec::with_capacity(row.len());
+        for spot in row {
+            let often = if self.sublinear { ln(spot.value) + F::new(1.0) } else { spot.value };
+            out.push(Spot { at: spot.at, value: often * item(&self.factors, spot.at) });
+        }
+        if self.unit { scaled(out) } else { out }
+    }
+}
+
+impl Transform for Weights {
+    type Input = Spot;
+    type Output = Spot;
+
+    ghost changed = { λ it row. specs.weighed it row };
+    ghost new_width = { λ _ width. width };
+
+    fn transform_all(&self, rows: &[Vec<Spot>]) -> Vec<Vec<Spot>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.weigh(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        width
+    }
+}

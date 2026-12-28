@@ -26,7 +26,10 @@ use preparing::{Filled, Marked, Norm, Normalize, Ordered, Polynomial, Threshold}
 use preprocessing::{MinMaxScaler, StandardScaler};
 use reduction::Projection;
 use sheets::Raw;
+use spot_lines::SpotLines;
+use tfidf::Weights;
 use tree::Tree;
+use words::{Counter, Dictionary, Reading};
 
 /// Something that can be written as words and read again.
 ///
@@ -1223,6 +1226,115 @@ impl Saved for Rescaled {
         match <MinMaxScaler>::load(from, at) {
             None => None,
             Some((scaler, end)) => Some((Rescaled { scaler }, end)),
+        }
+    }
+}
+
+impl Saved for SpotLines {
+    ghost Means = { specs.IsSpotLines };
+    ghost kind = { 49 };
+
+    fn mark() -> u64 {
+        49
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.lines.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(SpotLines, usize)> {
+        match <(Vec<Linear>, usize)>::load(from, at) {
+            None => None,
+            Some(((lines, threads), end)) => Some((SpotLines { lines, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Reading {
+    ghost Means = { specs.IsReading };
+    ghost kind = { 50 };
+
+    fn mark() -> u64 {
+        50
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.lowers.save(out);
+        self.least.save(out);
+        self.stops.save(out);
+        self.shortest.save(out);
+        self.longest.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Reading, usize)> {
+        match <(bool, (usize, (Vec<Vec<u8>>, (usize, usize))))>::load(from, at) {
+            None => None,
+            Some(((lowers, (least, (stops, (shortest, longest)))), end)) => Some((Reading { lowers, least, stops, shortest, longest }, end)),
+        }
+    }
+}
+
+impl Saved for Dictionary {
+    ghost Means = { specs.IsDictionary };
+    ghost kind = { 51 };
+
+    fn mark() -> u64 {
+        51
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.reading.save(out);
+        self.words.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Dictionary, usize)> {
+        match <(Reading, Vec<Vec<u8>>)>::load(from, at) {
+            None => None,
+            Some(((reading, words), end)) => Some((Dictionary { reading, words }, end)),
+        }
+    }
+}
+
+impl Saved for Counter {
+    ghost Means = { specs.IsCounter };
+    ghost kind = { 52 };
+
+    fn mark() -> u64 {
+        52
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.dictionary.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Counter, usize)> {
+        match <(Dictionary, usize)>::load(from, at) {
+            None => None,
+            Some(((dictionary, threads), end)) => Some((Counter { dictionary, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Weights {
+    ghost Means = { specs.IsWeights };
+    ghost kind = { 53 };
+
+    fn mark() -> u64 {
+        53
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.factors.save(out);
+        self.sublinear.save(out);
+        self.unit.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Weights, usize)> {
+        match <(Vec<F>, (bool, bool))>::load(from, at) {
+            None => None,
+            Some(((factors, (sublinear, unit)), end)) => Some((Weights { factors, sublinear, unit }, end)),
         }
     }
 }

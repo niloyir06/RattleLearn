@@ -1,0 +1,315 @@
+-- The order of words is total, and what follows for dictionaries.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use list_eq
+from Rattle.words.specs use Above, Rising, Word, before, is_rising, place_from, put, rising_from, set_of, union
+from native.List use drop, get_elem?, length
+from std.Option use Option, none, some
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub not_self : (a : Word) → before a a ≡ false
+not_self [] = refl
+not_self (x ∷ a) = grind (not_self a)
+
+abbrev pub Compared : Word → Word → Type 0
+Compared a b = ((before a b ≡ true) × (before b a ≡ false)) ⊎ (a ≡ b) ⊎ ((before b a ≡ true) × (before a b ≡ false))
+
+pub compared : (a b : Word) → Compared a b
+compared [] [] = inr (inl refl)
+compared [] (y ∷ b) = inl (refl, refl)
+compared (x ∷ a) [] = inr (inr (refl, refl))
+compared (x ∷ a) (y ∷ b) =
+  let cases : (x < y) ⊎ (x ≡ y) ⊎ (y < x) = omega in
+  elim cases [
+    inl less ↦ inl (grind, grind)
+  | inr rest ↦ elim rest [
+      inl same ↦ elim (compared a b) [
+        inl it ↦ inl (grind, grind)
+      | inr other ↦ elim other [ inl it ↦ inr (inl (λ i. same i ∷ it i)) | inr it ↦ inr (inr (grind, grind)) ]
+      ]
+    | inr more ↦ inr (inr (grind, grind))
+    ]
+  ]
+
+pub before_trans : (a b c : Word) → before a b ≡ true → before b c ≡ true → before a c ≡ true
+before_trans a [] c first second = absurd grind_qf
+before_trans a (y ∷ b) [] first second = absurd grind_qf
+before_trans [] (y ∷ b) (z ∷ c) first second = refl
+before_trans (x ∷ a) (y ∷ b) (z ∷ c) first second =
+  let cases : ((x < y) ⊎ (x ≡ y)) = grind in
+  let others : ((y < z) ⊎ (y ≡ z)) = grind in
+  elim cases [
+    inl xy ↦ elim others [ inl yz ↦ grind | inr yz ↦ grind ]
+  | inr xy ↦ elim others [ inl yz ↦ grind | inr yz ↦ grind (before_trans a b c) ]
+  ]
+
+pub put_twice : (w : Word) (vs : List Word) → put w (put w vs) ≡ put w vs
+put_twice w [] = grind (not_self w)
+put_twice w (v ∷ vs) = elim (compared w v) [
+    inl it ↦ grind (not_self w)
+  | inr rest ↦ elim rest [ inl it ↦ grind (not_self w, not_self v) | inr it ↦ grind (put_twice w vs) ]
+  ]
+
+pub put_swap : (x y : Word) (vs : List Word) → put x (put y vs) ≡ put y (put x vs)
+put_swap x y [] = elim (compared x y) [ inl it ↦ grind | inr rest ↦ elim rest [ inl it ↦ grind | inr it ↦ grind ] ]
+put_swap x y (v ∷ vs) = elim (compared x y) [
+    inl xy ↦ elim (compared x v) [
+      inl xv ↦ elim (compared y v) [ inl yv ↦ grind | inr rest ↦ elim rest [ inl yv ↦ grind | inr yv ↦ grind ] ]
+    | inr rest ↦ elim rest [
+        inl xv ↦ elim (compared y v) [ inl yv ↦ grind | inr rest ↦ elim rest [ inl yv ↦ grind | inr yv ↦ grind ] ]
+      | inr xv ↦ elim (compared y v) [
+          inl yv ↦ grind (before_trans x y v)
+        | inr rest ↦ elim rest [ inl yv ↦ grind | inr yv ↦ grind (put_swap x y vs) ]
+        ]
+      ]
+    ]
+  | inr rest ↦ elim rest [
+      inl xy ↦ (λ i. put (xy i) (put (sym xy i) (v ∷ vs)))
+    | inr xy ↦ elim (compared y v) [
+        inl yv ↦ elim (compared x v) [ inl xv ↦ grind | inr rest ↦ elim rest [ inl xv ↦ grind | inr xv ↦ grind ] ]
+      | inr rest ↦ elim rest [
+          inl yv ↦ elim (compared x v) [ inl xv ↦ grind | inr rest ↦ elim rest [ inl xv ↦ grind | inr xv ↦ grind ] ]
+        | inr yv ↦ elim (compared x v) [
+            inl xv ↦ grind (before_trans y x v)
+          | inr rest ↦ elim rest [ inl xv ↦ grind | inr xv ↦ grind (put_swap x y vs) ]
+          ]
+        ]
+      ]
+    ]
+  ]
+
+pub union_put : (w : Word) (xs ys : List Word) → union (put w xs) ys ≡ put w (union xs ys)
+union_put w [] ys = refl
+union_put w (x ∷ xs) ys = elim (compared w x) [
+    inl it ↦ ap (λ l. union l ys) (let e : put w (x ∷ xs) ≡ w ∷ x ∷ xs = grind in e)
+  | inr rest ↦ elim rest [
+      inl it ↦ ap (λ l. union l ys) (let e : put w (x ∷ xs) ≡ x ∷ xs = grind (not_self x) in e)
+        ∙ sym (put_twice x (union xs ys)) ∙ ap (λ v. put v (put x (union xs ys))) (sym it)
+    | inr it ↦ ap (λ l. union l ys) (let e : put w (x ∷ xs) ≡ x ∷ put w xs = grind in e)
+        ∙ ap (put x) (union_put w xs ys) ∙ put_swap x w (union xs ys)
+    ]
+  ]
+
+pub set_append : (xs ys : List Word) → set_of (xs ++ ys) ≡ union (set_of xs) (set_of ys)
+set_append [] ys = refl
+set_append (x ∷ xs) ys = ap (put x) (set_append xs ys) ∙ sym (union_put x (set_of xs) (set_of ys))
+
+pub above_more : (a b : Word) (ws : List Word) → before a b ≡ true → Above b ws → Above a ws
+above_more a b [] less _ = tt
+above_more a b (w ∷ ws) less (first, rest) = (before_trans a b w less first, above_more a b ws less rest)
+
+pub above_put : (a w : Word) (ws : List Word) → before a w ≡ true → Above a ws → Above a (put w ws)
+above_put a w [] less _ = (less, tt)
+above_put a w (v ∷ vs) less (first, rest) = elim (compared w v) [
+    inl it ↦ rw it.0 (less, (first, rest))
+  | inr other ↦ elim other [
+      inl it ↦ rw (it, not_self v) (first, rest)
+    | inr it ↦ rw (it.0, it.1) (first, above_put a w vs less rest)
+    ]
+  ]
+
+pub rising_put : (w : Word) (ws : List Word) → Rising ws → Rising (put w ws)
+rising_put w [] _ = (tt, tt)
+rising_put w (v ∷ vs) (first, rest) = elim (compared w v) [
+    inl it ↦ rw (it.0, it.0) ((refl, above_more w v vs it.0 first), (first, rest))
+  | inr other ↦ elim other [
+      inl it ↦ rw (it, not_self v) (first, rest)
+    | inr it ↦ rw (it.0, it.1) (above_put v w vs it.0 first, rising_put w vs rest)
+    ]
+  ]
+
+pub rising_set : (ws : List Word) → Rising (set_of ws)
+rising_set [] = tt
+rising_set (w ∷ ws) = rising_put w (set_of ws) (rising_set ws)
+
+pub above_union : (a : Word) (xs ys : List Word) → Above a xs → Above a ys → Above a (union xs ys)
+above_union a [] ys _ up = up
+above_union a (x ∷ xs) ys (first, rest) up = above_put a x (union xs ys) first (above_union a xs ys rest up)
+
+pub put_first : (w : Word) (ws : List Word) → Above w ws → put w ws ≡ w ∷ ws
+put_first w [] _ = refl
+put_first w (v ∷ vs) (first, _) = rw first refl
+
+-- What a merge does next: the first word is the lesser one of the two firsts.
+pub union_left : (x : Word) (xs ys : List Word) → Above x xs → Above x ys → union (x ∷ xs) ys ≡ x ∷ union xs ys
+union_left x xs ys up other = put_first x (union xs ys) (above_union x xs ys up other)
+
+pub union_right : (y : Word) (xs ys : List Word) → Above y xs → union xs (y ∷ ys) ≡ y ∷ union xs ys
+union_right y [] ys _ = refl
+union_right y (x ∷ xs) ys (first, rest) =
+  ap (put x) (union_right y xs ys rest)
+    ∙ elim (compared x y) [
+        inl it ↦ absurd (grind only (it.1, first))
+      | inr other ↦ elim other [
+          inl it ↦ absurd (grind only (ap (before y) it, not_self y, first))
+        | inr it ↦ rw (it.0, it.1) refl
+        ]
+      ]
+
+pub union_both : (x : Word) (xs ys : List Word) → Above x xs → Above x ys → union (x ∷ xs) (x ∷ ys) ≡ x ∷ union xs ys
+union_both x xs ys up other = ap (put x) (union_right x xs ys up) ∙ rw (not_self x) refl
+
+pub union_nothing : (xs : List Word) → Rising xs → union xs [] ≡ xs
+union_nothing [] _ = refl
+union_nothing (x ∷ xs) (up, rest) = ap (put x) (union_nothing xs rest) ∙ put_first x xs up
+
+pub rising_is : (w : Word) (ws : List Word) → rising_from w ws ≡ true → Rising (w ∷ ws)
+rising_is w [] _ = (tt, tt)
+rising_is w (v ∷ vs) is =
+  let less : before w v ≡ true = grind in
+  let next : Rising (v ∷ vs) = rising_is v vs (grind) in
+  ((less, above_more w v vs less next.0), next)
+
+pub is_rising_is : (ws : List Word) → is_rising ws ≡ true → Rising ws
+is_rising_is [] _ = tt
+is_rising_is (w ∷ ws) is = rising_is w ws is
+
+pub rising_drop : (i : ℕ) (ws : List Word) → Rising ws → Rising (drop i ws)
+rising_drop zero ws up = up
+rising_drop (suc i) [] up = tt
+rising_drop (suc i) (w ∷ ws) up = rising_drop i ws up.1
+
+-- The three steps of a merge.
+pub step_left : (x y : Word) (xs ys : List Word) → Rising (x ∷ xs) → Rising (y ∷ ys) → before x y ≡ true →
+  union (x ∷ xs) (y ∷ ys) ≡ x ∷ union xs (y ∷ ys)
+step_left x y xs ys up other less = union_left x xs (y ∷ ys) up.0 (less, above_more x y ys less other.0)
+
+pub step_right : (x y : Word) (xs ys : List Word) → Rising (x ∷ xs) → before y x ≡ true → union (x ∷ xs) (y ∷ ys) ≡ y ∷ union (x ∷ xs) ys
+step_right x y xs ys up less = union_right y (x ∷ xs) ys (less, above_more y x xs less up.0)
+
+pub step_both : (x y : Word) (xs ys : List Word) → Rising (x ∷ xs) → Rising (y ∷ ys) → before x y ≡ false → before y x ≡ false →
+  union (x ∷ xs) (y ∷ ys) ≡ y ∷ union xs ys
+step_both x y xs ys up other left right = elim (compared x y) [
+    inl it ↦ absurd (grind only (it.0, left))
+  | inr rest ↦ elim rest [
+      inl it ↦ (λ i. union (it i ∷ xs) (y ∷ ys)) ∙ union_both y xs ys (rw (sym it) up.0) other.0
+    | inr it ↦ absurd (grind only (it.0, right))
+    ]
+  ]
+
+pub set_short : (ws : List Word) → length ws < 2 → set_of ws ≡ ws
+set_short [] _ = refl
+set_short (w ∷ []) _ = refl
+set_short (w ∷ v ∷ vs) short = absurd omega
+
+-- ---- Places
+
+pub same_word : (a b : Word) → list_eq eqb a b ≡ true → a ≡ b
+same_word [] [] _ = refl
+same_word [] (y ∷ b) is = absurd grind_qf
+same_word (x ∷ a) [] is = absurd grind_qf
+same_word (x ∷ a) (y ∷ b) is =
+  let first : x ≡ y = grind in
+  let rest : list_eq eqb a b ≡ true = grind in
+  λ i. first i ∷ same_word a b rest i
+
+pub equals_itself : (a : Word) → list_eq eqb a a ≡ true
+equals_itself [] = refl
+equals_itself (x ∷ a) = grind (equals_itself a)
+
+pub other_word : (a b : Word) → (a ≡ b → ⊥) → list_eq eqb a b ≡ false
+other_word a b differ = go (list_eq eqb a b) refl
+  where
+    go : (t : Bool) → list_eq eqb a b ≡ t → list_eq eqb a b ≡ false
+    go true is = absurd (differ (same_word a b is))
+    go false is = is
+
+pub place_found : (i low : ℕ) (word : Word) (ws : List Word) →
+  ((k : ℕ) (w : Word) → k < low → get_elem? ws k ≡ some w → before w word ≡ true) → get_elem? ws low ≡ some word →
+  place_from i word ws ≡ some (i + low)
+place_found i low word [] less at = absurd grind_qf
+place_found i zero word (w ∷ ws) less at =
+  let is : w ≡ word = grind_qf only (at) in
+  ap (λ t. cond t (some i) (place_from (i + 1) word ws)) (ap (list_eq eqb w) (sym is) ∙ equals_itself w) ∙ ap some (let e : i ≡ i + 0 = omega in e)
+place_found i (suc low) word (w ∷ ws) less at =
+  let first : before w word ≡ true = less 0 w omega refl in
+  let differ : list_eq eqb w word ≡ false = other_word w word (λ is. absurd (grind only (ap (before w) is, not_self w, first))) in
+  ap (λ t. cond t (some i) (place_from (i + 1) word ws)) differ
+    ∙ place_found (i + 1) low word ws (λ k v below at_k. less (suc k) v omega at_k) at
+    ∙ ap some (let e : i + 1 + low ≡ i + suc low = omega in e)
+
+pub place_missing : (i : ℕ) (word : Word) (ws : List Word) →
+  ((k : ℕ) (w : Word) → get_elem? ws k ≡ some w → w ≡ word → ⊥) → place_from i word ws ≡ none
+place_missing i word [] differ = refl
+place_missing i word (w ∷ ws) differ =
+  ap (λ t. cond t (some i) (place_from (i + 1) word ws)) (other_word w word (differ 0 w refl))
+    ∙ place_missing (i + 1) word ws (λ k. differ (suc k))
+
+pub above_at : (a : Word) (ws : List Word) (k : ℕ) (w : Word) → Above a ws → get_elem? ws k ≡ some w → before a w ≡ true
+above_at a [] k w up at = absurd grind_qf
+above_at a (v ∷ ws) zero w up at = ap (before a) (let e : w ≡ v = grind_qf only (at) in e) ∙ up.0
+above_at a (v ∷ ws) (suc k) w up at = above_at a ws k w up.1 at
+
+pub rising_at : (ws : List Word) (i j : ℕ) (v w : Word) → Rising ws → i < j → get_elem? ws i ≡ some v → get_elem? ws j ≡ some w → before v w ≡ true
+rising_at [] i j v w up less at_i at_j = absurd grind_qf
+rising_at (u ∷ ws) i zero v w up less at_i at_j = absurd omega
+rising_at (u ∷ ws) zero (suc j) v w up less at_i at_j =
+  ap (λ a. before a w) (let e : v ≡ u = grind_qf only (at_i) in e) ∙ above_at u ws j w up.0 at_j
+rising_at (u ∷ ws) (suc i) (suc j) v w up less at_i at_j = rising_at ws i j v w up.1 omega at_i at_j
+
+-- What a search by halves knows: all words before `low` come before the word, and none from `high` on does.
+abbrev pub Lower : List Word → Word → ℕ → Type 0
+Lower ws word low = (k : ℕ) (w : Word) → k < low → get_elem? ws k ≡ some w → before w word ≡ true
+
+abbrev pub Upper : List Word → Word → ℕ → Type 0
+Upper ws word high = (k : ℕ) (w : Word) → high ≤ k → get_elem? ws k ≡ some w → before w word ≡ false
+
+pub lower_next : (ws : List Word) (word w : Word) (middle next : ℕ) → Rising ws → get_elem? ws middle ≡ some w → before w word ≡ true →
+  next ≡ middle + 1 → Lower ws word next
+lower_next ws word w middle next up at less step k v below at_k =
+  let cases : (k < middle) ⊎ (k ≡ middle) = omega in
+  elim cases [
+    inl first ↦ before_trans v w word (rising_at ws k middle v w up first at_k at) less
+  | inr same ↦ ap (λ a. before a word) (let e : v ≡ w = grind_qf only (sym at_k ∙ ap (get_elem? ws) same ∙ at) in e) ∙ less
+  ]
+
+pub upper_next : (ws : List Word) (word w : Word) (middle : ℕ) → Rising ws → get_elem? ws middle ≡ some w → before w word ≡ false →
+  Upper ws word middle
+upper_next ws word w middle up at less k v above at_k =
+  let cases : (middle < k) ⊎ (k ≡ middle) = omega in
+  elim cases [
+    inl first ↦ go (before v word) refl first
+  | inr same ↦ ap (λ a. before a word) (let e : v ≡ w = grind_qf only (sym at_k ∙ ap (get_elem? ws) same ∙ at) in e) ∙ less
+  ]
+  where
+    go : (t : Bool) → before v word ≡ t → middle < k → before v word ≡ false
+    go true is first = absurd (grind only (before_trans w v word (rising_at ws middle k w v up first at at_k) is, less))
+    go false is first = is
+
+nothing_past : (ws : List Word) (low k : ℕ) (w : Word) → low < k → get_elem? ws low ≡ none → get_elem? ws k ≡ some w → ⊥
+nothing_past [] low k w past at_low at = absurd grind_qf
+nothing_past (v ∷ ws) zero k w past at_low at = absurd grind_qf
+nothing_past (v ∷ ws) (suc low) zero w past at_low at = absurd omega
+nothing_past (v ∷ ws) (suc low) (suc k) w past at_low at = nothing_past ws low k w omega at_low at
+
+pub search_found : (ws : List Word) (word w : Word) (low : ℕ) → Lower ws word low → get_elem? ws low ≡ some w → list_eq eqb w word ≡ true →
+  some low ≡ place_from 0 word ws
+search_found ws word w low lower at same =
+  sym (place_found 0 low word ws lower (at ∙ ap some (same_word w word same)) ∙ ap some (let e : 0 + low ≡ low = omega in e))
+
+pub search_missing : (ws : List Word) (word : Word) (low : ℕ) → Lower ws word low → Upper ws word low → Rising ws →
+  ((w : Word) → get_elem? ws low ≡ some w → list_eq eqb w word ≡ false) → none ≡ place_from 0 word ws
+search_missing ws word low lower upper up differ = sym (place_missing 0 word ws miss)
+  where
+    miss : (k : ℕ) (w : Word) → get_elem? ws k ≡ some w → w ≡ word → ⊥
+    miss k w at same =
+      let cases : (k < low) ⊎ (k ≡ low) ⊎ (low < k) = omega in
+      elim cases [
+        inl first ↦ absurd (grind only (lower k w first at, ap (before w) (sym same), not_self w))
+      | inr rest ↦ elim rest [
+          inl is ↦ absurd (grind only (differ w (sym (ap (get_elem? ws) is) ∙ at), ap (list_eq eqb w) (sym same), equals_itself w))
+        | inr past ↦ absurd (after k w at same past)
+        ]
+      ]
+      where
+        after : (k : ℕ) (w : Word) → get_elem? ws k ≡ some w → w ≡ word → low < k → ⊥
+        after k w at same past = at_low (get_elem? ws low) refl
+          where
+            at_low : (found : Option Word) → get_elem? ws low ≡ found → ⊥
+            at_low none is = absurd (nothing_past ws low k w past is at)
+            at_low (some v) is =
+              absurd (grind only (ap (before v) (sym same), rising_at ws low k v w up past is at, upper low v omega is))

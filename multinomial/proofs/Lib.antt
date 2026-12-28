@@ -3,12 +3,13 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero as none
 from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.algebra.specs.Blocks use line_found
 from Rattle.algebra.specs.Sums use item_found
 from Rattle.linear.specs use constant, first_inverse, grown, logistic_penalties
 from Rattle.math.specs use count, exp, item, one, zero
-from Rattle.math.specs.Tables use length-over, table_push, table_push_four
+from Rattle.math.specs.Tables use Filled, fill_next, fill_reads, length-over, table_push, table_push_four
 from Rattle.multinomial.crate.needs use
-    bends-loop-i-preserved-goal, fit-loop-go-init-goal, fit-loop-go-preserved-goal, fit-returns-goal, risen-fours-preserved-goal,
+    all_grown-loop-k-preserved-goal, bends-loop-i-preserved-goal, fit-loop-go-init-goal, fit-loop-go-preserved-goal, fit-returns-goal, risen-fours-preserved-goal,
     risen-ones-preserved-goal, shared-loop-i-preserved-goal, steered-returns-then-len-before-goal
 use Rattle.multinomial.specs as specs
 from Rattle.multinomial.types use Place, Problem
@@ -69,6 +70,21 @@ bends-loop-i-preserved known =
     known.loop-i.i known.i.result (length means) _ inside known.i.is known.push.ensures.value
     (λ k. mul binary64 (known.item.ensures.value k) (mul binary64 (known.item-2.ensures.value k) (sub binary64 (known.item-3.ensures.value k) (item_found means known.loop-i.i known.element-means.is k))))
     known.loop-i.invariant
+
+pub all_grown-loop-k-preserved {𝓁} : all_grown-loop-k-preserved-goal {𝓁}
+all_grown-loop-k-preserved known =
+  let old : List (List Float) = known.args.xs.old in
+  let ys : List (List Float) = known.args.ys.now in
+  let factor : Float = known.args.factor in
+  let k : ℕ = known.loop-k.k in
+  let now : List (List Float) = known.loop-k.xs in
+  let inside : k < length old = omega only (known.loop-k-test.is, known.len.ensures.value, known.loop-k.xs-keeps_length) in
+  let there : known.element-xs.value ≡ specs.line k old =
+    line_found old k (sym (fill_reads (λ k. specs.add_scaled (specs.line k old) factor (specs.line k ys)) now old k known.loop-k.invariant inside) ∙ known.element-xs.is) in
+  fill_next (λ k. specs.add_scaled (specs.line k old) factor (specs.line k ys)) now old k known.k.result known.borrow-deref_mut.new known.loop-k.invariant inside
+    (sym known.deref_mut.ensures.after ∙ known.add_scaled.ensures.value
+      ∙ (λ i. specs.add_scaled ((known.deref_mut.ensures.before ∙ there) i) factor (known.line.ensures.value i)))
+    known.k.is
 
 -- ---- A pair that isn't there
 

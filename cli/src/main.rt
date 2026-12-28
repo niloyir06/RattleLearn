@@ -17,16 +17,24 @@ use estimators::{
     KNeighborsRegressor, Logistic, Multinomial, OneVsRest, RandomForestClassifier, RandomForestRegressor, Rescale,
     Ridge, Standardize,
 };
-use model::{Accuracy, Clusterer, Estimator, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted};
+use model::{Accuracy, Clusterer, Estimator, Grouper, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted};
 use preparing::{Fill, Filler, MaxAbs, Norm, Normalize, OneHot, Ordinal, Polynomial, Robust, Threshold};
 use random::Random;
+use density::Density;
+use hierarchy::{Agglomerative, Hierarchy, Linkage, Until};
 use chances::{AreaUnder, Chances, LogLoss};
 use reduction::Principal;
 use saving::{Saved, pack, unpack};
 use std::io::{self, BufRead};
 use stopping::{Stop, StoppingClassifier, StoppingRegressor};
+use spot_lines::SpotLines;
+use spot_logistic::SpotLogistic;
+use spots::Spot;
+use tfidf::{Tfidf, plain_tfidf};
 use tree::Tree;
 use weighing::{Balanced, ClassWeighted};
+use word_bayes::WordBayes;
+use words::{Counting, Dictionary, Reading};
 
 struct Words<'a> {
     words: std::str::SplitWhitespace<'a>,
@@ -71,6 +79,73 @@ impl<'a> Words<'a> {
         }
         items
     }
+
+    /// Texts, each as an `x` and its bytes.
+    fn texts(&mut self) -> Vec<Vec<u8>> {
+        let count = self.count();
+        let mut items = Vec::new();
+        for _ in 0..count {
+            let digits = &self.text()[1..];
+            items.push((0..digits.len() / 2).map(|i| u8::from_str_radix(&digits[2 * i..2 * i + 2], 16).unwrap()).collect());
+        }
+        items
+    }
+
+    fn reading(&mut self) -> Reading {
+        let (lowers, least, stops) = (self.count() == 1, self.count(), self.texts());
+        Reading { lowers, least, stops, shortest: self.count(), longest: self.count() }
+    }
+
+    fn spots(&mut self) -> Vec<Vec<Spot>> {
+        let height = self.count();
+        let mut rows = Vec::new();
+        for _ in 0..height {
+            let count = self.count();
+            let mut row = Vec::new();
+            for _ in 0..count {
+                row.push(Spot { at: self.count(), value: self.float() });
+            }
+            rows.push(row);
+        }
+        rows
+    }
+}
+
+fn show_texts(texts: &[Vec<u8>]) -> String {
+    let show_one = |text: &Vec<u8>| format!("x{}", text.iter().map(|byte| format!("{byte:02x}")).collect::<Vec<String>>().join(""));
+    format!("{} {}", texts.len(), texts.iter().map(show_one).collect::<Vec<String>>().join(" "))
+}
+
+fn show_spot_lines(model: &SpotLines, points: &[Vec<Spot>]) -> String {
+    let mut out: Vec<String> = model.lines.iter().map(|line| format!("{} {}", show_all(&line.weights), show(line.intercept))).collect();
+    out.extend(model.predict_all(points).iter().map(|class| class.to_string()));
+    out.extend(model.chances_all(points).iter().map(|chances| show_all(chances)));
+    out.join(" ")
+}
+
+fn show_spots(rows: &[Vec<Spot>]) -> String {
+    let mut out = vec![rows.len().to_string()];
+    for row in rows {
+        out.push(row.len().to_string());
+        out.extend(row.iter().map(|spot| format!("{} {}", spot.at, show(spot.value))));
+    }
+    out.join(" ")
+}
+
+/// The way to measure how far clusters are apart, from its place in scikit-learn's list.
+fn linkage(name: usize) -> Linkage {
+    match name {
+        0 => Linkage::Ward,
+        1 => Linkage::Average,
+        2 => Linkage::Complete,
+        _ => Linkage::Single,
+    }
+}
+
+fn show_places(places: &[usize]) -> String {
+    let mut out = vec![places.len().to_string()];
+    out.extend(places.iter().map(|place| place.to_string()));
+    out.join(" ")
 }
 
 fn show(value: F) -> String {
@@ -123,7 +198,7 @@ fn study<E: Estimator, S: Score<E::Target>>(
     estimator: &E,
     score: &S,
     show_one: fn(E::Target) -> String,
-    data: &Data,
+    data: &Data<E::Item>,
     targets: &[E::Target],
 ) -> String
 where
@@ -142,9 +217,9 @@ where
 }
 
 /// The area under the curve and the log loss on each fold, and the chances that a model of all rows gives some points.
-fn chance_study<E: Estimator<Target = usize>>(estimator: &E, data: &Data, labels: &[usize]) -> String
+fn chance_study<E: Estimator<Target = usize>>(estimator: &E, data: &Data<E::Item>, labels: &[usize]) -> String
 where
-    E::Model: Saved + Chances,
+    E::Model: Saved + Chances<Item = E::Item>,
 {
     let areas = chances::cross_val_score(estimator, &AreaUnder, &data.rows, labels, data.width, &data.folds, data.count);
     let losses = chances::cross_val_score(estimator, &LogLoss, &data.rows, labels, data.width, &data.folds, data.count);
@@ -162,9 +237,9 @@ where
 }
 
 /// `chance_study` for an estimator alone, or behind what fills holes and scales.
-fn chance_piped<E: Estimator<Target = usize> + Copy>(before: &str, estimator: E, data: &Data, labels: &[usize]) -> String
+fn chance_piped<E: Estimator<Item = F, Target = usize> + Copy>(before: &str, estimator: E, data: &Data<E::Item>, labels: &[usize]) -> String
 where
-    E::Model: Saved + Chances,
+    E::Model: Saved + Chances<Item = E::Item>,
 {
     if before == "plain" {
         return chance_study(&estimator, data, labels);
@@ -174,7 +249,7 @@ where
 }
 
 /// How much worse the model gets without each column.
-fn importances<E: Estimator, S: Score<E::Target>>(
+fn importances<E: Estimator<Item = F>, S: Score<E::Target>>(
     estimator: &E,
     score: &S,
     rows: &[Vec<F>],
@@ -193,7 +268,7 @@ fn search<E: Estimator, S: Score<E::Target>>(
     candidates: &[E],
     score: &S,
     show_one: fn(E::Target) -> String,
-    data: &Data,
+    data: &Data<E::Item>,
     targets: &[E::Target],
 ) -> String {
     let found = tuning::grid_search(candidates, score, &data.rows, targets, data.width, &data.folds, data.count);
@@ -205,12 +280,59 @@ fn search<E: Estimator, S: Score<E::Target>>(
     out.join(" ")
 }
 
+/// `study`, `chance_study` and `search` for estimators that take texts, or if there are weights, what goes with these.
+fn text_studies<E: Weighted<Target = usize>>(candidates: &[E], data: &Data<E::Item>, labels: &[usize], weights: &[F]) -> String
+where
+    E::Model: Saved + Chances<Item = E::Item>,
+{
+    if weights.len() == 0 {
+        let first = study(&candidates[0], &Accuracy, |label| label.to_string(), data, labels);
+        let second = chance_study(&candidates[0], data, labels);
+        return format!("{} {} {}", first, second, search(candidates, &Accuracy, |label| label.to_string(), data, labels));
+    }
+    let first = weighted_study(candidates, &Accuracy, |label| label.to_string(), data, labels, weights);
+    format!("{} {}", first, weighted_chances(&candidates[0], data, labels, weights))
+}
+
+/// How a pipeline for texts begins.
+struct Start {
+    counting: Counting,
+    weigh: bool,
+}
+
+/// `text_studies` for these estimators behind a start.
+fn text_piped<E: Weighted<Item = Spot, Target = usize>>(
+    start: Start,
+    ends: Vec<E>,
+    data: &Data<u8>,
+    labels: &[usize],
+    weights: &[F],
+) -> String
+where
+    E::Model: Saved + Chances<Item = E::Item>,
+{
+    if start.weigh {
+        let make = |estimator| Pipeline { transformer: columns::Chain { first: start.counting.clone(), second: plain_tfidf() }, estimator };
+        let all: Vec<_> = ends.into_iter().map(make).collect();
+        return text_studies(&all, data, labels, weights);
+    }
+    let make = |estimator| Pipeline { transformer: start.counting.clone(), estimator };
+    let all: Vec<_> = ends.into_iter().map(make).collect();
+    text_studies(&all, data, labels, weights)
+}
+
+/// The group of each row, `-` for none.
+fn show_groups<G: Grouper>(grouper: &G, rows: &[Vec<F>]) -> String {
+    let labels: Vec<String> = grouper.groups(rows).iter().map(|label| label.map_or("-".to_string(), |k| k.to_string())).collect();
+    labels.join(" ")
+}
+
 /// The score of the first candidate on each fold, and then what `search` shows. Only the training rows have weights.
 fn weighted_study<E: Weighted, S: Score<E::Target>>(
     candidates: &[E],
     score: &S,
     show_one: fn(E::Target) -> String,
-    data: &Data,
+    data: &Data<E::Item>,
     targets: &[E::Target],
     weights: &[F],
 ) -> String {
@@ -228,9 +350,9 @@ fn weighted_study<E: Weighted, S: Score<E::Target>>(
 }
 
 /// The area under the curve on each fold, and then the log loss.
-fn weighted_chances<E: Weighted<Target = usize>>(estimator: &E, data: &Data, labels: &[usize], weights: &[F]) -> String
+fn weighted_chances<E: Weighted<Target = usize>>(estimator: &E, data: &Data<E::Item>, labels: &[usize], weights: &[F]) -> String
 where
-    E::Model: Chances,
+    E::Model: Chances<Item = E::Item>,
 {
     let (rows, folds) = (&data.rows, &data.folds);
     let areas = chances::cross_val_score_weighted(estimator, &AreaUnder, rows, labels, weights, data.width, folds, data.count);
@@ -238,16 +360,17 @@ where
     areas.iter().chain(&losses).map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ")
 }
 
-struct Data {
+/// `T` is what a row is made of.
+struct Data<T> {
     width: usize,
     count: usize,
     folds: Vec<usize>,
-    rows: Vec<Vec<F>>,
-    points: Vec<Vec<F>>,
+    rows: Vec<Vec<T>>,
+    points: Vec<Vec<T>>,
 }
 
 /// How many columns come out, and then each point, changed.
-fn prepared<T: Transformer>(transformer: &T, width: usize, rows: &[Vec<F>], points: &[Vec<F>]) -> String
+fn prepared<T: Transformer<Input = F, Output = F>>(transformer: &T, width: usize, rows: &[Vec<F>], points: &[Vec<F>]) -> String
 where
     T::Fitted: Saved,
 {
@@ -260,12 +383,12 @@ where
 }
 
 /// `study` for an estimator behind the transformer that has this name.
-fn piped<E: Estimator + Drop, S: Score<E::Target>>(
+fn piped<E: Estimator<Item = F> + Drop, S: Score<E::Target>>(
     before: &str,
     estimator: E,
     score: &S,
     show_one: fn(E::Target) -> String,
-    data: &Data,
+    data: &Data<F>,
     targets: &[E::Target],
 ) -> String
 where
@@ -287,7 +410,7 @@ where
             study(&Pipeline { transformer, estimator: rest }, score, show_one, data, targets)
         }
         "standard-principal" => {
-            let rest = Pipeline { transformer: Principal { count: 3, threads: 2 }, estimator };
+            let rest = Pipeline { transformer: Principal { count: 3, exact: false, threads: 2 }, estimator };
             study(&Pipeline { transformer: Standardize, estimator: rest }, score, show_one, data, targets)
         }
         _ => study(&estimator, score, show_one, data, targets),
@@ -360,12 +483,12 @@ struct Weighing {
 }
 
 /// Fits numbers without weights or with one for each row.
-fn taught<E: Weighted>(estimator: &E, rows: &[Vec<F>], targets: &[E::Target], width: usize, by: &Weighing) -> Option<E::Model> {
+fn taught<E: Weighted<Item = F>>(estimator: &E, rows: &[Vec<F>], targets: &[E::Target], width: usize, by: &Weighing) -> Option<E::Model> {
     if by.rule == "none" { estimator.fit(rows, targets, width) } else { estimator.fit_weighted(rows, targets, &by.by_row, width) }
 }
 
 /// Fits classes, whose weights may also depend on the class.
-fn taught_classes<E: Weighted<Target = usize>>(
+fn taught_classes<E: Weighted<Item = F, Target = usize>>(
     estimator: E,
     rows: &[Vec<F>],
     labels: &[usize],
@@ -382,7 +505,7 @@ fn taught_classes<E: Weighted<Target = usize>>(
 }
 
 /// The answers and the chances for some points, or `none`.
-fn likely<M: Chances + Predictor<Answer = usize>>(model: Option<M>, points: &[Vec<F>]) -> String {
+fn likely<M: Chances<Item = F> + Predictor<Item = F, Answer = usize>>(model: Option<M>, points: &[Vec<F>]) -> String {
     match model {
         None => "none".to_string(),
         Some(model) => format!("{} {}", show_counts(&model.predict_all(points)), show_rows(&model.chances_all(points))),
@@ -983,11 +1106,134 @@ fn answer(line: &str) -> String {
                 name => format!("unknown {}", name),
             }
         }
+        // The words that get a column, and the counts of the other texts.
+        "dictionary" => {
+            let (threads, reading) = (words.count(), words.reading());
+            let (least_texts, most_texts, most_words) = (words.count(), words.count(), words.count());
+            let model = Counting { reading, least_texts, most_texts, most_words, threads }.dictionary(&words.texts());
+            format!("{} {}", show_texts(&model.words), show_spots(&model.count(&words.texts(), threads)))
+        }
+        // The counts for any list of words.
+        "counts_of" => {
+            let (threads, reading) = (words.count(), words.reading());
+            let model = Dictionary { reading, words: words.texts() };
+            show_spots(&model.count(&words.texts(), threads))
+        }
+        "terms" => {
+            let reading = words.reading();
+            words.texts().iter().map(|text| show_texts(&words::terms(text, &reading))).collect::<Vec<String>>().join(" ")
+        }
+        "tfidf" => {
+            let by = Tfidf { rarity: words.count() == 1, smooth: words.count() == 1, sublinear: words.count() == 1, unit: words.count() == 1 };
+            let width = words.count();
+            let model = by.fit(&words.spots(), width);
+            format!("{} {}", show_all(&model.factors), show_spots(&model.transform_all(&words.spots())))
+        }
+        // The weights and the intercept of each class, and then each point's class and the chances of all.
+        "word_bayes" => {
+            let (threads, classes, rest) = (words.count(), words.count(), words.count() == 1);
+            let (alpha, width) = (words.float(), words.count());
+            let (rows, labels, weights) = (words.spots(), words.counts(), words.floats());
+            let by = WordBayes { classes, alpha, rest, threads };
+            let found = if weights.len() == 0 { by.fit(&rows, &labels, width) } else { by.fit_weighted(&rows, &labels, &weights, width) };
+            match found {
+                None => "none".to_string(),
+                Some(model) => show_spot_lines(&model, &words.spots()),
+            }
+        }
+        "spot_logistic" => {
+            let (threads, classes, rounds) = (words.count(), words.count(), words.count());
+            let (c, tolerance, width) = (words.float(), words.float(), words.count());
+            let (rows, labels, weights) = (words.spots(), words.counts(), words.floats());
+            let by = SpotLogistic { classes, c, rounds, tolerance, threads };
+            let found = if weights.len() == 0 { by.fit(&rows, &labels, width) } else { by.fit_weighted(&rows, &labels, &weights, width) };
+            match found {
+                None => "none".to_string(),
+                Some(model) => show_spot_lines(&model, &words.spots()),
+            }
+        }
+        // Pipelines from texts to classes: the scores, chances and answers of the first one, and a search over all of them.
+        "text_study" => {
+            let (name, weigh, threads) = (words.text().to_string(), words.count() == 1, words.count());
+            let (reading, least_texts, most_texts, most_words) = (words.reading(), words.count(), words.count(), words.count());
+            let start = Start { counting: Counting { reading, least_texts, most_texts, most_words, threads }, weigh };
+            let (classes, tolerance, numbers) = (words.count(), words.float(), words.floats());
+            let (count, folds) = (words.count(), words.counts());
+            let data = Data { width: 0, count, folds, rows: words.texts(), points: words.texts() };
+            let (labels, weights) = (words.counts(), words.floats());
+            let bayes = |&alpha| WordBayes { classes, alpha, rest: name == "complement", threads };
+            let logistic = |&c| SpotLogistic { classes, c, rounds: 100, tolerance, threads };
+            match name.as_str() {
+                "logistic" => text_piped(start, numbers.iter().map(logistic).collect(), &data, &labels, &weights),
+                "balanced" => {
+                    let make = |c| Balanced { estimator: logistic(c), classes };
+                    text_piped(start, numbers.iter().map(make).collect(), &data, &labels, &weights)
+                }
+                _ => text_piped(start, numbers.iter().map(bayes).collect(), &data, &labels, &weights),
+            }
+        }
+        // The groups that any `Grouper` finds.
+        "groups" => {
+            let (name, threads) = (words.text().to_string(), words.count());
+            let (number, limit) = (words.count(), words.float());
+            let rows = words.matrix();
+            match name.as_str() {
+                "density" => show_groups(&Density { reach: limit, least: number, threads }, &rows),
+                "limit" => show_groups(&Agglomerative { linkage: linkage(number), until: Until::Limit(limit), threads }, &rows),
+                _ => {
+                    let count = name.parse().unwrap();
+                    show_groups(&Agglomerative { linkage: linkage(number), until: Until::Count(count), threads }, &rows)
+                }
+            }
+        }
+        // What the functions on sparse rows give: the spots of a table, its rows again, products, sums, holders and lengths.
+        "spots" => {
+            let width = words.count();
+            let (rows, weights, factors) = (words.matrix(), words.floats(), words.floats());
+            let all = spots::all_spots(&rows);
+            let mut sums = weights.clone();
+            spots::add_rows(&mut sums, &factors, &all);
+            let mut out = vec![show_spots(&all)];
+            out.extend(all.iter().map(|row| show_all(&spots::full(row, width))));
+            out.push(show_all(&spots::dots(&all, &weights)));
+            out.push(show_all(&sums));
+            out.extend(spots::holders(&all, width).iter().map(|count| count.to_string()));
+            out.extend(all.iter().map(|row| show(spots::length_of(row))));
+            out.join(" ")
+        }
+        // For each point, how many rows are near it, and which.
+        "within" => {
+            let (threads, limit) = (words.count(), words.float());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let all = boxes::all_within(&rows, &points, limit, threads);
+            all.iter().map(|places| show_places(places)).collect::<Vec<String>>().join(" ")
+        }
+        // The label of each row (`-` for noise), the first cores and whether each row is a core.
+        "density" => {
+            let (threads, reach, least) = (words.count(), words.float(), words.count());
+            let found = Density { reach, least, threads }.fit(&words.matrix());
+            let mut out: Vec<String> = found.labels.iter().map(|label| label.map_or("-".to_string(), |k| k.to_string())).collect();
+            out.push(show_places(&found.seeds));
+            out.extend(found.cores.iter().map(|&core| (core as usize).to_string()));
+            out.join(" ")
+        }
+        // The joins, and the clusters when so many are left and when only clusters under the limit are joined.
+        "hierarchy" => {
+            let (name, threads) = (words.count(), words.count());
+            let (count, limit) = (words.count(), words.float());
+            let found = Hierarchy { linkage: linkage(name), threads }.fit(&words.matrix());
+            let mut out = vec![found.joins.len().to_string()];
+            out.extend(found.joins.iter().map(|join| format!("{} {} {}", join.into, join.from, show(join.gap))));
+            out.push(show_places(&found.labels(count)));
+            out.push(show_places(&found.labels_within(limit)));
+            out.join(" ")
+        }
         // The variances, their sum, each direction, each point's new coordinates, and what those lead back to.
         "principal" => {
-            let (threads, count, width) = (words.count(), words.count(), words.count());
+            let (exact, threads) = (words.count() == 1, words.count());
+            let (count, width) = (words.count(), words.count());
             let (rows, points) = (words.matrix(), words.matrix());
-            let model = Principal { count, threads }.fit(&rows, width);
+            let model = Principal { count, exact, threads }.fit(&rows, width);
             let mut out = vec![model.width_after(width).to_string(), show_all(&model.variances), show(model.total)];
             out.extend(model.lines.iter().map(|line| show_all(&line.weights)));
             let there = model.transform_all(&points);

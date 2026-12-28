@@ -1,0 +1,135 @@
+-- The rows near a point, and what a tree of boxes has to do with them.
+
+pub mod Bounds
+pub mod Keeping
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.boxes.types use Few, Tree, Two
+from Rattle.math.specs use forget_nan_bits, fused, item, squared_distance, zero
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Tables use table
+pub from Rattle.neighbors.specs use group_reaches
+from Rattle.neighbors.specs use ArePacked, is_full
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.List use length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, Permᴰ, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ◌≡◌
+
+-- ---- What a search gives
+
+abbrev pub kept : (ℕ → Bool) → List ℕ → List ℕ
+kept test [] = []
+kept test (i ∷ rest) = cond (test i) (i ∷ kept test rest) (kept test rest)
+
+-- Whether a row is near a point.
+abbrev pub near : List Float → List (List Float) → Float → ℕ → Bool
+near point rows limit i = le (squared_distance point (line i rows)) limit
+
+abbrev pub places : ℕ → List ℕ
+places count = table (λ i. i) count
+
+abbrev pub within : List (List Float) → Float → List Float → List ℕ
+within rows limit point = kept (near point rows limit) (places (length rows))
+
+-- ---- Boxes: the least and the greatest item of each column
+
+abbrev pub Side : Type 0
+Side = Float × Float
+
+abbrev pub side_at : ℕ → List Side → Side
+side_at _ [] = (zero, zero)
+side_at none (side ∷ _) = side
+side_at (suc j) (_ ∷ sides) = side_at j sides
+
+abbrev pub wider : Side → Float → Side
+wider side x = (cond (lt x side.0) x side.0, cond (lt side.1 x) x side.1)
+
+abbrev pub widened : List Side → List Float → List Side
+widened sides row = table (λ j. wider (side_at j sides) (item j row)) (length sides)
+
+abbrev pub point_box : List Float → List Side
+point_box row = map (λ x. (x, x)) row
+
+abbrev pub widened_by : List Side → List (List Float) → List ℕ → List Side
+widened_by sides rows [] = sides
+widened_by sides rows (i ∷ rest) = widened_by (widened sides (line i rows)) rows rest
+
+abbrev pub box_of : List (List Float) → List ℕ → List Side
+box_of rows [] = []
+box_of rows (i ∷ rest) = widened_by (point_box (line i rows)) rows (i ∷ rest)
+
+abbrev pub gap : Side → Float → Float
+gap side x = cond (lt x side.0) (sub binary64 x side.0) (cond (lt side.1 x) (sub binary64 x side.1) zero)
+
+abbrev pub bound_from : Float → List Float → List Side → Float
+bound_from total [] _ = total
+bound_from total (_ ∷ _) [] = total
+bound_from total (x ∷ point) (side ∷ sides) = bound_from (fused (gap side x) (gap side x) total) point sides
+
+abbrev pub bound : List Float → List Side → Float
+bound point sides = bound_from zero point sides
+
+-- ---- Trees
+
+abbrev pub is_low : List (List Float) → ℕ → Float → ℕ → Bool
+is_low rows column cut i = le (item column (line i rows)) cut
+
+abbrev pub is_high : List (List Float) → ℕ → Float → ℕ → Bool
+is_high rows column cut i = not (le (item column (line i rows)) cut)
+
+abbrev pub lines : List (List Float) → List ℕ → List (List Float)
+lines rows places = map (λ i. line i rows) places
+
+abbrev pub Moved : List ℕ → List ℕ → Type 0
+Moved xs ys = Permᴰ xs ys
+
+abbrev pub Finite : Float → Type 0
+Finite x = (lt (inf true) x ≡ true) × (lt x (inf false) ≡ true)
+
+abbrev pub Good : ℕ → List Float → Type 0
+Good width row = (length row ≡ width) × All Finite row
+
+abbrev pub AllGood : ℕ → List (List Float) → List ℕ → Type 0
+AllGood width rows places = All (λ i. Good width (line i rows)) places
+
+abbrev pub Between : Side → Float → Type 0
+Between side x = (le side.0 x ≡ true) × (le x side.1 ≡ true) × Finite side.0 × Finite side.1 × Finite x
+
+abbrev pub Inside : List Side → List Float → Type 0
+Inside [] [] = Unit {0}
+Inside [] (_ ∷ _) = ⊥
+Inside (_ ∷ _) [] = ⊥
+Inside (side ∷ sides) (x ∷ row) = Between side x × Inside sides row
+
+abbrev pub members : Tree → List ℕ
+members (Few places _) = places
+members (Two _ first _ last) = members first ++ members last
+
+-- That a box has a row, which has the right length.
+abbrev pub Holds : ℕ → List (List Float) → List Side → ℕ → Type 0
+Holds width rows sides i = Inside sides (line i rows) × (length (line i rows) ≡ width)
+
+-- That a tree says what is true of the rows.
+abbrev pub Fits : ℕ → List (List Float) → Tree → Type 0
+Fits width rows (Few places groups) = ArePacked width (lines rows places) groups × (is_full (lines rows places) width ≡ true)
+Fits width rows (Two a first b last) =
+  All (Holds width rows a) (members first) × Fits width rows first × All (Holds width rows b) (members last) × Fits width rows last
+
+abbrev pub Planted : List (List Float) → Option Tree → Type 0
+Planted rows nothing = Unit {0}
+Planted rows (some tree) = Moved (places (length rows)) (members tree) × Fits (length (line none rows)) rows tree
+
+-- ---- Leaves
+
+abbrev pub plains : List Float → List Float
+plains xs = table (λ i. forget_nan_bits (item i xs)) 8
+
+abbrev pub picked : Float → List ℕ → List Float → List ℕ
+picked limit [] _ = []
+picked limit (_ ∷ _) [] = []
+picked limit (i ∷ rest) (distance ∷ more) = cond (le distance limit) (i ∷ picked limit rest more) (picked limit rest more)

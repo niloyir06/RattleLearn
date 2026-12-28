@@ -1,0 +1,457 @@
+//! Clusters that grow by joins, as scikit-learn's `AgglomerativeClustering` and scipy's `linkage` make them.
+//!
+//! At first each row is a cluster. Then the two nearest clusters are joined, again and again. A cluster has the number of
+//! its first row.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.algebra.specs use line };
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use set };
+ghost { from std.List use map };
+
+use algebra::line;
+use boxes::reach_one;
+use math::{F, argmin, fused, item, squared_distance};
+use model::Grouper;
+use neighbors::{groups, is_full};
+use parallel::{Job, run};
+
+/// How far apart two clusters are.
+#[derive(Clone, Copy)]
+pub enum Linkage {
+    /// By how much the sum of squared distances to the clusters' means would grow. This suits round clusters.
+    Ward,
+    /// The mean distance between their rows.
+    Average,
+    /// The greatest distance between their rows.
+    Complete,
+    /// The least distance between their rows.
+    Single,
+}
+
+/// That the cluster `from` became a part of the cluster `into`, whose first row is before its own.
+#[derive(Clone, Copy)]
+pub struct Join {
+    pub into: usize,
+    pub from: usize,
+    /// How far apart they were.
+    pub gap: F,
+}
+
+/// The gaps from one cluster to all others, and the least of them.
+#[derive(Drop)]
+pub struct Near {
+    gaps: Vec<F>,
+    at: usize,
+    least: F,
+}
+
+#[derive(Clone, Copy)]
+pub struct Hierarchy {
+    pub linkage: Linkage,
+    /// How many threads measure the distances between rows. The joins take one.
+    pub threads: usize,
+}
+
+/// All joins, the first one first.
+#[derive(Drop)]
+pub struct Joins {
+    pub joins: Vec<Join>,
+    /// How many rows there are.
+    pub size: usize,
+}
+
+// ---- Gaps
+
+/// The gap to a cluster that was just joined, from the gaps to its two parts and the one between these.
+///
+/// For `Ward`, all gaps are squared.
+fn joined(linkage: Linkage, first: F, last: F, between: F, a: F, b: F, other: F) -> F
+    ensures { result ≡ specs.joined linkage first last between a b other }
+{
+    match linkage {
+        Linkage::Ward => (fused(a + other, first, (b + other) * last) - other * between) / (a + b + other),
+        Linkage::Average => fused(a, first, b * last) / (a + b),
+        Linkage::Complete => if first < last { last } else { first },
+        Linkage::Single => if last < first { last } else { first },
+    }
+}
+
+/// The gap between two rows, from their squared distance.
+fn gap_of(linkage: Linkage, square: F) -> F
+    ensures { result ≡ specs.gap_of linkage square }
+{
+    match linkage {
+        Linkage::Average => square.sqrt(),
+        _ => square,
+    }
+}
+
+/// The gap as a distance.
+fn shown(linkage: Linkage, gap: F) -> F
+    ensures { result ≡ specs.shown linkage gap }
+{
+    match linkage {
+        Linkage::Average => gap,
+        _ => gap.sqrt(),
+    }
+}
+
+fn near(gaps: Vec<F>) -> Near
+    ensures { result ≡ specs.near gaps }
+{
+    let at = argmin(&gaps);
+    let least = item(&gaps, at);
+    Near { gaps, at, least }
+}
+
+/// The gaps of row `i` to all rows. There is none to itself, so that is infinity.
+fn first_gaps(linkage: Linkage, rows: &[Vec<F>], i: usize) -> Vec<F>
+    ensures { result ≡ specs.first_gaps linkage rows.now i }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut j = 0;
+    while j < rows.len() {
+        out.push(if j == i { F::new(f64::INFINITY) } else { gap_of(linkage, squared_distance(line(rows, i), &rows[j])) });
+        j += 1;
+    }
+    out
+}
+
+/// Adds the gaps that belong to 8 squared distances, until there are `size`.
+fn push_gaps(out: &mut Vec<F>, linkage: Linkage, squares: &[f64; 8], size: usize)
+    ensures { out.new ≡ out.old ++ map (specs.gap_of linkage) (take (size - length out.old) (specs.plains squares.now)) }
+{
+    let mut t = 0;
+    while (t < 8) & (out.len() < size) {
+        out.push(gap_of(linkage, F::new(squares[t])));
+        t += 1;
+    }
+}
+
+/// `first_gaps` from the packed rows, 8 at a time.
+fn quick_gaps(linkage: Linkage, packed: &[Vec<[f64; 8]>], row: &[F], size: usize, i: usize) -> Vec<F>
+    ensures { result ≡ specs.quick_gaps linkage packed.now row.now size i }
+{
+    let mut out = Vec::with_capacity(size);
+    for some in packed {
+        push_gaps(&mut out, linkage, &reach_one(row, some), size);
+    }
+    put(&mut out, i, F::new(f64::INFINITY));
+    out
+}
+
+/// Measures the gaps of each row.
+#[derive(Drop)]
+struct Measuring<'a> {
+    linkage: Linkage,
+    rows: &'a [Vec<F>],
+    packed: &'a [Vec<[f64; 8]>],
+}
+
+impl Job for Measuring<'_> {
+    type Out = Near;
+
+    ghost made = { λ it i. specs.near (specs.quick_gaps it.linkage it.packed.now (line i it.rows.now) (length it.rows.now) i) };
+
+    #[partial]
+    fn make(&self, i: usize) -> Near {
+        near(quick_gaps(self.linkage, self.packed, line(self.rows, i), self.rows.len(), i))
+    }
+}
+
+fn all_near(linkage: Linkage, rows: &[Vec<F>], threads: usize) -> Vec<Near>
+    ensures { result ≡ map specs.near (specs.start linkage rows.now) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let width = line(rows, 0).len();
+    if is_full(rows, width) {
+        let packed = groups(rows, width);
+        return run(&Measuring { linkage, rows, packed: &packed }, rows.len(), if rows.len() < 256 { 1 } else { threads });
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(near(first_gaps(linkage, rows, i)));
+        i += 1;
+    }
+    out
+}
+
+// ---- Joining
+
+/// The gaps to the cluster that comes from joining `a` and `b`. To those that are gone, it is infinity.
+fn new_gaps(linkage: Linkage, first: &[F], last: &[F], sizes: &[F], a: usize, b: usize) -> Vec<F>
+    ensures { result ≡ specs.new_gaps linkage first.now last.now sizes.now a b }
+{
+    let between = item(first, b);
+    let (x, y) = (item(sizes, a), item(sizes, b));
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut k = 0;
+    while k < sizes.len() {
+        out.push(if (k == a) | (k == b) | (sizes[k] <= 0.0) {
+            F::new(f64::INFINITY)
+        } else {
+            joined(linkage, item(first, k), item(last, k), between, x, y, sizes[k])
+        });
+        k += 1;
+    }
+    out
+}
+
+fn put(xs: &mut [F], at: usize, x: F)
+    ensures { xs.new ≡ set xs.old at x }
+{
+    if at < xs.len() {
+        xs[at] = x;
+    }
+}
+
+/// Changes the gap to `a`, and leaves out `b`. Only rarely does it have to look for the least gap again.
+fn change(it: &mut Near, a: usize, b: usize, x: F)
+    ensures { a < b → it.old ≡ specs.near it.old.gaps → it.new ≡ specs.near (specs.changed it.old.gaps a b x) }
+{
+    put(&mut it.gaps, a, x);
+    put(&mut it.gaps, b, F::new(f64::INFINITY));
+    let (at, least) = (it.at, it.least);
+    if (a < it.gaps.len()) & ((x < least) | ((x <= least) & (a <= at))) {
+        it.at = a;
+        it.least = x;
+    } else if (at != a) & (at != b) & (least <= x) {
+    } else {
+        it.at = argmin(&it.gaps);
+        it.least = item(&it.gaps, it.at);
+    }
+}
+
+/// Has the new cluster stand at `a`, and none at `b`. Those that are gone stay as they are.
+fn change_all(all: &mut [Near], new: &[F], sizes: &[F], a: usize, b: usize)
+    ensures {
+        (gaps : List (List Float)) → a < b → all.old ≡ map specs.near gaps →
+          all.new ≡ map specs.near (specs.next_gaps gaps new.now sizes.now a b)
+    }
+{
+    let mut k = 0;
+    while k < all.len() {
+        if k == a {
+            all[k] = near(algebra::copied(new));
+        } else if k == b {
+            all[k] = near(nothing());
+        } else if item(sizes, k) <= 0.0 {
+        } else {
+            change(&mut all[k], a, b, item(new, k));
+        }
+        k += 1;
+    }
+}
+
+/// The gaps of a cluster that is gone. It is infinitely far from the first one, and the others don't matter.
+fn nothing() -> Vec<F>
+    ensures { result ≡ specs.nothing }
+{
+    let mut out = Vec::with_capacity(1);
+    out.push(F::new(f64::INFINITY));
+    out
+}
+
+fn leasts(all: &[Near]) -> Vec<F>
+    ensures { (gaps : List (List Float)) → all.now ≡ map specs.near gaps → result ≡ specs.leasts gaps }
+{
+    let mut out = Vec::with_capacity(all.len());
+    for one in all {
+        out.push(one.least);
+    }
+    out
+}
+
+/// The least gap of a cluster, and to which other one. For a missing cluster, it is infinity.
+fn least_at(all: &[Near], i: usize) -> (usize, F)
+    ensures { (gaps : List (List Float)) → all.now ≡ map specs.near gaps → result ≡ specs.least_at gaps i }
+{
+    if i < all.len() { (all[i].at, all[i].least) } else { (0, F::new(f64::INFINITY)) }
+}
+
+/// The gaps to the cluster that comes from joining the ones at `a` and `b`.
+fn joined_gaps(linkage: Linkage, all: &[Near], sizes: &[F], a: usize, b: usize) -> Vec<F>
+    ensures {
+        (gaps : List (List Float)) → all.now ≡ map specs.near gaps →
+          result ≡ specs.new_gaps linkage (line a gaps) (line b gaps) sizes.now a b
+    }
+{
+    let none = Vec::new();
+    let first = if a < all.len() { &all[a].gaps } else { &none };
+    let last = if b < all.len() { &all[b].gaps } else { &none };
+    new_gaps(linkage, first, last, sizes, a, b)
+}
+
+/// Joins the two nearest clusters again and again, until all are one or the others are infinitely far away.
+fn join_all(linkage: Linkage, all: &mut [Near], sizes: &mut [F]) -> Vec<Join>
+    ensures {
+        (gaps : List (List Float)) → all.old ≡ map specs.near gaps → result ≡ specs.joins linkage (length sizes.old - 1) gaps sizes.old
+    }
+{
+    let mut out = Vec::new();
+    let mut left = if sizes.len() == 0 { 0 } else { sizes.len() - 1 };
+    while 0 < left {
+        let p = argmin(&leasts(all));
+        let (q, gap) = least_at(all, p);
+        let (a, b) = if p < q { (p, q) } else { (q, p) };
+        if !((a < b) & (gap < F::new(f64::INFINITY))) {
+            return out;
+        }
+        out.push(Join { into: a, from: b, gap: shown(linkage, gap) });
+        let new = joined_gaps(linkage, all, sizes, a, b);
+        change_all(all, &new, sizes, a, b);
+        let size = item(sizes, a) + item(sizes, b);
+        put(sizes, a, size);
+        put(sizes, b, 0.0);
+        left -= 1;
+    }
+    out
+}
+
+impl Hierarchy {
+    /// All joins of the rows. It needs memory for the distance between any two of them.
+    pub fn fit(&self, rows: &[Vec<F>]) -> Joins
+        ensures { result ≡ specs.hierarchy self.now.linkage rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let mut all = all_near(self.linkage, rows, self.threads);
+        let mut sizes = ones(rows.len());
+        let joins = join_all(self.linkage, &mut all, &mut sizes);
+        Joins { joins, size: rows.len() }
+    }
+}
+
+fn ones(size: usize) -> Vec<F>
+    ensures { result ≡ specs.ones size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(F::new(1.0));
+        i += 1;
+    }
+    out
+}
+
+// ---- Labels
+
+/// The cluster of each row after some joins, which is given by its first row.
+pub fn owners(size: usize, joins: &[Join]) -> Vec<usize>
+    ensures { result ≡ specs.owners size joins.now }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(i);
+        i += 1;
+    }
+    for join in joins {
+        rename(&mut out, join.from, join.into);
+    }
+    out
+}
+
+fn rename(owners: &mut [usize], from: usize, into: usize)
+    ensures { owners.new ≡ specs.renamed from into owners.old }
+{
+    let mut j = 0;
+    while j < owners.len() {
+        owners[j] = if owners[j] == from { into } else { owners[j] };
+        j += 1;
+    }
+}
+
+/// For each row, how many clusters have their first row before it.
+fn ranks(owners: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.ranks owners.now }
+{
+    let mut out = Vec::with_capacity(owners.len());
+    let mut seen: usize = 0;
+    let mut i = 0;
+    while i < owners.len() {
+        out.push(seen);
+        if owners[i] == i {
+            seen += 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Numbers from 0 on instead of first rows, in the same order.
+pub fn numbered(owners: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.numbered owners.now }
+{
+    let ranks = ranks(owners);
+    let mut out = Vec::with_capacity(owners.len());
+    for &owner in owners {
+        out.push(if owner < ranks.len() { ranks[owner] } else { 0 });
+    }
+    out
+}
+
+impl Joins {
+    /// The cluster of each row when there are `count` clusters left, or more if some are infinitely far from each other. The
+    /// clusters are in the order of their first rows.
+    pub fn labels(&self, count: usize) -> Vec<usize>
+        ensures { result ≡ specs.labels self.now count }
+    {
+        let most = if count < self.size { self.size - count } else { 0 };
+        let taken = if self.joins.len() < most { self.joins.len() } else { most };
+        numbered(&owners(self.size, &self.joins[..taken]))
+    }
+
+    /// The cluster of each row if clusters are joined only while their gap is under `limit`.
+    pub fn labels_within(&self, limit: F) -> Vec<usize>
+        ensures { result ≡ specs.labels_within self.now limit }
+    {
+        let mut taken = 0;
+        while taken < self.joins.len() {
+            if !(self.joins[taken].gap < limit) {
+                break;
+            }
+            taken += 1;
+        }
+        numbered(&owners(self.size, &self.joins[..taken]))
+    }
+}
+
+/// Which joins count.
+#[derive(Clone, Copy)]
+pub enum Until {
+    /// All until there are so many clusters: `n_clusters` in scikit-learn.
+    Count(usize),
+    /// Those of clusters less than this apart: `distance_threshold` in scikit-learn.
+    Limit(F),
+}
+
+/// `Hierarchy`, and where to stop. Every row is in a group.
+#[derive(Clone, Copy)]
+pub struct Agglomerative {
+    pub linkage: Linkage,
+    pub until: Until,
+    pub threads: usize,
+}
+
+impl Grouper for Agglomerative {
+    ghost Grouping = { λ it rows groups. groups ≡ map Some (specs.stopped it.until (specs.hierarchy it.linkage rows)) };
+
+    fn groups(&self, rows: &[Vec<F>]) -> Vec<Option<usize>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let joins = Hierarchy { linkage: self.linkage, threads: self.threads }.fit(rows);
+        let labels = match self.until {
+            Until::Count(count) => joins.labels(count),
+            Until::Limit(limit) => joins.labels_within(limit),
+        };
+        let mut out = Vec::with_capacity(labels.len());
+        for &label in &labels {
+            out.push(Some(label));
+        }
+        out
+    }
+}

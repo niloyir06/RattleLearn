@@ -1,0 +1,413 @@
+//! Rows that are mostly zeros, kept as a list of the items that aren't.
+//!
+//! A text has a few hundred different words, but a table of texts has a column for each word that occurs in any of them.
+//! With these rows, work and memory go by the words that are there.
+//!
+//! Each place should occur once in a row. If one occurs more often, its items count together.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use math::{F, fused, item};
+
+/// An item of a row, and its column.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub at: usize,
+    pub value: F,
+}
+
+/// Adds a number to the item at a place, if there is one.
+fn add_at(xs: &mut [F], at: usize, factor: F, value: F)
+    ensures { xs.new ≡ specs.added_at xs.old at factor value }
+{
+    if at < xs.len() {
+        xs[at] = fused(factor, value, xs[at]);
+    }
+}
+
+/// Adds a row, times a factor, to sums that there are for each column. A column past the last sum is left out.
+pub fn add_row(sums: &mut [F], factor: F, row: &[Spot])
+    ensures { sums.new ≡ specs.row_added sums.old factor row.now }
+{
+    for spot in row {
+        add_at(sums, spot.at, factor, spot.value);
+    }
+}
+
+/// Adds rows, each times its factor.
+pub fn add_rows(sums: &mut [F], factors: &[F], rows: &[Vec<Spot>])
+    ensures { sums.new ≡ specs.rows_added sums.old factors.now rows.now }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < factors.len()) {
+        add_row(sums, factors[i], &rows[i]);
+        i += 1;
+    }
+}
+
+/// Adds the squares of a row's items, times a factor.
+pub fn add_squares(sums: &mut [F], factor: F, row: &[Spot])
+    ensures { sums.new ≡ specs.squares_added sums.old factor row.now }
+{
+    for spot in row {
+        add_at(sums, spot.at, factor * spot.value, spot.value);
+    }
+}
+
+/// Adds the squares of the rows' items, each row times its factor.
+pub fn add_all_squares(sums: &mut [F], factors: &[F], rows: &[Vec<Spot>])
+    ensures { sums.new ≡ specs.all_squares_added sums.old factors.now rows.now }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < factors.len()) {
+        add_squares(sums, factors[i], &rows[i]);
+        i += 1;
+    }
+}
+
+/// The sum of the products of a row's items with the weights of their columns. A column without a weight counts as 0.
+pub fn dot(row: &[Spot], weights: &[F]) -> F
+    ensures { result ≡ specs.dot row.now weights.now }
+{
+    let mut total: F = 0.0;
+    for spot in row {
+        total = fused(spot.value, item(weights, spot.at), total);
+    }
+    total
+}
+
+/// `dot` for each row.
+pub fn dots(rows: &[Vec<Spot>], weights: &[F]) -> Vec<F>
+    ensures { result ≡ map (λ row. specs.dot row weights.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    'fours: while 4 <= rows.len() - i {
+        let (a, b, c, d) = dot_each(&rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3], weights);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    while i < rows.len() {
+        out.push(dot(&rows[i], weights));
+        i += 1;
+    }
+    out
+}
+
+/// `dot`, from an index of the row on.
+fn dot_on(total: F, row: &[Spot], from: usize, weights: &[F]) -> F
+    ensures { result ≡ specs.dot_from total (drop from row.now) weights.now }
+{
+    let mut total = total;
+    let mut j = from;
+    while j < row.len() {
+        total = fused(row[j].value, item(weights, row[j].at), total);
+        j += 1;
+    }
+    total
+}
+
+/// `dot` for each of four rows. Each sum has to wait for its last number, but not for those of the other rows.
+fn dot_each(p: &[Spot], q: &[Spot], r: &[Spot], s: &[Spot], weights: &[F]) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.dot p.now weights.now }
+    ensures second { result.1 ≡ specs.dot q.now weights.now }
+    ensures third { result.2 ≡ specs.dot r.now weights.now }
+    ensures fourth { result.3 ≡ specs.dot s.now weights.now }
+{
+    let mut a: F = 0.0;
+    let mut b: F = 0.0;
+    let mut c: F = 0.0;
+    let mut d: F = 0.0;
+    let mut j = 0;
+    while (j < p.len()) & (j < q.len()) & (j < r.len()) & (j < s.len()) {
+        a = fused(p[j].value, item(weights, p[j].at), a);
+        b = fused(q[j].value, item(weights, q[j].at), b);
+        c = fused(r[j].value, item(weights, r[j].at), c);
+        d = fused(s[j].value, item(weights, s[j].at), d);
+        j += 1;
+    }
+    (dot_on(a, p, j, weights), dot_on(b, q, j, weights), dot_on(c, r, j, weights), dot_on(d, s, j, weights))
+}
+
+/// `dot` with each of four lists of weights.
+pub fn dot_all(row: &[Spot], p: &[F], q: &[F], r: &[F], s: &[F]) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.dot row.now p.now }
+    ensures second { result.1 ≡ specs.dot row.now q.now }
+    ensures third { result.2 ≡ specs.dot row.now r.now }
+    ensures fourth { result.3 ≡ specs.dot row.now s.now }
+{
+    let mut a: F = 0.0;
+    let mut b: F = 0.0;
+    let mut c: F = 0.0;
+    let mut d: F = 0.0;
+    for spot in row {
+        a = fused(spot.value, item(p, spot.at), a);
+        b = fused(spot.value, item(q, spot.at), b);
+        c = fused(spot.value, item(r, spot.at), c);
+        d = fused(spot.value, item(s, spot.at), d);
+    }
+    (a, b, c, d)
+}
+
+/// The row with all its zeros.
+pub fn full(row: &[Spot], width: usize) -> Vec<F>
+    ensures { result ≡ specs.full width row.now }
+{
+    let mut out: Vec<F> = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(0.0);
+        j += 1;
+    }
+    add_row(&mut out, F::new(1.0), row);
+    out
+}
+
+/// The items of a row that aren't 0. A NaN isn't 0.
+pub fn spots_of(row: &[F]) -> Vec<Spot>
+    ensures { result ≡ specs.spots_from 0 row.now }
+{
+    let mut out = Vec::new();
+    let mut at = 0;
+    for &value in row {
+        if !(value == F::new(0.0)) {
+            out.push(Spot { at, value });
+        }
+        at += 1;
+    }
+    out
+}
+
+/// `spots_of` for each row.
+pub fn all_spots(rows: &[Vec<F>]) -> Vec<Vec<Spot>>
+    ensures { result ≡ map (specs.spots_from 0) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(spots_of(row));
+    }
+    out
+}
+
+/// In how many rows each column has an item.
+pub fn holders(rows: &[Vec<Spot>], width: usize) -> Vec<usize>
+    ensures { result ≡ specs.holders width rows.now }
+{
+    let mut out: Vec<usize> = Vec::with_capacity(width);
+    let mut j = 0;
+    'start: while j < width {
+        out.push(0);
+        j += 1;
+    }
+    for row in rows {
+        mark(&mut out, row);
+    }
+    out
+}
+
+/// Counts one more at a place, if there is one.
+fn count_up(counts: &mut [usize], at: usize)
+    ensures { counts.new ≡ specs.counted_up counts.old at }
+{
+    if at < counts.len() {
+        counts[at] = counts[at].wrapping_add(1);
+    }
+}
+
+/// Counts one more for each column that a row has an item in.
+fn mark(counts: &mut [usize], row: &[Spot])
+    ensures { counts.new ≡ specs.marked counts.old row.now }
+{
+    for spot in row {
+        count_up(counts, spot.at);
+    }
+}
+
+/// The square root of the sum of the squares.
+pub fn length_of(row: &[Spot]) -> F
+    ensures { result ≡ specs.length_of row.now }
+{
+    let mut total: F = 0.0;
+    for spot in row {
+        total = fused(spot.value, spot.value, total);
+    }
+    total.sqrt()
+}
+
+// ---- Four at once
+//
+// A processor adds four numbers as fast as one. So lists of four classes that lie side by side go through the rows
+// together. For each of them the sums are the same to the last bit as on its own.
+
+/// A number for each of four classes.
+#[derive(Clone, Copy)]
+pub struct Four {
+    pub a: F,
+    pub b: F,
+    pub c: F,
+    pub d: F,
+}
+
+/// Four lists side by side, up to the index `width`.
+pub fn woven(a: &[F], b: &[F], c: &[F], d: &[F], width: usize) -> Vec<Four>
+    ensures first { map specs.first result ≡ specs.kept width a.now }
+    ensures second { map specs.second result ≡ specs.kept width b.now }
+    ensures third { map specs.third result ≡ specs.kept width c.now }
+    ensures fourth { map specs.fourth result ≡ specs.kept width d.now }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(Four { a: item(a, j), b: item(b, j), c: item(c, j), d: item(d, j) });
+        j += 1;
+    }
+    out
+}
+
+/// The four lists that lie side by side. There is room for one more item in each.
+pub fn unwoven(xs: &[Four]) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ map specs.first xs.now }
+    ensures second { result.1 ≡ map specs.second xs.now }
+    ensures third { result.2 ≡ map specs.third xs.now }
+    ensures fourth { result.3 ≡ map specs.fourth xs.now }
+{
+    let mut a = Vec::with_capacity(xs.len().saturating_add(1));
+    let mut b = Vec::with_capacity(xs.len().saturating_add(1));
+    let mut c = Vec::with_capacity(xs.len().saturating_add(1));
+    let mut d = Vec::with_capacity(xs.len().saturating_add(1));
+    for x in xs {
+        a.push(x.a);
+        b.push(x.b);
+        c.push(x.c);
+        d.push(x.d);
+    }
+    (a, b, c, d)
+}
+
+/// The numbers at an index, or zeros past the end.
+fn four_at(xs: &[Four], i: usize) -> Four
+    ensures first { result.a ≡ specs.item i (map specs.first xs.now) }
+    ensures second { result.b ≡ specs.item i (map specs.second xs.now) }
+    ensures third { result.c ≡ specs.item i (map specs.third xs.now) }
+    ensures fourth { result.d ≡ specs.item i (map specs.fourth xs.now) }
+{
+    if i < xs.len() { xs[i] } else { Four { a: 0.0, b: 0.0, c: 0.0, d: 0.0 } }
+}
+
+/// `dot` with each of four lists of weights.
+fn four_dot(row: &[Spot], weights: &[Four]) -> Four
+    ensures first { result.a ≡ specs.dot row.now (map specs.first weights.now) }
+    ensures second { result.b ≡ specs.dot row.now (map specs.second weights.now) }
+    ensures third { result.c ≡ specs.dot row.now (map specs.third weights.now) }
+    ensures fourth { result.d ≡ specs.dot row.now (map specs.fourth weights.now) }
+{
+    let mut a: F = 0.0;
+    let mut b: F = 0.0;
+    let mut c: F = 0.0;
+    let mut d: F = 0.0;
+    for spot in row {
+        let there = four_at(weights, spot.at);
+        a = fused(spot.value, there.a, a);
+        b = fused(spot.value, there.b, b);
+        c = fused(spot.value, there.c, c);
+        d = fused(spot.value, there.d, d);
+    }
+    Four { a, b, c, d }
+}
+
+/// `four_dot` for each row.
+pub fn four_dots(rows: &[Vec<Spot>], weights: &[Four]) -> Vec<Four>
+    ensures first { map specs.first result ≡ map (λ row. specs.dot row (map specs.first weights.now)) rows.now }
+    ensures second { map specs.second result ≡ map (λ row. specs.dot row (map specs.second weights.now)) rows.now }
+    ensures third { map specs.third result ≡ map (λ row. specs.dot row (map specs.third weights.now)) rows.now }
+    ensures fourth { map specs.fourth result ≡ map (λ row. specs.dot row (map specs.fourth weights.now)) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(four_dot(row, weights));
+    }
+    out
+}
+
+/// `add_at` for four classes.
+fn four_add_at(sums: &mut [Four], at: usize, factors: Four, value: F)
+    ensures first { map specs.first sums.new ≡ specs.added_at (map specs.first sums.old) at factors.a value }
+    ensures second { map specs.second sums.new ≡ specs.added_at (map specs.second sums.old) at factors.b value }
+    ensures third { map specs.third sums.new ≡ specs.added_at (map specs.third sums.old) at factors.c value }
+    ensures fourth { map specs.fourth sums.new ≡ specs.added_at (map specs.fourth sums.old) at factors.d value }
+{
+    if at < sums.len() {
+        let old = sums[at];
+        sums[at] = Four {
+            a: fused(factors.a, value, old.a),
+            b: fused(factors.b, value, old.b),
+            c: fused(factors.c, value, old.c),
+            d: fused(factors.d, value, old.d),
+        };
+    }
+}
+
+/// `add_row` for four classes.
+fn four_add_row(sums: &mut [Four], factors: Four, row: &[Spot])
+    ensures first { map specs.first sums.new ≡ specs.row_added (map specs.first sums.old) factors.a row.now }
+    ensures second { map specs.second sums.new ≡ specs.row_added (map specs.second sums.old) factors.b row.now }
+    ensures third { map specs.third sums.new ≡ specs.row_added (map specs.third sums.old) factors.c row.now }
+    ensures fourth { map specs.fourth sums.new ≡ specs.row_added (map specs.fourth sums.old) factors.d row.now }
+{
+    for spot in row {
+        four_add_at(sums, spot.at, factors, spot.value);
+    }
+}
+
+/// `add_rows` for four classes.
+pub fn four_add_rows(sums: &mut [Four], factors: &[Four], rows: &[Vec<Spot>])
+    ensures first { map specs.first sums.new ≡ specs.rows_added (map specs.first sums.old) (map specs.first factors.now) rows.now }
+    ensures second { map specs.second sums.new ≡ specs.rows_added (map specs.second sums.old) (map specs.second factors.now) rows.now }
+    ensures third { map specs.third sums.new ≡ specs.rows_added (map specs.third sums.old) (map specs.third factors.now) rows.now }
+    ensures fourth { map specs.fourth sums.new ≡ specs.rows_added (map specs.fourth sums.old) (map specs.fourth factors.now) rows.now }
+{
+    let mut i = 0;
+    while (i < rows.len()) & (i < factors.len()) {
+        four_add_row(sums, factors[i], &rows[i]);
+        i += 1;
+    }
+}
+
+/// The sum of each column, where each row counts by its factor. A row without a factor is left out.
+pub fn gathered(rows: &[Vec<Spot>], factors: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.gathered rows.now factors.now width }
+{
+    let mut out: Vec<F> = Vec::with_capacity(width.saturating_add(1));
+    let mut j = 0;
+    while j < width {
+        out.push(0.0);
+        j += 1;
+    }
+    add_rows(&mut out, factors, rows);
+    out
+}
+
+/// `gathered` for four lists of factors.
+pub fn four_gathered(rows: &[Vec<Spot>], a: &[F], b: &[F], c: &[F], d: &[F], width: usize) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ specs.gathered rows.now a.now width }
+    ensures second { result.1 ≡ specs.gathered rows.now b.now width }
+    ensures third { result.2 ≡ specs.gathered rows.now c.now width }
+    ensures fourth { result.3 ≡ specs.gathered rows.now d.now width }
+{
+    let size = rows.len();
+    if (a.len() == size) & (b.len() == size) & (c.len() == size) & (d.len() == size) {
+        let factors = woven(a, b, c, d, size);
+        let mut sums = woven(&[], &[], &[], &[], width);
+        four_add_rows(&mut sums, &factors, rows);
+        unwoven(&sums)
+    } else {
+        (gathered(rows, a, width), gathered(rows, b, width), gathered(rows, c, width), gathered(rows, d, width))
+    }
+}

@@ -7,6 +7,7 @@
 
 ghost { from RattleIeee.Float use Float };
 ghost { from std.List use map };
+ghost { use Rattle.spot_lines.specs as of_spot_lines };
 
 use algebra::copied;
 use boosting::Boosted;
@@ -16,13 +17,18 @@ use math::{F, item};
 use model::{Estimator, Piped, Transform, Weighted};
 use selection::{fit_without, fit_without_weighted, picked, picked_rows};
 use softmax::softmax;
+use spot_lines::SpotLines;
+use spots::Spot;
 
 /// A model that gives each class a chance.
 pub trait Chances {
-    ghost chances: { Self → List Float → List Float };
+    /// What a row is made of.
+    type Item: Copy;
+
+    ghost chances: { Self → List Self-Item → List Float };
 
     /// The chances of all classes for each row, from class 0 on.
-    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+    fn chances_all(&self, rows: &[Vec<Self::Item>]) -> Vec<Vec<F>>
         ensures { result ≡ map (chances self.now) rows.now };
 }
 
@@ -41,6 +47,8 @@ fn both(ones: &[F]) -> Vec<Vec<F>>
 }
 
 impl Chances for Side {
+    type Item = F;
+
     ghost chances = { λ it row. specs.side_chances it row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
@@ -50,6 +58,8 @@ impl Chances for Side {
 
 /// Each class is as likely as its line says, but that all of them have to add up to 1.
 impl Chances for Highest {
+    type Item = F;
+
     ghost chances = { λ it row. specs.highest_chances it.lines row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
@@ -62,6 +72,8 @@ impl Chances for Highest {
 }
 
 impl Chances for Softmaxed {
+    type Item = F;
+
     ghost chances = { λ it row. specs.softmaxed_chances it row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
@@ -74,6 +86,8 @@ impl Chances for Softmaxed {
 }
 
 impl Chances for Votes {
+    type Item = F;
+
     ghost chances = { λ it row. specs.votes_chances it row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
@@ -84,6 +98,8 @@ impl Chances for Votes {
 }
 
 impl Chances for Likeliest {
+    type Item = F;
+
     ghost chances = { λ it row. specs.likeliest_chances it row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
@@ -92,6 +108,8 @@ impl Chances for Likeliest {
 }
 
 impl Chances for Grown {
+    type Item = F;
+
     ghost chances = { λ it row. specs.grown_chances it row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
@@ -104,6 +122,8 @@ impl Chances for Grown {
 }
 
 impl Chances for ClassForest {
+    type Item = F;
+
     ghost chances = { λ it row. specs.forest_chances it row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
@@ -121,6 +141,8 @@ fn two_chances(model: &Boosted, rows: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
 }
 
 impl Chances for BoostedClasses {
+    type Item = F;
+
     ghost chances = { λ it row. specs.boosted_chances it.model row };
 
     fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
@@ -133,10 +155,25 @@ impl Chances for BoostedClasses {
     }
 }
 
-impl<T: Transform + Drop, M: Chances + Drop> Chances for Piped<T, M> {
+/// The softmax of the heights of the lines.
+impl Chances for SpotLines {
+    type Item = Spot;
+
+    ghost chances = { λ it row. of_spot_lines.chances it.lines row };
+
+    fn chances_all(&self, rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        SpotLines::chances_all(self, rows)
+    }
+}
+
+impl<T: Transform + Drop, M: Chances<Item = T::Output> + Drop> Chances for Piped<T, M> {
+    type Item = T::Input;
+
     ghost chances = { λ it row. M-Chances.chances it.model (T-Transform.changed it.transform row) };
 
-    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+    fn chances_all(&self, rows: &[Vec<T::Input>]) -> Vec<Vec<F>> {
         self.model.chances_all(&self.transform.transform_all(rows))
     }
 }
@@ -188,14 +225,14 @@ impl ChanceScore for LogLoss {
 pub fn score_fold<E: Estimator<Target = usize>, S: ChanceScore>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     labels: &[usize],
     width: usize,
     folds: &[usize],
     fold: usize,
 ) -> Option<F>
 where
-    E::Model: Chances,
+    E::Model: Chances<Item = E::Item>,
     ensures {
         result
           ≡ specs.fold_score (E-Estimator.learned estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
@@ -215,14 +252,14 @@ where
 pub fn cross_val_score<E: Estimator<Target = usize>, S: ChanceScore>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     labels: &[usize],
     width: usize,
     folds: &[usize],
     count: usize,
 ) -> Vec<Option<F>>
 where
-    E::Model: Chances,
+    E::Model: Chances<Item = E::Item>,
     ensures {
         result
           ≡ specs.table
@@ -244,7 +281,7 @@ where
 pub fn score_fold_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     labels: &[usize],
     weights: &[F],
     width: usize,
@@ -252,7 +289,7 @@ pub fn score_fold_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
     fold: usize,
 ) -> Option<F>
 where
-    E::Model: Chances,
+    E::Model: Chances<Item = E::Item>,
     ensures {
         result
           ≡ specs.weighted_fold_score (E-Weighted.learned_weighted estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
@@ -272,7 +309,7 @@ where
 pub fn cross_val_score_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     labels: &[usize],
     weights: &[F],
     width: usize,
@@ -280,7 +317,7 @@ pub fn cross_val_score_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
     count: usize,
 ) -> Vec<Option<F>>
 where
-    E::Model: Chances,
+    E::Model: Chances<Item = E::Item>,
     ensures {
         result
           ≡ specs.table

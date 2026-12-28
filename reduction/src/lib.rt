@@ -1,8 +1,12 @@
 //! Principal component analysis: fewer columns that keep as much of the variance as they can.
 //!
-//! It works on the matrix of the columns' products. First it mirrors space, once for each column, such that all but three
-//! diagonals become 0. Then the QL method turns two neighbouring directions at a time until only one diagonal is left.
-//! That holds the variances, and what all this made of the unit matrix are the directions.
+//! There are two ways. The fast one works on the matrix of the columns' products. First it mirrors space, once for each
+//! column, such that all but three diagonals become 0. Then the QL method turns two neighbouring directions at a time until
+//! only one diagonal is left. That holds the variances, and what all this made of the unit matrix are the directions.
+//!
+//! The products lose what is smaller than about 10^-8 times the greatest. The exact way works on the centered columns
+//! themselves. Mirrors make a triangle of them, which has the same directions. Then it turns two columns at a time until
+//! all are at right angles to each other (Jacobi's method, as Hestenes changed it).
 
 #![targets("x86_64-linux")]
 #![total]
@@ -12,10 +16,10 @@ ghost { from std.List use map };
 ghost { from native.List use set };
 
 use algebra::{add_both, add_combination, add_scaled, copied, line, product, zeros};
-use linear::{Linear, evenly, square_system};
+use linear::{Linear, evenly, means, square_system};
 use math::{F, argmax, count, dot, four_dots, fused, item, sum};
 use model::{Transform, Transformer};
-use parallel::Rowwise;
+use parallel::{Job, Rowwise};
 
 /// The distance from 1 to the next float.
 const EPSILON: f64 = 2.220446049250313e-16;
@@ -379,6 +383,229 @@ pub fn turned(square: &[Vec<F>], size: usize) -> Turning
     Turning { lengths: stretched(&at.heights, grade), turns: at.turns }
 }
 
+// ---- The exact way
+
+/// How many rows become a triangle at a time. That much stays in a processor's cache. Many columns need more rows, or the
+/// triangles would be as large as what they are made of.
+fn block_for(width: usize) -> usize
+    ensures { result ≡ specs.block_for width }
+{
+    if width < 256 { 1024 } else { 8192 }
+}
+
+/// Block `i` of the rows, or nothing if that is past the end.
+fn block_at(rows: &[Vec<F>], i: usize, size: usize) -> &[Vec<F>]
+    ensures { result.now ≡ take size (drop (i * size) rows.now) }
+{
+    let start = i.saturating_mul(size);
+    let start = if rows.len() < start { rows.len() } else { start };
+    front_of(&rows[start..], size)
+}
+
+/// The columns of a matrix, each less its center.
+fn centered(rows: &[Vec<F>], centers: &[F], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.centered centers.now width rows.now }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        let center = item(centers, j);
+        let mut one = Vec::with_capacity(rows.len());
+        for row in rows {
+            one.push(item(row, j) - center);
+        }
+        out.push(one);
+        j += 1;
+    }
+    out
+}
+
+/// Adds a scaled row to the first items of another one.
+fn add_ahead(row: &mut [F], count: usize, factor: F, xs: &[F])
+    ensures { row.new ≡ specs.ahead_added count factor xs.now row.old }
+{
+    if count <= row.len() {
+        add_scaled(&mut row[..count], factor, xs);
+    } else {
+        add_scaled(row, factor, xs);
+    }
+}
+
+/// Mirrors the first `count` rows, as far as `across` goes. `by` is 2 over the square of its length.
+fn reflect(cols: &mut [Vec<F>], count: usize, across: &[F], by: F)
+    ensures { cols.new ≡ specs.reflected count across.now by cols.old }
+{
+    let there = product(front_of(cols, count), across);
+    let mut i = 0;
+    while (i < cols.len()) & (i < count) {
+        let factor = F::new(0.0) - by * item(&there, i);
+        add_ahead(&mut cols[i], across.len(), factor, across);
+        i += 1;
+    }
+}
+
+/// Mirrors all rows until only a triangle at the end of them isn't 0, up to rounding errors. It goes from the last row to
+/// the first one.
+fn fold(cols: &mut [Vec<F>], height: usize)
+    ensures { cols.new ≡ specs.folded (length cols.old) height cols.old }
+{
+    let mut k = cols.len();
+    let mut left = height;
+    while (0 < k) & (0 < left) {
+        let (across, _) = mirror(line(cols, k - 1), left);
+        let long = dot(&across, &across);
+        if F::new(0.0) < long {
+            reflect(cols, k, &across, F::new(2.0) / long);
+        }
+        k -= 1;
+        left -= 1;
+    }
+}
+
+/// The triangle that mirrors make of some rows, which has a column for each row at most.
+fn triangle(cols: Vec<Vec<F>>) -> Vec<Vec<F>>
+    ensures { result ≡ specs.triangle cols }
+{
+    let mut cols = cols;
+    let height = line(&cols, 0).len();
+    fold(&mut cols, height);
+    let skip = height.saturating_sub(cols.len());
+    let mut out = Vec::with_capacity(cols.len());
+    for col in &cols {
+        out.push(copied(if skip <= col.len() { &col[skip..] } else { &[] }));
+    }
+    out
+}
+
+/// Makes a triangle of each block of the rows.
+#[derive(Drop)]
+struct Folding<'a> {
+    rows: &'a [Vec<F>],
+    centers: &'a [F],
+    width: usize,
+}
+
+impl Job for Folding<'_> {
+    type Out = Vec<Vec<F>>;
+
+    ghost made = { λ it i. specs.block_triangle it.rows.now it.centers.now it.width i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Vec<Vec<F>> {
+        let size = block_for(self.width);
+        triangle(centered(block_at(self.rows, i, size), self.centers, self.width))
+    }
+}
+
+/// Puts the same row of each part one after the other.
+fn stacked(parts: &[Vec<Vec<F>>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.stacked width parts.now }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        let mut one = Vec::new();
+        for part in parts {
+            let mut more = copied(line(part, j));
+            one.append(&mut more);
+        }
+        out.push(one);
+        j += 1;
+    }
+    out
+}
+
+/// Some columns, what has been made of the unit matrix on the way to them, and whether anything was turned of late.
+#[derive(Drop)]
+pub struct Paired {
+    pub cols: Vec<Vec<F>>,
+    pub turns: Vec<Vec<F>>,
+    pub moved: bool,
+}
+
+/// Up to this, the product of two columns is as good as 0 beside their lengths. It is 2^-50.
+const SLACK: f64 = 8.881784197001252e-16;
+
+/// A column whose length squared isn't above this counts as 0. It is 2^-960.
+const TINY: f64 = 1.0261342003245941e-289;
+
+/// Turns two columns to a right angle, unless they are at one already.
+fn cross(at: &mut Paired, p: usize, q: usize)
+    ensures { at.new ≡ specs.crossed p q at.old }
+{
+    let (xs, ys) = (line(&at.cols, p), line(&at.cols, q));
+    let (a, b, both) = (dot(xs, xs), dot(ys, ys), dot(xs, ys));
+    if (F::new(TINY) < a) & (F::new(TINY) < b) {
+        if F::new(SLACK) * (a.sqrt() * b.sqrt()) < both.abs() {
+            let half = (b - a) / (F::new(2.0) * both);
+            let root = (half * half + F::new(1.0)).sqrt();
+            let slope = F::new(1.0) / (if half < F::new(0.0) { half - root } else { half + root });
+            let cosine = F::new(1.0) / (slope * slope + F::new(1.0)).sqrt();
+            let sine = cosine * slope;
+            turn(&mut at.cols, p, q, cosine, sine);
+            turn(&mut at.turns, p, q, cosine, sine);
+            at.moved = true;
+        }
+    }
+}
+
+/// Turns a column with each one after it.
+fn cross_all(at: &mut Paired, p: usize, size: usize)
+    ensures { at.new ≡ specs.crossed_from p (p + 1) (size - (p + 1)) at.old }
+{
+    if p < size {
+        let mut q = p + 1;
+        while q < size {
+            cross(at, p, q);
+            q += 1;
+        }
+    }
+}
+
+/// Turns each two columns once.
+fn sweep(at: &mut Paired, size: usize)
+    ensures { at.new ≡ specs.swept 0 size size at.old }
+{
+    let mut p = 0;
+    while p < size {
+        cross_all(at, p, size);
+        p += 1;
+    }
+}
+
+/// How often each two columns are turned at most. Usually 5 to 15 times are enough.
+const SWEEPS: usize = 60;
+
+/// Turns columns until all are at right angles, or for `rounds` rounds.
+fn square_up(at: &mut Paired, size: usize, rounds: usize)
+    ensures { at.new ≡ specs.squared_up size rounds at.old }
+{
+    let mut round = 0;
+    while (round < rounds) && at.moved {
+        at.moved = false;
+        sweep(at, size);
+        round += 1;
+    }
+}
+
+/// The directions of the most variance, from the rows themselves, and the square of how long the centered rows are along
+/// each. Even the smallest ones are right to nearly all digits, as far as the columns' centers are.
+pub fn exactly(rows: &[Vec<F>], centers: &[F], width: usize, threads: usize) -> Turning
+    ensures { result ≡ specs.exactly rows.now centers.now width }
+    total_if { 2 < this-call.lock_limit }
+{
+    let parts = parallel::run(&Folding { rows, centers, width }, rows.len() / block_for(width) + 1, threads);
+    let mut at = Paired { cols: triangle(stacked(&parts, width)), turns: unit(width), moved: true };
+    square_up(&mut at, width, SWEEPS);
+    let mut lengths = Vec::with_capacity(at.cols.len());
+    for col in &at.cols {
+        lengths.push(dot(col, col));
+    }
+    Turning { lengths, turns: at.turns }
+}
+
+// ---- The model
+
 /// The places of the greatest numbers, from the greatest on. After each one it takes a number below all others there.
 pub fn greatest(xs: &[F], most: usize) -> Vec<usize>
     ensures { result ≡ specs.greatest most xs.now }
@@ -417,6 +644,9 @@ pub fn upright(xs: &[F]) -> Vec<F>
 #[derive(Clone, Copy)]
 pub struct Principal {
     pub count: usize,
+    /// Whether to work on the rows themselves, as with `svd_solver="full"`. This takes longer, but is also right for
+    /// directions with less than 10^-14 of the greatest variance.
+    pub exact: bool,
     pub threads: usize,
 }
 
@@ -490,6 +720,8 @@ impl Rowwise for Projecting<'_> {
 }
 
 impl Transform for Projection {
+    type Input = F;
+    type Output = F;
     ghost changed = { λ it. specs.projected it.lines };
     ghost new_width = { λ it _. length it.lines };
 
@@ -504,21 +736,31 @@ impl Transform for Projection {
     }
 }
 
+/// The directions of the most variance, from the products of the columns, and the sum of the squares along each.
+fn quickly(rows: &[Vec<F>], width: usize, threads: usize) -> Turning
+    ensures { result ≡ specs.turned (specs.square_of rows.now width) width }
+    total_if { 2 < this-call.lock_limit }
+{
+    let nothing = zeros(rows.len());
+    let by = evenly(rows, &nothing, width);
+    let (_, square, _) = square_system(rows, &nothing, &by, F::new(0.0), F::new(0.0), threads);
+    turned(&square, width)
+}
+
 impl Transformer for Principal {
+    type Input = F;
+    type Output = F;
     type Fitted = Projection;
 
-    ghost prepared = { λ it rows width. specs.principal it.count it.threads rows width };
+    ghost prepared = { λ it rows width. specs.principal it.count it.exact it.threads rows width };
 
     fn fit(&self, rows: &[Vec<F>], width: usize) -> Projection
         total_if { 2 < this-call.lock_limit }
     {
-        let nothing = zeros(rows.len());
-        let by = evenly(rows, &nothing, width);
-        let (_, square, _) = square_system(rows, &nothing, &by, F::new(0.0), F::new(0.0), self.threads);
-        let at = turned(&square, width);
+        let centers = means(rows, width);
+        let at = if self.exact { exactly(rows, &centers, width, self.threads) } else { quickly(rows, width, self.threads) };
         let lengths = &at.lengths;
         let less = count(rows.len()) - F::new(1.0);
-        let centers = by.centers;
         let mut lines = Vec::new();
         let mut variances = Vec::new();
         for &place in &greatest(lengths, self.count) {

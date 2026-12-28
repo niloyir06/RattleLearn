@@ -1,0 +1,132 @@
+-- What the clusters are. This says nothing of how they are found.
+
+pub mod Growing
+
+from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌<◌, ◌≤◌
+from Rattle.boxes.specs use within
+from Rattle.density.types use Clusters, Density
+from Rattle.math.specs.Every use All
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use Float, binary64
+from native.Bool use leb, ltb
+from native.List use length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub label_at : ℕ → List (Option ℕ) → Option ℕ
+label_at _ [] = none
+label_at none_left (label ∷ _) = label
+label_at (suc i) (_ ∷ labels) = label_at i labels
+
+abbrev pub core_at : ℕ → List Bool → Bool
+core_at _ [] = false
+core_at none_left (core ∷ _) = core
+core_at (suc i) (_ ∷ cores) = core_at i cores
+
+abbrev pub near_at : ℕ → List (List ℕ) → List ℕ
+near_at _ [] = []
+near_at none_left (some_near ∷ _) = some_near
+near_at (suc i) (_ ∷ near) = near_at i near
+
+abbrev pub seed_at : ℕ → List ℕ → Option ℕ
+seed_at _ [] = none
+seed_at none_left (seed ∷ _) = some seed
+seed_at (suc k) (_ ∷ seeds) = seed_at k seeds
+
+abbrev pub Member : ℕ → List ℕ → Type 0
+Member j [] = ⊥
+Member j (x ∷ xs) = (x ≡ j) ⊎ Member j xs
+
+-- A row can be reached from another one by steps to a near row, each of them from a core.
+pub data Reached (near : List (List ℕ)) (cores : List Bool) (start : ℕ) : ℕ → Type 0 where
+  here : Reached near cores start start
+  step : (m j : ℕ) → Reached near cores start m → core_at m cores ≡ true → Member j (near_at m near) → j < length cores → Reached near cores start j
+
+-- No cluster before the `k`-th has a way to row `j`.
+abbrev pub Unreached : List (List ℕ) → List Bool → List ℕ → (k j : ℕ) → Type 0
+Unreached near cores seeds k j = (m s : ℕ) → m < k → seed_at m seeds ≡ some s → Reached near cores s j → ⊥
+
+abbrev pub Grouped : List (List ℕ) → List Bool → Clusters → Type 0
+Grouped near cores found =
+  (found.cores ≡ cores)
+  × (length found.labels ≡ length cores)
+  -- Each cluster starts at a core that the clusters before it don't reach, and that is the first core in it.
+  × ((k s : ℕ) → seed_at k found.seeds ≡ some s →
+      (core_at s cores ≡ true) × (label_at s found.labels ≡ some k)
+      × ((j : ℕ) → core_at j cores ≡ true → label_at j found.labels ≡ some k → s ≤ j))
+  × ((m k s t : ℕ) → m < k → seed_at m found.seeds ≡ some s → seed_at k found.seeds ≡ some t → s < t)
+  -- A row with a label is reached by that cluster, and by none before it.
+  × ((j k : ℕ) → label_at j found.labels ≡ some k →
+      ((s : ℕ) × (seed_at k found.seeds ≡ some s) × Reached near cores s j) × Unreached near cores found.seeds k j)
+  -- A row without a label is no core, and no cluster reaches it.
+  × ((j : ℕ) → j < length cores → label_at j found.labels ≡ none →
+      (core_at j cores ≡ false) × Unreached near cores found.seeds (length found.seeds) j)
+
+abbrev pub cores_of : ℕ → List (List ℕ) → List Bool
+cores_of least near = map (λ some_near. leb least (length some_near)) near
+
+abbrev pub Clustered : Density → List (List Float) → Clusters → Type 0
+Clustered it rows found =
+  let near : List (List ℕ) = map (within rows (mul binary64 it.reach it.reach)) rows in
+  Grouped near (cores_of it.least near) found
+
+-- ---- One cluster
+
+abbrev pub nobody : ℕ → List (Option ℕ)
+nobody size = table (λ _. none) size
+
+abbrev pub is_free : Option ℕ → Bool
+is_free none = true
+is_free (some _) = false
+
+-- Whether a row is there, and in no cluster yet.
+abbrev pub free_at : List (Option ℕ) → ℕ → Bool
+free_at labels j = cond (ltb j (length labels)) (is_free (label_at j labels)) false
+
+abbrev pub visited : List (Option ℕ) → (k j : ℕ) → List (Option ℕ)
+visited labels k j = cond (free_at labels j) (set labels j (some k)) labels
+
+abbrev pub joining : List (Option ℕ) → List Bool → ℕ → List ℕ
+joining labels cores j = cond (free_at labels j) (cond (core_at j cores) [ j ] []) []
+
+abbrev pub Labelled : List (Option ℕ) → ℕ → Type 0
+Labelled labels j = (k : ℕ) × (label_at j labels ≡ some k)
+
+-- All rows near a row have a label.
+abbrev pub Closed : List (List ℕ) → List (Option ℕ) → ℕ → Type 0
+Closed near labels m = All (λ j. j < length labels → Labelled labels j) (near_at m near)
+
+abbrev pub Ready : List (List ℕ) → List Bool → List (Option ℕ) → (start k : ℕ) → Type 0
+Ready near cores labels start k =
+  (length labels ≡ length cores) × (core_at start cores ≡ true) × (label_at start labels ≡ some k)
+  × ((m : ℕ) → core_at m cores ≡ true → Labelled labels m → (m ≡ start) ⊎ Closed near labels m)
+
+-- Labels that were there stay. The new ones are for rows that can be reached.
+abbrev pub Grown : List (List ℕ) → List Bool → (old new : List (Option ℕ)) → (start k : ℕ) → Type 0
+Grown near cores old new start k =
+  (length new ≡ length old)
+  × ((j c : ℕ) → label_at j old ≡ some c → label_at j new ≡ some c)
+  × ((j c : ℕ) → label_at j new ≡ some c →
+      (label_at j old ≡ some c) ⊎ ((label_at j old ≡ none) × (c ≡ k) × Reached near cores start j))
+
+abbrev pub Spread : List (List ℕ) → List Bool → (old new : List (Option ℕ)) → (start k : ℕ) → Type 0
+Spread near cores old new start k =
+  Grown near cores old new start k × ((m : ℕ) → core_at m cores ≡ true → Labelled new m → Closed near new m)
+
+-- ---- All clusters up to a row
+
+-- The clusters so far are right, and each core before row `i` is in one.
+abbrev pub Standing : List (List ℕ) → List Bool → List (Option ℕ) → List ℕ → ℕ → Type 0
+Standing near cores labels seeds i =
+  (length labels ≡ length cores)
+  × ((m : ℕ) → core_at m cores ≡ true → Labelled labels m → Closed near labels m)
+  × ((j : ℕ) → j < i → core_at j cores ≡ true → Labelled labels j)
+  × ((k s : ℕ) → seed_at k seeds ≡ some s →
+      (core_at s cores ≡ true) × (label_at s labels ≡ some k) × (s < i)
+      × ((j : ℕ) → core_at j cores ≡ true → label_at j labels ≡ some k → s ≤ j))
+  × ((m k s t : ℕ) → m < k → seed_at m seeds ≡ some s → seed_at k seeds ≡ some t → s < t)
+  × ((j k : ℕ) → label_at j labels ≡ some k → ((s : ℕ) × (seed_at k seeds ≡ some s) × Reached near cores s j) × Unreached near cores seeds k j)

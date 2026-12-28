@@ -8,7 +8,6 @@
 
 ghost { from RattleIeee.Float use Float };
 
-use algebra::copied;
 use math::F;
 use model::{Estimator, Predictor, Score, Weighted};
 use random::Random;
@@ -199,8 +198,19 @@ pub fn picked<T: Copy>(items: &[T], folds: &[usize], fold: usize, inside: bool) 
     out
 }
 
+/// A copy of a row.
+fn copied<T: Copy>(row: &[T]) -> Vec<T>
+    ensures { result ≡ row.now }
+{
+    let mut out = Vec::with_capacity(row.len());
+    for &item in row {
+        out.push(item);
+    }
+    out
+}
+
 /// The same for the rows themselves.
-pub fn picked_rows(rows: &[Vec<F>], folds: &[usize], fold: usize, inside: bool) -> Vec<Vec<F>>
+pub fn picked_rows<T: Copy>(rows: &[Vec<T>], folds: &[usize], fold: usize, inside: bool) -> Vec<Vec<T>>
     ensures { result ≡ specs.picked fold inside folds.now rows.now }
 {
     let mut out = Vec::new();
@@ -219,7 +229,7 @@ pub fn picked_rows(rows: &[Vec<F>], folds: &[usize], fold: usize, inside: bool) 
 /// What the rows of that fold hold can't change it. `unseen` in `specs/Unseen.antt` proves that from this contract.
 pub fn fit_without<E: Estimator>(
     estimator: &E,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     targets: &[E::Target],
     width: usize,
     folds: &[usize],
@@ -234,7 +244,7 @@ pub fn fit_without<E: Estimator>(
 pub fn score_fold<E: Estimator, S: Score<E::Target>>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     targets: &[E::Target],
     width: usize,
     folds: &[usize],
@@ -259,7 +269,7 @@ pub fn score_fold<E: Estimator, S: Score<E::Target>>(
 pub fn cross_val_score<E: Estimator, S: Score<E::Target>>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     targets: &[E::Target],
     width: usize,
     folds: &[usize],
@@ -290,7 +300,7 @@ pub fn cross_val_score<E: Estimator, S: Score<E::Target>>(
 /// `specs/Unseen.antt` proves.
 pub fn fit_without_weighted<E: Weighted>(
     estimator: &E,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     targets: &[E::Target],
     weights: &[F],
     width: usize,
@@ -312,7 +322,7 @@ pub fn fit_without_weighted<E: Weighted>(
 pub fn score_fold_weighted<E: Weighted, S: Score<E::Target>>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     targets: &[E::Target],
     weights: &[F],
     width: usize,
@@ -342,7 +352,7 @@ pub fn score_fold_weighted<E: Weighted, S: Score<E::Target>>(
 pub fn cross_val_score_weighted<E: Weighted, S: Score<E::Target>>(
     estimator: &E,
     score: &S,
-    rows: &[Vec<F>],
+    rows: &[Vec<E::Item>],
     targets: &[E::Target],
     weights: &[F],
     width: usize,

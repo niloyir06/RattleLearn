@@ -1,0 +1,205 @@
+-- Logistic regression for rows that are mostly zeros. What there is for each class is in lists with an item for each class.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use add_to, column_sums, zeros
+pub from Rattle.algebra.specs use line, times
+from Rattle.linear.specs use front, grown, logistic_penalties, residuals
+pub from Rattle.linear.specs use constant, minus_one
+from Rattle.math.specs use dot, item, sum, zero
+pub from Rattle.math.specs use one
+from Rattle.math.specs.Tables use table
+from Rattle.multinomial.specs use all_dot, all_flat, all_marks, all_plus, chances, line_of, nothing, waves
+pub from Rattle.multinomial.specs use bends
+from Rattle.spot_lines.types use SpotLines
+use Rattle.spots.specs as spots
+from Rattle.spots.types use Spot
+from Rattle.spot_logistic.types use Place, Problem, Search, SpotLogistic
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc
+from RattleOwnership.References use RefValue
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing_there, some
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub less_half : Float
+less_half = fin true 1 (negsuc 0)
+
+abbrev pub quarter : Float
+quarter = fin false 1 (negsuc 1)
+
+-- ---- Two classes
+
+abbrev pub distinct : ℕ → ℕ
+distinct classes = cond (eqb classes 2) 1 classes
+
+abbrev pub opposite : List Float → List Float
+opposite xs = map (λ x. sub binary64 zero x) xs
+
+abbrev pub completed : ℕ → List (List Float) → List (List Float)
+completed classes xs = cond (eqb classes 2) (xs ++ [ opposite (line 0 xs) ]) xs
+
+-- ---- Through the rows
+
+abbrev pub raised : Float → List Float → List Float
+raised more xs = map (λ x. add binary64 x more) xs
+
+abbrev pub heights_of : List (List Spot) → (weights : List Float) → ℕ → List Float
+heights_of rows weights width = raised (item width weights) (map (λ row. spots.dot row (front weights width)) rows)
+
+abbrev pub gathered_squares : List (List Spot) → (factors : List Float) → ℕ → List Float
+gathered_squares rows factors width = spots.all_squares_added (zeros width) factors rows ++ [ sum factors ]
+
+abbrev pub tilted : List Float → (factor : Float) → (penalties xs : List Float) → List Float
+tilted sums factor penalties xs =
+  table (λ j. add binary64 (item j sums) (mul binary64 factor (mul binary64 (item j penalties) (item j xs)))) (length sums)
+
+-- The slope of a class, from the sum of each column and what is left of each row.
+abbrev pub sloped : (sums left : List Float) → (factor : Float) → (penalties xs : List Float) → List Float
+sloped sums left factor penalties xs = tilted (sums ++ [ sum left ]) factor penalties xs
+
+abbrev pub heights : Problem → List (List Float) → List (List Float)
+heights problem weights =
+  completed problem.classes (table (λ k. heights_of problem.rows.now (line k weights) problem.width) (distinct problem.classes))
+
+abbrev pub left_for : Problem → (chances : List (List Float)) → ℕ → List Float
+left_for problem chances k = residuals (line k problem.marks) (line k chances) problem.scales
+
+abbrev pub slope_for : Problem → (chances weights : List (List Float)) → ℕ → List Float
+slope_for problem chances weights k =
+  sloped (spots.gathered problem.rows.now (left_for problem chances k) problem.width) (left_for problem chances k) minus_one problem.penalties (line k weights)
+
+abbrev pub slopes_at : Problem → (chances weights : List (List Float)) → List (List Float)
+slopes_at problem chances weights = completed problem.classes (table (slope_for problem chances weights) (distinct problem.classes))
+
+abbrev pub place_by : Problem → (weights points chances : List (List Float)) → Place
+place_by problem weights points chances = record { weights = weights; points = points; chances = chances; slopes = slopes_at problem chances weights }
+
+abbrev pub place : Problem → List (List Float) → Place
+place problem weights = place_by problem weights (heights problem weights) (chances (heights problem weights) (length problem.rows.now))
+
+-- ---- A step
+
+abbrev pub spreads : (chances scales : List Float) → List Float
+spreads chances scales =
+  table (λ i. mul binary64 (item i scales) (mul binary64 (item i chances) (sub binary64 one (item i chances)))) (length chances)
+
+abbrev pub eased : (by xs : List Float) → List Float
+eased by xs = table (λ j. cond (lt zero (item j by)) (div binary64 (item j xs) (item j by)) (item j xs)) (length xs)
+
+abbrev pub diagonal_for : Problem → List (List Float) → ℕ → List Float
+diagonal_for problem chances k = add_to (gathered_squares problem.rows.now (spreads (line k chances) problem.scales) problem.width) problem.penalties
+
+abbrev pub diagonals : Problem → List (List Float) → List (List Float)
+diagonals problem chances = table (diagonal_for problem chances) problem.classes
+
+abbrev pub all_eased : (by xs : List (List Float)) → List (List Float)
+all_eased by xs = table (λ k. eased (line k by) (line k xs)) (length xs)
+
+abbrev pub bent_for : Problem → (chances way ahead : List (List Float)) → (means : List Float) → ℕ → List Float
+bent_for problem chances way ahead means k =
+  sloped (spots.gathered problem.rows.now (bends (line k chances) (line k ahead) means problem.scales) problem.width) (bends (line k chances) (line k ahead) means problem.scales)
+    one problem.penalties (line k way)
+
+abbrev pub bent : Problem → (chances way ahead : List (List Float)) → List (List Float)
+bent problem chances way ahead =
+  completed problem.classes (table (bent_for problem chances way ahead (column_sums (waves chances ahead) (length problem.rows.now))) (distinct problem.classes))
+
+abbrev pub turned : Search → (ahead : List (List Float)) → (far : Float) → (left eased : List (List Float)) → (worth : Float) → Search
+turned at ahead far left eased worth = record {
+  step = all_plus at.step far at.way;
+  along = all_plus at.along far ahead;
+  left = left;
+  way = all_plus eased (div binary64 worth at.worth) at.way;
+  worth = worth;
+}
+
+abbrev pub turned_left : (by : List (List Float)) → Search → (ahead : List (List Float)) → (far : Float) → (left : List (List Float)) → Search
+turned_left by at ahead far left = turned at ahead far left (all_eased by left) (all_dot left (all_eased by left))
+
+abbrev pub turned_far : (by : List (List Float)) → Search → (ahead bent : List (List Float)) → (far : Float) → Search
+turned_far by at ahead bent far = turned_left by at ahead far (all_plus at.left (sub binary64 zero far) bent)
+
+abbrev pub turned_along : (by : List (List Float)) → Search → (ahead bent : List (List Float)) → Search
+turned_along by at ahead bent = turned_far by at ahead bent (div binary64 at.worth (all_dot at.way bent))
+
+abbrev pub turn : Problem → (chances by : List (List Float)) → Search → Search
+turn problem chances by at = turned_along by at (heights problem at.way) (bent problem chances at.way (heights problem at.way))
+
+abbrev pub begun : Problem → (by slopes : List (List Float)) → Search
+begun problem by slopes = record {
+  step = nothing (length problem.penalties) problem.classes;
+  along = nothing (length problem.rows.now) problem.classes;
+  left = slopes;
+  way = all_eased by slopes;
+  worth = all_dot slopes (all_eased by slopes);
+}
+
+abbrev pub goal_of : Search → Float
+goal_of start = mul binary64 quarter start.worth
+
+abbrev pub searched : Problem → (chances by : List (List Float)) → (goal : Float) → (turns : ℕ) → Search → Search
+searched problem chances by goal none at = at
+searched problem chances by goal (suc turns) at = cond (lt goal at.worth) (searched problem chances by goal turns (turn problem chances by at)) at
+
+abbrev pub still_of : Problem → (chances weights step along : List (List Float)) → ℕ → Float
+still_of problem chances weights step along k =
+  sub binary64 (dot (line k along) (residuals (line k problem.marks) (line k chances) problem.scales)) (dot (times problem.penalties (line k weights)) (line k step))
+
+abbrev pub still : Problem → Place → Search → (far : Float) → Float
+still problem at found far =
+  sum (table (still_of problem (chances (all_plus at.points far found.along) (length problem.rows.now)) (all_plus at.weights far found.step) found.step found.along) problem.classes)
+
+abbrev pub limit_of : Place → Search → Float
+limit_of at found = mul binary64 less_half (all_dot at.slopes found.step)
+
+abbrev pub halved : Problem → Place → Search → (limit : Float) → (halves : ℕ) → (far : Float) → Float
+halved problem at found limit none far = far
+halved problem at found limit (suc halves) far =
+  cond (lt (still problem at found far) limit) (halved problem at found limit halves (mul binary64 far half)) far
+
+abbrev pub moved : Problem → Place → Search → List (List Float)
+moved problem at found = all_plus at.weights (halved problem at found (limit_of at found) 30 one) found.step
+
+abbrev pub found_by : Problem → Place → (by : List (List Float)) → Search
+found_by problem at by = searched problem at.chances by (goal_of (begun problem by at.slopes)) 200 (begun problem by at.slopes)
+
+abbrev pub stepped : Problem → Place → List (List Float)
+stepped problem at = moved problem at (found_by problem at (diagonals problem at.chances))
+
+-- ---- The fit
+
+abbrev pub climb : Problem → (rounds : ℕ) → Place → Place
+climb problem none at = at
+climb problem (suc rounds) at = cond (all_flat problem.bounds at.slopes) at (climb problem rounds (place problem (stepped problem at)))
+
+abbrev pub if_flat : Problem → (threads : ℕ) → Place → Option SpotLines
+if_flat problem threads at =
+  cond (all_flat problem.bounds at.slopes) (some (record { lines = map (line_of problem.width) at.weights; threads = threads })) nothing_there
+
+abbrev pub scales_of : SpotLogistic → (weights : List Float) → List Float
+scales_of by weights = grown (cond (eqb by.classes 2) (mul binary64 half by.c) by.c) weights
+
+abbrev pub problem : SpotLogistic → RefValue (List (List Spot)) → List ℕ → (weights : List Float) → (width : ℕ) → Problem
+problem by rows labels weights width = record {
+  rows = rows;
+  width = width;
+  classes = by.classes;
+  marks = all_marks labels by.classes;
+  scales = scales_of by weights;
+  penalties = logistic_penalties width;
+  bounds = constant (mul binary64 by.tolerance (sum (scales_of by weights))) (length (logistic_penalties width));
+  threads = by.threads;
+}
+
+abbrev pub fit_problem : Problem → (rounds threads : ℕ) → Option SpotLines
+fit_problem problem rounds threads = if_flat problem threads (climb problem rounds (place problem (nothing (length problem.penalties) problem.classes)))
+
+abbrev pub fit : SpotLogistic → RefValue (List (List Spot)) → List ℕ → (weights : List Float) → (width : ℕ) → Option SpotLines
+fit by rows labels weights width = fit_problem (problem by rows labels weights width) by.rounds by.threads

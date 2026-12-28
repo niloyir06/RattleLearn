@@ -1,0 +1,109 @@
+//! A classifier with a line for each class, for rows that are mostly zeros. The class whose line is the highest wins.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use linear::Linear;
+use math::{F, argmax};
+use model::Predictor;
+use softmax::softmax;
+use spots::{Spot, dot, dot_all};
+
+#[derive(Drop)]
+pub struct SpotLines {
+    pub lines: Vec<Linear>,
+    /// On how many threads rows are answered. The answers don't depend on it.
+    pub threads: usize,
+}
+
+/// How high each line is at a row.
+pub fn heights(lines: &[Linear], row: &[Spot]) -> Vec<F>
+    ensures { result ≡ map (specs.height row.now) lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    'fours: while 4 <= lines.len() - i {
+        let (a, b, c, d) = dot_all(row, &lines[i].weights, &lines[i + 1].weights, &lines[i + 2].weights, &lines[i + 3].weights);
+        out.push(lines[i].intercept + a);
+        out.push(lines[i + 1].intercept + b);
+        out.push(lines[i + 2].intercept + c);
+        out.push(lines[i + 3].intercept + d);
+        i += 4;
+    }
+    'twos: while 2 <= lines.len() - i {
+        let (a, b, _, _) = dot_all(row, &lines[i].weights, &lines[i + 1].weights, &[], &[]);
+        out.push(lines[i].intercept + a);
+        out.push(lines[i + 1].intercept + b);
+        i += 2;
+    }
+    while i < lines.len() {
+        out.push(lines[i].intercept + dot(row, &lines[i].weights));
+        i += 1;
+    }
+    out
+}
+
+/// `heights` for each row.
+fn heights_here(lines: &[Linear], rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.heights lines.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(heights(lines, row));
+    }
+    out
+}
+
+/// The same on several threads.
+pub fn heights_all(lines: &[Linear], rows: &[Vec<Spot>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.heights lines.now) rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return heights_here(lines, rows);
+    }
+    let (front, back) = rows.split_at(rows.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || heights_here(lines, front),
+        move || total_if { 2 < this-call.lock_limit } { heights_all(lines, back, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+impl SpotLines {
+    /// The chances of the classes for each row: the softmax of the heights.
+    pub fn chances_all(&self, rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.chances self.now.lines) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let all = heights_all(&self.lines, rows, self.threads);
+        let mut out = Vec::with_capacity(all.len());
+        for one in &all {
+            out.push(softmax(one));
+        }
+        out
+    }
+}
+
+/// The class of each row. Of lines that are equally high, the first one wins.
+impl Predictor for SpotLines {
+    type Item = Spot;
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.predicted it.lines row };
+
+    fn predict_all(&self, rows: &[Vec<Spot>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let all = heights_all(&self.lines, rows, self.threads);
+        let mut out = Vec::with_capacity(all.len());
+        for one in &all {
+            out.push(argmax(one));
+        }
+        out
+    }
+}

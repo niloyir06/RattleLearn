@@ -1,0 +1,53 @@
+-- The steps of a merge, as its loops take them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.words.crate.proofs.Sets use step_both, step_left, step_right
+from Rattle.words.specs use Rising, Word, before, union
+from native.List use drop, get_elem?
+from std.Bool use false, true
+from std.List use List, append_assoc, ◌++◌, ◌∷◌, [], append-nil
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Merging : (xs ys out all : List Word) → Type 0
+Merging xs ys out all = Rising xs × Rising ys × (out ++ union xs ys ≡ all)
+
+same_head : (x y : Word) (xs ys : List Word) → x ∷ xs ≡ y ∷ ys → x ≡ y
+same_head x y xs ys same = cc
+
+pub take_left : (xs new ys out all : List Word) (i j : ℕ) (x y taken : Word) →
+  get_elem? xs i ≡ some x → get_elem? ys j ≡ some y → before x y ≡ true → drop i xs ≡ taken ∷ drop (i + 1) new →
+  Merging (drop i xs) (drop j ys) out all → Merging (drop (i + 1) new) (drop j ys) (out ++ [ taken ]) all
+take_left xs new ys out all i j x y taken at_x at_y less took (up, other, so_far) =
+  let is : x ≡ taken = same_head x taken _ _ (sym (drop_next xs i at_x) ∙ took) in
+  let ahead : drop j ys ≡ y ∷ drop (j + 1) ys = drop_next ys j at_y in
+  let up_now : Rising (taken ∷ drop (i + 1) new) = subst Rising took up in
+  let step : union (drop i xs) (drop j ys) ≡ taken ∷ union (drop (i + 1) new) (drop j ys) =
+    (λ k. union (took k) (ahead k)) ∙ step_left taken y (drop (i + 1) new) (drop (j + 1) ys) up_now (subst Rising ahead other) (ap (λ w. before w y) (sym is) ∙ less)
+      ∙ (λ k. taken ∷ union (drop (i + 1) new) (sym ahead k)) in
+  (up_now.1, other, append_assoc out [ taken ] (union (drop (i + 1) new) (drop j ys)) ∙ ap (λ l. out ++ l) (sym step) ∙ so_far)
+
+pub take_right : (xs ys new out all : List Word) (i j : ℕ) (x y taken : Word) →
+  get_elem? xs i ≡ some x → get_elem? ys j ≡ some y → before y x ≡ true → drop j ys ≡ taken ∷ drop (j + 1) new →
+  Merging (drop i xs) (drop j ys) out all → Merging (drop i xs) (drop (j + 1) new) (out ++ [ taken ]) all
+take_right xs ys new out all i j x y taken at_x at_y less took (up, other, so_far) =
+  let is : y ≡ taken = same_head y taken _ _ (sym (drop_next ys j at_y) ∙ took) in
+  let ahead : drop i xs ≡ x ∷ drop (i + 1) xs = drop_next xs i at_x in
+  let step : union (drop i xs) (drop j ys) ≡ taken ∷ union (drop i xs) (drop (j + 1) new) =
+    (λ k. union (ahead k) (took k)) ∙ step_right x taken (drop (i + 1) xs) (drop (j + 1) new) (subst Rising ahead up) (ap (λ w. before w x) (sym is) ∙ less)
+      ∙ (λ k. taken ∷ union (sym ahead k) (drop (j + 1) new)) in
+  (up, (subst Rising took other).1, append_assoc out [ taken ] (union (drop i xs) (drop (j + 1) new)) ∙ ap (λ l. out ++ l) (sym step) ∙ so_far)
+
+pub take_both : (xs ys new out all : List Word) (i j : ℕ) (x y taken : Word) →
+  get_elem? xs i ≡ some x → get_elem? ys j ≡ some y → before x y ≡ false → before y x ≡ false → drop j ys ≡ taken ∷ drop (j + 1) new →
+  Merging (drop i xs) (drop j ys) out all → Merging (drop (i + 1) xs) (drop (j + 1) new) (out ++ [ taken ]) all
+take_both xs ys new out all i j x y taken at_x at_y left right took (up, other, so_far) =
+  let is : y ≡ taken = same_head y taken _ _ (sym (drop_next ys j at_y) ∙ took) in
+  let ahead : drop i xs ≡ x ∷ drop (i + 1) xs = drop_next xs i at_x in
+  let up_now : Rising (x ∷ drop (i + 1) xs) = subst Rising ahead up in
+  let other_now : Rising (taken ∷ drop (j + 1) new) = subst Rising took other in
+  let step : union (drop i xs) (drop j ys) ≡ taken ∷ union (drop (i + 1) xs) (drop (j + 1) new) =
+    (λ k. union (ahead k) (took k))
+      ∙ step_both x taken (drop (i + 1) xs) (drop (j + 1) new) up_now other_now (ap (before x) (sym is) ∙ left) (ap (λ w. before w x) (sym is) ∙ right) in
+  (up_now.1, other_now.1, append_assoc out [ taken ] (union (drop (i + 1) xs) (drop (j + 1) new)) ∙ ap (λ l. out ++ l) (sym step) ∙ so_far)

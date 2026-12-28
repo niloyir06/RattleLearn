@@ -63,6 +63,12 @@ abbrev pub box_of : List (List Float) → List ℕ → List Side
 box_of rows [] = []
 box_of rows (i ∷ rest) = widened_by (point_box (line i rows)) rows (i ∷ rest)
 
+-- The least box around two others.
+abbrev pub joined : List Side → List Side → List Side
+joined [] _ = []
+joined (_ ∷ _) [] = []
+joined (x ∷ a) (y ∷ b) = (cond (lt y.0 x.0) y.0 x.0, cond (lt x.1 y.1) y.1 x.1) ∷ joined a b
+
 abbrev pub gap : Side → Float → Float
 gap side x = cond (lt x side.0) (sub binary64 x side.0) (cond (lt side.1 x) (sub binary64 x side.1) zero)
 
@@ -75,12 +81,6 @@ abbrev pub bound : List Float → List Side → Float
 bound point sides = bound_from zero point sides
 
 -- ---- Trees
-
-abbrev pub is_low : List (List Float) → ℕ → Float → ℕ → Bool
-is_low rows column cut i = le (item column (line i rows)) cut
-
-abbrev pub is_high : List (List Float) → ℕ → Float → ℕ → Bool
-is_high rows column cut i = not (le (item column (line i rows)) cut)
 
 abbrev pub lines : List (List Float) → List ℕ → List (List Float)
 lines rows places = map (λ i. line i rows) places
@@ -119,6 +119,11 @@ abbrev pub Fits : ℕ → List (List Float) → Tree → Type 0
 Fits width rows (Few places groups) = ArePacked width (lines rows places) groups × (is_full (lines rows places) width ≡ true)
 Fits width rows (Two a first b last) =
   All (Holds width rows a) (members first) × Fits width rows first × All (Holds width rows b) (members last) × Fits width rows last
+
+-- What a tree and its box say of the rows at some places.
+abbrev pub Grown : ℕ → List (List Float) → List ℕ → List Side → Tree → Type 0
+Grown width rows places sides tree =
+  Moved places (members tree) × (AllGood width rows places → All (Holds width rows sides) places) × (AllGood width rows places → Fits width rows tree)
 
 abbrev pub Planted : List (List Float) → Option Tree → Type 0
 Planted rows nothing = Unit {0}

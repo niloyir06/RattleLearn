@@ -13,7 +13,7 @@ ghost { from native.List use drop, take };
 ghost { from std.List use ◌++◌ };
 
 use algebra::{copied, line};
-use boxes::{Tree, bound, is_good, plant, reach_one};
+use boxes::{Tree, bound, is_good, plant, plant_split, reach_one};
 use math::{F, argmax, mean};
 use neighbors::{items_at, labels_at, limit, places, shares, useful};
 
@@ -193,22 +193,38 @@ fn every(rows: &[Vec<F>], step: usize) -> Vec<Vec<F>> {
     out
 }
 
-/// Whether to use a tree. It takes the time to plant one, so there have to be enough points for each thread. Then a tree of
-/// about 1024 of the rows is tried on a few of the points. In a table with many columns that have little to do with each
-/// other, hardly any box can be left out, and a comparison with every row is faster.
-pub fn is_worth_it(rows: &[Vec<F>], points: &[Vec<F>], k: usize, threads: usize) -> bool {
-    if (points.len() / 200 < threads) | (points.len() < 200) | (rows.len().saturating_mul(points.len()) < 2097152) {
-        return false;
-    }
-    let some = every(rows, rows.len() / 1024 + 1);
-    let tries = every(points, points.len() / 8);
-    // A third of the groups of the small tree, and an eighth of those of the whole one.
-    let (few, most) = (some.len() / 24, rows.len() / 64);
-    let left = tries.len().saturating_mul(if few < most { few } else { most });
+/// Whether a tree of every `step`th row finds the rows nearest to 8 of the points within so many comparisons with 8 rows each.
+fn finds_soon(rows: &[Vec<F>], points: &[Vec<F>], k: usize, step: usize, left: usize) -> bool {
+    let some = every(rows, step);
     match plant(&some) {
-        Some(tree) => tree_nearest(&some, &tree, &tries, k, left).is_some(),
+        Some(tree) => tree_nearest(&some, &tree, &every(points, points.len() / 8), k, left).is_some(),
         None => false,
     }
+}
+
+/// Whether to use a tree. It takes the time to plant one, so there has to be enough to do. Then a tree of about 1024 of the
+/// rows is tried on a few of the points. In a table with many columns that have little to do with each other, hardly any box
+/// can be left out, and a comparison with every row is faster.
+///
+/// The more rows there are, the smaller is the part of them that a search looks at. So a large table gets a second chance,
+/// with about 4096 of the rows.
+pub fn is_worth_it(rows: &[Vec<F>], points: &[Vec<F>], k: usize) -> bool {
+    let work = rows.len().saturating_mul(points.len());
+    if (points.len() < 150) | (work < 524288) {
+        return false;
+    }
+    let step = rows.len() / 1024 + 1;
+    // For 8 points: a third of the groups of the small tree, or an eighth of those of the whole one.
+    let (few, most) = (rows.len() / step / 3, rows.len() / 8);
+    if finds_soon(rows, points, k, step, if few < most { few } else { most }) {
+        return true;
+    }
+    if (rows.len() < 32768) | (work < 8388608) {
+        return false;
+    }
+    let step = rows.len() / 4096 + 1;
+    let some = rows.len() / step;
+    finds_soon(rows, points, k, step, if rows.len() < 65536 { some / 4 } else { some / 8 * 3 })
 }
 
 /// `nearest_all` on this thread, with the tree of the rows if there is one.
@@ -247,8 +263,8 @@ pub fn nearest_all(rows: &[Vec<F>], points: &[Vec<F>], k: usize, threads: usize)
     ensures { result ≡ all_nearest rows.now points.now k }
     total_if { 2 < this-call.lock_limit }
 {
-    if is_worth_it(rows, points, k, threads) {
-        let tree = plant(rows);
+    if is_worth_it(rows, points, k) {
+        let tree = plant_split(rows, threads);
         return nearest_split(rows, &tree, points, k, threads);
     }
     nearest_split(rows, &None, points, k, useful(threads, rows.len(), points.len()))

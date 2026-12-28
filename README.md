@@ -59,8 +59,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 854 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 596 bugs, one at a time, and checks that the build refuses each of them.
+- 858 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 614 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 

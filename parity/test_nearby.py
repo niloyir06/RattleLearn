@@ -15,9 +15,9 @@ def by_definition(x, queries, k):
     return np.array([np.argsort(((x - query) ** 2).sum(axis=1), kind="stable")[:k] for query in queries])
 
 
-def search(cases, left=ENOUGH):
+def search(cases, left=ENOUGH, threads=1):
     """The places that the tree finds for each case (rows, points, k), or None where it gives up."""
-    lines = run([f"tree-nearest {k} {left} {matrix(x)} {matrix(queries)}" for x, queries, k in cases])
+    lines = run([f"tree-nearest {k} {left} {threads} {matrix(x)} {matrix(queries)}" for x, queries, k in cases])
     return [
         None if line in ("gave up", "no tree") else np.array(line.split(), dtype=int).reshape(len(queries), k)
         for line, (_, queries, k) in zip(lines, cases)
@@ -28,8 +28,8 @@ def neighbors(x, labels, targets, queries, classes, k, threads=1, name="neighbor
     return f"{name} {threads} {classes} {k} {matrix(x)} {counts(labels)} {vector(targets)} {matrix(queries)}"
 
 
-def is_worth_it(x, queries, k, threads=1):
-    return run([f"tree-worth {k} {threads} {matrix(x)} {matrix(queries)}"])[0] == "true"
+def is_worth_it(x, queries, k):
+    return run([f"tree-worth {k} {matrix(x)} {matrix(queries)}"])[0] == "true"
 
 
 def hidden(rng, height, width, few=2):
@@ -47,6 +47,14 @@ def test_tree_finds_the_nearest(k):
         cases.append((rng.normal(size=(height, width)), rng.normal(size=(12, width)) * rng.choice([0.1, 1, 30]), k))
     for (x, queries, k), found in zip(cases, search(cases)):
         np.testing.assert_array_equal(found, NearestNeighbors(n_neighbors=k, algorithm="kd_tree").fit(x).kneighbors(queries)[1])
+
+
+def test_trees_of_several_threads():
+    rng = np.random.default_rng(712)
+    cases = [(rng.normal(size=(9000, 3)), rng.normal(size=(30, 3)) * 2, 5), (rng.integers(0, 12, (20000, 2)).astype(float), rng.normal(size=(30, 2)) * 6 + 6, 40)]
+    for threads in (1, 2, 3, 4, 9):
+        for (x, queries, k), found in zip(cases, search(cases, threads=threads)):
+            np.testing.assert_array_equal(found, by_definition(x, queries, k))
 
 
 def test_ties_go_to_the_first():
@@ -80,7 +88,7 @@ def test_tree_gives_up():
     cases = [(x, queries, 0), (x, queries, 101), (x, wide, 3), (x, huge, 3)]
     cases += [(x, np.vstack([queries, [[value, 0]]]), 3) for value in (np.nan, np.inf, -np.inf)]
     cases += [([*x, np.zeros(3)], queries, 3)] + [(np.vstack([x, [[0, value]]]), queries, 3) for value in (np.nan, np.inf)]
-    assert run([f"tree-nearest {k} {ENOUGH} {matrix(a)} {matrix(b)}" for a, b, k in cases[:7]]) == ["gave up"] * 7
+    assert run([f"tree-nearest {k} {ENOUGH} 1 {matrix(a)} {matrix(b)}" for a, b, k in cases[:7]]) == ["gave up"] * 7
     assert all(found is None for found in search(cases))
 
 
@@ -131,11 +139,10 @@ def test_models_with_the_tree(kind):
 def test_when_the_tree_is_used():
     rng = np.random.default_rng(721)
     x, queries = rng.normal(size=(11000, 2)), rng.normal(size=(1700, 2))
-    assert is_worth_it(x, queries, 5) and is_worth_it(x, queries, 5, threads=8)
-    # Too few points, too few points for each thread, too few rows, too many columns, and more neighbours than rows.
-    assert not is_worth_it(x, queries[:199], 5)
-    assert not is_worth_it(x, queries[:210], 5, threads=2)
-    assert not is_worth_it(x[:1000], queries, 5)
+    assert is_worth_it(x, queries, 5) and is_worth_it(x, queries[:150], 5)
+    # Too few points, too few rows, too many columns, and more neighbours than rows.
+    assert not is_worth_it(x, queries[:149], 5)
+    assert not is_worth_it(x[:300], queries, 5)
     assert not is_worth_it(rng.normal(size=(11000, 30)), rng.normal(size=(210, 30)), 5)
     assert not is_worth_it(x, queries, 0) and not is_worth_it(x, queries, 20000)
 
@@ -143,11 +150,24 @@ def test_when_the_tree_is_used():
 def test_threads_change_no_bit():
     rng = np.random.default_rng(722)
     x, queries = rng.integers(0, 40, (6000, 2)).astype(float), rng.normal(size=(1650, 2)) * 10 + 20
-    assert is_worth_it(x, queries, 5, threads=8)
+    assert is_worth_it(x, queries, 5)
     labels, targets = rng.integers(0, 3, len(x)), rng.normal(size=len(x))
     lines = run([neighbors(x, labels, targets, queries, 3, 5, threads) for threads in (0, 1, 2, 3, 7, 8, 100)])
     assert len(set(lines)) == 1
     assert run([neighbors(x, labels, targets, queries, 3, 5, name="neighbors-each")])[0] == lines[0]
+
+
+def test_large_tables_get_a_second_trial():
+    """With 8 columns, a small part of the rows says that a tree doesn't pay, but with more rows it does."""
+    rng = np.random.default_rng(725)
+    x, queries = rng.normal(size=(66000, 7)), rng.normal(size=(160, 7))
+    assert is_worth_it(x, queries, 3)
+    assert not is_worth_it(x[:32767], np.tile(queries, (2, 1)), 3)
+    labels, targets = rng.integers(0, 3, len(x)), rng.normal(size=len(x))
+    fast, shared, slow = run([neighbors(x, labels, targets, queries, 3, 3, threads, name) for threads, name in ((1, "neighbors"), (4, "neighbors"), (4, "neighbors-each"))])
+    assert fast == shared == slow
+    theirs = KNeighborsClassifier(3, algorithm="kd_tree").fit(x, labels).predict(queries)
+    np.testing.assert_array_equal(np.array(fast.split()).reshape(len(queries), 5)[:, 0].astype(int), theirs)
 
 
 def test_misleading_trial():

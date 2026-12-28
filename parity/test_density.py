@@ -6,7 +6,7 @@ from sklearn import datasets
 from sklearn.cluster import DBSCAN
 from sklearn.neighbors import KDTree, radius_neighbors_graph
 
-from harness import SPECIAL, matrix, plain_distance, run, to_word
+from harness import SPECIAL, matrix, of_word, plain_distance, run, to_word
 
 
 def lists(line):
@@ -64,6 +64,75 @@ def check(rows, reach, least, line):
     np.testing.assert_array_equal(labels, theirs.labels_)
     np.testing.assert_array_equal(np.flatnonzero(cores), theirs.core_sample_indices_)
     assert seeds == [int(np.flatnonzero((labels == k) & cores)[0]) for k in range(labels.max(initial=-1) + 1)]
+
+
+def planted(rows, threads=0):
+    """What the tree of the rows is: (the places of each leaf, the depth of each leaf), once all boxes are checked."""
+    line = run([f"planted {threads} {matrix(rows)}"])[0]
+    if line == "-":
+        return None
+    words = iter(line.split())
+    leaves, depths = [], []
+
+    def sides():
+        return np.array([[of_word(next(words)), of_word(next(words))] for _ in range(int(next(words)))])
+
+    def read(depth):
+        if next(words) == "few":
+            leaves.append([int(next(words)) for _ in range(int(next(words)))])
+            depths.append(depth)
+            return leaves[-1]
+        found = []
+        for _ in range(2):
+            box = sides()
+            some = read(depth + 1)
+            # The least box, not just one that is large enough.
+            np.testing.assert_array_equal(box, np.stack([rows[some].min(axis=0), rows[some].max(axis=0)], axis=1))
+            found += some
+        return found
+
+    assert sorted(read(0)) == list(range(len(rows)))
+    assert next(words, None) is None
+    return leaves, depths
+
+
+def test_trees():
+    """Each row is in one leaf, each box is the least one, and rows that differ are divided."""
+    rng = np.random.default_rng(770)
+    for height, width in ((0, 0), (1, 3), (32, 2), (33, 2), (700, 1), (3000, 4), (9000, 3), (20000, 2)):
+        for kind in range(5):
+            rows = rng.normal(size=(height, width))
+            if kind == 1:
+                rows = np.round(rows)
+            elif kind == 2:
+                rows = np.exp(rows * 5)
+            elif kind == 3:
+                # Nearly all rows are equal, so that a few of them hardly ever tell where to divide.
+                rows = np.where(rng.random((height, 1)) < 0.99, 0.1, rows)
+            elif kind == 4:
+                rows = rng.choice([-1.7e308, 1.7e308, 0.0, -0.0, 5e-324], size=(height, width))
+            for threads in (0, 1, 2, 3, 4, 9):
+                leaves, depths = planted(rows, threads)
+                for some in leaves:
+                    assert len(some) <= 32 or len(np.unique(rows[some], axis=0)) == 1
+                if kind == 0 and height > 1:
+                    # Not much deeper than if each division were in the middle.
+                    assert max(depths) <= np.log2(max(height, 32) / 32) + 8 + threads
+    for value in (np.nan, np.inf, -np.inf):
+        rows = rng.normal(size=(5000, 3))
+        rows[4321, 1] = value
+        assert planted(rows) is None and planted(rows, 4) is None
+
+
+def test_threads_plant_trees_for_the_same_answers():
+    rng = np.random.default_rng(771)
+    rows = np.concatenate([rng.normal(size=(6000, 3)), np.round(rng.normal(size=(6000, 3)) * 4) / 4])
+    points = rows[rng.integers(0, len(rows), 300)] + rng.choice([0, 0.25, 0.01], size=(300, 3))
+    lines = run([within(rows, points, 0.0625, threads) for threads in (1, 2, 3, 4, 7, 100)])
+    assert len(set(lines)) == 1
+    theirs = KDTree(rows).query_radius(points, 0.25, sort_results=False)
+    # Those exactly at the limit depend on rounding only if they aren't on the grid.
+    assert [len(some) for some in lists(lines[0])] == [len(some) for some in theirs]
 
 
 def test_within_is_a_comparison_with_every_row():

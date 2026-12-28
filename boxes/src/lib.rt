@@ -12,7 +12,7 @@ ghost { from std.List use map, ◌++◌ };
 
 use algebra::{copied, line};
 use binning::in_order;
-use math::{F, fused, item, plain, squared_distance};
+use math::{F, fused, item, mean, plain, squared_distance};
 use neighbors::groups;
 use std::simd::num::SimdFloat;
 use std::simd::{Simd, StdFloat};
@@ -105,24 +105,22 @@ fn gap_of(side: (F, F), x: F) -> F
     }
 }
 
-// ---- Dividing
-
-/// The places that are in a box up to `cut` in a column, and the others.
-fn parted(rows: &[Vec<F>], places: &[usize], column: usize, cut: F) -> (Vec<usize>, Vec<usize>)
-    ensures low { result.0 ≡ specs.kept (specs.is_low rows.now column cut) places.now }
-    ensures high { result.1 ≡ specs.kept (specs.is_high rows.now column cut) places.now }
+/// The least box around two others.
+fn joined(a: &[(F, F)], b: &[(F, F)]) -> Vec<(F, F)>
+    ensures { result ≡ specs.joined a.now b.now }
 {
-    let mut low = Vec::with_capacity(places.len());
-    let mut high = Vec::with_capacity(places.len());
-    for &place in places {
-        if item(line(rows, place), column) <= cut {
-            low.push(place);
-        } else {
-            high.push(place);
-        }
+    let mut out = Vec::with_capacity(a.len());
+    let mut j = 0;
+    while (j < a.len()) & (j < b.len()) {
+        let (from, to) = a[j];
+        let (low, high) = b[j];
+        out.push((if low < from { low } else { from }, if to < high { high } else { to }));
+        j += 1;
     }
-    (low, high)
+    out
 }
+
+// ---- Dividing
 
 /// The column in which a box is the widest.
 fn widest(sides: &[(F, F)]) -> usize {
@@ -140,6 +138,87 @@ fn widest(sides: &[(F, F)]) -> usize {
     best
 }
 
+/// About so many of the places, evenly spread.
+fn sample(places: &[usize], size: usize) -> Vec<usize> {
+    if size == 0 {
+        return Vec::new();
+    }
+    let step = places.len() / size + 1;
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < places.len() {
+        out.push(places[at]);
+        at = if step < places.len() - at { at + step } else { places.len() };
+    }
+    out
+}
+
+/// The column in which some rows are the farthest apart, and their items there.
+fn spread_out(rows: &[Vec<F>], some: &[usize]) -> (usize, Vec<F>) {
+    let column = widest(&box_of(rows, some));
+    let mut items = Vec::with_capacity(some.len());
+    for &place in some {
+        items.push(item(line(rows, place), column));
+    }
+    (column, items)
+}
+
+/// An item that about one in `parts` of them don't exceed.
+fn low_item(items: &[F], parts: usize) -> F {
+    let mut best: F = 0.0;
+    let mut off = items.len() + 1;
+    for &x in items {
+        let mut below = 0;
+        let mut j = 0;
+        while j < items.len() {
+            below += (items[j] <= x) as usize;
+            j += 1;
+        }
+        let wanted = items.len() / if parts == 0 { 1 } else { parts };
+        let far = if below < wanted { wanted - below } else { below - wanted };
+        if far < off {
+            off = far;
+            best = x;
+        }
+    }
+    best
+}
+
+/// Moves the places of the rows that are at most `cut` in a column to the front, and counts them. It has no branches on the
+/// items, since a processor can't foresee those.
+fn part(rows: &[Vec<F>], places: &mut [usize], column: usize, cut: F) -> usize
+    ensures moved { specs.Moved places.old places.new }
+    ensures inside { result ≤ length places.old }
+{
+    let mut front = 0;
+    let mut i = 0;
+    while i < places.len() {
+        let is_low = item(line(rows, places[i]), column) <= cut;
+        places.swap(i, front);
+        front += is_low as usize;
+        i += 1;
+    }
+    front
+}
+
+/// Moves the places so that the rows of the first ones are on one side of a cut, and counts these. The cut is the mean of
+/// some items. If no row or each one is below it, this cuts the least box with all rows in the middle. The searches would be
+/// right with any other cut too, but maybe slower.
+fn divide(rows: &[Vec<F>], places: &mut [usize]) -> usize
+    ensures moved { specs.Moved places.old places.new }
+    ensures inside { result ≤ length places.old }
+{
+    let (column, items) = spread_out(rows, &sample(places, 32));
+    let front = part(rows, places, column, mean(&items));
+    if (0 < front) & (front < places.len()) {
+        return front;
+    }
+    let sides = box_of(rows, places);
+    let column = widest(&sides);
+    let (from, to) = side_at(&sides, column);
+    part(rows, places, column, from * F::new(0.5) + to * F::new(0.5))
+}
+
 /// Copies of the rows at some places.
 fn lines(rows: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
     ensures { result ≡ specs.lines rows.now places.now }
@@ -151,32 +230,61 @@ fn lines(rows: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
     out
 }
 
-fn leaf(rows: &[Vec<F>], places: Vec<usize>, width: usize) -> Tree
-    ensures members { specs.members result ≡ places }
-    ensures fits { specs.AllGood width rows.now places → specs.Fits width rows.now result }
+/// A tree that isn't divided, and its box.
+fn leaf(rows: &[Vec<F>], places: &[usize], width: usize) -> (Vec<(F, F)>, Tree)
+    ensures sides { result.0 ≡ specs.box_of rows.now places.now }
+    ensures members { specs.members result.1 ≡ places.now }
+    ensures fits { specs.AllGood width rows.now places.now → specs.Fits width rows.now result.1 }
 {
-    let packed = groups(&lines(rows, &places), width);
-    Tree::Few(places, packed)
+    let packed = groups(&lines(rows, places), width);
+    let mut own = Vec::with_capacity(places.len());
+    for &place in places {
+        own.push(place);
+    }
+    (box_of(rows, places), Tree::Few(own, packed))
 }
 
-/// Divides the rows at some places, whose box is `sides`, at most `depth` times.
-fn grow(rows: &[Vec<F>], places: Vec<usize>, sides: &[(F, F)], width: usize, depth: usize) -> Tree
-    ensures members { specs.Moved places (specs.members result) }
-    ensures fits { specs.AllGood width rows.now places → specs.Fits width rows.now result }
+/// Divides the rows at some places at most `depth` times. It gives their box too.
+fn grow(rows: &[Vec<F>], places: &mut [usize], width: usize, depth: usize) -> (Vec<(F, F)>, Tree)
+    ensures { specs.Grown width rows.now places.old result.0 result.1 }
 {
-    if (depth == 0) | (places.len() <= FEW) {
+    if places.len() <= FEW {
         return leaf(rows, places, width);
     }
-    let column = widest(sides);
-    let (from, to) = side_at(sides, column);
-    let (low, high) = parted(rows, &places, column, from + (to - from) * F::new(0.5));
-    if (low.len() == 0) | (high.len() == 0) {
+    if depth == 0 {
         return leaf(rows, places, width);
     }
-    let (a, b) = (box_of(rows, &low), box_of(rows, &high));
-    let first = grow(rows, low, &a, width, depth - 1);
-    let last = grow(rows, high, &b, width, depth - 1);
-    Tree::Two(a, Box::new(first), b, Box::new(last))
+    let front = divide(rows, places);
+    if (front == 0) | (places.len() <= front) {
+        return leaf(rows, places, width);
+    }
+    let (low, high) = places.split_at_mut(front);
+    let (a, first) = grow(rows, low, width, depth - 1);
+    let (b, last) = grow(rows, high, width, depth - 1);
+    (joined(&a, &b), Tree::Two(a, Box::new(first), b, Box::new(last)))
+}
+
+/// The same on several threads. Each time, one more thread gets an equal share of the rows, those with the lowest items in a
+/// column.
+fn grow_split(rows: &[Vec<F>], places: &mut [usize], width: usize, threads: usize) -> (Vec<(F, F)>, Tree)
+    ensures { specs.Grown width rows.now places.old result.0 result.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return grow(rows, places, width, DEEP);
+    }
+    let (column, items) = spread_out(rows, &sample(places, 256));
+    let front = part(rows, places, column, low_item(&items, threads));
+    if (front == 0) | (places.len() <= front) {
+        return grow(rows, places, width, DEEP);
+    }
+    let others = threads - 1;
+    let (low, high) = places.split_at_mut(front);
+    let ((a, first), (b, last)) = std::thread::join(
+        move || grow(rows, low, width, DEEP),
+        move || total_if { 2 < this-call.lock_limit } { grow_split(rows, high, width, others) },
+    );
+    (joined(&a, &b), Tree::Two(a, Box::new(first), b, Box::new(last)))
 }
 
 /// Whether a row has this many items, all of them finite.
@@ -198,11 +306,13 @@ pub fn is_good(row: &[F], width: usize) -> bool
     true
 }
 
-/// A tree of all rows. It gives `None` if they aren't equally long, or if an item isn't finite.
-pub fn plant(rows: &[Vec<F>]) -> Option<Tree>
-    ensures { specs.Planted rows.now result }
+/// The places of all rows, if each of them has this many items, all finite.
+fn good_places(rows: &[Vec<F>], width: usize) -> Option<Vec<usize>>
+    ensures {
+        (places : List ℕ) → result ≡ Some places →
+          (places ≡ specs.places (length rows.now)) × specs.AllGood width rows.now places
+    }
 {
-    let width = line(rows, 0).len();
     let mut places = Vec::with_capacity(rows.len());
     let mut i = 0;
     while i < rows.len() {
@@ -212,8 +322,36 @@ pub fn plant(rows: &[Vec<F>]) -> Option<Tree>
         places.push(i);
         i += 1;
     }
-    let sides = box_of(rows, &places);
-    Some(grow(rows, places, &sides, width, DEEP))
+    Some(places)
+}
+
+/// A tree of all rows. It gives `None` if they aren't equally long, or if an item isn't finite.
+pub fn plant(rows: &[Vec<F>]) -> Option<Tree>
+    ensures { specs.Planted rows.now result }
+{
+    let width = line(rows, 0).len();
+    let mut places = match good_places(rows, width) {
+        None => return None,
+        Some(places) => places,
+    };
+    let (_, tree) = grow(rows, &mut places, width, DEEP);
+    Some(tree)
+}
+
+/// The same on several threads, if there are enough rows. Their number can change the shape of the tree, but not what a
+/// search in it gives.
+pub fn plant_split(rows: &[Vec<F>], threads: usize) -> Option<Tree>
+    ensures { specs.Planted rows.now result }
+    total_if { 2 < this-call.lock_limit }
+{
+    let width = line(rows, 0).len();
+    let mut places = match good_places(rows, width) {
+        None => return None,
+        Some(places) => places,
+    };
+    let most = rows.len() / 2048;
+    let (_, tree) = grow_split(rows, &mut places, width, if most < threads { most } else { threads });
+    Some(tree)
 }
 
 // ---- Searching
@@ -341,6 +479,6 @@ pub fn all_within(rows: &[Vec<F>], points: &[Vec<F>], limit: F, threads: usize) 
     ensures { result ≡ map (specs.within rows.now limit) points.now }
     total_if { 2 < this-call.lock_limit }
 {
-    let tree = plant(rows);
+    let tree = plant_split(rows, threads);
     all_within_split(rows, &tree, points, limit, if points.len() < 256 { 1 } else { threads })
 }

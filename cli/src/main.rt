@@ -183,6 +183,20 @@ fn fitted(model: Option<Linear>, rows: &[Vec<F>], of_rows: impl Fn(&Linear, &[Ve
 }
 
 /// A tree, each node before those below it.
+/// A tree that sorts rows into boxes. For a leaf, its places, and for two boxes, the least and greatest items and what is in it.
+fn show_boxes(tree: &boxes::Tree) -> String {
+    match tree {
+        boxes::Tree::Few(places, _) => format!("few {}", show_places(places)),
+        boxes::Tree::Two(a, first, b, last) => format!("two {} {} {} {}", show_sides(a), show_boxes(first), show_sides(b), show_boxes(last)),
+    }
+}
+
+fn show_sides(sides: &[(F, F)]) -> String {
+    let mut out = vec![sides.len().to_string()];
+    out.extend(sides.iter().map(|side| format!("{} {}", show(side.0), show(side.1))));
+    out.join(" ")
+}
+
 fn show_tree(tree: &Tree) -> String {
     match tree {
         Tree::Leaf(shares) => format!("leaf {}", show_all(shares)),
@@ -632,9 +646,9 @@ fn answer(line: &str) -> String {
             out.join(" ")
         }
         "tree-nearest" => {
-            let (k, left) = (words.count(), words.count());
+            let (k, left, threads) = (words.count(), words.count(), words.count());
             let (rows, points) = (words.matrix(), words.matrix());
-            match boxes::plant(&rows) {
+            match boxes::plant_split(&rows, threads) {
                 None => "no tree".to_string(),
                 Some(tree) => match nearby::tree_nearest(&rows, &tree, &points, k, left) {
                     None => "gave up".to_string(),
@@ -651,9 +665,15 @@ fn answer(line: &str) -> String {
             }
         }
         "tree-worth" => {
-            let (k, threads) = (words.count(), words.count());
+            let k = words.count();
             let (rows, points) = (words.matrix(), words.matrix());
-            nearby::is_worth_it(&rows, &points, k, threads).to_string()
+            nearby::is_worth_it(&rows, &points, k).to_string()
+        }
+        "planted" => {
+            let threads = words.count();
+            let rows = words.matrix();
+            let tree = if threads == 0 { boxes::plant(&rows) } else { boxes::plant_split(&rows, threads) };
+            tree.as_ref().map_or("-".to_string(), show_boxes)
         }
         "nearest" => {
             let k = words.count();

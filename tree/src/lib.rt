@@ -10,6 +10,10 @@
 //!
 //! A tree for numbers grows in the same way: `number_tree` has just one class, for which each sample pulls as much as its
 //! number is above the mean. Then the best cut is that by the squared error.
+//!
+//! A grown tree can be pruned, as with scikit-learn's `ccp_alpha`. That one cuts off the weakest branch again and again. This
+//! goes once from the leaves to the root, and turns a node into a leaf if its branch gains too little for its leaves. Both
+//! give the smallest of the best trees.
 
 #![targets("x86_64-linux")]
 #![total]
@@ -38,11 +42,20 @@ pub struct Mark {
     pub load: u64,
 }
 
-/// The number of classes, and how many samples each side of a cut has to have at least.
+/// The number of classes, how many samples each side of a cut has to have at least, and how many a node has to have to be cut.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub classes: usize,
     pub least: usize,
+    pub split: usize,
+}
+
+/// A pruned tree with what `worth` says of its leaves together, and how many they are.
+#[derive(Drop)]
+pub struct Trimmed {
+    pub tree: Tree,
+    pub worth: F,
+    pub leaves: F,
 }
 
 /// The mark at a place, or class 0 without a weight past the end.
@@ -436,7 +449,7 @@ pub fn grow_from(
           → result ≡ specs.grow cols.now marks.now kinds.now limits depth places.now
     }
 {
-    if (depth == 0) || is_pure(kinds, places) {
+    if (depth == 0) || (places.len() < limits.split) || is_pure(kinds, places) {
         return Tree::Leaf(shares(&marks_at(marks, places), limits.classes));
     }
     let scores = feature_scores(cols, marks, places, orders, limits, scratch);
@@ -541,22 +554,78 @@ pub fn weighed_marks(labels: &[usize], weights: &[F], size: usize) -> Vec<Mark>
     out
 }
 
-/// Grows a tree of at most this depth for all samples, with at least `limits.least` of them in each leaf.
-pub fn fit(rows: &[Vec<F>], labels: &[usize], width: usize, limits: Limits, depth: usize) -> Tree
-    ensures { result ≡ specs.fit rows.now labels.now width limits depth }
+/// How well some samples fit in one leaf: what they weigh, less that times their Gini index. For numbers it is less by the
+/// squared error, up to a term that all trees for the same samples share.
+pub fn worth(marks: &[Mark], classes: usize) -> F
+    ensures { result ≡ specs.worth marks.now classes }
+{
+    sum(&squares(marks, classes)) / value(heft(marks))
+}
+
+/// Prunes a tree that was grown for these samples. A node stays only if its leaves are worth more than it would be as a leaf,
+/// by more than `bar` for each leaf that it adds.
+pub fn trim(cols: &[Vec<F>], marks: &[Mark], classes: usize, bar: F, tree: &Tree, places: &[usize]) -> Trimmed
+    ensures { result ≡ specs.trim cols.now marks.now classes bar tree.now places.now }
+{
+    let own = marks_at(marks, places);
+    let alone = worth(&own, classes);
+    match tree {
+        Tree::Leaf(_) => Trimmed { tree: Tree::Leaf(shares(&own, classes)), worth: alone, leaves: F::new(1.0) },
+        Tree::Split(feature, threshold, left, right) => {
+            let col = line(cols, *feature);
+            let lower = trim(cols, marks, classes, bar, left, &at_most(col, places, *threshold));
+            let upper = trim(cols, marks, classes, bar, right, &beyond(col, places, *threshold));
+            let both = lower.worth + upper.worth;
+            let leaves = lower.leaves + upper.leaves;
+            if bar * (leaves - F::new(1.0)) < both - alone {
+                let kept = Tree::Split(*feature, *threshold, Box::new(lower.tree), Box::new(upper.tree));
+                Trimmed { tree: kept, worth: both, leaves }
+            } else {
+                Trimmed { tree: Tree::Leaf(shares(&own, classes)), worth: alone, leaves: F::new(1.0) }
+            }
+        }
+    }
+}
+
+/// `trim`, but a bar that isn't above 0 leaves the tree as it is.
+pub fn pruned(cols: &[Vec<F>], marks: &[Mark], classes: usize, bar: F, tree: Tree, places: &[usize]) -> Tree
+    ensures { result ≡ specs.pruned cols.now marks.now classes bar tree places.now }
+{
+    if F::new(0.0) < bar { trim(cols, marks, classes, bar, &tree, places).tree } else { tree }
+}
+
+/// Grows a tree of at most this depth for all samples, with at least `limits.least` of them in each leaf, and prunes it.
+///
+/// A node stays if it lowers the Gini index of all by more than `alpha` for each leaf that it adds. With 0 all stay.
+pub fn fit(rows: &[Vec<F>], labels: &[usize], width: usize, limits: Limits, depth: usize, alpha: F) -> Tree
+    ensures { result ≡ specs.fit rows.now labels.now width limits depth alpha }
 {
     let marks = plain_marks(labels, rows.len());
-    grow(&tidy_columns(rows, width), &marks, labels, &loaded(&marks), limits, depth)
+    let cols = tidy_columns(rows, width);
+    let places = loaded(&marks);
+    let grown = grow(&cols, &marks, labels, &places, limits, depth);
+    pruned(&cols, &marks, limits.classes, alpha * value(heft(&marks)), grown, &places)
 }
 
 /// The same with a weight for each sample. One that weighs nothing is as good as not there.
 ///
 /// The weights should be 0 or more, with a sum that is neither 0 nor infinite, as `weighing::usable` tests.
-pub fn fit_weighted(rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize, limits: Limits, depth: usize) -> Tree
-    ensures { result ≡ specs.fit_weighted rows.now labels.now weights.now width limits depth }
+pub fn fit_weighted(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    limits: Limits,
+    depth: usize,
+    alpha: F,
+) -> Tree
+    ensures { result ≡ specs.fit_weighted rows.now labels.now weights.now width limits depth alpha }
 {
     let marks = weighed_marks(labels, weights, rows.len());
-    grow(&tidy_columns(rows, width), &marks, labels, &loaded(&marks), limits, depth)
+    let cols = tidy_columns(rows, width);
+    let places = loaded(&marks);
+    let grown = grow(&cols, &marks, labels, &places, limits, depth);
+    pruned(&cols, &marks, limits.classes, alpha * value(heft(&marks)), grown, &places)
 }
 
 impl Tree {

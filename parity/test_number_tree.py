@@ -13,7 +13,7 @@ from sklearn.datasets import load_diabetes, make_friedman1
 from sklearn.model_selection import KFold, cross_val_predict
 from sklearn.tree import DecisionTreeRegressor
 
-from harness import matrix, of_word, plain_dot, plain_sum, ragged, run, same_bits, vector, wild
+from harness import matrix, of_word, plain_dot, plain_sum, ragged, run, same_bits, to_word, vector, wild
 from histogram import WORDS, between, divided, scale_for, value, whole
 
 CLOSE = 1e-9
@@ -24,9 +24,9 @@ def short(x):
     return np.asarray(x, dtype=np.float32).astype(float)
 
 
-def request(x, targets, points, depth, least=1, weights=None):
+def request(x, targets, points, depth, least=1, weights=None, split=2, alpha=0.0):
     weights = np.ones(len(x)) if weights is None else weights
-    return f"tree-numbers {np.shape(x)[1]} {depth} {least} {matrix(x)} {vector(targets)} {vector(weights)} {matrix(points)}"
+    return f"tree-numbers {np.shape(x)[1]} {depth} {least} {split} {to_word(alpha)} {matrix(x)} {vector(targets)} {vector(weights)} {matrix(points)}"
 
 
 def parse(words):
@@ -223,16 +223,37 @@ def purity(marks, least):
     return divided(0.0 + pull * pull, value(load))
 
 
-def by_definition(x, y, weights, places, marks, depth, least, base, rate):
+def worth(marks):
+    pull, load = (sum(mark[k] for mark in marks) % WORDS for k in (0, 1))
+    return divided(0.0 + value(pull) * value(pull), value(load))
+
+
+def trimmed(tree, x, places, marks, bar, leaf):
+    """The pruned tree, what its leaves are worth, and how many they are."""
+    alone = leaf(places), worth([marks[place] for place in places]), 1.0
+    if isinstance(tree, float):
+        return alone
+    j, cut, low, high = tree
+    low = trimmed(low, x, [place for place in places if x[place][j] <= cut], marks, bar, leaf)
+    high = trimmed(high, x, [place for place in places if not x[place][j] <= cut], marks, bar, leaf)
+    both, leaves = low[1] + high[1], low[2] + high[2]
+    return ((j, cut, low[0], high[0]), both, leaves) if bar * (leaves - 1.0) < both - alone[1] else alone
+
+
+def leaf_of(marks, places, base, rate):
+    pull, load = (value(sum(marks[place][k] for place in places) % WORDS) for k in (0, 1))
+    return base + divided(pull, load) * rate
+
+
+def by_definition(x, y, weights, places, marks, depth, least, split, base, rate):
     def parts(j, cut):
         low = [place for place in places if x[place][j] <= cut]
         return low, [place for place in places if not x[place][j] <= cut]
 
     def leaf():
-        pull, load = (value(sum(marks[place][k] for place in places) % WORDS) for k in (0, 1))
-        return base + divided(pull, load) * rate
+        return leaf_of(marks, places, base, rate)
 
-    if depth == 0 or len({y[place] for place in places}) <= 1:
+    if depth == 0 or len(places) < split or len({y[place] for place in places}) <= 1:
         return leaf()
     best = (-math.inf, None, None)
     for j in range(len(x[0])):
@@ -246,7 +267,7 @@ def by_definition(x, y, weights, places, marks, depth, least, base, rate):
     if best[1] is None:
         return leaf()
     low, high = parts(*best[1:])
-    return best[1], best[2], *(by_definition(x, y, weights, side, marks, depth - 1, least, base, rate) for side in (low, high))
+    return best[1], best[2], *(by_definition(x, y, weights, side, marks, depth - 1, least, split, base, rate) for side in (low, high))
 
 
 def flat(tree):
@@ -260,15 +281,23 @@ def test_the_definition_to_the_bit():
         x = rng.integers(0, 6, (height, width)) / 2 if index % 2 else rng.normal(size=(height, width))
         y = (rng.integers(0, 4, height).astype(float) if index % 3 else rng.normal(size=height)) * 10.0 ** rng.integers(-30, 30)
         weights = some_weights(rng, height, ["none", "whole", "ordinary", "wide"][index % 4])
-        cases.append((x, y, x, int(rng.integers(0, 7)), int(rng.integers(0, 5)), np.ones(height) if weights is None else weights))
-    for (x, y, _, depth, least, weights), line in zip(cases, run([request(*case) for case in cases])):
+        cases.append((x, y, x, int(rng.integers(0, 7)), int(rng.integers(0, 5)), np.ones(height) if weights is None else weights,
+                      int(rng.integers(0, 9)), float(rng.choice([0.0, 0.003, 0.03, 0.3])) * float(np.var(y))))
+    seen = 0
+    for (x, y, _, depth, least, weights, split, alpha), line in zip(cases, run([request(*case) for case in cases])):
         base = divided(plain_dot(weights, y), plain_sum(weights))
         pulls = [float(w) * (float(t) - base) for w, t in zip(weights, y)]
         scale, unit = unit_of(pulls), unit_of([float(w) for w in weights])
         marks = [(whole(pull, scale), whole(float(w), unit)) for pull, w in zip(pulls, weights)]
         places = [i for i in range(len(x)) if marks[i][1]]
-        want = by_definition((x + 0.0).tolist(), (y + 0.0).tolist(), weights, places, marks, depth, least, base, divided(unit, scale))
+        want = by_definition((x + 0.0).tolist(), (y + 0.0).tolist(), weights, places, marks, depth, least, split, base, divided(unit, scale))
+        ratio = divided(scale, unit)
+        bar = alpha * ratio * ratio * value(sum(load for _, load in marks) % WORDS)
+        if 0 < bar:
+            whole_tree, want = want, trimmed(want, (x + 0.0).tolist(), places, marks, bar, lambda some: leaf_of(marks, some, base, divided(unit, scale)))[0]
+            seen += flat(whole_tree) != flat(want)
         same_bits(flat(read(line, len(x))[1]), flat(want))
+    assert seen >= 10
 
 
 def test_odd_input_survives():
@@ -277,7 +306,7 @@ def test_odd_input_survives():
         height, width = int(rng.integers(0, 12)), int(rng.integers(0, 5))
         x, points = (ragged(rng, wild(rng, size, width), width) for size in (height, 3))
         targets, weights = (wild(rng, 1, int(rng.integers(0, 13)))[0] for _ in range(2))
-        requests.append(f"tree-numbers {int(rng.integers(0, 5))} {int(rng.integers(0, 6))} {int(rng.integers(0, 6))} {matrix(x)} {vector(targets)} {vector(weights)} {matrix(points)}")
+        requests.append(f"tree-numbers {int(rng.integers(0, 5))} {int(rng.integers(0, 6))} {int(rng.integers(0, 6))} {int(rng.integers(0, 6))} {to_word(rng.choice([0.0, 0.1, np.nan, np.inf]))} {matrix(x)} {vector(targets)} {vector(weights)} {matrix(points)}")
     assert len(run(requests)) == len(requests)
 
 

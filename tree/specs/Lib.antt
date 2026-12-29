@@ -4,12 +4,12 @@ from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌+◌
 from Rattle.algebra.specs use columns, line
 from Rattle.core.specs.Numbers.F64.Plain use least
 pub from Rattle.math.specs.Every use All
-from Rattle.math.specs use argmax, item, maximum, sum, two, zero
+from Rattle.math.specs use argmax, item, maximum, one, sum, two, zero
 from Rattle.math.specs.Tables use table
 from Rattle.fixed.specs use scale_for, value, whole
 from Rattle.neighbors.specs use label_at
-from Rattle.tree.types use Leaf, Limits, Mark, Split, Tree
-from RattleIeee.Arithmetic use add, div, mul
+from Rattle.tree.types use Leaf, Limits, Mark, Split, Tree, Trimmed
+from RattleIeee.Arithmetic use add, div, mul, sub
 from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64, inf
 from native.Bool use eqb, ltb
@@ -121,7 +121,7 @@ leaf marks places classes = Leaf (shares (marks_at marks places) classes)
 abbrev pub grow : List (List Float) → List Mark → (kinds : List ℕ) → Limits → (depth : ℕ) → (places : List ℕ) → Tree
 grow cols marks kinds limits none places = leaf marks places limits.classes
 grow cols marks kinds limits (suc depth) places =
-  cond (is_pure kinds places || not (has_cut (feature_scores cols marks places limits)))
+  cond ((ltb (length places) limits.split || is_pure kinds places) || not (has_cut (feature_scores cols marks places limits)))
     (leaf marks places limits.classes)
     (Split (best_feature cols marks places limits) (split_threshold cols marks places limits)
       (grow cols marks kinds limits depth
@@ -155,14 +155,51 @@ weighed_marks labels weights size =
     load = whole (item i weights) (scale_for (sum weights));
   }) size
 
-abbrev pub fit : List (List Float) → List ℕ → (width : ℕ) → Limits → (depth : ℕ) → Tree
-fit rows labels width limits depth =
-  grow (tidy_columns rows width) (plain_marks labels (length rows)) labels limits depth (loaded 0 (plain_marks labels (length rows)))
+-- ---- Pruning. Up to a term that all trees share, `worth` is less by the squared error, or by the weight times the Gini index.
 
-abbrev pub fit_weighted : List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → Limits → (depth : ℕ) → Tree
-fit_weighted rows labels weights width limits depth =
-  grow (tidy_columns rows width) (weighed_marks labels weights (length rows)) labels limits depth
-    (loaded 0 (weighed_marks labels weights (length rows)))
+abbrev pub worth : List Mark → (classes : ℕ) → Float
+worth marks classes = div binary64 (sum (squares marks classes)) (value (heft marks))
+
+abbrev pub alone : (own : List Mark) → (classes : ℕ) → Trimmed
+alone own classes = record { tree = Leaf (shares own classes); worth = worth own classes; leaves = one }
+
+-- A node with its pruned branches, or a leaf in its place.
+abbrev pub joined : (own : List Mark) → (classes : ℕ) → (bar : Float) → (feature : ℕ) → (t : Float) → (lower upper : Trimmed) → Trimmed
+joined own classes bar feature t lower upper =
+  cond
+    (lt (mul binary64 bar (sub binary64 (add binary64 lower.leaves upper.leaves) one))
+      (sub binary64 (add binary64 lower.worth upper.worth) (worth own classes)))
+    (record {
+      tree = Split feature t lower.tree upper.tree;
+      worth = add binary64 lower.worth upper.worth;
+      leaves = add binary64 lower.leaves upper.leaves;
+    })
+    (alone own classes)
+
+abbrev pub trim : List (List Float) → List Mark → (classes : ℕ) → (bar : Float) → Tree → (places : List ℕ) → Trimmed
+trim cols marks classes bar (Leaf _) places = alone (marks_at marks places) classes
+trim cols marks classes bar (Split feature t left right) places =
+  joined (marks_at marks places) classes bar feature t
+    (trim cols marks classes bar left (at_most (line feature cols) t places))
+    (trim cols marks classes bar right (beyond (line feature cols) t places))
+
+abbrev pub pruned : List (List Float) → List Mark → (classes : ℕ) → (bar : Float) → Tree → (places : List ℕ) → Tree
+pruned cols marks classes bar tree places = cond (lt zero bar) (trim cols marks classes bar tree places).tree tree
+
+-- Grows a tree for the samples that weigh something, and prunes it.
+abbrev pub taught : (cols : List (List Float)) → List Mark → (labels : List ℕ) → Limits → (depth : ℕ) → (alpha : Float) → Tree
+taught cols marks labels limits depth alpha =
+  pruned cols marks limits.classes (mul binary64 alpha (value (heft marks)))
+    (grow cols marks labels limits depth (loaded 0 marks)) (loaded 0 marks)
+
+abbrev pub fit : List (List Float) → List ℕ → (width : ℕ) → Limits → (depth : ℕ) → (alpha : Float) → Tree
+fit rows labels width limits depth alpha =
+  taught (tidy_columns rows width) (plain_marks labels (length rows)) labels limits depth alpha
+
+abbrev pub fit_weighted :
+  List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → Limits → (depth : ℕ) → (alpha : Float) → Tree
+fit_weighted rows labels weights width limits depth alpha =
+  taught (tidy_columns rows width) (weighed_marks labels weights (length rows)) labels limits depth alpha
 
 abbrev pub probabilities : Tree → List Float → List Float
 probabilities (Leaf parts) point = parts

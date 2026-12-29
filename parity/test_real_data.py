@@ -106,7 +106,8 @@ NUMBERS = [
     ("median-standard", "elastic", [100000, 1], [0.3, 0.9, 1e-12], lambda: ElasticNet(0.3, l1_ratio=0.9, tol=1e-13, max_iter=10**6)),
     ("standard", "neighbors-mean", [10, 1], [], lambda: KNeighborsRegressor(10)),
     ("standard", "neighbors-mean-close", [10, 2], [], lambda: KNeighborsRegressor(10, weights="distance")),
-    ("standard", "tree-mean", [2, 30], [], lambda: DecisionTreeRegressor(max_depth=2, min_samples_leaf=30)),
+    ("standard", "tree-mean", [2, 30, 2], [0.0], lambda: DecisionTreeRegressor(max_depth=2, min_samples_leaf=30)),
+    ("standard", "tree-mean", [9, 20, 90], [60.0], lambda: DecisionTreeRegressor(max_depth=9, min_samples_leaf=20, min_samples_split=90, ccp_alpha=60.0)),
     ("standard-principal", "neighbors-mean", [25, 4], [], lambda: KNeighborsRegressor(25)),
 ]
 

@@ -10,13 +10,14 @@ import pytest
 from sklearn import datasets
 from sklearn.tree import DecisionTreeClassifier
 
-from harness import counts, matrix, of_word, run, vector
+from harness import counts, matrix, of_word, run, to_word, vector
 
 
-def request(x, labels, queries, classes, depth, weights=None, least=1):
+def request(x, labels, queries, classes, depth, weights=None, least=1, split=2, alpha=0.0):
+    limits = f"{x.shape[1]} {classes} {depth} {least} {split} {to_word(alpha)}"
     if weights is None:
-        return f"tree {x.shape[1]} {classes} {depth} {least} {matrix(x)} {counts(labels)} {matrix(queries)}"
-    return f"tree-weighted {x.shape[1]} {classes} {depth} {least} {matrix(x)} {counts(labels)} {vector(weights)} {matrix(queries)}"
+        return f"tree {limits} {matrix(x)} {counts(labels)} {matrix(queries)}"
+    return f"tree-weighted {limits} {matrix(x)} {counts(labels)} {vector(weights)} {matrix(queries)}"
 
 
 def parse(words, classes):
@@ -184,7 +185,9 @@ def test_accuracy_is_like_scikit_learns():
 
 
 def test_no_samples_and_no_depth():
-    assert run(["tree 2 2 3 1 0 0 0"])[0].split()[0] == "leaf"
+    for alpha in (0.0, 0.5):
+        leaf = parse(iter(run([f"tree 2 2 3 1 2 {to_word(alpha)} 0 0 0"])[0].split()), 2)
+        assert isinstance(leaf, np.ndarray) and np.isnan(leaf).all()
     x, labels = np.array([[1.0], [2.0]]), np.array([0, 1])
     assert run([request(x, labels, x, 2, 0)])[0].split()[2] == "leaf"
 

@@ -19,7 +19,7 @@ This is an experiment, not a finished product. It has no Python interface: you u
 | | |
 |---|---|
 | **Linear models** | least squares, ridge, lasso, elastic net, logistic regression for two or more classes |
-| **Trees** | decision trees for classes and for numbers, random forests, histogram gradient boosting with early stopping |
+| **Trees** | decision trees for classes and for numbers (with pruning), random forests, histogram gradient boosting with early stopping |
 | **Other models** | nearest neighbours (with a search tree where that is faster, and votes weighed by distance if you like), Gaussian naive Bayes |
 | **Clustering** | k-means with k-means++, several starts, a tolerance and row weights, DBSCAN, hierarchical clustering (Ward, average, complete and single linkage) |
 | **Text** | word counts and TF-IDF as sparse rows, with naive Bayes and logistic regression for them. Pipelines, cross-validation and grid search take texts too, also rows with both texts and numbers |
@@ -60,8 +60,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 1,021 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 759 bugs, one at a time, and checks that the build refuses each of them.
+- 1,054 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 777 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 

@@ -777,8 +777,9 @@ fn answer(line: &str) -> String {
         }
         "tree-numbers" => {
             let (width, depth, least) = (words.count(), words.count(), words.count());
+            let (split, alpha) = (words.count(), words.float());
             let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
-            let grown = number_tree::fit(&rows, &targets, &weights, width, least, depth);
+            let grown = number_tree::fit(&rows, &targets, &weights, width, least, split, depth, alpha);
             let mut out = Vec::new();
             for point in &words.matrix() {
                 out.push(show(grown.number(point)));
@@ -788,13 +789,14 @@ fn answer(line: &str) -> String {
         }
         name @ ("tree" | "tree-weighted") => {
             let (width, classes, depth, least) = (words.count(), words.count(), words.count(), words.count());
-            let limits = tree::Limits { classes, least };
+            let (split, alpha) = (words.count(), words.float());
+            let limits = tree::Limits { classes, least, split };
             let rows = words.matrix();
             let labels = words.counts();
             let grown = if name == "tree" {
-                tree::fit(&rows, &labels, width, limits, depth)
+                tree::fit(&rows, &labels, width, limits, depth, alpha)
             } else {
-                tree::fit_weighted(&rows, &labels, &words.floats(), width, limits, depth)
+                tree::fit_weighted(&rows, &labels, &words.floats(), width, limits, depth, alpha)
             };
             let mut out = Vec::new();
             for point in &words.matrix() {
@@ -1023,11 +1025,11 @@ fn answer(line: &str) -> String {
                 }
                 "bayes" => likely(taught_classes(GaussianNB { classes, smoothing: number(0) }, &rows, &labels, width, &by), &points),
                 "tree" => {
-                    let estimator = DecisionTree { classes, depth: settings[0], least: settings[1] };
+                    let estimator = DecisionTree { classes, depth: settings[0], least: settings[1], split: 2, alpha: F::new(0.0) };
                     likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
                 }
                 "tree-mean" => {
-                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1] };
+                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1], split: 2, alpha: F::new(0.0) };
                     numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
                 }
                 "forest" | "forest-mean" => {
@@ -1310,7 +1312,8 @@ fn answer(line: &str) -> String {
                 }
                 "tree" => {
                     let make = |&depth: &F| {
-                        let tree = DecisionTree { classes, depth: f64::from_bits(depth.to_bits()) as usize, least: 1 };
+                        let depth = f64::from_bits(depth.to_bits()) as usize;
+                        let tree = DecisionTree { classes, depth, least: 1, split: 2, alpha: F::new(0.0) };
                         Pipeline { transformer: start(), estimator: Pipeline { transformer: Full, estimator: tree } }
                     };
                     text_studies(&numbers.iter().map(make).collect::<Vec<_>>(), &data, &labels, &weights)
@@ -1566,7 +1569,7 @@ fn answer(line: &str) -> String {
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
                 "tree-mean" => {
-                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1] };
+                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1], split: settings[2], alpha: numbers[0] };
                     piped(&before, estimator, &R2, show, &data, &targets)
                 }
                 name @ ("neighbors-mean" | "neighbors-mean-close") => {
@@ -1616,7 +1619,13 @@ fn answer(line: &str) -> String {
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
                 _ => {
-                    let estimator = DecisionTree { classes: settings[0], depth: settings[1], least: settings[2] };
+                    let estimator = DecisionTree {
+                        classes: settings[0],
+                        depth: settings[1],
+                        least: settings[2],
+                        split: settings[3],
+                        alpha: numbers[0],
+                    };
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
             }
@@ -1673,7 +1682,10 @@ fn answer(line: &str) -> String {
                     chance_piped(&before, KNeighborsClassifier { classes, k: settings[1], by_distance, threads: 2 }, &data, &labels)
                 }
                 "bayes" => chance_piped(&before, GaussianNB { classes, smoothing: numbers[0] }, &data, &labels),
-                "tree" => chance_piped(&before, DecisionTree { classes, depth: settings[1], least: 1 }, &data, &labels),
+                "tree" => {
+                    let estimator = DecisionTree { classes, depth: settings[1], least: 1, split: 2, alpha: F::new(0.0) };
+                    chance_piped(&before, estimator, &data, &labels)
+                }
                 "forest" => {
                     let (trees, depth, tries) = (settings[1], settings[2], settings[3]);
                     let plan = forest::Plan { trees, depth, least: 1, tries, bins: 255, seed: 3, bootstrap: true };

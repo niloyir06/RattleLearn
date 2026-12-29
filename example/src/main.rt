@@ -41,7 +41,7 @@ fn main() {
         }
     }
 
-    let grown = tree::fit(&rows, &passed, 2, Limits { classes: 2, least: 1 }, 3);
+    let grown = tree::fit(&rows, &passed, 2, Limits { classes: 2, least: 1, split: 2 }, 3, F::new(0.0));
     let guess: Vec<usize> = rows.iter().map(|row| grown.predict(row)).collect();
     println!("tree: accuracy {}", f64::from_bits(metrics::accuracy_score(&passed, &guess).to_bits()));
 
@@ -58,7 +58,8 @@ fn main() {
     let logistic = || Logistic { c: F::new(1.0), rounds: 50, tolerance: F::new(1e-8) };
     compare("scaled logistic", &Pipeline { transformer: Standardize, estimator: logistic() }, &rows, &labels, &folds);
     compare("9 neighbours", &KNeighborsClassifier { classes: 2, k: 9, by_distance: true, threads: 1 }, &rows, &labels, &folds);
-    compare("tree", &DecisionTree { classes: 2, depth: 3, least: 5 }, &rows, &labels, &folds);
+    let tree = DecisionTree { classes: 2, depth: 6, least: 5, split: 10, alpha: F::new(0.01) };
+    compare("pruned tree", &tree, &rows, &labels, &folds);
 
     // The same where both classes weigh the same, however many rows each has.
     let balanced = Balanced { estimator: logistic(), classes: 2 };

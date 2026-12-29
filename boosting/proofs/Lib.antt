@@ -196,7 +196,7 @@ raise-returns known =
     ∙ piled_is known.args.tree.now rows old
 
 pub grow-loop-round-preserved {𝓁} : grow-loop-round-preserved-goal {𝓁}
-grow-loop-round-preserved known =
+grow-loop-round-preserved generics known =
   let codes : List (List ℕ) = known.parted-cuts.result.1 in
   let cuts : List (List Float) = known.parted-cuts.result.0 in
   let rows : List (List Float) = known.args.rows.now in
@@ -233,23 +233,24 @@ grow-loop-round-preserved known =
   let new : known.borrow-deref_mut.new ≡ specs.piled_up tree rows sums =
     grind_qf only (known.deref_mut.ensures) ∙ known.raise.ensures.value ∙ (λ k. specs.piled_up (tree_is k) rows ((let e : known.deref_mut.result.old ≡ sums = grind_qf only (known.deref_mut.ensures) in e) k)) in
   let held = known.args.held.now in
-  let watch : Watch Float = specs.watching held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
+  let cost = generics.J-Judge.cost_of known.args.judge.now in
+  let watch = specs.watching cost held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
   let seen : List Float = known.loop-round.seen in
   let losses : List Float = known.loop-round.losses in
   let new_seen : known.borrow-deref_mut-then-not-stalled.new ≡ specs.seen_after watch tree seen =
     grind_qf only (known.deref_mut-then-not-stalled.ensures) ∙ known.raise-then-not-stalled.ensures.value
       ∙ (λ k. specs.piled_up (tree_is k) held.rows.now
           ((let e : known.deref_mut-then-not-stalled.result.old ≡ seen = grind_qf only (known.deref_mut-then-not-stalled.ensures) in e) k)) in
-  let new_losses : known.borrow-push-then-not-stalled.new ≡ specs.losses_after watch known.args.is_chance tree seen losses =
-    known.push-then-not-stalled.ensures.value ∙ ap (λ l. losses ++ [ l ]) (known.loss-then-not-stalled.ensures.value
-      ∙ ap (specs.loss known.args.is_chance held.targets.now held.shares.now) (grind_qf only (known.deref-then-not-stalled.ensures.value) ∙ new_seen)) in
+  let new_losses : known.borrow-push-then-not-stalled.new ≡ specs.losses_after watch tree seen losses =
+    known.push-then-not-stalled.ensures.value ∙ ap (λ l. losses ++ [ l ]) (known.cost-then-not-stalled.ensures.value
+      ∙ ap (cost held.targets.now held.shares.now) (grind_qf only (known.deref-then-not-stalled.ensures.value) ∙ new_seen)) in
   let goes : specs.stalled held.patience held.tolerance losses ≡ false =
     ap (specs.stalled held.patience held.tolerance) (let e : losses ≡ known.deref-then-round-rounds.result.now = grind_qf only (known.deref-then-round-rounds.ensures.value) in e)
       ∙ sym known.stalled.ensures.value ∙ known.if-not-stalled.is in
   let left : plan.rounds - round ≡ suc (plan.rounds - (round + 1)) = omega only known.if-round-rounds.is in
   let from = λ (count round : ℕ) (sums seen losses : List Float). specs.grown codes cuts rows targets shares known.args.is_chance plan watch count round sums seen losses in
   let rest : List Flat = from (plan.rounds - (round + 1)) (round + 1) (specs.piled_up tree rows sums) (specs.seen_after watch tree seen)
-    (specs.losses_after watch known.args.is_chance tree seen losses) in
+    (specs.losses_after watch tree seen losses) in
   (λ k. (known.push-then-not-stalled-2.ensures.value ∙ ap (λ t. known.loop-round.trees ++ [ t ]) tree_is) k
       ++ from (plan.rounds - known.round.is k) (known.round.is k) (new k) (new_seen k) (new_losses k))
     ∙ append_assoc known.loop-round.trees [ tree ] rest
@@ -258,14 +259,14 @@ grow-loop-round-preserved known =
     ∙ known.loop-round.invariant
 
 -- Without rounds left, or once the loss has stalled, there are no more trees.
-grown_ends : (codes : List (List ℕ)) (cuts rows : List (List Float)) (targets shares : List Float) (is_chance : Bool) (plan : Plan) (watch : Watch Float)
+grown_ends : {T : Type 0} (codes : List (List ℕ)) (cuts rows : List (List Float)) (targets shares : List Float) (is_chance : Bool) (plan : Plan) (watch : Watch T Float)
   (count round : ℕ) (sums seen losses : List Float) → (count ≡ 0) ⊎ (specs.stalled watch.patience watch.tolerance losses ≡ true) →
   specs.grown codes cuts rows targets shares is_chance plan watch count round sums seen losses ≡ []
 grown_ends codes cuts rows targets shares is_chance plan watch zero round sums seen losses end = refl
 grown_ends codes cuts rows targets shares is_chance plan watch (suc count) round sums seen losses (inl none) = absurd omega
 grown_ends codes cuts rows targets shares is_chance plan watch (suc count) round sums seen losses (inr stop) = when_true _ _ stop
 
-many_ends : (codes : List (List ℕ)) (cuts rows : List (List Float)) (labels : List ℕ) (shares : List Float) (classes : ℕ) (plan : Plan) (watch : Watch ℕ)
+many_ends : (codes : List (List ℕ)) (cuts rows : List (List Float)) (labels : List ℕ) (shares : List Float) (classes : ℕ) (plan : Plan) (watch : Watch ℕ (List Float))
   (count round : ℕ) (sums seen : List (List Float)) (losses : List Float) → (count ≡ 0) ⊎ (specs.stalled watch.patience watch.tolerance losses ≡ true) →
   specs.many_grown codes cuts rows labels shares classes plan watch count round sums seen losses ≡ []
 many_ends codes cuts rows labels shares classes plan watch zero round sums seen losses end = refl
@@ -273,13 +274,14 @@ many_ends codes cuts rows labels shares classes plan watch (suc count) round sum
 many_ends codes cuts rows labels shares classes plan watch (suc count) round sums seen losses (inr stop) = when_true _ _ stop
 
 pub grow-returns {𝓁} : grow-returns-goal {𝓁}
-grow-returns known =
+grow-returns generics known =
   let held = known.args.held.now in
   let plan : Plan = known.args.plan.now in
   let rows : List (List Float) = known.args.rows.now in
   let targets : List Float = known.args.targets.now in
   let shares : List Float = known.args.shares.now in
-  let watch : Watch Float = specs.watching held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
+  let cost = generics.J-Judge.cost_of known.args.judge.now in
+  let watch = specs.watching cost held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
   let losses : List Float = known.loop-round.losses in
   let end : (plan.rounds - known.loop-round.round ≡ 0) ⊎ (specs.stalled held.patience held.tolerance losses ≡ true) = elim known.not-then-round-rounds.branch [
       inl way ↦ inl (omega only way.if-round-rounds.is)
@@ -296,7 +298,7 @@ grow-returns known =
         (plan.rounds - known.loop-round.round) known.loop-round.round known.loop-round.sums known.loop-round.seen losses end))
     ∙ known.loop-round.invariant
     ∙ (λ k. specs.grown (codes_are k) (cuts_are k) rows targets shares known.args.is_chance plan watch plan.rounds 0 first first_seen
-        [ specs.loss known.args.is_chance held.targets.now held.shares.now first_seen ])
+        [ cost held.targets.now held.shares.now first_seen ])
 
 pub loss-loop-i-preserved {𝓁} : loss-loop-i-preserved-goal {𝓁}
 loss-loop-i-preserved known =
@@ -364,7 +366,7 @@ stalled-returns-then-losses-limit known =
     ∙ none_next known.limit.result losses known.loop-i.i known.element-losses.value known.element-losses.is ∙ when_true _ _ known.if-losses-limit.is)
 
 pub grow_many-loop-round-preserved {𝓁} : grow_many-loop-round-preserved-goal {𝓁}
-grow_many-loop-round-preserved known =
+grow_many-loop-round-preserved generics known =
   let codes : List (List ℕ) = known.parted-cuts.result.1 in
   let cuts : List (List Float) = known.parted-cuts.result.0 in
   let rows : List (List Float) = known.args.rows.now in
@@ -377,7 +379,8 @@ grow_many-loop-round-preserved known =
   let seen : List (List Float) = known.loop-round.seen in
   let losses : List Float = known.loop-round.losses in
   let held = known.args.held.now in
-  let watch : Watch ℕ = specs.watching held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
+  let cost = generics.J-ManyJudge.many_cost_of known.args.judge.now in
+  let watch = specs.watching cost held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
   let trees : List Flat = specs.round_trees codes cuts labels shares classes plan (specs.key_after plan.seed round) sums in
   let key_is : known.mix-key.result ≡ specs.key_after plan.seed round = known.mix-key.ensures.value ∙ ap specs.mix known.wrapping_add.ensures.value in
   let chances_are : known.deref-then-not-stalled-4.result.now ≡ map specs.softmax sums =
@@ -402,8 +405,8 @@ grow_many-loop-round-preserved known =
       ∙ (λ k. specs.added (held_more k)
           ((let e : known.deref_mut-then-not-stalled.result.old ≡ seen = grind_qf only (known.deref_mut-then-not-stalled.ensures) in e) k)) in
   let new_losses : known.borrow-push-then-not-stalled.new ≡ specs.many_losses_after watch trees seen losses =
-    known.push-then-not-stalled.ensures.value ∙ ap (λ l. losses ++ [ l ]) (known.many_loss-then-not-stalled.ensures.value
-      ∙ ap (specs.many_loss held.targets.now held.shares.now) (grind_qf only (known.deref-then-not-stalled-9.ensures.value) ∙ new_seen)) in
+    known.push-then-not-stalled.ensures.value ∙ ap (λ l. losses ++ [ l ]) (known.many_cost-then-not-stalled.ensures.value
+      ∙ ap (cost held.targets.now held.shares.now) (grind_qf only (known.deref-then-not-stalled-9.ensures.value) ∙ new_seen)) in
   let goes : specs.stalled held.patience held.tolerance losses ≡ false =
     ap (specs.stalled held.patience held.tolerance) (let e : losses ≡ known.deref-then-round-rounds.result.now = grind_qf only (known.deref-then-round-rounds.ensures.value) in e)
       ∙ sym known.stalled.ensures.value ∙ known.if-not-stalled.is in
@@ -419,14 +422,15 @@ grow_many-loop-round-preserved known =
     ∙ known.loop-round.invariant
 
 pub grow_many-returns {𝓁} : grow_many-returns-goal {𝓁}
-grow_many-returns known =
+grow_many-returns generics known =
   let held = known.args.held.now in
   let plan : Plan = known.args.plan.now in
   let rows : List (List Float) = known.args.rows.now in
   let labels : List ℕ = known.args.labels.now in
   let shares : List Float = known.args.shares.now in
   let bases : List Float = known.args.bases.now in
-  let watch : Watch ℕ = specs.watching held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
+  let cost = generics.J-ManyJudge.many_cost_of known.args.judge.now in
+  let watch = specs.watching cost held.rows.now held.targets.now held.shares.now held.patience held.tolerance in
   let losses : List Float = known.loop-round.losses in
   let end : (plan.rounds - known.loop-round.round ≡ 0) ⊎ (specs.stalled held.patience held.tolerance losses ≡ true) = elim known.not-then-round-rounds.branch [
       inl way ↦ inl (omega only way.if-round-rounds.is)
@@ -442,7 +446,7 @@ grow_many-returns known =
         (plan.rounds - known.loop-round.round) known.loop-round.round known.loop-round.sums known.loop-round.seen losses end))
     ∙ known.loop-round.invariant
     ∙ (λ k. specs.many_grown (codes_are k) (cuts_are k) rows labels shares (length bases) plan watch plan.rounds 0 (specs.repeated bases (length labels)) first_seen
-        [ specs.many_loss held.targets.now held.shares.now first_seen ])
+        [ cost held.targets.now held.shares.now first_seen ])
 
 pub impl-Rowwise-for-Sums-answer_all-returns {𝓁} : impl-Rowwise-for-Sums-answer_all-returns-goal {𝓁}
 impl-Rowwise-for-Sums-answer_all-returns known =

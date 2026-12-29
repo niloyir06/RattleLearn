@@ -11,41 +11,42 @@ from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
--- The trees of a fit that may stop are the first ones of the fit that never does, whatever rows it holds back.
-pub first_trees : (codes : List (List ℕ)) (cuts rows : List (List Float)) (targets shares : List Float) (is_chance : Bool) (plan : Plan) (watch : Watch Float)
+-- The trees of a fit that may stop are the first ones of the fit that never does, whatever rows it holds back and whoever
+-- judges them.
+pub first_trees : {T O : Type 0} (codes : List (List ℕ)) (cuts rows : List (List Float)) (targets shares : List Float) (is_chance : Bool) (plan : Plan) (watch : Watch T Float) (other : List O → List Float → List Float → Float)
   (count round : ℕ) (sums seen other_seen losses other_losses : List Float) →
   (kept : ℕ) × (grown codes cuts rows targets shares is_chance plan watch count round sums seen losses
-    ≡ take kept (grown codes cuts rows targets shares is_chance plan nobody count round sums other_seen other_losses))
-first_trees codes cuts rows targets shares is_chance plan watch zero round sums seen other_seen losses other_losses = (0, refl)
-first_trees codes cuts rows targets shares is_chance plan watch (suc count) round sums seen other_seen losses other_losses =
-  go (first_trees codes cuts rows targets shares is_chance plan watch count (round + 1) (piled_up (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) rows sums) (seen_after watch (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) seen) (seen_after nobody (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) other_seen) (losses_after watch is_chance (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) seen losses) (losses_after nobody is_chance (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) other_seen other_losses))
+    ≡ take kept (grown codes cuts rows targets shares is_chance plan (nobody other) count round sums other_seen other_losses))
+first_trees codes cuts rows targets shares is_chance plan watch other zero round sums seen other_seen losses other_losses = (0, refl)
+first_trees codes cuts rows targets shares is_chance plan watch other (suc count) round sums seen other_seen losses other_losses =
+  go (first_trees codes cuts rows targets shares is_chance plan watch other count (round + 1) (piled_up (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) rows sums) (seen_after watch (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) seen) (seen_after (nobody other) (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) other_seen) (losses_after watch (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) seen losses) (losses_after (nobody other) (tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums) other_seen other_losses))
     (stalled watch.patience watch.tolerance losses)
   where
     tree : Flat
     tree = tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums
     others : List Flat
-    others = grown codes cuts rows targets shares is_chance plan nobody count (round + 1) (piled_up tree rows sums) (seen_after nobody tree other_seen)
-      (losses_after nobody is_chance tree other_seen other_losses)
-    go : ((kept : ℕ) × (grown codes cuts rows targets shares is_chance plan watch count (round + 1) (piled_up tree rows sums) (seen_after watch tree seen) (losses_after watch is_chance tree seen losses) ≡ take kept others)) → (stop : Bool) → (kept : ℕ) × (cond stop [] (tree ∷ grown codes cuts rows targets shares is_chance plan watch count (round + 1)
-      (piled_up tree rows sums) (seen_after watch tree seen) (losses_after watch is_chance tree seen losses)) ≡ take kept (tree ∷ others))
+    others = grown codes cuts rows targets shares is_chance plan (nobody other) count (round + 1) (piled_up tree rows sums) (seen_after (nobody other) tree other_seen)
+      (losses_after (nobody other) tree other_seen other_losses)
+    go : ((kept : ℕ) × (grown codes cuts rows targets shares is_chance plan watch count (round + 1) (piled_up tree rows sums) (seen_after watch tree seen) (losses_after watch tree seen losses) ≡ take kept others)) → (stop : Bool) → (kept : ℕ) × (cond stop [] (tree ∷ grown codes cuts rows targets shares is_chance plan watch count (round + 1)
+      (piled_up tree rows sums) (seen_after watch tree seen) (losses_after watch tree seen losses)) ≡ take kept (tree ∷ others))
     go rest true = (0, refl)
     go rest false = (suc rest.0, ap (λ l. tree ∷ l) rest.1)
 
 -- The same for any number of classes, a round at a time.
-pub first_rounds : (codes : List (List ℕ)) (cuts rows : List (List Float)) (labels : List ℕ) (shares : List Float) (classes : ℕ) (plan : Plan) (watch : Watch ℕ)
+pub first_rounds : (codes : List (List ℕ)) (cuts rows : List (List Float)) (labels : List ℕ) (shares : List Float) (classes : ℕ) (plan : Plan) (watch : Watch ℕ (List Float)) (other : List ℕ → List Float → List (List Float) → Float)
   (count round : ℕ) (sums seen other_seen : List (List Float)) (losses other_losses : List Float) →
   (kept : ℕ) × (many_grown codes cuts rows labels shares classes plan watch count round sums seen losses
-    ≡ take kept (many_grown codes cuts rows labels shares classes plan nobody count round sums other_seen other_losses))
-first_rounds codes cuts rows labels shares classes plan watch zero round sums seen other_seen losses other_losses = (0, refl)
-first_rounds codes cuts rows labels shares classes plan watch (suc count) round sums seen other_seen losses other_losses =
-  go (first_rounds codes cuts rows labels shares classes plan watch count (round + 1) (sums_after (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) rows sums) (sums_after (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) watch.rows seen) (sums_after (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) [] other_seen) (many_losses_after watch (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) seen losses) (many_losses_after nobody (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) other_seen other_losses))
+    ≡ take kept (many_grown codes cuts rows labels shares classes plan (nobody other) count round sums other_seen other_losses))
+first_rounds codes cuts rows labels shares classes plan watch other zero round sums seen other_seen losses other_losses = (0, refl)
+first_rounds codes cuts rows labels shares classes plan watch other (suc count) round sums seen other_seen losses other_losses =
+  go (first_rounds codes cuts rows labels shares classes plan watch other count (round + 1) (sums_after (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) rows sums) (sums_after (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) watch.rows seen) (sums_after (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) [] other_seen) (many_losses_after watch (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) seen losses) (many_losses_after (nobody other) (round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums) other_seen other_losses))
     (stalled watch.patience watch.tolerance losses)
   where
     trees : List Flat
     trees = round_trees codes cuts labels shares classes plan (key_after plan.seed round) sums
     others : List (List Flat)
-    others = many_grown codes cuts rows labels shares classes plan nobody count (round + 1) (sums_after trees rows sums) (sums_after trees [] other_seen)
-      (many_losses_after nobody trees other_seen other_losses)
+    others = many_grown codes cuts rows labels shares classes plan (nobody other) count (round + 1) (sums_after trees rows sums) (sums_after trees [] other_seen)
+      (many_losses_after (nobody other) trees other_seen other_losses)
     go : ((kept : ℕ) × (many_grown codes cuts rows labels shares classes plan watch count (round + 1) (sums_after trees rows sums) (sums_after trees watch.rows seen) (many_losses_after watch trees seen losses) ≡ take kept others)) → (stop : Bool) → (kept : ℕ) × (cond stop [] (trees ∷ many_grown codes cuts rows labels shares classes plan watch count (round + 1)
       (sums_after trees rows sums) (sums_after trees watch.rows seen) (many_losses_after watch trees seen losses)) ≡ take kept (trees ∷ others))
     go rest true = (0, refl)

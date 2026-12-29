@@ -19,7 +19,7 @@ This is an experiment, not a finished product. It has no Python interface: you u
 | | |
 |---|---|
 | **Linear models** | least squares, ridge, lasso, elastic net, logistic regression for two or more classes |
-| **Trees** | decision trees for classes and for numbers (with pruning, and random features if you like), random forests, histogram gradient boosting with early stopping |
+| **Trees** | decision trees for classes and for numbers (with pruning, and random features if you like), random forests, histogram gradient boosting with early stopping, by the loss or by a score of your choice |
 | **Other models** | nearest neighbours (with a search tree where that is faster, and votes weighed by distance if you like), Gaussian naive Bayes |
 | **Clustering** | k-means with k-means++, several starts, a tolerance and row weights, DBSCAN, hierarchical clustering (Ward, average, complete and single linkage) |
 | **Text** | word counts and TF-IDF as sparse rows, with naive Bayes and logistic regression for them. Pipelines, cross-validation and grid search take texts too, also rows with both texts and numbers |
@@ -27,7 +27,7 @@ This is an experiment, not a finished product. It has no Python interface: you u
 | **Choosing a model** | pipelines, cross-validation, grid search, how much to prune a tree, how many clusters to look for, permutation importance, partial dependence |
 | **Scores** | accuracy, precision, recall, F1, ROC AUC, log loss, R², MSE, MAE |
 | **Scores for clusters** | silhouette, Calinski-Harabasz and Davies-Bouldin. Against known groups: Rand index, plain and adjusted, Fowlkes-Mallows, mutual information, plain, normalized and adjusted, homogeneity, completeness, V-measure |
-| **Weights** | for rows and for classes, in most models and scores, and in cross-validation and grid search |
+| **Weights** | for rows and for classes, in most models and scores, and in cross-validation and grid search, for the models alone or for the scores too |
 | **Files** | reading CSV text, saving and loading models |
 
 ## Example
@@ -60,8 +60,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 1,095 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 827 bugs, one at a time, and checks that the build refuses each of them.
+- 1,175 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 868 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 

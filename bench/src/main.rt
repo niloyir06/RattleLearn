@@ -6,7 +6,7 @@
 
 use estimators::{ElasticNet, Logistic, Multinomial, OneVsRest};
 use math::F;
-use model::{Estimator, Predictor, Transform, Transformer};
+use model::{Accuracy, Estimator, Predictor, Transform, Transformer};
 use preparing::{Fill, Filler, OneHot, Polynomial, Robust};
 use preprocessing::StandardScaler;
 use random::Random;
@@ -15,6 +15,7 @@ use std::hint::black_box;
 use std::io::{self, BufRead};
 use std::time::Instant;
 use spot_logistic::SpotLogistic;
+use stopping::{ByClass, JudgedClassifier, Stop, StoppingClassifier};
 use tfidf::plain_tfidf;
 use word_bayes::WordBayes;
 use words::{Counting, plain_counting};
@@ -418,6 +419,19 @@ fn main() {
             let grown = timed(&mut times, || forest::fit_numbers(&rows, &targets, &ones, width, plan, threads));
             let guess = timed(&mut times, || grown.numbers(&rows, threads));
             show(&mut out, &guess);
+        }
+        // Two classes, where the accuracy on a tenth of the rows says when to stop. The patience is so great that it never does.
+        "judged" => {
+            let (threads, rounds, depth, width) = (words.count(), words.count(), words.count(), words.count());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let zero = F::new(0.0);
+            let (least, rate) = (F::new(1e-3), F::new(0.1));
+            let plan = boosting::Plan { rounds, depth, least, rows: 20, tries: width, ridge: zero, gain: zero, rate, bins: 255, seed: 0 };
+            let stop = Stop { parts: 10, patience: rounds + 1, tolerance: zero, seed: 0 };
+            let settings = StoppingClassifier { classes: 2, plan, stop, threads };
+            let estimator = JudgedClassifier { settings, judge: ByClass::new(Accuracy) };
+            let model = timed(&mut times, || estimator.fit(&rows, &labels, width));
+            show_counts(&mut out, &model.unwrap().predict_all(&rows));
         }
         "boosting" => {
             let kind = words.text().to_string();

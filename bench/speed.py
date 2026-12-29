@@ -427,6 +427,19 @@ def boosted_many(d, program):
     return boosting(d, program, "classes")
 
 
+def boosted_judged(d, program):
+    def theirs():
+        fit, model = timed(lambda: HistGradientBoostingClassifier(
+            max_iter=20, max_depth=6, max_leaf_nodes=None, min_samples_leaf=20, early_stopping=True, scoring="accuracy", n_iter_no_change=21,
+            random_state=0).fit(d.x, d.two))
+        return [fit], model.predict(d.x)
+
+    def mine(guess, threads):
+        times, words = ours(program, "judged", threads, 20, 6, WIDTH, matrix(d.x), counts(d.two))
+        return times, about_as_good(np.mean(ints(words) == d.two), np.mean(guess == d.two))
+    return ["HistGradientBoosting, judged by accuracy"], theirs, mine
+
+
 def prepare(d, program):
     rng = np.random.default_rng(d.n)
     holes, codes = d.x.copy(), rng.integers(0, 10, (d.n, 4)).astype(float)
@@ -663,6 +676,7 @@ OPERATIONS = {
     kmeans_starts: 100_000, kmeans_weighted: 100_000, bayes: 100_000, tree: 100_000, tree_numbers: 100_000,
     tree_some: 100_000, tree_steps: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
+    boosted_judged: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
     mixed: 10_000, texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
     density: 100_000, density_wide: 100_000,
@@ -671,7 +685,7 @@ OPERATIONS = {
     joining_grid: 10_000, joining_coarse: 10_000,
 }
 THREADED = {
-    squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many,
+    squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many, boosted_judged,
     principal, exact_principal, lasso, one_vs_rest, multinomial, spread, mixed, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }

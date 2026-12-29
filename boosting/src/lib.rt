@@ -61,9 +61,10 @@ pub struct ManyBoosted {
     pub rounds: Vec<Vec<Flat>>,
 }
 
-/// Rows that no tree learns from. The loss on them shows when more trees stop helping, as `early_stopping` does.
+/// Rows that no tree learns from. What they cost shows when more trees stop helping, as `early_stopping` does. That is the
+/// loss, or for the functions that end in `by`, whatever their judge says.
 ///
-/// It stops once none of the last `patience` rounds has brought the loss below what it was before them, less `tolerance`.
+/// It stops once none of the last `patience` rounds has brought the cost below what it was before them, less `tolerance`.
 /// The trees of those rounds stay, as in scikit-learn. A patience of 0 never stops.
 #[derive(Clone, Copy)]
 pub struct Held<'a, T: Copy> {
@@ -73,6 +74,71 @@ pub struct Held<'a, T: Copy> {
     pub shares: &'a [F],
     pub patience: usize,
     pub tolerance: F,
+}
+
+/// What the held rows cost, if a sum of answers is what a row has. This decides when to stop, and nothing else.
+///
+/// It has to end without a panic, whatever it gets.
+pub trait Judge<T: Copy> {
+    ghost cost_of: { Self → List T → (shares sums : List Float) → Float };
+
+    /// The cost, where each row counts as much as its share says. Less is better.
+    fn cost(&self, targets: &[T], shares: &[F], sums: &[F]) -> F
+        spec {
+            λ run. total (λ _ _ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _ _ _. ⊤) run
+              (λ _ self targets shares sums result. result ≡ cost_of self.now targets.now shares.now sums.now)
+        };
+}
+
+/// The same for more than two classes, where a row has a sum for each class.
+pub trait ManyJudge {
+    ghost many_cost_of: { Self → (labels : List ℕ) → (shares : List Float) → (sums : List (List Float)) → Float };
+
+    /// The cost, where each row counts as much as its share says. Less is better.
+    fn many_cost(&self, labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F
+        spec {
+            λ run. total (λ _ _ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _ _ _. ⊤) run
+              (λ _ self labels shares sums result. result ≡ many_cost_of self.now labels.now shares.now sums.now)
+        };
+}
+
+/// Half the mean squared error, which is what trees for numbers make smaller.
+#[derive(Clone, Copy)]
+pub struct SquaredLoss;
+
+impl Judge<F> for SquaredLoss {
+    ghost cost_of = { λ _. specs.loss false };
+
+    #[partial]
+    fn cost(&self, targets: &[F], shares: &[F], sums: &[F]) -> F {
+        loss(targets, shares, sums, false)
+    }
+}
+
+/// The logistic loss of targets of 0 and 1, which is what trees for two classes make smaller.
+#[derive(Clone, Copy)]
+pub struct LogisticLoss;
+
+impl Judge<F> for LogisticLoss {
+    ghost cost_of = { λ _. specs.loss true };
+
+    #[partial]
+    fn cost(&self, targets: &[F], shares: &[F], sums: &[F]) -> F {
+        loss(targets, shares, sums, true)
+    }
+}
+
+/// The loss of the softmax, which is what trees for more classes make smaller.
+#[derive(Clone, Copy)]
+pub struct SoftmaxLoss;
+
+impl ManyJudge for SoftmaxLoss {
+    ghost many_cost_of = { λ _. specs.many_loss };
+
+    #[partial]
+    fn many_cost(&self, labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F {
+        many_loss(labels, shares, sums)
+    }
 }
 
 // ---- One tree
@@ -254,7 +320,7 @@ pub fn stalled(losses: &[F], patience: usize, tolerance: F) -> bool
 }
 
 /// The trees of all rounds, from a start. Each row counts as much as its share says.
-fn grow(
+fn grow<T: Copy, J: Judge<T>>(
     rows: &[Vec<F>],
     targets: &[F],
     shares: &[F],
@@ -262,13 +328,14 @@ fn grow(
     base: F,
     is_chance: bool,
     plan: &Plan,
-    held: &Held<'_, F>,
+    held: &Held<'_, T>,
+    judge: &J,
     threads: usize,
 ) -> Vec<Flat>
     ensures {
         result
           ≡ specs.grown_from rows.now targets.now shares.now width base is_chance plan.now
-              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+              (specs.watching (J-Judge.cost_of judge.now) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
     }
     total_if { 2 + threads < this-call.lock_limit }
 {
@@ -276,7 +343,7 @@ fn grow(
     let mut sums = even(base, targets.len());
     let mut seen = even(base, held.targets.len());
     let mut losses = Vec::new();
-    losses.push(loss(held.targets, held.shares, &seen, is_chance));
+    losses.push(judge.cost(held.targets, held.shares, &seen));
     let mut trees = Vec::with_capacity(plan.rounds);
     let mut round = 0;
     while round < plan.rounds && !stalled(&losses, held.patience, held.tolerance) {
@@ -289,7 +356,7 @@ fn grow(
         };
         raise(&tree, rows, &mut sums, threads);
         raise(&tree, held.rows, &mut seen, threads);
-        losses.push(loss(held.targets, held.shares, &seen, is_chance));
+        losses.push(judge.cost(held.targets, held.shares, &seen));
         trees.push(tree);
         round += 1;
     }
@@ -319,12 +386,33 @@ pub fn fit_numbers_until(
     ensures {
         result
           ≡ specs.fit_numbers_until rows.now targets.now shares.now width plan.now
-              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+              (specs.watching (specs.loss false) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    fit_numbers_by(rows, targets, shares, width, plan, held, &SquaredLoss, threads)
+}
+
+/// `fit_numbers_until`, but it stops when the cost of the held rows by this judge no longer falls.
+pub fn fit_numbers_by<T: Copy, J: Judge<T>>(
+    rows: &[Vec<F>],
+    targets: &[F],
+    shares: &[F],
+    width: usize,
+    plan: &Plan,
+    held: &Held<'_, T>,
+    judge: &J,
+    threads: usize,
+) -> Boosted
+    ensures {
+        result
+          ≡ specs.fit_numbers_until rows.now targets.now shares.now width plan.now
+              (specs.watching (J-Judge.cost_of judge.now) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
     }
     total_if { 2 + threads < this-call.lock_limit }
 {
     let base = weighed_mean(shares, targets);
-    Boosted { base, trees: grow(rows, targets, shares, width, base, false, plan, held, threads) }
+    Boosted { base, trees: grow(rows, targets, shares, width, base, false, plan, held, judge, threads) }
 }
 
 /// A chance that isn't too close to 0 or 1 for its logarithm.
@@ -359,13 +447,34 @@ pub fn fit_chances_until(
     ensures {
         result
           ≡ specs.fit_chances_until rows.now targets.now shares.now width plan.now
-              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+              (specs.watching (specs.loss true) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    fit_chances_by(rows, targets, shares, width, plan, held, &LogisticLoss, threads)
+}
+
+/// `fit_chances_until`, but it stops when the cost of the held rows by this judge no longer falls.
+pub fn fit_chances_by<T: Copy, J: Judge<T>>(
+    rows: &[Vec<F>],
+    targets: &[F],
+    shares: &[F],
+    width: usize,
+    plan: &Plan,
+    held: &Held<'_, T>,
+    judge: &J,
+    threads: usize,
+) -> Boosted
+    ensures {
+        result
+          ≡ specs.fit_chances_until rows.now targets.now shares.now width plan.now
+              (specs.watching (J-Judge.cost_of judge.now) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
     }
     total_if { 2 + threads < this-call.lock_limit }
 {
     let chance = inner(weighed_mean(shares, targets));
     let base = ln(chance / (F::new(1.0) - chance));
-    Boosted { base, trees: grow(rows, targets, shares, width, base, true, plan, held, threads) }
+    Boosted { base, trees: grow(rows, targets, shares, width, base, true, plan, held, judge, threads) }
 }
 
 /// The sums of a start and all trees.
@@ -533,7 +642,7 @@ pub fn many_loss(labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F
 }
 
 /// The trees of all rounds.
-fn grow_many(
+fn grow_many<J: ManyJudge>(
     rows: &[Vec<F>],
     labels: &[usize],
     shares: &[F],
@@ -541,12 +650,13 @@ fn grow_many(
     bases: &[F],
     plan: &Plan,
     held: &Held<'_, usize>,
+    judge: &J,
     threads: usize,
 ) -> Vec<Vec<Flat>>
     ensures {
         result
           ≡ specs.many_from rows.now labels.now shares.now width bases.now plan.now
-              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+              (specs.watching (J-ManyJudge.many_cost_of judge.now) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
     }
     total_if { 2 + threads < this-call.lock_limit }
 {
@@ -554,7 +664,7 @@ fn grow_many(
     let mut sums = repeated(bases, labels.len());
     let mut seen = repeated(bases, held.targets.len());
     let mut losses = Vec::new();
-    losses.push(many_loss(held.targets, held.shares, &seen));
+    losses.push(judge.many_cost(held.targets, held.shares, &seen));
     let mut rounds = Vec::with_capacity(plan.rounds);
     let mut round = 0;
     while round < plan.rounds && !stalled(&losses, held.patience, held.tolerance) {
@@ -566,7 +676,7 @@ fn grow_many(
         add_rows(&mut sums, &more);
         let held_more = parallel::each(&Steps { trees: &trees }, held.rows, threads);
         add_rows(&mut seen, &held_more);
-        losses.push(many_loss(held.targets, held.shares, &seen));
+        losses.push(judge.many_cost(held.targets, held.shares, &seen));
         rounds.push(trees);
         round += 1;
     }
@@ -622,12 +732,34 @@ pub fn fit_classes_until(
     ensures {
         result
           ≡ specs.fit_classes_until rows.now labels.now shares.now width classes plan.now
-              (specs.watching held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+              (specs.watching specs.many_loss held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
+    }
+    total_if { 2 + threads < this-call.lock_limit }
+{
+    fit_classes_by(rows, labels, shares, width, classes, plan, held, &SoftmaxLoss, threads)
+}
+
+/// `fit_classes_until`, but it stops when the cost of the held rows by this judge no longer falls.
+pub fn fit_classes_by<J: ManyJudge>(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    shares: &[F],
+    width: usize,
+    classes: usize,
+    plan: &Plan,
+    held: &Held<'_, usize>,
+    judge: &J,
+    threads: usize,
+) -> ManyBoosted
+    ensures {
+        result
+          ≡ specs.fit_classes_until rows.now labels.now shares.now width classes plan.now
+              (specs.watching (J-ManyJudge.many_cost_of judge.now) held.now.rows.now held.now.targets.now held.now.shares.now held.now.patience held.now.tolerance)
     }
     total_if { 2 + threads < this-call.lock_limit }
 {
     let bases = starts(labels, shares, classes);
-    let rounds = grow_many(rows, labels, shares, width, &bases, plan, held, threads);
+    let rounds = grow_many(rows, labels, shares, width, &bases, plan, held, judge, threads);
     ManyBoosted { bases, rounds }
 }
 

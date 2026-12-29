@@ -7,7 +7,7 @@
 
 mod files;
 
-use boosting::{Boosted, Held, ManyBoosted};
+use boosting::{Boosted, Held, Judge, ManyBoosted, ManyJudge};
 use flat::Flat;
 use linear::Linear;
 use math::F;
@@ -26,13 +26,15 @@ use hierarchy::{Agglomerative, Hierarchy, Linkage, Until, join_single};
 use chances::{AreaUnder, Chances, LogLoss};
 use reduction::Principal;
 use saving::{Saved, pack, unpack};
+use scores::{BalancedAccuracy, MacroF1, MeanAbsoluteError};
 use std::io::{self, BufRead};
-use stopping::{Stop, StoppingClassifier, StoppingRegressor};
+use stopping::{ByChance, ByClass, ByLoss, ByNumber, JudgedClassifier, JudgedRegressor, Stop, StoppingClassifier, StoppingRegressor};
 use spot_lines::SpotLines;
 use spot_logistic::SpotLogistic;
 use spots::Spot;
 use tfidf::{Tfidf, plain_tfidf};
 use tree::Tree;
+use weighed_scores::WeightedScore;
 use weighing::{Balanced, ClassWeighted};
 use word_bayes::WordBayes;
 use words::{Counting, Dictionary, Reading};
@@ -312,8 +314,8 @@ where
         let second = chance_study(&candidates[0], data, labels);
         return format!("{} {} {}", first, second, search(candidates, &Accuracy, |label| label.to_string(), data, labels));
     }
-    let first = weighted_study(candidates, &Accuracy, |label| label.to_string(), data, labels, weights);
-    format!("{} {}", first, weighted_chances(&candidates[0], data, labels, weights))
+    let first = weighted_study(candidates, &Accuracy, |label| label.to_string(), data, labels, weights, false);
+    format!("{} {}", first, weighted_chances(&candidates[0], data, labels, weights, false))
 }
 
 /// How a pipeline for texts begins.
@@ -363,18 +365,28 @@ fn show_groups<G: Grouper>(grouper: &G, rows: &[Vec<F>]) -> String {
     labels.join(" ")
 }
 
-/// The score of the first candidate on each fold, and then what `search` shows. Only the training rows have weights.
-fn weighted_study<E: Weighted, S: Score<E::Target>>(
+/// The score of the first candidate on each fold, and then what `search` shows. If `both`, the scores count the weights too.
+fn weighted_study<E: Weighted, S: WeightedScore<E::Target>>(
     candidates: &[E],
     score: &S,
     show_one: fn(E::Target) -> String,
     data: &Data<E::Item>,
     targets: &[E::Target],
     weights: &[F],
+    both: bool,
 ) -> String {
-    let scores =
-        selection::cross_val_score_weighted(&candidates[0], score, &data.rows, targets, weights, data.width, &data.folds, data.count);
-    let found = tuning::grid_search_weighted(candidates, score, &data.rows, targets, weights, data.width, &data.folds, data.count);
+    let (one, rows, width, folds, count) = (&candidates[0], &data.rows, data.width, &data.folds, data.count);
+    let (scores, found) = if both {
+        (
+            selection::cross_val_score_by_weight(one, score, rows, targets, weights, width, folds, count),
+            tuning::grid_search_by_weight(candidates, score, rows, targets, weights, width, folds, count),
+        )
+    } else {
+        (
+            selection::cross_val_score_weighted(one, score, rows, targets, weights, width, folds, count),
+            tuning::grid_search_weighted(candidates, score, rows, targets, weights, width, folds, count),
+        )
+    };
     let mut out: Vec<String> = scores.iter().map(|one| one.map_or("none".to_string(), show)).collect();
     out.push(found.best.to_string());
     out.push(show_all(&found.means));
@@ -385,14 +397,39 @@ fn weighted_study<E: Weighted, S: Score<E::Target>>(
     out.join(" ")
 }
 
+/// This score on each fold, where the weights count for the models and the scores, and then a blank. Nothing if not `both`.
+fn more_scores<E: Weighted, S: WeightedScore<E::Target>>(
+    estimator: &E,
+    score: &S,
+    data: &Data<E::Item>,
+    targets: &[E::Target],
+    weights: &[F],
+    both: bool,
+) -> String {
+    if !both {
+        return String::new();
+    }
+    let scores = selection::cross_val_score_by_weight(estimator, score, &data.rows, targets, weights, data.width, &data.folds, data.count);
+    scores.iter().map(|one| one.map_or("none ".to_string(), |x| show(x) + " ")).collect()
+}
+
 /// The area under the curve on each fold, and then the log loss.
-fn weighted_chances<E: Weighted<Target = usize>>(estimator: &E, data: &Data<E::Item>, labels: &[usize], weights: &[F]) -> String
+fn weighted_chances<E: Weighted<Target = usize>>(estimator: &E, data: &Data<E::Item>, labels: &[usize], weights: &[F], both: bool) -> String
 where
     E::Model: Chances<Item = E::Item>,
 {
-    let (rows, folds) = (&data.rows, &data.folds);
-    let areas = chances::cross_val_score_weighted(estimator, &AreaUnder, rows, labels, weights, data.width, folds, data.count);
-    let losses = chances::cross_val_score_weighted(estimator, &LogLoss, rows, labels, weights, data.width, folds, data.count);
+    let (rows, width, folds, count) = (&data.rows, data.width, &data.folds, data.count);
+    let (areas, losses) = if both {
+        (
+            chances::cross_val_score_by_weight(estimator, &AreaUnder, rows, labels, weights, width, folds, count),
+            chances::cross_val_score_by_weight(estimator, &LogLoss, rows, labels, weights, width, folds, count),
+        )
+    } else {
+        (
+            chances::cross_val_score_weighted(estimator, &AreaUnder, rows, labels, weights, width, folds, count),
+            chances::cross_val_score_weighted(estimator, &LogLoss, rows, labels, weights, width, folds, count),
+        )
+    };
     areas.iter().chain(&losses).map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ")
 }
 
@@ -556,6 +593,36 @@ fn likely<M: Chances<Item = F> + Predictor<Item = F, Answer = usize>>(model: Opt
         None => "none".to_string(),
         Some(model) => format!("{} {}", show_counts(&model.predict_all(points)), show_rows(&model.chances_all(points))),
     }
+}
+
+/// A fit of classes that a judge can stop.
+struct JudgedFit<'a> {
+    rows: &'a [Vec<F>],
+    labels: &'a [usize],
+    shares: &'a [F],
+    width: usize,
+    classes: usize,
+    plan: boosting::Plan,
+    threads: usize,
+    points: &'a [Vec<F>],
+}
+
+impl JudgedFit<'_> {
+    fn shown<J: Judge<usize> + ManyJudge>(&self, watch: &Held<'_, usize>, judge: &J) -> String {
+        if self.classes <= 2 {
+            let ones = linear::indicators(self.labels, 1);
+            let model = boosting::fit_chances_by(self.rows, &ones, self.shares, self.width, &self.plan, watch, judge, self.threads);
+            return show_chances(&model, self.points, self.threads);
+        }
+        let model =
+            boosting::fit_classes_by(self.rows, self.labels, self.shares, self.width, self.classes, &self.plan, watch, judge, self.threads);
+        show_classes(&model, self.points, self.threads)
+    }
+}
+
+/// A fit with these weights, or without if there are none.
+fn fit_maybe<E: Weighted>(estimator: &E, rows: &[Vec<E::Item>], targets: &[E::Target], weights: &[F], width: usize) -> Option<E::Model> {
+    if weights.is_empty() { estimator.fit(rows, targets, width) } else { estimator.fit_weighted(rows, targets, weights, width) }
 }
 
 fn answer(line: &str) -> String {
@@ -944,6 +1011,64 @@ fn answer(line: &str) -> String {
                 }
             }
         }
+        // The same, where a judge says when to stop. Two classes have numbers as labels here too.
+        "until_by" => {
+            let (kind, judge) = (words.text().to_string(), words.text().to_string());
+            let plan = boosting_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let (patience, tolerance) = (words.count(), words.float());
+            let (rows, shares) = (words.matrix(), words.floats());
+            let (held_rows, held_shares, points) = (words.matrix(), words.floats(), words.matrix());
+            if kind == "numbers" {
+                let (targets, held) = (words.floats(), words.floats());
+                let watch = Held { rows: &held_rows, targets: &held, shares: &held_shares, patience, tolerance };
+                let model = match judge.as_str() {
+                    "r2" => boosting::fit_numbers_by(&rows, &targets, &shares, width, &plan, &watch, &ByNumber::new(R2), threads),
+                    "error" => boosting::fit_numbers_by(&rows, &targets, &shares, width, &plan, &watch, &ByNumber::new(MeanSquaredError), threads),
+                    _ => boosting::fit_numbers_by(&rows, &targets, &shares, width, &plan, &watch, &boosting::SquaredLoss, threads),
+                };
+                show_numbers(&model, &points, threads)
+            } else {
+                let (labels, held) = (words.counts(), words.counts());
+                let watch = Held { rows: &held_rows, targets: &held, shares: &held_shares, patience, tolerance };
+                let fit = JudgedFit { rows: &rows, labels: &labels, shares: &shares, width, classes, plan, threads, points: &points };
+                match judge.as_str() {
+                    "accuracy" => fit.shown(&watch, &ByClass::new(Accuracy)),
+                    "area" => fit.shown(&watch, &ByChance::new(AreaUnder)),
+                    "log" => fit.shown(&watch, &ByChance::new(LogLoss)),
+                    _ => fit.shown(&watch, &ByLoss),
+                }
+            }
+        }
+        // What the estimators below answer if a judge says when to stop.
+        "stopping_by" => {
+            let (kind, judge) = (words.text().to_string(), words.text().to_string());
+            let plan = boosting_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let stop = Stop { parts: words.count(), patience: words.count(), tolerance: words.float(), seed: words.count() as u32 };
+            let (rows, weights, points) = (words.matrix(), words.floats(), words.matrix());
+            if kind == "classes" {
+                let labels = words.counts();
+                let settings = StoppingClassifier { classes, plan, stop, threads };
+                let model = match judge.as_str() {
+                    "accuracy" => fit_maybe(&JudgedClassifier { settings, judge: ByClass::new(Accuracy) }, &rows, &labels, &weights, width),
+                    "area" => fit_maybe(&JudgedClassifier { settings, judge: ByChance::new(AreaUnder) }, &rows, &labels, &weights, width),
+                    "log" => fit_maybe(&JudgedClassifier { settings, judge: ByChance::new(LogLoss) }, &rows, &labels, &weights, width),
+                    _ => fit_maybe(&JudgedClassifier { settings, judge: ByLoss }, &rows, &labels, &weights, width),
+                };
+                format!("{} {}", show_counts(&stopping::sides_by_class(&labels, &stop)), likely(model, &points))
+            } else {
+                let targets = words.floats();
+                let settings = StoppingRegressor { plan, stop, threads };
+                let model = match judge.as_str() {
+                    "r2" => fit_maybe(&JudgedRegressor { settings, judge: ByNumber::new(R2) }, &rows, &targets, &weights, width),
+                    "error" => fit_maybe(&JudgedRegressor { settings, judge: ByNumber::new(MeanSquaredError) }, &rows, &targets, &weights, width),
+                    _ => fit_maybe(&JudgedRegressor { settings, judge: boosting::SquaredLoss }, &rows, &targets, &weights, width),
+                };
+                let shown = model.map_or("none".to_string(), |model| show_all(&model.predict_all(&points)));
+                format!("{} {}", show_counts(&stopping::sides(targets.len(), &stop)), shown)
+            }
+        }
         // Which rows are held back, and what an estimator that holds them back by itself answers. Without weights, there are none.
         "stopping" => {
             let kind = words.text().to_string();
@@ -954,26 +1079,19 @@ fn answer(line: &str) -> String {
             if kind == "classes" {
                 let labels = words.counts();
                 let estimator = StoppingClassifier { classes, plan, stop, threads };
-                let model = if weights.is_empty() {
-                    estimator.fit(&rows, &labels, width)
-                } else {
-                    estimator.fit_weighted(&rows, &labels, &weights, width)
-                };
+                let model = fit_maybe(&estimator, &rows, &labels, &weights, width);
                 format!("{} {}", show_counts(&stopping::sides_by_class(&labels, &stop)), likely(model, &points))
             } else {
                 let targets = words.floats();
                 let estimator = StoppingRegressor { plan, stop, threads };
-                let model = if weights.is_empty() {
-                    estimator.fit(&rows, &targets, width)
-                } else {
-                    estimator.fit_weighted(&rows, &targets, &weights, width)
-                };
+                let model = fit_maybe(&estimator, &rows, &targets, &weights, width);
                 let shown = model.map_or("none".to_string(), |model| show_all(&model.predict_all(&points)));
                 format!("{} {}", show_counts(&stopping::sides(targets.len(), &stop)), shown)
             }
         }
         // Scores on each fold of models whose training rows have weights, then a search over the same candidates.
-        "weighted_study" => {
+        "weighted_study" | "study_by_weight" => {
+            let both = line.starts_with("study_by_weight");
             let name = words.text().to_string();
             let (settings, others) = (words.counts(), words.floats());
             let (width, count, folds) = (words.count(), words.count(), words.counts());
@@ -985,23 +1103,26 @@ fn answer(line: &str) -> String {
             match name.as_str() {
                 "ridge" => {
                     let all: Vec<Ridge> = others.iter().map(|&alpha| Ridge { alpha, tolerance, threads: 2 }).collect();
-                    weighted_study(&all, &R2, show, &data, &targets, &weights)
+                    more_scores(&all[0], &MeanAbsoluteError, &data, &targets, &weights, both)
+                        + &weighted_study(&all, &R2, show, &data, &targets, &weights, both)
                 }
                 "ridge-scaled" => {
                     let one = |&alpha: &F| Pipeline { transformer: Standardize, estimator: Ridge { alpha, tolerance, threads: 2 } };
                     let all: Vec<Pipeline<Standardize, Ridge>> = others.iter().map(one).collect();
-                    weighted_study(&all, &MeanSquaredError, show, &data, &targets, &weights)
+                    weighted_study(&all, &MeanSquaredError, show, &data, &targets, &weights, both)
                 }
                 "bayes" => {
                     let all: Vec<GaussianNB> = others.iter().map(|&smoothing| GaussianNB { classes: settings[0], smoothing }).collect();
-                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights);
-                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights))
+                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights, both);
+                    let more = more_scores(&all[0], &BalancedAccuracy { classes: settings[0] }, &data, &labels, &weights, both)
+                        + &more_scores(&all[0], &MacroF1 { classes: settings[0] }, &data, &labels, &weights, both);
+                    format!("{}{} {}", more, studied, weighted_chances(&all[0], &data, &labels, &weights, both))
                 }
                 "logistic" => {
                     let one = |&c: &F| Pipeline { transformer: Standardize, estimator: Logistic { c, rounds: 100, tolerance } };
                     let all: Vec<Pipeline<Standardize, Logistic>> = others.iter().map(one).collect();
-                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights);
-                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights))
+                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights, both);
+                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights, both))
                 }
                 _ => {
                     let zero = F::new(0.0);
@@ -1021,8 +1142,8 @@ fn answer(line: &str) -> String {
                         BoostingClassifier { classes: settings[0], plan, threads: 2 }
                     };
                     let all: Vec<BoostingClassifier> = others.iter().map(one).collect();
-                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights);
-                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights))
+                    let studied = weighted_study(&all, &Accuracy, show_class, &data, &labels, &weights, both);
+                    format!("{} {}", studied, weighted_chances(&all[0], &data, &labels, &weights, both))
                 }
             }
         }

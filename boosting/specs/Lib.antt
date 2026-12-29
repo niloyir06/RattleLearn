@@ -88,19 +88,21 @@ tree_after codes cuts targets shares is_chance plan key sums =
 
 -- ---- When to stop
 
--- Rows that no tree learns from, and how long their loss may go without getting better.
-pub record Watch (T : Type 0) : Type 0 where
+-- Rows that no tree learns from, what they cost if their sums are these, and how long that may go without getting better.
+pub record Watch (T Sum : Type 0) : Type 0 where
+  pub cost : List T → List Float → List Sum → Float
   pub rows : List (List Float)
   pub targets : List T
   pub shares : List Float
   pub patience : ℕ
   pub tolerance : Float
 
-abbrev pub watching : {T : Type 0} → List (List Float) → List T → (shares : List Float) → (patience : ℕ) → (tolerance : Float) → Watch T
-watching rows targets shares patience tolerance = record { rows = rows; targets = targets; shares = shares; patience = patience; tolerance = tolerance }
+abbrev pub watching : {T Sum : Type 0} → (cost : List T → List Float → List Sum → Float) → List (List Float) → List T → (shares : List Float) →
+  (patience : ℕ) → (tolerance : Float) → Watch T Sum
+watching cost rows targets shares patience tolerance = record { cost = cost; rows = rows; targets = targets; shares = shares; patience = patience; tolerance = tolerance }
 
-abbrev pub nobody : {T : Type 0} → Watch T
-nobody = watching [] [] [] 0 zero
+abbrev pub nobody : {T Sum : Type 0} → (cost : List T → List Float → List Sum → Float) → Watch T Sum
+nobody cost = watching cost [] [] [] 0 zero
 
 -- The logarithm of 1 plus the exponential. The exponential of a large number would be infinite.
 abbrev pub rise : Float → Float
@@ -126,25 +128,25 @@ stalled patience tolerance losses =
   cond (eqb patience 0 || leb (length losses) patience) false
     (none_below (sub binary64 (item (length losses - patience - 1) losses) tolerance) (drop (length losses - patience) losses))
 
--- The sums of the held rows after one more tree, and all losses with that of those sums.
-abbrev pub seen_after : Watch Float → Flat → (seen : List Float) → List Float
+-- The sums of the held rows after one more tree, and all costs with that of those sums.
+abbrev pub seen_after : {T : Type 0} → Watch T Float → Flat → (seen : List Float) → List Float
 seen_after watch tree seen = piled_up tree watch.rows seen
 
-abbrev pub losses_after : Watch Float → (is_chance : Bool) → Flat → (seen losses : List Float) → List Float
-losses_after watch is_chance tree seen losses = losses ++ [ loss is_chance watch.targets watch.shares (seen_after watch tree seen) ]
+abbrev pub losses_after : {T : Type 0} → Watch T Float → Flat → (seen losses : List Float) → List Float
+losses_after watch tree seen losses = losses ++ [ watch.cost watch.targets watch.shares (seen_after watch tree seen) ]
 
 -- ---- All trees
 
 -- The trees of `count` rounds from this one on, if it doesn't stop before. Each sees the sums with all trees before it.
-abbrev pub grown :
-  List (List ℕ) → List (List Float) → (rows : List (List Float)) → (targets shares : List Float) → (is_chance : Bool) → Plan → Watch Float →
+abbrev pub grown : {T : Type 0} →
+  List (List ℕ) → List (List Float) → (rows : List (List Float)) → (targets shares : List Float) → (is_chance : Bool) → Plan → Watch T Float →
   (count round : ℕ) → (sums seen losses : List Float) → List Flat
 grown codes cuts rows targets shares is_chance plan watch none round sums seen losses = []
 grown codes cuts rows targets shares is_chance plan watch (suc count) round sums seen losses =
   let tree : Flat = tree_after codes cuts targets shares is_chance plan (key_after plan.seed round) sums in
   cond (stalled watch.patience watch.tolerance losses) []
     (tree ∷ grown codes cuts rows targets shares is_chance plan watch count (round + 1)
-      (piled_up tree rows sums) (seen_after watch tree seen) (losses_after watch is_chance tree seen losses))
+      (piled_up tree rows sums) (seen_after watch tree seen) (losses_after watch tree seen losses))
 
 abbrev pub codes_of : List (List Float) → (width : ℕ) → Plan → List (List ℕ)
 codes_of rows width plan = map (λ column. column.codes) (bin_all rows width plan.bins)
@@ -152,19 +154,19 @@ codes_of rows width plan = map (λ column. column.codes) (bin_all rows width pla
 abbrev pub cuts_of : List (List Float) → (width : ℕ) → Plan → List (List Float)
 cuts_of rows width plan = map (λ column. column.cuts) (bin_all rows width plan.bins)
 
-abbrev pub grown_from : List (List Float) → (targets shares : List Float) → (width : ℕ) → (base : Float) → (is_chance : Bool) → Plan → Watch Float → List Flat
+abbrev pub grown_from : {T : Type 0} → List (List Float) → (targets shares : List Float) → (width : ℕ) → (base : Float) → (is_chance : Bool) → Plan → Watch T Float → List Flat
 grown_from rows targets shares width base is_chance plan watch =
   grown (codes_of rows width plan) (cuts_of rows width plan) rows targets shares is_chance plan watch plan.rounds 0 (even base (length targets))
-    (even base (length watch.targets)) [ loss is_chance watch.targets watch.shares (even base (length watch.targets)) ]
+    (even base (length watch.targets)) [ watch.cost watch.targets watch.shares (even base (length watch.targets)) ]
 
-abbrev pub fit_numbers_until : List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Watch Float → Boosted
+abbrev pub fit_numbers_until : {T : Type 0} → List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Watch T Float → Boosted
 fit_numbers_until rows targets shares width plan watch = record {
   base = weighed_mean shares targets;
   trees = grown_from rows targets shares width (weighed_mean shares targets) false plan watch;
 }
 
 abbrev pub fit_numbers : List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Boosted
-fit_numbers rows targets shares width plan = fit_numbers_until rows targets shares width plan nobody
+fit_numbers rows targets shares width plan = fit_numbers_until rows targets shares width plan (nobody (loss false))
 
 -- 10 times the distance of 1 to the next float.
 abbrev pub edge : Float
@@ -176,14 +178,14 @@ inner chance = cond (lt chance edge) edge (cond (lt (sub binary64 one edge) chan
 abbrev pub log_odds : Float → Float
 log_odds chance = ln (div binary64 chance (sub binary64 one chance))
 
-abbrev pub fit_chances_until : List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Watch Float → Boosted
+abbrev pub fit_chances_until : {T : Type 0} → List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Watch T Float → Boosted
 fit_chances_until rows targets shares width plan watch = record {
   base = log_odds (inner (weighed_mean shares targets));
   trees = grown_from rows targets shares width (log_odds (inner (weighed_mean shares targets))) true plan watch;
 }
 
 abbrev pub fit_chances : List (List Float) → (targets shares : List Float) → (width : ℕ) → Plan → Boosted
-fit_chances rows targets shares width plan = fit_chances_until rows targets shares width plan nobody
+fit_chances rows targets shares width plan = fit_chances_until rows targets shares width plan (nobody (loss true))
 
 abbrev pub answer : Boosted → List Float → Float
 answer model row = piled model.base model.trees row
@@ -225,11 +227,11 @@ many_loss labels shares sums =
 abbrev pub sums_after : List Flat → (rows sums : List (List Float)) → List (List Float)
 sums_after trees rows sums = added (map (steps trees) rows) sums
 
-abbrev pub many_losses_after : Watch ℕ → List Flat → (seen : List (List Float)) → (losses : List Float) → List Float
-many_losses_after watch trees seen losses = losses ++ [ many_loss watch.targets watch.shares (sums_after trees watch.rows seen) ]
+abbrev pub many_losses_after : Watch ℕ (List Float) → List Flat → (seen : List (List Float)) → (losses : List Float) → List Float
+many_losses_after watch trees seen losses = losses ++ [ watch.cost watch.targets watch.shares (sums_after trees watch.rows seen) ]
 
 abbrev pub many_grown :
-  List (List ℕ) → List (List Float) → (rows : List (List Float)) → (labels : List ℕ) → (shares : List Float) → (classes : ℕ) → Plan → Watch ℕ →
+  List (List ℕ) → List (List Float) → (rows : List (List Float)) → (labels : List ℕ) → (shares : List Float) → (classes : ℕ) → Plan → Watch ℕ (List Float) →
   (count round : ℕ) → (sums seen : List (List Float)) → (losses : List Float) → List (List Flat)
 many_grown codes cuts rows labels shares classes plan watch none round sums seen losses = []
 many_grown codes cuts rows labels shares classes plan watch (suc count) round sums seen losses =
@@ -238,11 +240,11 @@ many_grown codes cuts rows labels shares classes plan watch (suc count) round su
     (trees ∷ many_grown codes cuts rows labels shares classes plan watch count (round + 1)
       (sums_after trees rows sums) (sums_after trees watch.rows seen) (many_losses_after watch trees seen losses))
 
-abbrev pub many_from : List (List Float) → List ℕ → (shares : List Float) → (width : ℕ) → (bases : List Float) → Plan → Watch ℕ → List (List Flat)
+abbrev pub many_from : List (List Float) → List ℕ → (shares : List Float) → (width : ℕ) → (bases : List Float) → Plan → Watch ℕ (List Float) → List (List Flat)
 many_from rows labels shares width bases plan watch =
   many_grown (codes_of rows width plan) (cuts_of rows width plan) rows labels shares (length bases) plan watch plan.rounds 0
     (repeated bases (length labels)) (repeated bases (length watch.targets))
-    [ many_loss watch.targets watch.shares (repeated bases (length watch.targets)) ]
+    [ watch.cost watch.targets watch.shares (repeated bases (length watch.targets)) ]
 
 abbrev pub logs : List ℕ → (shares : List Float) → (classes : ℕ) → List Float
 logs labels shares classes = table (λ k. ln (inner (weighed_mean shares (marks labels k)))) classes
@@ -250,14 +252,14 @@ logs labels shares classes = table (λ k. ln (inner (weighed_mean shares (marks 
 abbrev pub starts : List ℕ → (shares : List Float) → (classes : ℕ) → List Float
 starts labels shares classes = map (λ log. sub binary64 log (mean (logs labels shares classes))) (logs labels shares classes)
 
-abbrev pub fit_classes_until : List (List Float) → List ℕ → (shares : List Float) → (width classes : ℕ) → Plan → Watch ℕ → ManyBoosted
+abbrev pub fit_classes_until : List (List Float) → List ℕ → (shares : List Float) → (width classes : ℕ) → Plan → Watch ℕ (List Float) → ManyBoosted
 fit_classes_until rows labels shares width classes plan watch = record {
   bases = starts labels shares classes;
   rounds = many_from rows labels shares width (starts labels shares classes) plan watch;
 }
 
 abbrev pub fit_classes : List (List Float) → List ℕ → (shares : List Float) → (width classes : ℕ) → Plan → ManyBoosted
-fit_classes rows labels shares width classes plan = fit_classes_until rows labels shares width classes plan nobody
+fit_classes rows labels shares width classes plan = fit_classes_until rows labels shares width classes plan (nobody many_loss)
 
 abbrev pub many_answers : ManyBoosted → List Float → List Float
 many_answers model row = add_all model.bases (map (λ trees. steps trees row) model.rounds)

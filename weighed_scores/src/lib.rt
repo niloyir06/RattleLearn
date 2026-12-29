@@ -12,8 +12,9 @@ use algebra::{line, zeros};
 use binning::{key_of, sorted_keys};
 use math::{F, column, dot, item, ln, mean, sum, weighed_mean};
 use metrics::constant;
+use model::{Accuracy, MeanSquaredError, R2, Score};
 use neighbors::label_at;
-use scores::{below, chosen, clipped};
+use scores::{BalancedAccuracy, MacroF1, MeanAbsoluteError, below, chosen, clipped};
 use tree::tidied;
 
 /// 1 for each right answer, and 0 for each other.
@@ -284,4 +285,75 @@ pub fn roc_auc_score(truth: &[usize], scores: &[F], weights: &[F]) -> F
     let keys = sorted_keys(&downs);
     let before = running(&stacked(&keys, &downs, &costs));
     dot(&gains, &wins(&keys, &before, &ups)) / (F::new(2.0) * (sum(&gains) * sum(&costs)))
+}
+
+// ---- Scores that a search can use
+
+/// A score that can count some samples more than others.
+///
+/// It has to end without a panic, whatever it gets. So everything that uses it does too.
+pub trait WeightedScore<T: Copy>: Score<T> {
+    ghost weighed_worth: { Self → (truth guess : List T) → (weights : List Float) → Float };
+
+    /// The score, where each sample counts as much as its weight says. If the weights add up to 0, a mean over samples is a NaN,
+    /// and a mean over classes is 0 or a NaN.
+    fn score_weighted(&self, truth: &[T], guess: &[T], weights: &[F]) -> F
+        spec {
+            λ run. total (λ _ _ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _ _ _. ⊤) run
+              (λ _ self truth guess weights result. result ≡ weighed_worth self.now truth.now guess.now weights.now)
+        };
+}
+
+impl WeightedScore<usize> for Accuracy {
+    ghost weighed_worth = { λ _. specs.accuracy };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[usize], guess: &[usize], weights: &[F]) -> F {
+        accuracy_score(truth, guess, weights)
+    }
+}
+
+impl WeightedScore<F> for R2 {
+    ghost weighed_worth = { λ _. specs.r2 };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[F], guess: &[F], weights: &[F]) -> F {
+        r2_score(truth, guess, weights)
+    }
+}
+
+impl WeightedScore<F> for MeanSquaredError {
+    ghost weighed_worth = { λ _. specs.mean_squared_error };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[F], guess: &[F], weights: &[F]) -> F {
+        mean_squared_error(truth, guess, weights)
+    }
+}
+
+impl WeightedScore<F> for MeanAbsoluteError {
+    ghost weighed_worth = { λ _. specs.mean_absolute_error };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[F], guess: &[F], weights: &[F]) -> F {
+        mean_absolute_error(truth, guess, weights)
+    }
+}
+
+impl WeightedScore<usize> for BalancedAccuracy {
+    ghost weighed_worth = { λ it truth guess weights. specs.balanced_accuracy (specs.confusion truth guess weights it.classes) };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[usize], guess: &[usize], weights: &[F]) -> F {
+        balanced_accuracy_score(&confusion_matrix(truth, guess, weights, self.classes))
+    }
+}
+
+impl WeightedScore<usize> for MacroF1 {
+    ghost weighed_worth = { λ it truth guess weights. specs.macro_f1 (specs.confusion truth guess weights it.classes) };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[usize], guess: &[usize], weights: &[F]) -> F {
+        macro_f1_score(&confusion_matrix(truth, guess, weights, self.classes))
+    }
 }

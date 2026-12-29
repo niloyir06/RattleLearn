@@ -17,6 +17,7 @@ from Rattle.scores.specs use log_loss, roc_auc
 from Rattle.selection.specs use picked, taught, taught_weighted
 from Rattle.softmax.specs use softmax
 use Rattle.tree.specs as of_tree
+use Rattle.weighed_scores.specs as of_weights
 from std.Bool use true
 from std.List use List, [], map, ◌∷◌
 from std.Option use Option, none, some
@@ -60,6 +61,12 @@ area_under truth chances = roc_auc truth (map (chance_of 1) chances)
 abbrev pub loss : List ℕ → List (List Float) → Float
 loss truth chances = log_loss truth chances
 
+abbrev pub weighed_area_under : List ℕ → List (List Float) → (weights : List Float) → Float
+weighed_area_under truth chances weights = of_weights.roc_auc truth (map (chance_of 1) chances) weights
+
+abbrev pub weighed_loss : List ℕ → List (List Float) → (weights : List Float) → Float
+weighed_loss truth chances weights = of_weights.log_loss truth chances weights
+
 abbrev pub scored : {Item M : Type 0} → (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → Float) →
   (rows : List (List Item)) → (labels : List ℕ) → Option M → Option Float
 scored chances worth rows labels none = none
@@ -76,4 +83,12 @@ abbrev pub weighted_fold_score : {Item M : Type 0} → (learned : List (List Ite
   List (List Item) → List ℕ → (weights : List Float) → ℕ → List ℕ → (fold : ℕ) → Option Float
 weighted_fold_score learned chances worth rows labels weights width folds fold =
   scored chances worth (picked fold true folds rows) (picked fold true folds labels)
+    (taught_weighted learned rows labels weights width folds fold)
+
+-- Here the score counts the rows of the fold by their weights too.
+abbrev pub fold_score_by_weight : {Item M : Type 0} → (learned : List (List Item) → List ℕ → List Float → ℕ → Option M) →
+  (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → List Float → Float) →
+  List (List Item) → List ℕ → (weights : List Float) → ℕ → List ℕ → (fold : ℕ) → Option Float
+fold_score_by_weight learned chances worth rows labels weights width folds fold =
+  scored chances (λ truth guess. worth truth guess (picked fold true folds weights)) (picked fold true folds rows) (picked fold true folds labels)
     (taught_weighted learned rows labels weights width folds fold)

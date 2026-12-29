@@ -1,7 +1,7 @@
 //! Boosting that chooses its number of trees by itself, as `HistGradientBoosting*` does with `early_stopping=True`.
 //!
 //! A fit holds some of its rows back. The trees learn from the others, and after each round it looks at the loss on the
-//! held rows. It stops when that no longer falls. In a cross-validation the held rows are some of the training rows, so
+//! held rows. It stops when that no longer falls. A judge can look at a score instead, as `scoring` does. In a cross-validation the held rows are some of the training rows, so
 //! the fold that a model is tested on stays unseen.
 
 #![targets("x86_64-linux")]
@@ -9,16 +9,20 @@
 
 ghost { from RattleIeee.Float use Float };
 ghost { from native.List use length };
+ghost { from std.List use map };
 ghost { use Rattle.linear.specs as of_linear };
 ghost { use Rattle.weighing.specs as of_weighing };
 
-use boosting::{Held, Plan, fit_chances_until, fit_classes_until, fit_numbers_until};
+use boosting::{Held, Judge, ManyJudge, Plan, SquaredLoss, fit_chances_by, fit_classes_by, fit_numbers_by};
+use chances::{WeightedChanceScore, both};
 use estimators::{BoostedClasses, BoostedNumbers, Booster};
-use linear::{constant, indicators};
-use math::F;
+use linear::{constant, indicators, sigmoids};
+use math::{F, argmax};
 use model::{Estimator, Weighted};
 use random::Random;
 use selection::{held_out, picked, picked_rows, share, shuffled_stratified_folds};
+use softmax::softmax;
+use weighed_scores::WeightedScore;
 use weighing::usable;
 
 /// Which rows are held back, and when to stop.
@@ -54,6 +58,168 @@ pub fn sides_by_class(labels: &[usize], stop: &Stop) -> Vec<usize>
     shuffled_stratified_folds(labels, parts_of(stop), &mut Random::new(stop.seed))
 }
 
+// ---- What the held rows are judged by
+
+/// A score as a cost, of which less is better.
+fn as_cost(score: F, is_loss: bool) -> F
+    ensures { result ≡ specs.as_cost is_loss score }
+{
+    if is_loss { score } else { F::new(0.0) - score }
+}
+
+/// Judges numbers by a score such as `R2`.
+#[derive(Clone, Copy, Drop)]
+pub struct ByNumber<S: Drop> {
+    score: S,
+    is_loss: bool,
+}
+
+impl<S: WeightedScore<F> + Drop> ByNumber<S> {
+    pub fn new(score: S) -> ByNumber<S>
+        ensures { result ≡ record { score = score; is_loss = S-Score.is_less_better score } }
+    {
+        let is_loss = score.is_loss();
+        ByNumber { score, is_loss }
+    }
+}
+
+impl<S: WeightedScore<F> + Drop> Judge<F> for ByNumber<S> {
+    ghost cost_of = {
+        λ it targets shares sums. specs.as_cost it.is_loss (S-WeightedScore.weighed_worth it.score targets sums shares)
+    };
+
+    #[partial]
+    fn cost(&self, targets: &[F], shares: &[F], sums: &[F]) -> F {
+        as_cost(self.score.score_weighted(targets, sums, shares), self.is_loss)
+    }
+}
+
+/// The likeliest class of each row, if these are the sums for its classes.
+fn highest(sums: &[Vec<F>]) -> Vec<usize>
+    ensures { result ≡ map specs.argmax sums.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    for row in sums {
+        out.push(argmax(row));
+    }
+    out
+}
+
+/// Judges classes by a score such as `Accuracy`, which only sees which one the trees find the likeliest.
+#[derive(Clone, Copy, Drop)]
+pub struct ByClass<S: Drop> {
+    score: S,
+    is_loss: bool,
+}
+
+impl<S: WeightedScore<usize> + Drop> ByClass<S> {
+    pub fn new(score: S) -> ByClass<S>
+        ensures { result ≡ record { score = score; is_loss = S-Score.is_less_better score } }
+    {
+        let is_loss = score.is_loss();
+        ByClass { score, is_loss }
+    }
+}
+
+impl<S: WeightedScore<usize> + Drop> Judge<usize> for ByClass<S> {
+    ghost cost_of = {
+        λ it labels shares sums.
+          specs.as_cost it.is_loss (S-WeightedScore.weighed_worth it.score labels (map specs.side_of sums) shares)
+    };
+
+    #[partial]
+    fn cost(&self, labels: &[usize], shares: &[F], sums: &[F]) -> F {
+        as_cost(self.score.score_weighted(labels, &estimators::sides(sums), shares), self.is_loss)
+    }
+}
+
+impl<S: WeightedScore<usize> + Drop> ManyJudge for ByClass<S> {
+    ghost many_cost_of = {
+        λ it labels shares sums.
+          specs.as_cost it.is_loss (S-WeightedScore.weighed_worth it.score labels (map specs.argmax sums) shares)
+    };
+
+    #[partial]
+    fn many_cost(&self, labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F {
+        as_cost(self.score.score_weighted(labels, &highest(sums), shares), self.is_loss)
+    }
+}
+
+/// The chances of the classes of each row, if these are the sums for them.
+fn chances_from(sums: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.softmax sums.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    for row in sums {
+        out.push(softmax(row));
+    }
+    out
+}
+
+/// Judges classes by a score of their chances, such as `AreaUnder` or `LogLoss`.
+#[derive(Clone, Copy, Drop)]
+pub struct ByChance<S: Drop> {
+    score: S,
+    is_loss: bool,
+}
+
+impl<S: WeightedChanceScore + Drop> ByChance<S> {
+    pub fn new(score: S) -> ByChance<S>
+        ensures { result ≡ record { score = score; is_loss = S-ChanceScore.is_less_better score } }
+    {
+        let is_loss = score.is_loss();
+        ByChance { score, is_loss }
+    }
+}
+
+impl<S: WeightedChanceScore + Drop> Judge<usize> for ByChance<S> {
+    ghost cost_of = {
+        λ it labels shares sums.
+          specs.as_cost it.is_loss (S-WeightedChanceScore.weighed_worth it.score labels (specs.two_chances sums) shares)
+    };
+
+    #[partial]
+    fn cost(&self, labels: &[usize], shares: &[F], sums: &[F]) -> F {
+        as_cost(self.score.score_weighted(labels, &both(&sigmoids(sums)), shares), self.is_loss)
+    }
+}
+
+impl<S: WeightedChanceScore + Drop> ManyJudge for ByChance<S> {
+    ghost many_cost_of = {
+        λ it labels shares sums.
+          specs.as_cost it.is_loss (S-WeightedChanceScore.weighed_worth it.score labels (map specs.softmax sums) shares)
+    };
+
+    #[partial]
+    fn many_cost(&self, labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F {
+        as_cost(self.score.score_weighted(labels, &chances_from(sums), shares), self.is_loss)
+    }
+}
+
+/// Judges classes by the loss that the trees make smaller. This is what `StoppingClassifier` does.
+#[derive(Clone, Copy)]
+pub struct ByLoss;
+
+impl Judge<usize> for ByLoss {
+    ghost cost_of = { λ _. specs.two_loss };
+
+    #[partial]
+    fn cost(&self, labels: &[usize], shares: &[F], sums: &[F]) -> F {
+        boosting::loss(&indicators(labels, 1), shares, sums, true)
+    }
+}
+
+impl ManyJudge for ByLoss {
+    ghost many_cost_of = { λ _. specs.many_loss };
+
+    #[partial]
+    fn many_cost(&self, labels: &[usize], shares: &[F], sums: &[Vec<F>]) -> F {
+        boosting::many_loss(labels, shares, sums)
+    }
+}
+
+// ---- Numbers
+
 /// `HistGradientBoostingRegressor` with early stopping. The plan's `rounds` are the most that it does.
 ///
 /// There is no model if either side has no row that weighs something.
@@ -65,8 +231,8 @@ pub struct StoppingRegressor {
 }
 
 impl StoppingRegressor {
-    fn fitted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
-        ensures { result ≡ specs.numbers self.now rows.now targets.now weights.now width }
+    fn fitted<J: Judge<F>>(&self, judge: &J, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
+        ensures { result ≡ specs.numbers self.now (J-Judge.cost_of judge.now) rows.now targets.now weights.now width }
         total_if { 2 + self.now.threads < this-call.lock_limit }
     {
         let sides = sides(targets.len(), &self.stop);
@@ -83,7 +249,8 @@ impl StoppingRegressor {
             patience: self.stop.patience,
             tolerance: self.stop.tolerance,
         };
-        let model = fit_numbers_until(&picked_rows(rows, &sides, 0, false), &own, &shares, width, &self.plan, &watch, self.threads);
+        let own_rows = picked_rows(rows, &sides, 0, false);
+        let model = fit_numbers_by(&own_rows, &own, &shares, width, &self.plan, &watch, judge, self.threads);
         Some(BoostedNumbers { model, threads: self.threads })
     }
 }
@@ -93,18 +260,18 @@ impl Estimator for StoppingRegressor {
     type Target = F;
     type Model = BoostedNumbers;
 
-    ghost learned = { λ it rows targets width. specs.numbers it rows targets (of_linear.constant of_linear.one (length targets)) width };
+    ghost learned = { λ it rows targets width. specs.numbers it (specs.loss false) rows targets (of_linear.constant of_linear.one (length targets)) width };
 
     fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<BoostedNumbers>
         total_if { 2 + self.now.threads < this-call.lock_limit }
     {
-        self.fitted(rows, targets, &constant(1.0, targets.len()), width)
+        self.fitted(&SquaredLoss, rows, targets, &constant(1.0, targets.len()), width)
     }
 }
 
 impl Weighted for StoppingRegressor {
     ghost learned_weighted = {
-        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.numbers it rows targets weights width) None
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.numbers it (specs.loss false) rows targets weights width) None
     };
 
     fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
@@ -113,9 +280,53 @@ impl Weighted for StoppingRegressor {
         if !usable(weights, targets.len()) {
             return None;
         }
-        self.fitted(rows, targets, weights, width)
+        self.fitted(&SquaredLoss, rows, targets, weights, width)
     }
 }
+
+/// A `StoppingRegressor` that stops when the cost of the held rows by a judge no longer falls, as with `scoring`. The trees
+/// still learn by the squared error.
+#[derive(Clone, Copy, Drop)]
+pub struct JudgedRegressor<J: Drop> {
+    pub settings: StoppingRegressor,
+    pub judge: J,
+}
+
+impl<J: Judge<F> + Drop> Estimator for JudgedRegressor<J> {
+    type Item = F;
+    type Target = F;
+    type Model = BoostedNumbers;
+
+    ghost learned = {
+        λ it rows targets width.
+          specs.numbers it.settings (J-Judge.cost_of it.judge) rows targets (of_linear.constant of_linear.one (length targets)) width
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<BoostedNumbers>
+        total_if { 2 + self.now.settings.threads < this-call.lock_limit }
+    {
+        self.settings.fitted(&self.judge, rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+/// The judge gets the weights of the held rows too.
+impl<J: Judge<F> + Drop> Weighted for JudgedRegressor<J> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets)) (specs.numbers it.settings (J-Judge.cost_of it.judge) rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BoostedNumbers>
+        total_if { 2 + self.now.settings.threads < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.settings.fitted(&self.judge, rows, targets, weights, width)
+    }
+}
+
+// ---- Classes
 
 /// `HistGradientBoostingClassifier` with early stopping.
 ///
@@ -129,8 +340,18 @@ pub struct StoppingClassifier {
 }
 
 impl StoppingClassifier {
-    fn fitted(&self, rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize) -> Option<BoostedClasses>
-        ensures { result ≡ specs.classes self.now rows.now labels.now weights.now width }
+    fn fitted<J: Judge<usize> + ManyJudge>(
+        &self,
+        judge: &J,
+        rows: &[Vec<F>],
+        labels: &[usize],
+        weights: &[F],
+        width: usize,
+    ) -> Option<BoostedClasses>
+        ensures {
+            result
+              ≡ specs.classes self.now (J-Judge.cost_of judge.now) (J-ManyJudge.many_cost_of judge.now) rows.now labels.now weights.now width
+        }
         total_if { 2 + self.now.threads < this-call.lock_limit }
     {
         let sides = sides_by_class(labels, &self.stop);
@@ -141,32 +362,36 @@ impl StoppingClassifier {
         }
         let own_rows = picked_rows(rows, &sides, 0, false);
         let held_rows = picked_rows(rows, &sides, 0, true);
-        Some(BoostedClasses { model: self.boosted(&own_rows, &own, &shares, &held_rows, &held, &held_shares, width), threads: self.threads })
+        let watch = Held {
+            rows: &held_rows,
+            targets: &held,
+            shares: &held_shares,
+            patience: self.stop.patience,
+            tolerance: self.stop.tolerance,
+        };
+        Some(BoostedClasses { model: self.boosted(judge, &own_rows, &own, &shares, &watch, width), threads: self.threads })
     }
 
-    fn boosted(
+    fn boosted<J: Judge<usize> + ManyJudge>(
         &self,
+        judge: &J,
         rows: &[Vec<F>],
         labels: &[usize],
         weights: &[F],
-        held_rows: &[Vec<F>],
-        held: &[usize],
-        held_weights: &[F],
+        watch: &Held<'_, usize>,
         width: usize,
     ) -> Booster
         ensures {
-            result ≡ specs.booster self.now rows.now labels.now weights.now held_rows.now held.now held_weights.now width
+            result
+              ≡ specs.booster self.now (J-Judge.cost_of judge.now) (J-ManyJudge.many_cost_of judge.now) rows.now labels.now weights.now
+                  watch.now.rows.now watch.now.targets.now watch.now.shares.now watch.now.patience watch.now.tolerance width
         }
         total_if { 2 + self.now.threads < this-call.lock_limit }
     {
-        let (patience, tolerance) = (self.stop.patience, self.stop.tolerance);
         if self.classes <= 2 {
-            let held_ones = indicators(held, 1);
-            let watch = Held { rows: held_rows, targets: &held_ones, shares: held_weights, patience, tolerance };
-            Booster::Two(fit_chances_until(rows, &indicators(labels, 1), weights, width, &self.plan, &watch, self.threads))
+            Booster::Two(fit_chances_by(rows, &indicators(labels, 1), weights, width, &self.plan, watch, judge, self.threads))
         } else {
-            let watch = Held { rows: held_rows, targets: held, shares: held_weights, patience, tolerance };
-            Booster::Many(fit_classes_until(rows, labels, weights, width, self.classes, &self.plan, &watch, self.threads))
+            Booster::Many(fit_classes_by(rows, labels, weights, width, self.classes, &self.plan, watch, judge, self.threads))
         }
     }
 }
@@ -176,18 +401,18 @@ impl Estimator for StoppingClassifier {
     type Target = usize;
     type Model = BoostedClasses;
 
-    ghost learned = { λ it rows targets width. specs.classes it rows targets (of_linear.constant of_linear.one (length targets)) width };
+    ghost learned = { λ it rows targets width. specs.classes it specs.two_loss specs.many_loss rows targets (of_linear.constant of_linear.one (length targets)) width };
 
     fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<BoostedClasses>
         total_if { 2 + self.now.threads < this-call.lock_limit }
     {
-        self.fitted(rows, targets, &constant(1.0, targets.len()), width)
+        self.fitted(&ByLoss, rows, targets, &constant(1.0, targets.len()), width)
     }
 }
 
 impl Weighted for StoppingClassifier {
     ghost learned_weighted = {
-        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.classes it rows targets weights width) None
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (specs.classes it specs.two_loss specs.many_loss rows targets weights width) None
     };
 
     fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<BoostedClasses>
@@ -196,6 +421,50 @@ impl Weighted for StoppingClassifier {
         if !usable(weights, targets.len()) {
             return None;
         }
-        self.fitted(rows, targets, weights, width)
+        self.fitted(&ByLoss, rows, targets, weights, width)
+    }
+}
+
+/// A `StoppingClassifier` that stops when the cost of the held rows by a judge no longer falls, as with `scoring`. The trees
+/// still learn by the loss.
+#[derive(Clone, Copy, Drop)]
+pub struct JudgedClassifier<J: Drop> {
+    pub settings: StoppingClassifier,
+    pub judge: J,
+}
+
+impl<J: Judge<usize> + ManyJudge + Drop> Estimator for JudgedClassifier<J> {
+    type Item = F;
+    type Target = usize;
+    type Model = BoostedClasses;
+
+    ghost learned = {
+        λ it rows targets width.
+          specs.classes it.settings (J-Judge.cost_of it.judge) (J-ManyJudge.many_cost_of it.judge) rows targets
+            (of_linear.constant of_linear.one (length targets)) width
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<BoostedClasses>
+        total_if { 2 + self.now.settings.threads < this-call.lock_limit }
+    {
+        self.settings.fitted(&self.judge, rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+/// The judge gets the weights of the held rows too.
+impl<J: Judge<usize> + ManyJudge + Drop> Weighted for JudgedClassifier<J> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets))
+            (specs.classes it.settings (J-Judge.cost_of it.judge) (J-ManyJudge.many_cost_of it.judge) rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<BoostedClasses>
+        total_if { 2 + self.now.settings.threads < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.settings.fitted(&self.judge, rows, targets, weights, width)
     }
 }

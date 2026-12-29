@@ -3,12 +3,15 @@
 
 #![dialect(Rust)]
 
-use estimators::{DecisionTree, KNeighborsClassifier, Logistic, Standardize};
+use boosting::Plan as BoostingPlan;
+use chances::AreaUnder;
+use estimators::{Booster, DecisionTree, KNeighborsClassifier, Logistic, Standardize};
 use math::F;
 use model::{Accuracy, Estimator, Pipeline, Predictor, Weighted};
 use preprocessing::StandardScaler;
 use random::Random;
 use selection::{cross_val_score, shuffled_folds};
+use stopping::{ByChance, JudgedClassifier, Stop, StoppingClassifier};
 use tree::Plan;
 use weighing::Balanced;
 
@@ -81,6 +84,24 @@ fn main() {
         Some(model) => {
             let right = weighed_scores::accuracy_score(&labels, &model.predict_all(&rows), &weights);
             println!("weighted logistic: accuracy {} on the rows it was fitted to", shown(right));
+        }
+    }
+
+    // In a search the weights can count for the scores as well.
+    let found = tuning::grid_search_by_weight(&trees, &Accuracy, &rows, &labels, &weights, 2, &folds, 4);
+    println!("best pruning by weight: alpha {:.4}, accuracy {}", shown(alphas[found.best]), shown(found.means[found.best]));
+
+    // Boosted trees that stop once the area under the ROC curve no longer grows on the rows they hold back.
+    let zero = F::new(0.0);
+    let (least, rate) = (F::new(1e-3), F::new(0.1));
+    let plan = BoostingPlan { rounds: 200, depth: 2, least, rows: 5, tries: 2, ridge: zero, gain: zero, rate, bins: 255, seed: 0 };
+    let stop = Stop { parts: 5, patience: 30, tolerance: zero, seed: 1 };
+    let settings = StoppingClassifier { classes: 2, plan, stop, threads: 1 };
+    let boosted = JudgedClassifier { settings, judge: ByChance::new(AreaUnder) };
+    compare("boosted trees that stop", &boosted, &rows, &labels, &folds);
+    if let Some(model) = boosted.fit(&rows, &labels, 2) {
+        if let Booster::Two(trees) = &model.model {
+            println!("they stopped after {} of {} rounds", trees.trees.len(), plan.rounds);
         }
     }
 }

@@ -34,7 +34,7 @@ pub trait Chances {
 }
 
 /// The chances of class 0 and of class 1, if these are the ones of class 1.
-fn both(ones: &[F]) -> Vec<Vec<F>>
+pub fn both(ones: &[F]) -> Vec<Vec<F>>
     ensures { result ≡ map specs.both ones.now }
 {
     let mut out = Vec::with_capacity(ones.len());
@@ -189,6 +189,26 @@ pub trait ChanceScore {
 
     fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F
         ensures { result ≡ worth self.now truth.now chances.now };
+
+    ghost is_less_better: { Self → Bool };
+
+    /// Whether a lower score is a better one.
+    fn is_loss(&self) -> bool
+        ensures { result ≡ is_less_better self.now };
+}
+
+/// A score of chances that can count some samples more than others.
+///
+/// It has to end without a panic, whatever it gets.
+pub trait WeightedChanceScore: ChanceScore {
+    ghost weighed_worth: { Self → (truth : List ℕ) → (chances : List (List Float)) → (weights : List Float) → Float };
+
+    /// The score, where each sample counts as much as its weight says. It is a NaN if the weights add up to 0.
+    fn score_weighted(&self, truth: &[usize], chances: &[Vec<F>], weights: &[F]) -> F
+        spec {
+            λ run. total (λ _ _ _ _ _. panics_only_if (Lift ⊥)) (λ _ _ _ _ _. ⊤) run
+              (λ _ self truth chances weights result. result ≡ weighed_worth self.now truth.now chances.now weights.now)
+        };
 }
 
 /// The chances of one class.
@@ -208,9 +228,23 @@ pub struct AreaUnder;
 
 impl ChanceScore for AreaUnder {
     ghost worth = { λ _ truth chances. specs.area_under truth chances };
+    ghost is_less_better = { λ _. false };
 
     fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
         scores::roc_auc_score(truth, &chances_of(chances, 1))
+    }
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+}
+
+impl WeightedChanceScore for AreaUnder {
+    ghost weighed_worth = { λ _. specs.weighed_area_under };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[usize], chances: &[Vec<F>], weights: &[F]) -> F {
+        weighed_scores::roc_auc_score(truth, &chances_of(chances, 1), weights)
     }
 }
 
@@ -220,9 +254,23 @@ pub struct LogLoss;
 
 impl ChanceScore for LogLoss {
     ghost worth = { λ _ truth chances. specs.loss truth chances };
+    ghost is_less_better = { λ _. true };
 
     fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
         scores::log_loss(truth, chances)
+    }
+
+    fn is_loss(&self) -> bool {
+        true
+    }
+}
+
+impl WeightedChanceScore for LogLoss {
+    ghost weighed_worth = { λ _. specs.weighed_loss };
+
+    #[partial]
+    fn score_weighted(&self, truth: &[usize], chances: &[Vec<F>], weights: &[F]) -> F {
+        weighed_scores::log_loss(truth, chances, weights)
     }
 }
 
@@ -335,6 +383,66 @@ where
     let mut fold = 0;
     while fold < count {
         out.push(score_fold_weighted(estimator, score, rows, labels, weights, width, folds, fold));
+        fold += 1;
+    }
+    out
+}
+
+/// `score_fold_weighted`, but each row counts for the score as well as its weight says.
+pub fn score_fold_by_weight<E: Weighted<Target = usize>, S: WeightedChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<F>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ specs.fold_score_by_weight (E-Weighted.learned_weighted estimator.now) E-Model-Chances.chances
+              (S-WeightedChanceScore.weighed_worth score.now) rows.now labels.now weights.now width folds.now fold
+    }
+{
+    match fit_without_weighted(estimator, rows, labels, weights, width, folds, fold) {
+        None => None,
+        Some(model) => {
+            let chances = model.chances_all(&picked_rows(rows, folds, fold, true));
+            let own = picked(weights, folds, fold, true);
+            Some(score.score_weighted(&picked(labels, folds, fold, true), &chances, &own))
+        }
+    }
+}
+
+/// `cross_val_score_weighted`, but each row counts for the scores as well as its weight says. The score on a fold is a NaN
+/// if its weights add up to 0.
+pub fn cross_val_score_by_weight<E: Weighted<Target = usize>, S: WeightedChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<Option<F>>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ specs.table
+              (specs.fold_score_by_weight (E-Weighted.learned_weighted estimator.now) E-Model-Chances.chances
+                (S-WeightedChanceScore.weighed_worth score.now) rows.now labels.now weights.now width folds.now)
+              count
+    }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut fold = 0;
+    while fold < count {
+        out.push(score_fold_by_weight(estimator, score, rows, labels, weights, width, folds, fold));
         fold += 1;
     }
     out

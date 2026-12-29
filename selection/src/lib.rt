@@ -11,6 +11,7 @@ ghost { from RattleIeee.Float use Float };
 use math::F;
 use model::{Estimator, Predictor, Score, Weighted};
 use random::Random;
+use weighed_scores::WeightedScore;
 
 /// How many rows a fold gets. The first ones get one more if the rows can't be shared out evenly.
 pub fn share(size: usize, count: usize, fold: usize) -> usize
@@ -292,7 +293,8 @@ pub fn cross_val_score<E: Estimator, S: Score<E::Target>>(
     out
 }
 
-// ---- The same with weights. A model learns from the weights of the other folds' rows. The scores count each row alike.
+// ---- The same with weights. A model learns from the weights of the other folds' rows. The scores count each row alike, but
+// for the functions that end in `by_weight`.
 
 /// `fit_without`, where each row counts as much as its weight says.
 ///
@@ -371,6 +373,64 @@ pub fn cross_val_score_weighted<E: Weighted, S: Score<E::Target>>(
     let mut fold = 0;
     while fold < count {
         out.push(score_fold_weighted(estimator, score, rows, targets, weights, width, folds, fold));
+        fold += 1;
+    }
+    out
+}
+
+/// `score_fold_weighted`, but each row counts for the score as well as its weight says.
+pub fn score_fold_by_weight<E: Weighted, S: WeightedScore<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<F>
+    ensures {
+        result
+          ≡ specs.fold_score_by_weight (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-WeightedScore.weighed_worth score.now)
+              rows.now targets.now weights.now width folds.now fold
+    }
+{
+    match fit_without_weighted(estimator, rows, targets, weights, width, folds, fold) {
+        None => None,
+        Some(model) => {
+            let guess = model.predict_all(&picked_rows(rows, folds, fold, true));
+            let own = picked(weights, folds, fold, true);
+            Some(score.score_weighted(&picked(targets, folds, fold, true), &guess, &own))
+        }
+    }
+}
+
+/// `cross_val_score_weighted`, but each row counts for the scores as well as its weight says. This is what scikit-learn
+/// does if the score also asks for the weights, by `set_score_request(sample_weight=True)`.
+///
+/// The score on a fold is a NaN if its weights add up to 0.
+pub fn cross_val_score_by_weight<E: Weighted, S: WeightedScore<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<Option<F>>
+    ensures {
+        result
+          ≡ specs.table
+              (specs.fold_score_by_weight (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-WeightedScore.weighed_worth score.now)
+                rows.now targets.now weights.now width folds.now)
+              count
+    }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut fold = 0;
+    while fold < count {
+        out.push(score_fold_by_weight(estimator, score, rows, targets, weights, width, folds, fold));
         fold += 1;
     }
     out

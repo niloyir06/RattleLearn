@@ -2,17 +2,24 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.boosting.specs use fit_chances_until, fit_classes_until, fit_numbers_until, watching
+pub from Rattle.boosting.specs use loss, many_loss
+use Rattle.chances.specs as of_chances
+pub from Rattle.estimators.specs use side_of
 from Rattle.estimators.types use BoostedClasses, BoostedNumbers, Booster, Many, Two
-from Rattle.linear.specs use indicators
+from Rattle.linear.specs use indicators, sigmoids
+pub from Rattle.math.specs use argmax
+from Rattle.math.specs use zero
 from Rattle.random.specs use seeded
 from Rattle.selection.specs use held_out, picked, share, shuffled_stratified_folds
+pub from Rattle.softmax.specs use softmax
 from Rattle.stopping.types use Stop, StoppingClassifier, StoppingRegressor
 from Rattle.weighing.specs use usable
-from RattleIeee.Float use Float
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
 from native.Bool use leb, ltb
 from native.List use length
-from std.Bool use cond, false, true, ◌&&◌
-from std.List use List
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, map
 from std.Option use Option, none, some
 
 abbrev pub parts_of : Stop → ℕ
@@ -31,36 +38,50 @@ own sides xs = picked 0 false sides xs
 abbrev pub held : {A : Type 0} → List ℕ → List A → List A
 held sides xs = picked 0 true sides xs
 
-abbrev pub numbers_by : StoppingRegressor → (sides : List ℕ) → List (List Float) → (targets weights : List Float) → (width : ℕ) → Option BoostedNumbers
-numbers_by it sides rows targets weights width =
+-- ---- Judges
+
+abbrev pub as_cost : (is_loss : Bool) → (score : Float) → Float
+as_cost is_loss score = cond is_loss score (sub binary64 zero score)
+
+-- The chances of class 0 and class 1 from the sums, which are the logarithms of the odds of class 1.
+abbrev pub two_chances : (sums : List Float) → List (List Float)
+two_chances sums = map of_chances.both (sigmoids sums)
+
+abbrev pub two_loss : List ℕ → (shares sums : List Float) → Float
+two_loss labels shares sums = loss true (indicators 1 labels) shares sums
+
+-- ---- What is learned. `cost` is what the held rows cost if these are their sums.
+
+abbrev pub numbers_by : StoppingRegressor → (cost : List Float → List Float → List Float → Float) → (sides : List ℕ) → List (List Float) → (targets weights : List Float) → (width : ℕ) → Option BoostedNumbers
+numbers_by it cost sides rows targets weights width =
   cond (usable (own sides weights) (length (own sides targets)) && usable (held sides weights) (length (held sides targets)))
     (some (record {
       model = fit_numbers_until (own sides rows) (own sides targets) (own sides weights) width it.plan
-        (watching (held sides rows) (held sides targets) (held sides weights) it.stop.patience it.stop.tolerance);
+        (watching cost (held sides rows) (held sides targets) (held sides weights) it.stop.patience it.stop.tolerance);
       threads = it.threads;
     }))
     none
 
-abbrev pub numbers : StoppingRegressor → List (List Float) → (targets weights : List Float) → (width : ℕ) → Option BoostedNumbers
-numbers it rows targets weights width = numbers_by it (sides (length targets) it.stop) rows targets weights width
+abbrev pub numbers : StoppingRegressor → (cost : List Float → List Float → List Float → Float) → List (List Float) → (targets weights : List Float) → (width : ℕ) → Option BoostedNumbers
+numbers it cost rows targets weights width = numbers_by it cost (sides (length targets) it.stop) rows targets weights width
 
-abbrev pub booster : StoppingClassifier → (rows : List (List Float)) → (labels : List ℕ) → (weights : List Float) →
-  (held_rows : List (List Float)) → (held_labels : List ℕ) → (held_weights : List Float) → (width : ℕ) → Booster
-booster it rows labels weights held_rows held_labels held_weights width =
+abbrev pub booster : StoppingClassifier → (cost : List ℕ → List Float → List Float → Float) → (many_cost : List ℕ → List Float → List (List Float) → Float) → (rows : List (List Float)) → (labels : List ℕ) → (weights : List Float) →
+  (held_rows : List (List Float)) → (held_labels : List ℕ) → (held_weights : List Float) → (patience : ℕ) → (tolerance : Float) → (width : ℕ) → Booster
+booster it cost many_cost rows labels weights held_rows held_labels held_weights patience tolerance width =
   cond (leb it.classes 2)
     (Two (fit_chances_until rows (indicators 1 labels) weights width it.plan
-      (watching held_rows (indicators 1 held_labels) held_weights it.stop.patience it.stop.tolerance)))
+      (watching cost held_rows held_labels held_weights patience tolerance)))
     (Many (fit_classes_until rows labels weights width it.classes it.plan
-      (watching held_rows held_labels held_weights it.stop.patience it.stop.tolerance)))
+      (watching many_cost held_rows held_labels held_weights patience tolerance)))
 
-abbrev pub classes_by : StoppingClassifier → (sides : List ℕ) → List (List Float) → (labels : List ℕ) → (weights : List Float) → (width : ℕ) → Option BoostedClasses
-classes_by it sides rows labels weights width =
+abbrev pub classes_by : StoppingClassifier → (cost : List ℕ → List Float → List Float → Float) → (many_cost : List ℕ → List Float → List (List Float) → Float) → (sides : List ℕ) → List (List Float) → (labels : List ℕ) → (weights : List Float) → (width : ℕ) → Option BoostedClasses
+classes_by it cost many_cost sides rows labels weights width =
   cond (usable (own sides weights) (length (own sides labels)) && usable (held sides weights) (length (held sides labels)))
     (some (record {
-      model = booster it (own sides rows) (own sides labels) (own sides weights) (held sides rows) (held sides labels) (held sides weights) width;
+      model = booster it cost many_cost (own sides rows) (own sides labels) (own sides weights) (held sides rows) (held sides labels) (held sides weights) it.stop.patience it.stop.tolerance width;
       threads = it.threads;
     }))
     none
 
-abbrev pub classes : StoppingClassifier → List (List Float) → (labels : List ℕ) → (weights : List Float) → (width : ℕ) → Option BoostedClasses
-classes it rows labels weights width = classes_by it (sides_by_class labels it.stop) rows labels weights width
+abbrev pub classes : StoppingClassifier → (cost : List ℕ → List Float → List Float → Float) → (many_cost : List ℕ → List Float → List (List Float) → Float) → List (List Float) → (labels : List ℕ) → (weights : List Float) → (width : ℕ) → Option BoostedClasses
+classes it cost many_cost rows labels weights width = classes_by it cost many_cost (sides_by_class labels it.stop) rows labels weights width

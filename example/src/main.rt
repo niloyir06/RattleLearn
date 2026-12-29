@@ -9,7 +9,7 @@ use model::{Accuracy, Estimator, Pipeline, Predictor, Weighted};
 use preprocessing::StandardScaler;
 use random::Random;
 use selection::{cross_val_score, shuffled_folds};
-use tree::Limits;
+use tree::Plan;
 use weighing::Balanced;
 
 /// Prints the mean accuracy over the folds. This works with any model for classes.
@@ -41,7 +41,7 @@ fn main() {
         }
     }
 
-    let grown = tree::fit(&rows, &passed, 2, Limits { classes: 2, least: 1, split: 2 }, 3, F::new(0.0));
+    let grown = tree::fit(&rows, &passed, 2, 2, Plan { depth: 3, least: 1, split: 2, tries: 2, alpha: F::new(0.0), seed: 0 });
     let guess: Vec<usize> = rows.iter().map(|row| grown.predict(row)).collect();
     println!("tree: accuracy {}", f64::from_bits(metrics::accuracy_score(&passed, &guess).to_bits()));
 
@@ -58,8 +58,16 @@ fn main() {
     let logistic = || Logistic { c: F::new(1.0), rounds: 50, tolerance: F::new(1e-8) };
     compare("scaled logistic", &Pipeline { transformer: Standardize, estimator: logistic() }, &rows, &labels, &folds);
     compare("9 neighbours", &KNeighborsClassifier { classes: 2, k: 9, by_distance: true, threads: 1 }, &rows, &labels, &folds);
-    let tree = DecisionTree { classes: 2, depth: 6, least: 5, split: 10, alpha: F::new(0.01) };
+    let tree = DecisionTree { classes: 2, plan: Plan { depth: 6, least: 5, split: 10, tries: 2, alpha: F::new(0.01), seed: 0 } };
     compare("pruned tree", &tree, &rows, &labels, &folds);
+
+    // How much to prune can be found out too. The candidates are the steps in which pruning takes the whole tree apart.
+    let whole = Plan { depth: 50, least: 1, split: 2, tries: 2, alpha: F::new(0.0), seed: 0 };
+    let ones = linear::constant(F::new(1.0), rows.len());
+    let alphas = pruning::candidates(&pruning::class_steps(&rows, &labels, &ones, 2, 2, whole), 20);
+    let trees: Vec<DecisionTree> = alphas.iter().map(|&alpha| DecisionTree { classes: 2, plan: Plan { alpha, ..whole } }).collect();
+    let found = tuning::grid_search(&trees, &Accuracy, &rows, &labels, 2, &folds, 4);
+    println!("best of {} prunings: alpha {:.4}, accuracy {}", trees.len(), shown(alphas[found.best]), shown(found.means[found.best]));
 
     // The same where both classes weigh the same, however many rows each has.
     let balanced = Balanced { estimator: logistic(), classes: 2 };

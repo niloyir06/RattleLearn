@@ -8,10 +8,10 @@
 #![total]
 
 use binning::key_of;
-use fixed::{value, whole};
+use fixed::whole;
 use forest::{pulls, unit_of};
 use math::{F, item, weighed_mean};
-use tree::{Limits, Mark, Tree, grow, heft, loaded, pruned, tidy_columns};
+use tree::{Mark, Plan, Tree, taught, tidy_columns};
 
 /// Each sample's pull and weight as whole numbers.
 pub fn marks(pulls: &[F], weights: &[F], scale: F, unit: F) -> Vec<Mark>
@@ -60,35 +60,18 @@ pub fn with_values(tree: &Tree, base: F, rate: F) -> Tree
     }
 }
 
-/// Grows a tree of at most this depth, with at least `least` samples in each leaf, and prunes it. A leaf has the mean of their
-/// numbers. A node with fewer than `split` samples stays a leaf.
-///
-/// When pruning, a node stays if it lowers the mean squared error of all by more than `alpha` for each leaf that it adds. With
-/// 0 all stay.
+/// Grows a tree as planned, and prunes it. A leaf has the mean of its samples' numbers.
 ///
 /// `weights` says how much each sample counts. They should be 0 or more, with a sum that is neither 0 nor infinite, as
 /// `weighing::usable` tests. A sample that weighs nothing is as good as not there.
-pub fn fit(
-    rows: &[Vec<F>],
-    targets: &[F],
-    weights: &[F],
-    width: usize,
-    least: usize,
-    split: usize,
-    depth: usize,
-    alpha: F,
-) -> Tree
-    ensures { result ≡ specs.fit rows.now targets.now weights.now width least split depth alpha }
+pub fn fit(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, plan: Plan) -> Tree
+    ensures { result ≡ specs.fit rows.now targets.now weights.now width plan }
 {
     let base = weighed_mean(weights, targets);
     let pulls = pulls(targets, weights, base);
     let scale = unit_of(&pulls);
     let unit = unit_of(weights);
     let marks = marks(&pulls, weights, scale, unit);
-    let limits = Limits { classes: 1, least, split };
-    let cols = tidy_columns(rows, width);
-    let places = loaded(&marks);
-    let grown = grow(&cols, &marks, &kinds(targets), &places, limits, depth);
-    let bar = alpha * (scale / unit) * (scale / unit) * value(heft(&marks));
-    with_values(&pruned(&cols, &marks, 1, bar, grown, &places), base, unit / scale)
+    let grown = taught(&tidy_columns(rows, width), &marks, &kinds(targets), 1, plan, scale / unit);
+    with_values(&grown, base, unit / scale)
 }

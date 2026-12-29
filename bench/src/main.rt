@@ -93,6 +93,10 @@ fn timed<T>(times: &mut Vec<u128>, work: impl Fn() -> T) -> T {
     }
 }
 
+fn tree_plan(depth: usize, tries: usize) -> tree::Plan {
+    tree::Plan { depth, least: 1, split: 2, tries, alpha: F::new(0.0), seed: 0 }
+}
+
 fn show(out: &mut Vec<String>, values: &[F]) {
     for value in values {
         out.push(format!("{:x}", value.to_bits()));
@@ -323,7 +327,8 @@ fn main() {
             let (truth, guess) = (words.counts(), words.counts());
             let rand = timed(&mut times, || agreement::adjusted_rand_score(&truth, &guess));
             let told = timed(&mut times, || agreement::normalized_mutual_info_score(&truth, &guess));
-            show(&mut out, &[rand, told]);
+            let adjusted = timed(&mut times, || agreement::adjusted_mutual_info_score(&truth, &guess));
+            show(&mut out, &[rand, told, adjusted]);
         }
         "silhouettes" => {
             let threads = words.count();
@@ -370,20 +375,28 @@ fn main() {
             show_counts(&mut out, &guess);
         }
         "tree-numbers" => {
-            let (width, depth) = (words.count(), words.count());
+            let (width, depth, tries) = (words.count(), words.count(), words.count());
             let (rows, targets) = (words.matrix(), words.floats());
             let ones = linear::constant(F::new(1.0), rows.len());
-            let grown = timed(&mut times, || number_tree::fit(&rows, &targets, &ones, width, 1, 2, depth, F::new(0.0)));
+            let grown = timed(&mut times, || number_tree::fit(&rows, &targets, &ones, width, tree_plan(depth, tries)));
             let guess = timed(&mut times, || rows.iter().map(|row| grown.number(row)).collect::<Vec<F>>());
             show(&mut out, &guess);
         }
         "tree" => {
             let (width, classes, depth) = (words.count(), words.count(), words.count());
+            let tries = words.count();
             let rows = words.matrix();
             let labels = words.counts();
-            let grown = timed(&mut times, || tree::fit(&rows, &labels, width, tree::Limits { classes, least: 1, split: 2 }, depth, F::new(0.0)));
+            let grown = timed(&mut times, || tree::fit(&rows, &labels, width, classes, tree_plan(depth, tries)));
             let guess = timed(&mut times, || rows.iter().map(|row| grown.predict(row)).collect::<Vec<usize>>());
             show_counts(&mut out, &guess);
+        }
+        "tree-steps" => {
+            let (width, depth) = (words.count(), words.count());
+            let (rows, targets) = (words.matrix(), words.floats());
+            let ones = linear::constant(F::new(1.0), rows.len());
+            let steps = timed(&mut times, || pruning::number_steps(&rows, &targets, &ones, width, tree_plan(depth, width)));
+            show(&mut out, &steps);
         }
         "forest-classes" => {
             let (threads, trees, tries) = (words.count(), words.count(), words.count());

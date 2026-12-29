@@ -6,8 +6,9 @@
 #![targets("x86_64-linux")]
 #![total]
 
-use kinds::{pair_sizes, sizes};
-use math::{F, count, dot, ln, sum};
+use binning::levels;
+use kinds::{ordered, pair_sizes, runs, sizes};
+use math::{F, count, dot, exp, item, ln, sum};
 
 /// How many ordered pairs of different rows are in one group. These are whole numbers, exact up to 2⁵³, so for up to
 /// 94 million rows.
@@ -140,13 +141,120 @@ pub fn mutual_info_score(truth: &[usize], guess: &[usize]) -> F
 }
 
 /// The mutual information over the mean of both entropies. The same groups give 1. Many small groups get a high value by
-/// chance, which `adjusted_rand_score` doesn't have.
+/// chance, which `adjusted_mutual_info_score` doesn't have.
 pub fn normalized_mutual_info_score(truth: &[usize], guess: &[usize]) -> F
     ensures { result ≡ specs.normalized_mutual_info truth.now guess.now }
 {
     let told = told(truth, guess);
     let mean = (told.first + told.second) / F::new(2.0);
     if mean == F::new(0.0) { 1.0 } else { told.shared / mean }
+}
+
+/// The logarithm of the factorial of each number from 0 to `top`. What a sum loses by rounding goes into the next one, so
+/// that the last one of a million is still right to all digits but one or so.
+fn log_factorials(top: usize) -> Vec<F>
+    ensures { result ≡ specs.log_factorials top }
+{
+    let mut out = Vec::with_capacity(top);
+    out.push(F::new(0.0));
+    let mut total: F = 0.0;
+    let mut lost: F = 0.0;
+    let mut i = 0;
+    while i < top {
+        i += 1;
+        let next = ln(count(i)) - lost;
+        let sum = total + next;
+        lost = (sum - total) - next;
+        total = sum;
+        out.push(total);
+    }
+    out
+}
+
+/// What a group of `a` rows and one of `b` rows add to the mutual information on average, if chance decides which of all
+/// `rows` are in the groups. `logs` has the logarithm of each factorial up to that of `rows`.
+fn by_chance(a: usize, b: usize, rows: usize, logs: &[F]) -> F
+    ensures { result ≡ specs.by_chance a b rows logs.now }
+{
+    let rest = rows.saturating_sub(b);
+    let all = item(logs, a) + item(logs, b) + item(logs, rows.saturating_sub(a)) + item(logs, rest) - item(logs, rows);
+    let gap = ln(count(rows)) - ln(count(a)) - ln(count(b));
+    // They share at least as many rows as don't fit elsewhere. If they share none, that adds nothing.
+    let least = a.saturating_sub(rest).max(1);
+    let most = a.min(b);
+    let mut total: F = 0.0;
+    if least <= most {
+        let steps = most - least;
+        let mut k = 0;
+        'shared: loop {
+            let n = least + k;
+            let ways = item(logs, n) + item(logs, a - n) + item(logs, b - n) + item(logs, rest.saturating_sub(a - n));
+            total = total + count(n) / count(rows) * (gap + ln(count(n))) * exp(all - ways);
+            if k == steps {
+                break;
+            }
+            k += 1;
+        }
+    }
+    total
+}
+
+/// A size, and how many groups have it.
+#[derive(Clone, Copy)]
+struct Tally {
+    size: usize,
+    times: F,
+}
+
+fn tallied(sizes: &[usize]) -> Vec<Tally>
+    ensures { result ≡ specs.tallied sizes.now }
+{
+    let sizes = ordered(sizes);
+    let (levels, runs) = (levels(&sizes), runs(&sizes));
+    let mut out = Vec::with_capacity(levels.len());
+    let mut i = 0;
+    while i < levels.len() && i < runs.len() {
+        out.push(Tally { size: levels[i] as usize, times: count(runs[i]) });
+        i += 1;
+    }
+    out
+}
+
+/// The mutual information that two groupings with groups of these sizes have on average, if chance decides which of the `rows`
+/// are in which group. Groups of the same size are looked at once.
+pub fn expected_mutual_info(first: &[usize], second: &[usize], rows: usize) -> F
+    ensures { result ≡ specs.expected first.now second.now rows }
+{
+    let logs = log_factorials(rows);
+    let (first, second) = (tallied(first), tallied(second));
+    let mut total: F = 0.0;
+    for &a in &first {
+        for &b in &second {
+            total = total + a.times * b.times * by_chance(a.size, b.size, rows, &logs);
+        }
+    }
+    total
+}
+
+/// The mutual information over the mean of both entropies, moved so that chance gives 0 on average. The same groups give 1.
+/// It can be less than 0. If only one of the groupings has all rows in one group, it is 0.
+///
+/// Use this rather than `adjusted_rand_score` if there are small groups among the true ones.
+pub fn adjusted_mutual_info_score(truth: &[usize], guess: &[usize]) -> F
+    ensures { result ≡ specs.adjusted_mutual_info truth.now guess.now }
+{
+    let truth_part = common(truth, guess);
+    let (first, second) = (sizes(truth_part), sizes(common(guess, truth)));
+    let both = pair_sizes(truth, guess);
+    if (both.len() == first.len()) & (both.len() == second.len()) {
+        return 1.0;
+    }
+    if (first.len() == 1) | (second.len() == 1) {
+        return 0.0;
+    }
+    let told = told(truth, guess);
+    let chance = expected_mutual_info(&first, &second, truth_part.len());
+    (told.shared - chance) / ((told.first + told.second) / F::new(2.0) - chance)
 }
 
 /// A part of an entropy, or 1 if that is 0.

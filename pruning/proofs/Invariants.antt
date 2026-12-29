@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.pruning.crate.given use alphas-given, candidates-given, folded-given, merged-given
+use Rattle.pruning.specs as specs
+from Rattle.tree.types use Leaf, Mark, Split, Tree
+from RattleGenerated.Prelude use List, drop, length, ◌++◌, ◌≡◌, ◌≤◌, ◌<◌
+from RattleIeee.Float use Float
+from RattleOwnership.References use RefValue
+from std.List use map
+
+abbrev pub merged {𝓁} : merged-given {𝓁, _}
+merged = record {
+  both = λ now. (now.i ≤ length now.a.now) × (now.j ≤ length now.b.now)
+    × (now.out ++ specs.merged (drop now.i now.a.now) (drop now.j now.b.now) ≡ specs.merged now.a.now now.b.now);
+  both-measure = λ now. length now.a - now.i + (length now.b - now.j);
+  first = λ now. (now.i ≤ length now.a.now) × (now.j ≤ length now.b.now)
+    × (now.out ++ (drop now.i now.a.now ++ drop now.j now.b.now) ≡ specs.merged now.a.now now.b.now);
+  first-measure = λ now. length now.a - now.i;
+  second = λ now. (now.j ≤ length now.b.now) × (now.out ++ drop now.j now.b.now ≡ specs.merged now.a.now now.b.now);
+  second-measure = λ now. length now.b - now.j;
+}
+
+abbrev pub folded {𝓁} : folded-given {𝓁, _}
+folded = record {
+  loop-step = λ now. now.out ++ specs.folded now.alone now.worth now.leaves now.step-iterator
+    ≡ specs.folded now.alone now.args.worth now.args.leaves now.steps.now;
+}
+
+abbrev pub alphas {𝓁} : alphas-given {𝓁, _}
+alphas = record {
+  loop-step = λ now. now.out ++ map (specs.alpha_of now.rise now.whole) now.step-iterator
+    ≡ specs.alphas now.cols.now now.marks.now now.kinds.now now.classes now.plan now.rise;
+}
+
+abbrev pub candidates {𝓁} : candidates-given {𝓁, _}
+candidates = record {
+  loop-i = λ now.
+    (1 ≤ now.stride)
+    × (now.out ++ specs.spaced (now.last - now.i) now.steps.now now.last now.stride now.i ≡ specs.spaced now.last now.steps.now now.last now.stride 0);
+  loop-i-measure = λ now. now.last - now.i;
+}
+
+abbrev pub size : Tree → ℕ
+size (Leaf _) = 0
+size (Split _ _ left right) = size left + size right + 1
+
+abbrev pub path-size : RefValue (List (List Float)) → RefValue (List Mark) → (classes : ℕ) → RefValue Tree → RefValue (List ℕ) → ℕ
+path-size _ _ _ tree _ = size tree.now

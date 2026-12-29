@@ -3,10 +3,11 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from Rattle.math.specs use mean
 from Rattle.selection.specs use fold_score, table, weighted_fold_score
+from Rattle.separation.specs use silhouette_score
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, canonical_nan, is_nan
 from std.Bool use Bool, cond, false, true
-from std.List use List, [], ◌++◌, ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
 -- The mean of all scores if there are no gaps. `done` holds those that were read.
@@ -42,3 +43,16 @@ abbrev pub weighted_mean_of : {E Item Target M : Type 0} → (learned : E → Li
   List (List Item) → List Target → (weights : List Float) → ℕ → List ℕ → (count : ℕ) → E → Float
 weighted_mean_of learned answer worth rows targets weights width folds count candidate =
   mean_score (table (weighted_fold_score (learned candidate) answer worth rows targets weights width folds) count)
+
+abbrev pub or_nan : Option Float → Float
+or_nan none = canonical_nan
+or_nan (some score) = score
+
+abbrev pub silhouette_of : List (List Float) → (labels : List ℕ) → Float
+silhouette_of rows labels = or_nan (silhouette_score rows labels)
+
+abbrev pub model_of : {C M : Type 0} → (grouped : C → List (List Float) → ℕ → M) → List (List Float) → (width : ℕ) → C → M
+model_of grouped rows width candidate = grouped candidate rows width
+
+abbrev pub labels_of : {M : Type 0} → (answer : M → List Float → ℕ) → List (List Float) → M → List ℕ
+labels_of answer rows model = map (answer model) rows

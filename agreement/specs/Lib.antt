@@ -1,15 +1,18 @@
 -- Scores of how far two groupings agree. They only depend on how large the groups are, and the parts that they share.
 
-from Prim.Native.Nat use ℕ
-from Rattle.kinds.specs use pair_sizes, sizes
-from Rattle.math.specs use count, dot, ln, one, sum, two, zero
-from Rattle.agreement.types use Pairs, Told
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.binning.specs use levels
+from Rattle.kinds.specs use pair_sizes, runs, sizes, sorted
+from Rattle.math.specs use count, dot, exp, item, ln, one, sum, two, zero
+from Rattle.math.specs.Tables use table
+from Rattle.agreement.types use Pairs, Tally, Told
 from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
 from RattleIeee.Compare use eq, lt
 from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, leb
 from native.List use length, take
-from std.Bool use cond, ◌&&◌
-from std.List use List, map
+from std.Bool use cond, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
 
 abbrev pub counts : List ℕ → List Float
 counts = map count
@@ -95,6 +98,86 @@ over_mean t =
 
 abbrev pub normalized_mutual_info : (truth guess : List ℕ) → Float
 normalized_mutual_info truth guess = over_mean (told truth guess)
+
+-- ---- What chance gives
+
+-- `lost` is what the last sum had too much, by rounding.
+abbrev pub log_factorials_from : (left i : ℕ) → (total lost : Float) → List Float
+log_factorials_from none i total lost = []
+log_factorials_from (suc left) i total lost =
+  add binary64 total (sub binary64 (ln (count i)) lost)
+    ∷ log_factorials_from left (i + 1) (add binary64 total (sub binary64 (ln (count i)) lost))
+        (sub binary64 (sub binary64 (add binary64 total (sub binary64 (ln (count i)) lost)) total) (sub binary64 (ln (count i)) lost))
+
+abbrev pub log_factorials : ℕ → List Float
+log_factorials top = zero ∷ log_factorials_from top 1 zero zero
+
+-- The logarithm of how many ways there are for each way in which the groups share `n` rows, and of what is the same for all.
+abbrev pub ways : (a b rows : ℕ) → List Float → (n : ℕ) → Float
+ways a b rows logs n =
+  add binary64 (add binary64 (add binary64 (item n logs) (item (a - n) logs)) (item (b - n) logs)) (item (rows - b - (a - n)) logs)
+
+abbrev pub all_ways : (a b rows : ℕ) → List Float → Float
+all_ways a b rows logs =
+  sub binary64 (add binary64 (add binary64 (add binary64 (item a logs) (item b logs)) (item (rows - a) logs)) (item (rows - b) logs))
+    (item rows logs)
+
+abbrev pub gap : (a b rows : ℕ) → Float
+gap a b rows = sub binary64 (sub binary64 (ln (count rows)) (ln (count a))) (ln (count b))
+
+-- What it adds if the groups share `n` rows, times the chance of that.
+abbrev pub if_shared : (a b rows : ℕ) → List Float → (n : ℕ) → Float
+if_shared a b rows logs n =
+  mul binary64
+    (mul binary64 (div binary64 (count n) (count rows)) (add binary64 (gap a b rows) (ln (count n))))
+    (exp (sub binary64 (all_ways a b rows logs) (ways a b rows logs n)))
+
+abbrev pub fewest : (a b rows : ℕ) → ℕ
+fewest a b rows = cond (leb 1 (a - (rows - b))) (a - (rows - b)) 1
+
+abbrev pub most : (a b : ℕ) → ℕ
+most a b = cond (leb a b) a b
+
+abbrev pub by_chance : (a b rows : ℕ) → List Float → Float
+by_chance a b rows logs =
+  sum (table (λ k. if_shared a b rows logs (fewest a b rows + k)) (suc (most a b) - fewest a b rows))
+
+abbrev pub tallies : (levels runs : List ℕ) → List Tally
+tallies [] runs = []
+tallies (level ∷ levels) [] = []
+tallies (level ∷ levels) (run ∷ runs) = (record { size = level; times = count run }) ∷ tallies levels runs
+
+abbrev pub tallied : List ℕ → List Tally
+tallied sizes = tallies (levels (sorted sizes)) (runs (sorted sizes))
+
+abbrev pub expected_one : (rows : ℕ) → List Float → (a b : Tally) → Float
+expected_one rows logs a b = mul binary64 (mul binary64 a.times b.times) (by_chance a.size b.size rows logs)
+
+abbrev pub expected_row : (rows : ℕ) → List Float → (total : Float) → Tally → List Tally → Float
+expected_row rows logs total a [] = total
+expected_row rows logs total a (b ∷ second) = expected_row rows logs (add binary64 total (expected_one rows logs a b)) a second
+
+abbrev pub expected_from : (rows : ℕ) → List Float → (total : Float) → (first second : List Tally) → Float
+expected_from rows logs total [] second = total
+expected_from rows logs total (a ∷ first) second = expected_from rows logs (expected_row rows logs total a second) first second
+
+abbrev pub expected : (first second : List ℕ) → (rows : ℕ) → Float
+expected first second rows = expected_from rows (log_factorials rows) zero (tallied first) (tallied second)
+
+abbrev pub over_chance : Told → (chance : Float) → Float
+over_chance t chance =
+  div binary64 (sub binary64 t.shared chance) (sub binary64 (div binary64 (add binary64 t.first t.second) two) chance)
+
+-- The groupings are the same if no group shares rows with two others.
+abbrev pub adjusted_mutual_info : (truth guess : List ℕ) → Float
+adjusted_mutual_info truth guess =
+  cond
+    (eqb (length (pair_sizes truth guess)) (length (sizes (common truth guess)))
+      && eqb (length (pair_sizes truth guess)) (length (sizes (common guess truth))))
+    one
+    (cond (eqb (length (sizes (common truth guess))) 1 || eqb (length (sizes (common guess truth))) 1) zero
+      (over_chance (told truth guess)
+        (expected (sizes (common truth guess)) (sizes (common guess truth)) (length (common truth guess)))))
 
 abbrev pub part_of : (shared whole : Float) → Float
 part_of shared whole = cond (eq whole zero) one (div binary64 shared whole)

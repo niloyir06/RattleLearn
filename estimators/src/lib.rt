@@ -29,7 +29,7 @@ use math::{F, argmax};
 use model::{Clusterer, Estimator, Predictor, Transform, Transformer, Weighted, WeightedClusterer};
 use parallel::{Job, Rowwise};
 use preprocessing::{MinMaxScaler, StandardScaler};
-use tree::{Limits, Tree};
+use tree::Tree;
 use weighing::usable;
 
 /// A copy of some rows.
@@ -617,17 +617,11 @@ impl Weighted for GaussianNB {
     }
 }
 
-/// `DecisionTreeClassifier`, with its `max_depth`, `min_samples_leaf`, `min_samples_split` and `ccp_alpha`.
+/// `DecisionTreeClassifier`.
 #[derive(Clone, Copy)]
 pub struct DecisionTree {
     pub classes: usize,
-    pub depth: usize,
-    /// How many samples each leaf has at least. 0 is the same as 1.
-    pub least: usize,
-    /// How many samples a node has at least, for it to be cut. 0 is the same as 2.
-    pub split: usize,
-    /// By how much a node has to lower the Gini index of all for each leaf that it adds. 0 prunes nothing.
-    pub alpha: F,
+    pub plan: tree::Plan,
 }
 
 /// Answers with the most common class of the leaf.
@@ -656,38 +650,30 @@ impl Estimator for DecisionTree {
     type Target = usize;
     type Model = Grown;
 
-    ghost learned = { λ it rows targets width. Some (record { tree = of_tree.fit rows targets width (record { classes = it.classes; least = it.least; split = it.split }) it.depth it.alpha }) };
+    ghost learned = { λ it rows targets width. Some (record { tree = of_tree.fit rows targets width it.classes it.plan }) };
 
     fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Grown> {
-        let limits = Limits { classes: self.classes, least: self.least, split: self.split };
-        Some(Grown { tree: tree::fit(rows, targets, width, limits, self.depth, self.alpha) })
+        Some(Grown { tree: tree::fit(rows, targets, width, self.classes, self.plan) })
     }
 }
 
 impl Weighted for DecisionTree {
     ghost learned_weighted = {
-        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_tree.fit_weighted rows targets weights width (record { classes = it.classes; least = it.least; split = it.split }) it.depth it.alpha })) None
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_tree.fit_weighted rows targets weights width it.classes it.plan })) None
     };
 
     fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Grown> {
         if !usable(weights, targets.len()) {
             return None;
         }
-        let limits = Limits { classes: self.classes, least: self.least, split: self.split };
-        Some(Grown { tree: tree::fit_weighted(rows, targets, weights, width, limits, self.depth, self.alpha) })
+        Some(Grown { tree: tree::fit_weighted(rows, targets, weights, width, self.classes, self.plan) })
     }
 }
 
-/// `DecisionTreeRegressor`, with its `max_depth`, `min_samples_leaf`, `min_samples_split` and `ccp_alpha`.
+/// `DecisionTreeRegressor`.
 #[derive(Clone, Copy)]
 pub struct DecisionTreeRegressor {
-    pub depth: usize,
-    /// How many samples each leaf has at least. 0 is the same as 1.
-    pub least: usize,
-    /// How many samples a node has at least, for it to be cut. 0 is the same as 2.
-    pub split: usize,
-    /// By how much a node has to lower the mean squared error of all for each leaf that it adds. 0 prunes nothing.
-    pub alpha: F,
+    pub plan: tree::Plan,
 }
 
 /// Answers with the mean of the leaf.
@@ -717,25 +703,25 @@ impl Estimator for DecisionTreeRegressor {
     type Model = NumberTree;
 
     ghost learned = {
-        λ it rows targets width. Some (record { tree = of_number_tree.fit rows targets (of_linear.constant of_linear.one (length targets)) width it.least it.split it.depth it.alpha })
+        λ it rows targets width. Some (record { tree = of_number_tree.fit rows targets (of_linear.constant of_linear.one (length targets)) width it.plan })
     };
 
     fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<NumberTree> {
         let ones = linear::constant(1.0, targets.len());
-        Some(NumberTree { tree: number_tree::fit(rows, targets, &ones, width, self.least, self.split, self.depth, self.alpha) })
+        Some(NumberTree { tree: number_tree::fit(rows, targets, &ones, width, self.plan) })
     }
 }
 
 impl Weighted for DecisionTreeRegressor {
     ghost learned_weighted = {
-        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_number_tree.fit rows targets weights width it.least it.split it.depth it.alpha })) None
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { tree = of_number_tree.fit rows targets weights width it.plan })) None
     };
 
     fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<NumberTree> {
         if !usable(weights, targets.len()) {
             return None;
         }
-        Some(NumberTree { tree: number_tree::fit(rows, targets, weights, width, self.least, self.split, self.depth, self.alpha) })
+        Some(NumberTree { tree: number_tree::fit(rows, targets, weights, width, self.plan) })
     }
 }
 

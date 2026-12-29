@@ -1,0 +1,117 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.pruning.crate.needs use
+    candidates-loop-i-preserved-goal, merged-both-preserved-goal, merged-first-preserved-goal, merged-second-preserved-goal
+use Rattle.pruning.specs as specs
+from Rattle.pruning.specs use between, merged, merged_from, spaced
+from Rattle.pruning.types use Step
+from RattleGenerated.Prelude use Some, inl, inr
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float
+from native.Bool use ltb
+from native.List use drop, get_elem?, length
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- Two lists of steps
+
+first_comes : (x y : Step) (a b : List Step) → le x.price y.price ≡ true → merged (x ∷ a) (y ∷ b) ≡ x ∷ merged a (y ∷ b)
+first_comes x y a b is =
+  ap (λ n. merged_from n (x ∷ a) (y ∷ b)) (let e : length (x ∷ a) + length (y ∷ b) ≡ suc (length a + length (y ∷ b)) = grind in e)
+    ∙ ap (λ t. cond t (x ∷ merged a (y ∷ b)) (y ∷ merged_from (length a + length (y ∷ b)) (x ∷ a) b)) is
+
+second_comes : (x y : Step) (a b : List Step) → le x.price y.price ≡ false → merged (x ∷ a) (y ∷ b) ≡ y ∷ merged (x ∷ a) b
+second_comes x y a b is =
+  ap (λ n. merged_from n (x ∷ a) (y ∷ b)) (let e : length (x ∷ a) + length (y ∷ b) ≡ suc (length (x ∷ a) + length b) = grind in e)
+    ∙ ap (λ t. cond t (x ∷ merged_from (length (x ∷ a) + length b) a (y ∷ b)) (y ∷ merged (x ∷ a) b)) is
+
+pub merged-both-preserved {𝓁} : merged-both-preserved-goal {𝓁}
+merged-both-preserved known =
+  let a : List Step = known.args.a.now in
+  let b : List Step = known.args.b.now in
+  let i : ℕ = known.both.i in
+  let j : ℕ = known.both.j in
+  let x : Step = known.element-a.value in
+  let y : Step = known.element-b.value in
+  let at_a : drop i a ≡ x ∷ drop (i + 1) a = drop_next a i known.element-a.is in
+  let at_b : drop j b ≡ y ∷ drop (j + 1) b = drop_next b j known.element-b.is in
+  let inside_a : i < length a = grind_qf only (known.if-i-len.is, known.len-2.ensures.value) in
+  let inside_b : j < length b = grind_qf only (known.if-j-len.is, known.len-then-i-len.ensures.value) in
+  let before = known.both.invariant in
+  let both : merged (drop i a) (drop j b) ≡ merged (x ∷ drop (i + 1) a) (y ∷ drop (j + 1) b) = λ k. merged (at_a k) (at_b k) in
+  elim known.if-price-price.branch [
+      inl way ↦ (
+        omega only (way.i-is, way.i.is, inside_a), omega only (way.j-is, before.1),
+        (λ k. (way.out-is ∙ way.push.ensures.value) k ++ merged (drop ((way.i-is ∙ way.i.is) k) a) ((ap (λ n. drop n b) way.j-is ∙ at_b) k))
+          ∙ append_assoc known.both.out [ x ] (merged (drop (i + 1) a) (y ∷ drop (j + 1) b))
+          ∙ ap (λ l. known.both.out ++ l) (sym (both ∙ first_comes x y (drop (i + 1) a) (drop (j + 1) b) way.if-price-price.is))
+          ∙ before.2)
+    | inr way ↦ (
+        omega only (way.i-is, before.0), omega only (way.j-is, way.j.is, inside_b),
+        (λ k. (way.out-is ∙ way.push-else-price-price.ensures.value) k ++ merged ((ap (λ n. drop n a) way.i-is ∙ at_a) k) (drop ((way.j-is ∙ way.j.is) k) b))
+          ∙ append_assoc known.both.out [ y ] (merged (x ∷ drop (i + 1) a) (drop (j + 1) b))
+          ∙ ap (λ l. known.both.out ++ l) (sym (both ∙ second_comes x y (drop (i + 1) a) (drop (j + 1) b) way.if-price-price.is))
+          ∙ before.2)
+    ]
+
+-- The next item goes from the rest of a list to the end of another one.
+moved_over : (out new rest : List Step) (xs : List Step) (i next : ℕ) (x : Step) → get_elem? xs i ≡ Some x → new ≡ out ++ [ x ] → next ≡ i + 1 →
+  new ++ (drop next xs ++ rest) ≡ out ++ (drop i xs ++ rest)
+moved_over out new rest xs i next x found is_new is_next =
+  (λ k. is_new k ++ (drop (is_next k) xs ++ rest)) ∙ append_assoc out [ x ] (drop (i + 1) xs ++ rest)
+    ∙ ap (λ l. out ++ (l ++ rest)) (sym (drop_next xs i found))
+
+pub merged-first-preserved {𝓁} : merged-first-preserved-goal {𝓁}
+merged-first-preserved known = (
+  grind_qf only (known.first-test.is, known.len-3.ensures.value, known.i.is), known.first.invariant.1,
+  moved_over known.first.out known.borrow-push-2.new (drop known.both.j known.args.b.now) known.args.a.now known.first.i known.i.result
+    known.element-a.value known.element-a.is known.push-2.ensures.value known.i.is ∙ known.first.invariant.2)
+
+pub merged-second-preserved {𝓁} : merged-second-preserved-goal {𝓁}
+merged-second-preserved known = (
+  grind_qf only (known.second-test.is, known.len-4.ensures.value, known.j.is),
+  ap (λ l. known.borrow-push-3.new ++ l) (sym (append-nil (drop known.j.result known.args.b.now)))
+    ∙ moved_over known.second.out known.borrow-push-3.new [] known.args.b.now known.second.j known.j.result
+        known.element-b.value known.element-b.is known.push-3.ensures.value known.j.is
+    ∙ ap (λ l. known.second.out ++ l) (append-nil (drop known.second.j known.args.b.now)) ∙ known.second.invariant.1)
+
+-- ---- What to try
+
+-- It doesn't matter how much more than enough `left` is.
+enough : (n m : ℕ) (steps : List Float) (last stride i : ℕ) → 1 ≤ stride → last ≤ i + n → last ≤ i + m →
+  spaced n steps last stride i ≡ spaced m steps last stride i
+enough none none steps last stride i far one two = refl
+enough none (suc m) steps last stride i far one two =
+  sym (ap (λ t. cond t (between steps i ∷ spaced m steps last stride (i + stride)) []) (let e : ltb i last ≡ false = grind only (one) in e))
+enough (suc n) none steps last stride i far one two =
+  ap (λ t. cond t (between steps i ∷ spaced n steps last stride (i + stride)) []) (let e : ltb i last ≡ false = grind only (two) in e)
+enough (suc n) (suc m) steps last stride i far one two =
+  ap (λ l. cond (ltb i last) (between steps i ∷ l) [])
+    (enough n m steps last stride (i + stride) far (omega only (far, one)) (omega only (far, two)))
+
+next_spaced : (steps : List Float) (last stride i : ℕ) → 1 ≤ stride → i < last →
+  spaced (last - i) steps last stride i ≡ between steps i ∷ spaced (last - (i + stride)) steps last stride (i + stride)
+next_spaced steps last stride i far inside =
+  ap (λ n. spaced n steps last stride i) (let e : last - i ≡ suc (last - i - 1) = omega only (inside) in e)
+    ∙ ap (λ t. cond t (between steps i ∷ spaced (last - i - 1) steps last stride (i + stride)) []) (let e : ltb i last ≡ true = grind only (inside) in e)
+    ∙ ap (λ l. between steps i ∷ l) (enough (last - i - 1) (last - (i + stride)) steps last stride (i + stride) far (omega only (far, inside)) omega)
+
+pub candidates-loop-i-preserved {𝓁} : candidates-loop-i-preserved-goal {𝓁}
+candidates-loop-i-preserved known =
+  let steps : List Float = known.args.steps.now in
+  let last : ℕ = known.last.result in
+  let stride : ℕ = known.if-last-gaps.stride in
+  let i : ℕ = known.loop-i.i in
+  let pushed : known.borrow-push.new ≡ known.loop-i.out ++ [ between steps i ] = grind in
+  (known.loop-i.invariant.0,
+    (λ k. pushed k ++ spaced (last - known.i.is k) steps last stride (known.i.is k))
+      ∙ append_assoc known.loop-i.out [ between steps i ] (spaced (last - (i + stride)) steps last stride (i + stride))
+      ∙ ap (λ l. known.loop-i.out ++ l) (sym (next_spaced steps last stride i known.loop-i.invariant.0 known.loop-i-test.is))
+      ∙ known.loop-i.invariant.1)

@@ -8,7 +8,8 @@ from Rattle.math.specs use argmax, item, maximum, one, sum, two, zero
 from Rattle.math.specs.Tables use table
 from Rattle.fixed.specs use scale_for, value, whole
 from Rattle.neighbors.specs use label_at
-from Rattle.tree.types use Leaf, Limits, Mark, Split, Tree, Trimmed
+pub from Rattle.random.specs use drawn_at, key_after, mix
+from Rattle.tree.types use Leaf, Limits, Mark, Pick, Plan, Split, Tree, Trimmed
 from RattleIeee.Arithmetic use add, div, mul, sub
 from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64, inf
@@ -104,33 +105,71 @@ is_pure kinds places = all_are (label_at (label_at 0 places) kinds) kinds places
 abbrev pub has_cut : (scores : List Float) → Bool
 has_cut scores = lt (inf true) (maximum scores)
 
--- The feature to split a node by, and where to cut it.
-abbrev pub best_feature : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → ℕ
-best_feature cols marks places limits = argmax (feature_scores cols marks places limits)
+-- The best cut by a feature: how good it is, and after which of the samples' values it comes.
+abbrev pub pick_by : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → (feature : ℕ) → Pick
+pick_by cols marks places limits feature = record {
+  score = maximum (cut_scores (line feature cols) marks places limits);
+  feature = feature;
+  at = argmax (cut_scores (line feature cols) marks places limits);
+}
 
-abbrev pub best_threshold : List Float → (marks : List Mark) (places : List ℕ) → Limits → Float
-best_threshold col marks places limits = threshold_at col places (argmax (cut_scores col marks places limits))
+abbrev pub no_pick : Pick
+no_pick = record { score = inf true; feature = 0; at = 0 }
 
-abbrev pub split_threshold : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → Float
-split_threshold cols marks places limits =
-  best_threshold (line (best_feature cols marks places limits) cols) marks places limits
+abbrev pub first_pick : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → Pick
+first_pick cols marks places limits =
+  cond (has_cut (feature_scores cols marks places limits))
+    (pick_by cols marks places limits (argmax (feature_scores cols marks places limits))) no_pick
+
+abbrev pub better : (best next : Pick) → Pick
+better best next = cond (lt best.score next.score) next best
+
+abbrev pub goes_on : (tries i : ℕ) → Pick → Bool
+goes_on tries i best = ltb i tries || not (lt (inf true) best.score)
+
+-- Goes through the features in a random order: `tries` of them, and more until one allows a cut.
+abbrev pub search : (pick_of : ℕ → Pick) → (tries base left i : ℕ) → (order : List ℕ) → Pick → Pick
+search pick_of tries base none i order best = best
+search pick_of tries base (suc left) i order best =
+  cond (goes_on tries i best)
+    (search pick_of tries base left (i + 1) (drawn_at base i order) (better best (pick_of (label_at i (drawn_at base i order)))))
+    best
+
+abbrev pub places : ℕ → List ℕ
+places count = table (λ i. i) count
+
+abbrev pub random_pick : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → (key : ℕ) → Pick
+random_pick cols marks samples limits key =
+  search (pick_by cols marks samples limits) limits.tries (key_after key 3) (length cols) 0 (places (length cols)) no_pick
+
+abbrev pub pick : List (List Float) → (marks : List Mark) (places : List ℕ) → Limits → (key : ℕ) → Pick
+pick cols marks places limits key =
+  cond (ltb limits.tries (length cols)) (random_pick cols marks places limits key) (first_pick cols marks places limits)
+
+abbrev pub threshold_of : List (List Float) → (places : List ℕ) → Pick → Float
+threshold_of cols places best = threshold_at (line best.feature cols) places best.at
 
 abbrev pub leaf : (marks : List Mark) (places : List ℕ) → ℕ → Tree
 leaf marks places classes = Leaf (shares (marks_at marks places) classes)
 
-abbrev pub grow : List (List Float) → List Mark → (kinds : List ℕ) → Limits → (depth : ℕ) → (places : List ℕ) → Tree
-grow cols marks kinds limits none places = leaf marks places limits.classes
-grow cols marks kinds limits (suc depth) places =
-  cond ((ltb (length places) limits.split || is_pure kinds places) || not (has_cut (feature_scores cols marks places limits)))
-    (leaf marks places limits.classes)
-    (Split (best_feature cols marks places limits) (split_threshold cols marks places limits)
-      (grow cols marks kinds limits depth
-        (at_most (line (best_feature cols marks places limits) cols) (split_threshold cols marks places limits) places))
-      (grow cols marks kinds limits depth
-        (beyond (line (best_feature cols marks places limits) cols) (split_threshold cols marks places limits) places)))
+-- A node with such a cut, if it is one. The two trees are for the samples below and above it.
+abbrev pub branched : List (List Float) → (places : List ℕ) → Pick → (left right : List ℕ → Tree) → (otherwise : Tree) → Tree
+branched cols places best left right otherwise =
+  cond (lt (inf true) best.score)
+    (Split best.feature (threshold_of cols places best)
+      (left (at_most (line best.feature cols) (threshold_of cols places best) places))
+      (right (beyond (line best.feature cols) (threshold_of cols places best) places)))
+    otherwise
 
-abbrev pub places : ℕ → List ℕ
-places count = table (λ i. i) count
+abbrev pub grow :
+  List (List Float) → List Mark → (kinds : List ℕ) → Limits → (depth key : ℕ) → (places : List ℕ) → Tree
+grow cols marks kinds limits none key places = leaf marks places limits.classes
+grow cols marks kinds limits (suc depth) key places =
+  cond (ltb (length places) limits.split || is_pure kinds places)
+    (leaf marks places limits.classes)
+    (branched cols places (pick cols marks places limits key)
+      (grow cols marks kinds limits depth (key_after key 1)) (grow cols marks kinds limits depth (key_after key 2))
+      (leaf marks places limits.classes))
 
 -- A column with 0 in place of -0, and the same numbers otherwise.
 abbrev pub tidied : List Float → List Float
@@ -187,19 +226,21 @@ abbrev pub pruned : List (List Float) → List Mark → (classes : ℕ) → (bar
 pruned cols marks classes bar tree places = cond (lt zero bar) (trim cols marks classes bar tree places).tree tree
 
 -- Grows a tree for the samples that weigh something, and prunes it.
-abbrev pub taught : (cols : List (List Float)) → List Mark → (labels : List ℕ) → Limits → (depth : ℕ) → (alpha : Float) → Tree
-taught cols marks labels limits depth alpha =
-  pruned cols marks limits.classes (mul binary64 alpha (value (heft marks)))
-    (grow cols marks labels limits depth (loaded 0 marks)) (loaded 0 marks)
+abbrev pub taught :
+  (cols : List (List Float)) → List Mark → (kinds : List ℕ) → (classes : ℕ) → Plan → (rise : Float) → Tree
+taught cols marks kinds classes plan rise =
+  pruned cols marks classes (mul binary64 (mul binary64 (mul binary64 plan.alpha rise) rise) (value (heft marks)))
+    (grow cols marks kinds (record { classes = classes; least = plan.least; split = plan.split; tries = plan.tries })
+      plan.depth (mix plan.seed) (loaded 0 marks))
+    (loaded 0 marks)
 
-abbrev pub fit : List (List Float) → List ℕ → (width : ℕ) → Limits → (depth : ℕ) → (alpha : Float) → Tree
-fit rows labels width limits depth alpha =
-  taught (tidy_columns rows width) (plain_marks labels (length rows)) labels limits depth alpha
+abbrev pub fit : List (List Float) → List ℕ → (width classes : ℕ) → Plan → Tree
+fit rows labels width classes plan =
+  taught (tidy_columns rows width) (plain_marks labels (length rows)) labels classes plan one
 
-abbrev pub fit_weighted :
-  List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → Limits → (depth : ℕ) → (alpha : Float) → Tree
-fit_weighted rows labels weights width limits depth alpha =
-  taught (tidy_columns rows width) (weighed_marks labels weights (length rows)) labels limits depth alpha
+abbrev pub fit_weighted : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → Tree
+fit_weighted rows labels weights width classes plan =
+  taught (tidy_columns rows width) (weighed_marks labels weights (length rows)) labels classes plan one
 
 abbrev pub probabilities : Tree → List Float → List Float
 probabilities (Leaf parts) point = parts

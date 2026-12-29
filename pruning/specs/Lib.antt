@@ -1,0 +1,108 @@
+-- The steps by which a tree loses its branches.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌/◌
+from Rattle.algebra.specs use line
+from Rattle.fixed.specs use value
+from Rattle.forest.specs use pulls, scale_of
+from Rattle.math.specs use item, one, two, weighed_mean, zero
+from Rattle.number_tree.specs use kinds, number_marks
+from Rattle.pruning.types use Path, Step
+from Rattle.tree.specs use at_most, beyond, grow, heft, loaded, marks_at, mix, tidy_columns, weighed_marks, worth
+from Rattle.tree.types use Leaf, Mark, Plan, Split, Tree
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le
+from RattleIeee.Float use Float, binary64
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- `left` is at least how many steps there are in all.
+abbrev pub merged_from : (left : ℕ) → (a b : List Step) → List Step
+merged_from none a b = []
+merged_from (suc left) [] b = b
+merged_from (suc left) (x ∷ a) [] = x ∷ a
+merged_from (suc left) (x ∷ a) (y ∷ b) =
+  cond (le x.price y.price) (x ∷ merged_from left a (y ∷ b)) (y ∷ merged_from left (x ∷ a) b)
+
+abbrev pub merged : (a b : List Step) → List Step
+merged a b = merged_from (length a + length b) a b
+
+-- What each leaf brings that a node has beyond one.
+abbrev pub price : (alone worth leaves : Float) → Float
+price alone worth leaves = div binary64 (sub binary64 worth alone) (sub binary64 leaves one)
+
+abbrev pub last_step : (alone worth leaves : Float) → Step
+last_step alone worth leaves = record {
+  price = price alone worth leaves;
+  worth = sub binary64 worth alone;
+  leaves = sub binary64 leaves one;
+}
+
+abbrev pub folded : (alone worth leaves : Float) → (steps : List Step) → List Step
+folded alone worth leaves [] = [ last_step alone worth leaves ]
+folded alone worth leaves (step ∷ steps) =
+  cond (le (price alone worth leaves) step.price) [ last_step alone worth leaves ]
+    (step ∷ folded alone (sub binary64 worth step.worth) (sub binary64 leaves step.leaves) steps)
+
+abbrev pub joined : (alone : Float) → (lower upper : Path) → Path
+joined alone lower upper = record {
+  worth = add binary64 lower.worth upper.worth;
+  leaves = add binary64 lower.leaves upper.leaves;
+  steps =
+    folded alone (add binary64 lower.worth upper.worth) (add binary64 lower.leaves upper.leaves) (merged lower.steps upper.steps);
+}
+
+abbrev pub path : List (List Float) → List Mark → (classes : ℕ) → Tree → (places : List ℕ) → Path
+path cols marks classes (Leaf _) places = record { worth = worth (marks_at marks places) classes; leaves = one; steps = [] }
+path cols marks classes (Split feature t left right) places =
+  joined (worth (marks_at marks places) classes)
+    (path cols marks classes left (at_most (line feature cols) t places))
+    (path cols marks classes right (beyond (line feature cols) t places))
+
+-- A price as a value of `alpha`.
+abbrev pub alpha_of : (rise whole : Float) → Step → Float
+alpha_of rise whole step = div binary64 (div binary64 (div binary64 step.price rise) rise) whole
+
+abbrev pub alphas :
+  (cols : List (List Float)) → List Mark → (kinds : List ℕ) → (classes : ℕ) → Plan → (rise : Float) → List Float
+alphas cols marks kinds classes plan rise =
+  zero ∷ map (alpha_of rise (value (heft marks)))
+    (path cols marks classes
+      (grow cols marks kinds (record { classes = classes; least = plan.least; split = plan.split; tries = plan.tries })
+        plan.depth (mix plan.seed) (loaded none marks))
+      (loaded none marks)).steps
+
+abbrev pub class_steps : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → List Float
+class_steps rows labels weights width classes plan =
+  alphas (tidy_columns rows width) (weighed_marks labels weights (length rows)) labels classes plan one
+
+abbrev pub number_steps : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → List Float
+number_steps rows targets weights width plan =
+  alphas (tidy_columns rows width) (number_marks targets weights) (kinds targets) 1 plan
+    (div binary64 (scale_of (pulls none targets weights (weighed_mean weights targets))) (scale_of weights))
+
+-- ---- What to try
+
+abbrev pub between : List Float → (i : ℕ) → Float
+between steps i = mul binary64 (sqrt binary64 (item i steps)) (sqrt binary64 (item (i + 1) steps))
+
+abbrev pub gaps_of : (most : ℕ) → ℕ
+gaps_of most = cond (ltb most 2) 1 (most - 1)
+
+-- So many steps further is the next one that counts. With this there are at most `gaps` of them before the last.
+abbrev pub stride_of : (last gaps : ℕ) → ℕ
+stride_of last gaps = cond (leb last gaps) 1 ((last - 1) / gaps + 1)
+
+-- Each `stride`-th one from `i` to before `last`. `left` is at least how many there are.
+abbrev pub spaced : (left : ℕ) → List Float → (last stride i : ℕ) → List Float
+spaced none steps last stride i = []
+spaced (suc left) steps last stride i = cond (ltb i last) (between steps i ∷ spaced left steps last stride (i + stride)) []
+
+abbrev pub candidates_to : List Float → (last most : ℕ) → List Float
+candidates_to steps last most =
+  spaced last steps last (stride_of last (gaps_of most)) 0 ++ [ mul binary64 (item last steps) two ]
+
+abbrev pub candidates : List Float → (most : ℕ) → List Float
+candidates [] most = []
+candidates (first ∷ rest) most = candidates_to (first ∷ rest) (length rest) most

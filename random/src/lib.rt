@@ -63,6 +63,26 @@ fn mask(top: u32) -> usize
     mask
 }
 
+/// A scrambled number, by the mixing step of SplitMix64.
+pub fn mix(x: u64) -> u64
+    ensures { result ≡ specs.mix x }
+{
+    let y = (x ^ (x >> 30)).wrapping_mul(13787848793156543929);
+    let z = (y ^ (y >> 27)).wrapping_mul(10723151780598845931);
+    z ^ (z >> 31)
+}
+
+/// Swaps the item at a place with any from there on. The one that `base` and the place name is as good as a random one.
+pub fn draw(order: &mut Vec<usize>, base: u64, i: usize)
+    ensures value { order.new ≡ specs.drawn_at base i order.old }
+    ensures same { Perm order.new order.old }
+{
+    if i < order.len() {
+        let other = i + (mix(base.wrapping_add(i as u64)) % ((order.len() - i) as u64)) as usize;
+        order.swap(i, other);
+    }
+}
+
 impl Random {
     /// The generator for a seed.
     pub fn new(seed: u32) -> Random

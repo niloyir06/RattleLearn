@@ -77,8 +77,8 @@ CLASSIFIERS = [
     ("neighbors", [2, 5, 2], [], KNeighborsClassifier(5, algorithm="brute")),
     ("neighbors-close", [2, 5, 2], [], KNeighborsClassifier(5, weights="distance")),
     ("bayes", [2], [1e-9], GaussianNB()),
-    ("tree", [2, 4, 1, 2], [0.0], None),
-    ("tree", [2, 9, 2, 12], [0.01], None),
+    ("tree", [2, 4, 1, 2, 99, 0], [0.0], None),
+    ("tree", [2, 9, 2, 12, 99, 0], [0.01], None),
 ]
 REGRESSORS = [
     ("ridge", [2], [0.5, 1e-9], Ridge(0.5, solver="cholesky"), "r2"),
@@ -151,7 +151,7 @@ def test_cross_validation_of_trees():
         rows = rng.normal(size=(90, 3))
         labels = (rows[:, seed % 3] > 0.3).astype(int)
         points, folds = rng.normal(size=(20, 3)), np.arange(90) % 5
-        requests.append(request("plain", "tree", [2, 1, 1, 2], [0.0], 3, 5, folds, rows, points, labels, labels))
+        requests.append(request("plain", "tree", [2, 1, 1, 2, 99, 0], [0.0], 3, 5, folds, rows, points, labels, labels))
         theirs = DecisionTreeClassifier(max_depth=1)
         expected.append((cross_val_score(theirs, rows, labels, cv=PredefinedSplit(folds)), theirs.fit(rows, labels).predict(points)))
     for line, (scores, answers) in zip(run(requests), expected):

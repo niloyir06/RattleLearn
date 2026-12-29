@@ -96,3 +96,26 @@ shuffled_from (suc (suc n)) xs words =
 
 abbrev pub shuffled : {A : Type 0} → List A → List ℕ → List A × List ℕ
 shuffled xs words = shuffled_from (length xs) xs words
+
+-- ---- Scrambled numbers, for what has to be random but also the same in any order of the work.
+
+-- The mixing step of SplitMix64.
+abbrev pub mix_first : ℕ → ℕ
+mix_first x = bit_xor x (x / 1073741824) * 13787848793156543929 % 18446744073709551616
+
+abbrev pub mix_second : ℕ → ℕ
+mix_second x = bit_xor x (x / 134217728) * 10723151780598845931 % 18446744073709551616
+
+abbrev pub mix_third : ℕ → ℕ
+mix_third x = bit_xor x (x / 2147483648)
+
+abbrev pub mix : ℕ → ℕ
+mix x = mix_third (mix_second (mix_first x))
+
+abbrev pub key_after : (key step : ℕ) → ℕ
+key_after key step = mix ((key + step) % 18446744073709551616)
+
+-- The item at `i` changes places with one from there on.
+abbrev pub drawn_at : (base i : ℕ) → List ℕ → List ℕ
+drawn_at base i order =
+  cond (ltb i (length order)) (swapped order i (i + key_after base i % (length order - i))) order

@@ -39,8 +39,11 @@ def test_malformed_input():
         lambda: f"kmeans {small()} {small()} {small()} {number()} {rows()} {rows()}",
         lambda: f"kmeans-weighted {small()} {small()} {small()} {number()} {rows()} {rows()} {vector(numbers(12))}",
         lambda: f"bayes {small()} {small()} {number()} {rows()} {labels()} {rows()}",
-        lambda: f"tree {small()} {small()} {small()} {small()} {small()} {to_word(rng.choice([0.0, 0.01, -1.0, np.nan, np.inf, 5e-324]))} {rows()} {labels()} {rows()}",
-        lambda: f"tree-numbers {small()} {small()} {small()} {small()} {to_word(rng.choice([0.0, 0.01, -1.0, np.nan, np.inf, 5e-324]))} {rows()} {vector(numbers())} {vector(numbers())} {rows()}",
+        lambda: f"tree {small()} {small()} {small()} {small()} {small()} {small()} {to_word(rng.choice([0.0, 0.01, -1.0, np.nan, np.inf, 5e-324]))} {small()} {rows()} {labels()} {rows()}",
+        lambda: f"tree-numbers {small()} {small()} {small()} {small()} {small()} {to_word(rng.choice([0.0, 0.01, -1.0, np.nan, np.inf, 5e-324]))} {small()} {rows()} {vector(numbers())} {vector(numbers())} {rows()}",
+        lambda: f"class-steps {small()} {small()} {small()} {small()} {small()} {small()} {to_word(0.0)} {small()} {rows()} {labels()} {vector(numbers())}",
+        lambda: f"number-steps {small()} {small()} {small()} {small()} {small()} {to_word(0.0)} {small()} {rows()} {vector(numbers())} {vector(numbers())}",
+        lambda: f"step-candidates {small()} {vector(numbers())}",
         lambda: f"neighbors-close {small()} {small()} {small()} {rows()} {labels()} {vector(numbers())} {rows()}",
     ]
     for make in makers:
@@ -56,7 +59,7 @@ def test_same_input_same_answer():
     rng = np.random.default_rng(81)
     x = rng.normal(size=(50, 3))
     labels = (x[:, 0] > 0).astype(int)
-    requests = [f"logistic 3 {to_word(1)} 20 {to_word(1e-8)} {matrix(x)} {counts(labels)}", f"tree 3 2 4 1 2 {to_word(0.0)} {matrix(x)} {counts(labels)} {matrix(x)}"]
+    requests = [f"logistic 3 {to_word(1)} 20 {to_word(1e-8)} {matrix(x)} {counts(labels)}", f"tree 3 2 4 1 2 3 {to_word(0.0)} 0 {matrix(x)} {counts(labels)} {matrix(x)}"]
     assert run(requests) == run(requests)
 
 

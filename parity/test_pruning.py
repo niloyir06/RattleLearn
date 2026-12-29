@@ -8,13 +8,13 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from sklearn.datasets import load_breast_cancer, load_diabetes, load_iris
-from sklearn.model_selection import KFold
+from sklearn.datasets import load_breast_cancer, load_diabetes, load_digits, load_iris, load_wine
+from sklearn.model_selection import GridSearchCV, KFold, PredefinedSplit
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 
 import test_number_tree as of_numbers
 import test_tree as of_classes
-from harness import run
+from harness import counts, floats, matrix, run, to_word, vector
 from test_number_tree import short
 
 
@@ -138,6 +138,172 @@ def test_every_step_of_the_path_for_classes(kind):
     assert same >= 15
 
 
+# ---- The path itself
+
+
+def steps_of(x, y, depth, least, weights, classes=0, tries=99, seed=0):
+    weights = np.ones(len(x)) if weights is None else weights
+    plan = f"{depth} {least} 2 {tries} {to_word(9.0)} {seed} {matrix(x)}"
+    if classes:
+        return floats(run([f"class-steps {x.shape[1]} {classes} {plan} {counts(y)} {vector(weights)}"])[0])
+    return floats(run([f"number-steps {x.shape[1]} {plan} {vector(y)} {vector(weights)}"])[0])
+
+
+def candidates(steps, most=10**9):
+    return floats(run([f"step-candidates {most} {vector(steps)}"])[0])
+
+
+def grouped(alphas):
+    """Steps that differ only by rounding are one."""
+    alphas = np.sort(np.maximum(alphas, 0))
+    return alphas[np.append(True, np.diff(alphas) > 1e-9 * alphas[-1])]
+
+
+def exact_steps(tree, x, y, weights):
+    """The path by its definition, in fractions: the weakest branch goes, again and again."""
+    y, weights = [Fraction(float(one)) for one in y], [Fraction(float(one)) for one in weights]
+
+    def build(node, places):
+        load = sum(weights[place] for place in places)
+        alone = sum(weights[place] * y[place] for place in places) ** 2 / load
+        if not isinstance(node, tuple):
+            return [alone]
+        low = [place for place in places if x[place, node[0]] <= node[1]]
+        return [alone, build(node[2], low), build(node[3], [place for place in places if not x[place, node[0]] <= node[1]])]
+
+    def visit(node, found):
+        """What the leaves are worth, and how many they are. It puts what each branch brings per leaf into `found`."""
+        if len(node) == 1:
+            return node[0], 1
+        (a, m), (b, n) = visit(node[1], found), visit(node[2], found)
+        found.append(((a + b - node[0]) / (m + n - 1), node))
+        return a + b, m + n
+
+    whole, steps = build(tree, range(len(y))), [Fraction(0)]
+    while len(whole) > 1:
+        found = []
+        visit(whole, found)
+        price, weakest = min(found, key=lambda pair: pair[0])
+        del weakest[1:]
+        steps.append(price / sum(weights))
+    return np.array([float(step) for step in steps])
+
+
+@pytest.mark.parametrize("kind", ["none", "whole", "ordinary"])
+def test_the_path_in_fractions(kind):
+    rng = np.random.default_rng(109)
+    for _ in range(25):
+        size, depth, least = int(rng.integers(2, 60)), int(rng.integers(1, 12)), int(rng.integers(1, 5))
+        x, y = made(rng, size, 2), rng.normal(size=size) * 10.0 ** rng.integers(-4, 5) + rng.normal()
+        weights = some_weights(rng, size, kind)
+        tree = of_numbers.read(run([of_numbers.request(x, y, x[:1], depth, least, weights)])[0], 1)[1]
+        want = exact_steps(tree, x, y, np.ones(size) if weights is None else weights)
+        ours = steps_of(x, y, depth, least, weights)
+        # What the mean is rounded to can matter if all numbers are nearly equal.
+        np.testing.assert_allclose(grouped(ours), grouped(want), rtol=1e-9, atol=1e-13 * want[-1])
+
+
+@pytest.mark.parametrize("kind", ["none", "whole", "ordinary"])
+def test_the_path_for_numbers(kind):
+    rng, same = np.random.default_rng(105), 0
+    for _ in range(40):
+        size, depth, least = int(rng.integers(30, 250)), int(rng.integers(1, 12)), int(rng.integers(1, 9))
+        x = made(rng, size, 2)
+        y = (np.sin(x[:, 0] * 2) + rng.normal(size=size) * 0.6) * 10.0 ** rng.integers(-4, 5) + rng.normal()
+        weights = some_weights(rng, size, kind)
+        if not is_theirs(x, y, x[:5], depth, least, weights):
+            continue
+        same += 1
+        model = DecisionTreeRegressor(max_depth=depth, min_samples_leaf=least, random_state=0)
+        theirs = grouped(model.cost_complexity_pruning_path(x, y, sample_weight=weights).ccp_alphas)
+        ours = steps_of(x, y, depth, least, weights)
+        assert ours[0] == 0 and (np.diff(ours) >= -1e-12 * ours[-1]).all()
+        # scikit-learn subtracts the squares of the numbers themselves, which costs it digits if they are far from 0.
+        np.testing.assert_allclose(grouped(ours), theirs, rtol=1e-9, atol=1e-9 * theirs[-1] + 1e-13 * (y**2).max())
+    print(kind, same)
+    assert same >= 10
+
+
+def test_the_path_for_classes():
+    same = 0
+    for seed, (load, least) in enumerate([(load_iris, 5), (load_breast_cancer, 20), (load_wine, 10), (load_digits, 40)] * 5):
+        x, labels = load(return_X_y=True)
+        rng = np.random.default_rng([106, seed])
+        rows = rng.permutation(len(x))[: len(x) * 2 // 3]
+        x, labels, classes = short(x[rows]), labels[rows], int(labels.max()) + 1
+        weights = rng.random(len(x)) + 0.5
+        model = DecisionTreeClassifier(max_depth=9, min_samples_leaf=least, random_state=0)
+        whole = model.fit(x, labels, sample_weight=weights).tree_
+        line = run([of_classes.request(x, labels, x, classes, 9, weights, least)])[0]
+        tree = of_classes.parse(iter(line.split()[len(x):]), classes)
+        chances = np.array([of_classes.follow(tree, point) for point in x])
+        if nodes(tree) != whole.node_count or not np.allclose(chances, model.predict_proba(x), rtol=1e-9, atol=1e-12):
+            continue
+        same += 1
+        theirs = grouped(model.cost_complexity_pruning_path(x, labels, sample_weight=weights).ccp_alphas)
+        np.testing.assert_allclose(grouped(steps_of(x, labels, 9, least, weights, classes)), theirs, rtol=1e-6, atol=1e-9 * theirs[-1])
+    print(same)
+    assert same >= 8
+
+
+@pytest.mark.parametrize("what", ["classes", "numbers"])
+def test_each_candidate_gives_the_next_tree(what):
+    """From the whole tree to a single leaf, and each has fewer leaves than the last. This also holds with random features."""
+    rng, count = np.random.default_rng(107), 0
+    for seed in range(25):
+        size = int(rng.integers(20, 160))
+        x = made(rng, size, 4)
+        weights = rng.random(size) + 0.2
+        if what == "classes":
+            y = np.append([0, 1, 2], rng.integers(0, 3, size - 3))
+            steps = steps_of(x, y, 40, 2, weights, 3, 2, seed)
+            ask = lambda alpha: of_classes.request(x, y, x[:1], 3, 40, weights, 2, 2, alpha, 2, seed)
+            read = lambda line: of_classes.parse(iter(line.split()[1:]), 3)
+        else:
+            y = rng.normal(size=size) * 10.0 ** rng.integers(-9, 9)
+            steps = steps_of(x, y, 40, 2, weights, 0, 2, seed)
+            ask = lambda alpha: of_numbers.request(x, y, x[:1], 40, 2, weights, 2, alpha, 2, seed)
+            read = lambda line: of_numbers.read(line, 1)[1]
+        alphas = candidates(steps)
+        assert len(alphas) == len(steps) and alphas[0] == 0
+        sizes = [nodes(read(line)) for line in run([ask(alpha) for alpha in alphas])]
+        assert sizes[-1] == 1
+        near = np.diff(steps) <= 1e-9 * steps[-1]
+        for before, after, is_near in zip(sizes, sizes[1:], near):
+            assert after < before or (is_near and after == before)
+        # The path of `n` leaves takes away `n - 1` of them.
+        assert len(steps) <= (sizes[0] + 1) // 2
+        count += len(steps)
+    print(what, count)
+    assert count > 300
+
+
+def test_no_more_candidates_than_wanted():
+    rng = np.random.default_rng(108)
+    for _ in range(300):
+        steps = np.append(0.0, np.sort(rng.random(int(rng.integers(0, 60)))))
+        most = int(rng.integers(0, 70))
+        every, some = candidates(steps), candidates(steps, most)
+        np.testing.assert_array_equal(every, [*(np.sqrt(steps[:-1]) * np.sqrt(steps[1:])), steps[-1] * 2])
+        assert len(some) <= max(most, 2) and some[-1] == every[-1] and some[0] == every[0]
+        assert set(some) <= set(every) and (len(steps) > max(most, 2) or len(some) == len(every))
+        assert len(some) >= min(len(every), max(most, 2)) / 2
+        gaps = np.diff(np.flatnonzero(np.isin(every, some)))
+        assert len(set(gaps[:-1])) <= 1 and (len(gaps) < 2 or gaps[-1] <= gaps[0])
+    assert len(candidates([])) == 0
+    np.testing.assert_array_equal(candidates([0.0]), [0.0])
+    np.testing.assert_array_equal(candidates([4.0, 9.0], 0), [6.0, 18.0])
+
+
+def test_a_tree_without_branches_has_one_step():
+    x = np.arange(6.0)[:, None]
+    np.testing.assert_array_equal(steps_of(x, np.full(6, 2.0), 5, 1, None), [0.0])
+    np.testing.assert_array_equal(steps_of(x, [1] * 6, 5, 1, None, 2), [0.0])
+    np.testing.assert_array_equal(steps_of(x, [0, 1] * 3, 0, 1, None, 2), [0.0])
+    np.testing.assert_allclose(steps_of(x, [0, 0, 0, 1, 1, 1], 5, 1, None, 2), [0.0, 0.5])
+    assert len(steps_of(np.zeros((0, 2)), [], 5, 1, None)) == 1
+
+
 # ---- All prunings of a tree, with fractions
 
 
@@ -182,6 +348,69 @@ def test_it_is_the_smallest_of_the_best(what):
             assert (nodes(tree) + 1) // 2 == min(leaves for leaves, (value, _) in prunings.items() if value - each * leaves == best)
             sizes.add(nodes(tree))
     assert len(sizes) >= 8
+
+
+# ---- Finding out how much to prune
+
+
+def prune_search(x, y, folds, points, classes=0, most=30, least=1):
+    name, last = ("prune-classes", counts(y)) if classes else ("prune-numbers", vector(y))
+    line = run([f"{name} {x.shape[1]} {classes} {most} 60 {least} 2 99 {to_word(0.0)} 0 {folds.max() + 1} {counts(folds)} "
+                f"{matrix(x)} {matrix(points)} {last}"])[0].split()
+    size = int(line[0])
+    alphas = floats(" ".join(line[1 : size + 1]))
+    return alphas, int(line[size + 1]), floats(" ".join(line[size + 2 : 2 * size + 2])), line[2 * size + 2 :]
+
+
+def folds_of(size, count, seed):
+    folds = np.zeros(size, dtype=int)
+    for fold, (_, test) in enumerate(KFold(count, shuffle=True, random_state=seed).split(folds)):
+        folds[test] = fold
+    return folds
+
+
+def test_the_search_for_numbers():
+    """The same scores as `GridSearchCV` where trees have no ties, and the same choice."""
+    rng, same = np.random.default_rng(110), 0
+    for seed in range(12):
+        size = int(rng.integers(80, 300))
+        x = made(rng, size, 3)
+        y = np.sin(x[:, 0] * 2) + rng.normal(size=size) * 0.4
+        folds, points = folds_of(size, 4, seed), made(rng, 20, 3)
+        alphas, best, means, answers = prune_search(x, y, folds, points, most=12, least=6)
+        assert len(alphas) <= 12 and best == np.argmax(means)
+        theirs = GridSearchCV(DecisionTreeRegressor(max_depth=60, min_samples_leaf=6, random_state=0), {"ccp_alpha": list(alphas)},
+                              cv=PredefinedSplit(folds)).fit(x, y)
+        their_means = theirs.cv_results_["mean_test_score"]
+        if np.allclose(means, their_means, rtol=1e-9, atol=1e-9):
+            same += 1
+            assert theirs.best_index_ == best
+            np.testing.assert_allclose(floats(" ".join(answers)), theirs.predict(points), rtol=1e-9, atol=1e-12)
+        else:
+            assert np.abs(means - their_means).max() < 0.1
+    print(same)
+    assert same >= 6
+
+
+def test_the_search_on_real_data():
+    """On rows that the search hasn't seen, the chosen tree is much smaller, and as good or better than the whole one."""
+    x, y = load_diabetes(return_X_y=True)
+    x, results = short(x), []
+    for seed in range(4):
+        train = folds_of(len(y), 3, seed) != 0
+        alphas, best, means, answers = prune_search(x[train], y[train], folds_of(train.sum(), 5, seed), x[~train], most=25)
+        whole = of_numbers.read(run([of_numbers.request(x[train], y[train], x[~train], 60, 1)])[0], (~train).sum())[0]
+        error = lambda guess: np.mean((guess - y[~train]) ** 2)
+        results.append((error(floats(" ".join(answers))), error(whole)))
+        assert best > 0
+    print(results)
+    assert np.mean([mine < plain for mine, plain in results]) == 1
+    x, labels = load_breast_cancer(return_X_y=True)
+    x = short(x)
+    alphas, best, means, _ = prune_search(x, labels, folds_of(len(x), 5, 0), x[:1], 2)
+    theirs = GridSearchCV(DecisionTreeClassifier(random_state=0), {"ccp_alpha": list(alphas)}, cv=PredefinedSplit(folds_of(len(x), 5, 0))).fit(x, labels)
+    print(means.max(), theirs.best_score_)
+    assert abs(means.max() - theirs.best_score_) < 0.02 and best == np.argmax(means)
 
 
 # ---- What it is good for

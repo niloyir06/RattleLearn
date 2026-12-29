@@ -1,8 +1,169 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.agreement.crate.needs use
+    by_chance-returns-goal, by_chance-shared-preserved-goal, log_factorials-loop-i-preserved-goal, tallied-loop-i-preserved-goal,
+    tallied-returns-goal
+use Rattle.agreement.specs as specs
+from Rattle.agreement.types use Tally
+from Rattle.binning.specs use levels
 from Rattle.core.specs.Lemmas.Auto use auto
-from native.List use take_of_length-le
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.kinds.specs use runs, sorted
+from Rattle.math.specs use count, exp, item, ln, sum, sum_from, zero
+from Rattle.math.specs.Tables use over, over_next
+from RattleGenerated.Prelude use List, Some, [], drop, inl, inr, length, refl, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+from native.List use drop_of_length-le, get_elem?, take_of_length-le
 from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc, take_of_length-le)
+
+-- ---- Factorials
+
+log_next : (top i after : ℕ) (total lost next new new_lost : Float) → i < top → after ≡ i + 1 → next ≡ sub binary64 (ln (count after)) lost →
+  new ≡ add binary64 total next → new_lost ≡ sub binary64 (sub binary64 new total) next →
+  specs.log_factorials_from (top - i) (i + 1) total lost ≡ new ∷ specs.log_factorials_from (top - after) (after + 1) new new_lost
+log_next top i after total lost next new new_lost inside step next_is new_is lost_is =
+  let one_more : top - i ≡ suc (top - after) = omega in
+  let next_all : next ≡ sub binary64 (ln (count (i + 1))) lost = next_is ∙ ap (λ n. sub binary64 (ln (count n)) lost) step in
+  let new_all : new ≡ add binary64 total (sub binary64 (ln (count (i + 1))) lost) = new_is ∙ ap (add binary64 total) next_all in
+  let lost_all : new_lost ≡ sub binary64 (sub binary64 (add binary64 total (sub binary64 (ln (count (i + 1))) lost)) total) (sub binary64 (ln (count (i + 1))) lost) =
+    lost_is ∙ (λ k. sub binary64 (sub binary64 (new_all k) total) (next_all k)) in
+  ap (λ left. specs.log_factorials_from left (i + 1) total lost) one_more
+    ∙ sym (λ k. new_all k ∷ specs.log_factorials_from (top - after) (step k + 1) (new_all k) (lost_all k))
+
+pub log_factorials-loop-i-preserved {𝓁} : log_factorials-loop-i-preserved-goal {𝓁}
+log_factorials-loop-i-preserved known =
+  let next : specs.log_factorials_from (known.args.top - known.loop-i.i) (known.loop-i.i + 1) known.loop-i.total known.loop-i.lost
+      ≡ known.sum.result ∷ specs.log_factorials_from (known.args.top - known.i.result) (known.i.result + 1) known.sum.result known.lost.result =
+    log_next known.args.top known.loop-i.i known.i.result known.loop-i.total known.loop-i.lost known.next.result known.sum.result known.lost.result
+      known.loop-i-test.is known.i.is (known.next.is ∙ ap (λ l. sub binary64 l known.loop-i.lost) (known.ln.ensures.value ∙ ap ln known.count.ensures.value))
+      known.sum.is known.lost.is in
+  (omega, grind (append_assoc, next))
+
+-- ---- What two groups share
+
+shared_next : (f : ℕ → Float) (k after steps : ℕ) (total new : Float) → k < suc steps → after ≡ k + 1 → new ≡ add binary64 total (f k) →
+  sum_from total (over f k (suc steps - k)) ≡ sum_from new (over f after (suc steps - after))
+shared_next f k after steps total new inside step new_is =
+  ap (sum_from total) (over_next f k (suc steps) inside) ∙ sym (λ i. sum_from (new_is i) (over f (step i) (suc steps - step i)))
+
+shared_last : (f : ℕ → Float) (k steps : ℕ) (total new : Float) → k ≡ steps → new ≡ add binary64 total (f k) →
+  sum_from total (over f k (suc steps - k)) ≡ new
+shared_last f k steps total new last new_is =
+  let one : suc steps - k ≡ suc none = omega in
+  ap (λ n. sum_from total (over f k n)) one ∙ sym new_is
+
+-- What the body of the loop adds.
+added : (a b rows k least n rest past : ℕ) (logs : List Float) (total all gap one two three four ways count_n count_rows again ln_n chance new : Float) →
+  least ≡ specs.fewest a b rows → n ≡ least + k → rest ≡ rows - b → past ≡ rest - (a - n) → all ≡ specs.all_ways a b rows logs → gap ≡ specs.gap a b rows →
+  one ≡ item n logs → two ≡ item (a - n) logs → three ≡ item (b - n) logs → four ≡ item past logs →
+  ways ≡ add binary64 (add binary64 (add binary64 one two) three) four →
+  count_n ≡ count n → count_rows ≡ count rows → again ≡ count n → ln_n ≡ ln again → chance ≡ exp (sub binary64 all ways) →
+  new ≡ add binary64 total (mul binary64 (mul binary64 (div binary64 count_n count_rows) (add binary64 gap ln_n)) chance) →
+  new ≡ add binary64 total (specs.if_shared a b rows logs (specs.fewest a b rows + k))
+added a b rows k least n rest past logs total all gap one two three four ways count_n count_rows again ln_n chance new
+    least_is n_is rest_is past_is all_is gap_is one_is two_is three_is four_is ways_is count_is rows_is again_is ln_is chance_is new_is =
+  let n_all : n ≡ specs.fewest a b rows + k = n_is ∙ ap (λ l. l + k) least_is in
+  let past_all : past ≡ rows - b - (a - n) = past_is ∙ ap (λ r. r - (a - n)) rest_is in
+  let ways_all : ways ≡ specs.ways a b rows logs n =
+    ways_is ∙ (λ i. add binary64 (add binary64 (add binary64 (one_is i) (two_is i)) (three_is i)) ((four_is ∙ ap (λ m. item m logs) past_all) i)) in
+  let chance_all : chance ≡ exp (sub binary64 (specs.all_ways a b rows logs) (specs.ways a b rows logs n)) =
+    chance_is ∙ (λ i. exp (sub binary64 (all_is i) (ways_all i))) in
+  new_is ∙ (λ i. add binary64 total (mul binary64 (mul binary64 (div binary64 (count_is i) (rows_is i)) (add binary64 (gap_is i) ((ln_is ∙ ap ln again_is) i))) (chance_all i)))
+    ∙ ap (λ m. add binary64 total (specs.if_shared a b rows logs m)) n_all
+
+pub by_chance-shared-preserved {𝓁} : by_chance-shared-preserved-goal {𝓁}
+by_chance-shared-preserved known =
+  let f : ℕ → Float = λ k. specs.if_shared known.args.a known.args.b known.args.rows known.args.logs.now
+    (specs.fewest known.args.a known.args.b known.args.rows + k) in
+  let least_is : known.max-least.result ≡ specs.fewest known.args.a known.args.b known.args.rows =
+    grind (known.max-least.ensures.value, known.saturating_sub-2.ensures.value, known.saturating_sub-rest.ensures.value) in
+  let all_is : known.all.result ≡ specs.all_ways known.args.a known.args.b known.args.rows known.args.logs.now =
+    known.all.is ∙ (λ i. sub binary64 (add binary64 (add binary64 (add binary64 (known.item.ensures.value i) (known.item-2.ensures.value i))
+      ((known.item-3.ensures.value ∙ ap (λ n. item n known.args.logs.now) known.saturating_sub.ensures.value) i))
+      ((known.item-4.ensures.value ∙ ap (λ n. item n known.args.logs.now) known.saturating_sub-rest.ensures.value) i)) (known.item-5.ensures.value i)) in
+  let gap_is : known.gap.result ≡ specs.gap known.args.a known.args.b known.args.rows =
+    known.gap.is ∙ (λ i. sub binary64 (sub binary64 ((known.ln.ensures.value ∙ ap ln known.count.ensures.value) i)
+      ((known.ln-2.ensures.value ∙ ap ln known.count-2.ensures.value) i)) ((known.ln-3.ensures.value ∙ ap ln known.count-3.ensures.value) i)) in
+  let new_is : known.total.result ≡ add binary64 known.shared.total (f known.shared.k) =
+    added known.args.a known.args.b known.args.rows known.shared.k known.max-least.result known.n.result known.saturating_sub-rest.result known.saturating_sub-then-least-most.result
+      known.args.logs.now known.shared.total known.all.result known.gap.result known.item-then-least-most.result known.item-then-least-most-2.result known.item-then-least-most-3.result
+      known.item-then-least-most-4.result known.ways.result known.count-then-least-most.result known.count-then-least-most-2.result known.count-then-least-most-3.result known.ln-then-least-most.result known.exp.result
+      known.total.result least_is known.n.is known.saturating_sub-rest.ensures.value known.saturating_sub-then-least-most.ensures.value all_is gap_is
+      known.item-then-least-most.ensures.value known.item-then-least-most-2.ensures.value known.item-then-least-most-3.ensures.value known.item-then-least-most-4.ensures.value known.ways.is
+      known.count-then-least-most.ensures.value known.count-then-least-most-2.ensures.value known.count-then-least-most-3.ensures.value known.ln-then-least-most.ensures.value known.exp.ensures.value
+      known.total.is in
+  (omega, sym (shared_next f known.shared.k known.k.result known.steps.result known.shared.total known.total.result omega known.k.is new_is)
+    ∙ known.shared.invariant.1)
+
+pub by_chance-returns {𝓁} : by_chance-returns-goal {𝓁}
+by_chance-returns known =
+  let f : ℕ → Float = λ k. specs.if_shared known.args.a known.args.b known.args.rows known.args.logs.now
+    (specs.fewest known.args.a known.args.b known.args.rows + k) in
+  let least_is : known.max-least.result ≡ specs.fewest known.args.a known.args.b known.args.rows =
+    grind (known.max-least.ensures.value, known.saturating_sub-2.ensures.value, known.saturating_sub-rest.ensures.value) in
+  let all_is : known.all.result ≡ specs.all_ways known.args.a known.args.b known.args.rows known.args.logs.now =
+    known.all.is ∙ (λ i. sub binary64 (add binary64 (add binary64 (add binary64 (known.item.ensures.value i) (known.item-2.ensures.value i))
+      ((known.item-3.ensures.value ∙ ap (λ n. item n known.args.logs.now) known.saturating_sub.ensures.value) i))
+      ((known.item-4.ensures.value ∙ ap (λ n. item n known.args.logs.now) known.saturating_sub-rest.ensures.value) i)) (known.item-5.ensures.value i)) in
+  let gap_is : known.gap.result ≡ specs.gap known.args.a known.args.b known.args.rows =
+    known.gap.is ∙ (λ i. sub binary64 (sub binary64 ((known.ln.ensures.value ∙ ap ln known.count.ensures.value) i)
+      ((known.ln-2.ensures.value ∙ ap ln known.count-2.ensures.value) i)) ((known.ln-3.ensures.value ∙ ap ln known.count-3.ensures.value) i)) in
+  let most_is : known.min-most.result ≡ specs.most known.args.a known.args.b = grind (known.min-most.ensures.value) in
+  let how_many : ℕ → ℕ → ℕ = λ most least. suc most - least in
+  elim known.if-least-most.branch [
+      inl way ↦
+        let new_is : way.total.result ≡ add binary64 way.shared.total (f way.shared.k) =
+          added known.args.a known.args.b known.args.rows way.shared.k known.max-least.result way.n.result known.saturating_sub-rest.result way.saturating_sub-then-least-most.result
+      known.args.logs.now way.shared.total known.all.result known.gap.result way.item-then-least-most.result way.item-then-least-most-2.result way.item-then-least-most-3.result
+      way.item-then-least-most-4.result way.ways.result way.count-then-least-most.result way.count-then-least-most-2.result way.count-then-least-most-3.result way.ln-then-least-most.result way.exp.result
+      way.total.result least_is way.n.is known.saturating_sub-rest.ensures.value way.saturating_sub-then-least-most.ensures.value all_is gap_is
+      way.item-then-least-most.ensures.value way.item-then-least-most-2.ensures.value way.item-then-least-most-3.ensures.value way.item-then-least-most-4.ensures.value way.ways.is
+      way.count-then-least-most.ensures.value way.count-then-least-most-2.ensures.value way.count-then-least-most-3.ensures.value way.ln-then-least-most.ensures.value way.exp.ensures.value
+      way.total.is in
+        way.total-is ∙ sym (shared_last f way.shared.k way.steps.result way.shared.total way.total.result way.if-k-steps.is new_is) ∙ way.shared.invariant.1
+    | inr way ↦
+        let none_fits : suc (specs.most known.args.a known.args.b) - specs.fewest known.args.a known.args.b known.args.rows ≡ none =
+          let past : suc known.min-most.result - known.max-least.result ≡ none = omega (way.if-least-most.is) in
+          (λ i. how_many (sym most_is i) (sym least_is i)) ∙ past in
+        way.total-is ∙ sym (ap (λ n. sum (over f 0 n)) none_fits) ]
+
+-- ---- Sizes and how many have them
+
+no_runs : (levels : List ℕ) → specs.tallies levels [] ≡ []
+no_runs [] = refl
+no_runs (_ ∷ _) = refl
+
+tallies_end : (xs ys : List ℕ) (i : ℕ) → (length xs ≤ i) ⊎ (length ys ≤ i) → specs.tallies (drop i xs) (drop i ys) ≡ []
+tallies_end xs ys i (inl past) = ap (λ l. specs.tallies l (drop i ys)) (drop_of_length-le xs past)
+tallies_end xs ys i (inr past) = ap (specs.tallies (drop i xs)) (drop_of_length-le ys past) ∙ no_runs (drop i xs)
+
+tallies_next : (xs ys : List ℕ) (i x y : ℕ) → get_elem? xs i ≡ Some x → get_elem? ys i ≡ Some y →
+  specs.tallies (drop i xs) (drop i ys) ≡ (record { size = x; times = count y }) ∷ specs.tallies (drop (i + 1) xs) (drop (i + 1) ys)
+tallies_next xs ys i x y at_x at_y = λ k. specs.tallies (drop_next xs i at_x k) (drop_next ys i at_y k)
+
+pub tallied-loop-i-preserved {𝓁} : tallied-loop-i-preserved-goal {𝓁}
+tallied-loop-i-preserved known =
+  let xs : List ℕ = known.levels.result in
+  let ys : List ℕ = known.runs.result in
+  let at_x : get_elem? xs known.loop-i.i ≡ Some known.element-value.value = grind_qf only (known.element-value.is, known.deref-then-i-len.ensures) in
+  let at_y : get_elem? ys known.loop-i.i ≡ Some known.element-value-2.value = grind_qf only (known.element-value-2.is, known.deref-then-i-len-2.ensures) in
+  grind (append_assoc, tallies_next xs ys known.loop-i.i known.element-value.value known.element-value-2.value at_x at_y)
+
+pub tallied-returns {𝓁} : tallied-returns-goal {𝓁}
+tallied-returns known =
+  let xs : List ℕ = known.levels.result in
+  let ys : List ℕ = known.runs.result in
+  let i : ℕ = known.loop-i.i in
+  let past : (length xs ≤ i) ⊎ (length ys ≤ i) = elim known.not-then-i-len.branch [
+      inl way ↦ inl (grind (way.if-i-len.is))
+    | inr way ↦ inr (grind (way.if-i-len-then-i-len.is)) ] in
+  let xs_are : xs ≡ levels (sorted known.args.sizes.now) = known.levels.ensures.value ∙ ap levels (known.deref.ensures.value ∙ known.ordered-sizes.ensures.value) in
+  let ys_are : ys ≡ runs (sorted known.args.sizes.now) = known.runs.ensures.value ∙ ap runs (known.deref-2.ensures.value ∙ known.ordered-sizes.ensures.value) in
+  sym (append-nil known.loop-i.out) ∙ ap (λ l. known.loop-i.out ++ l) (sym (tallies_end xs ys i past)) ∙ known.loop-i.invariant
+    ∙ (λ k. specs.tallies (xs_are k) (ys_are k))

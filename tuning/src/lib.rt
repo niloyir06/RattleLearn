@@ -10,8 +10,9 @@ ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
 
 use math::F;
-use model::{Estimator, Score, Weighted};
+use model::{Clusterer, Estimator, Predictor, Score, Weighted};
 use selection::{cross_val_score, cross_val_score_weighted};
+use separation::silhouette_score;
 
 /// The mean of the scores on all folds. It is a NaN if there was no good model for one of them.
 pub fn mean_score(scores: &[Option<F>]) -> F
@@ -180,4 +181,62 @@ pub fn grid_search_weighted<E: Weighted, S: Score<E::Target>>(
     let best = best_of(&means, score.is_loss());
     let model = if best < candidates.len() { candidates[best].fit_weighted(rows, targets, weights, width) } else { None };
     Found { best, means, model }
+}
+
+/// How well each of these groupings separates the rows: the mean silhouette, from -1 to 1, where more is better. It is a NaN
+/// for less than two groups, and if each row is a group. A list of labels has one for each row.
+///
+/// With `best_of` this chooses how many clusters to take from a `Hierarchy`, which has to be found only once for that.
+pub fn silhouette_scores(rows: &[Vec<F>], labelings: &[Vec<usize>], threads: usize) -> Vec<F>
+    ensures { result ≡ map (specs.silhouette_of rows.now) labelings.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = Vec::with_capacity(labelings.len());
+    for labels in labelings {
+        out.push(match silhouette_score(rows, labels, threads) {
+            Some(score) => score,
+            None => F::new(f64::NAN),
+        });
+    }
+    out
+}
+
+/// What a search over clusterers has found: the place of the best candidate, and for each the mean silhouette, the model,
+/// and the group of each row.
+#[derive(Drop)]
+pub struct Groupings<M: Drop> {
+    pub best: usize,
+    pub scores: Vec<F>,
+    pub models: Vec<M>,
+    pub labels: Vec<Vec<usize>>,
+}
+
+/// Fits each candidate to all rows, and chooses the one whose groups have the greatest mean silhouette. It is the first of
+/// them if there are several. This is how to choose how many clusters `KMeans` should find.
+pub fn cluster_search<C: Clusterer>(candidates: &[C], rows: &[Vec<F>], width: usize, threads: usize) -> Groupings<C::Model>
+    ensures models { result.models ≡ map (specs.model_of C-Clusterer.grouped rows.now width) candidates.now }
+    ensures labels { result.labels ≡ map (specs.labels_of C-Model-Predictor.answer rows.now) result.models }
+    ensures scores { result.scores ≡ map (specs.silhouette_of rows.now) result.labels }
+    ensures best { result.best ≡ specs.best_of false result.scores }
+    total_if {
+        (2 < this-call.lock_limit)
+          × ((candidate : _) → C-Clusterer.fit-total_if this-call candidate rows width)
+          × ((model : _) → C-Model-Predictor.predict_all-total_if this-call model rows)
+    }
+    panics_only_if {
+        ((candidate : _) × C-Clusterer.fit-allows this-call candidate rows width panic)
+          ⊎ ((model : _) × C-Model-Predictor.predict_all-allows this-call model rows panic)
+    }
+{
+    let mut models = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        models.push(candidate.fit(rows, width));
+    }
+    let mut labels = Vec::with_capacity(models.len());
+    for model in &models {
+        labels.push(model.predict_all(rows));
+    }
+    let scores = silhouette_scores(rows, &labels, threads);
+    let best = best_of(&scores, false);
+    Groupings { best, scores, models, labels }
 }

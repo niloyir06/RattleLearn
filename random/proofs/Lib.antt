@@ -4,6 +4,7 @@ pub mod Ring
 pub mod Steps
 
 from Rattle.random.crate.needs use
+    draw-returns-clause-same-goal,
     impl-Random-below-known-10, impl-Random-below-known-14, impl-Random-below-loop-tries-preserved-goal, impl-Random-below-returns-clause-rest-goal, impl-Random-below-returns-goal,
     impl-Random-below-returns-then-drawn-top-clause-rest-goal, impl-Random-below-returns-then-drawn-top-goal,
     impl-Random-new-loop-i-preserved-goal, impl-Random-new-returns-goal, impl-Random-next-returns-clause-rest-goal,
@@ -16,7 +17,7 @@ from Rattle.math.specs.Tables use table_done, table_push
 from RattleGenerated.Prelude use inl, inr
 use std.List.Perm
 from std.List use Perm, [], ◌∷◌, append-nil, append_assoc
-from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.Path use ap, refl, subst, sym, transport, ◌∙◌
 use Rattle.random.specs as specs
 from Rattle.random.specs use below, drawn, fresh, output, shuffled, shuffled_from, swapped, tempered, window
 from RattleGenerated.Prelude use Some, bit_and, bit_xor, drop, length, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
@@ -202,3 +203,14 @@ pub impl-Random-order-returns-clause-same {𝓁} : impl-Random-order-returns-cla
 impl-Random-order-returns-clause-same known =
   subst (λ xs. Perm known.borrow-deref_mut.new xs) (filled_is known)
     (subst (λ xs. Perm xs known.deref_mut.result.old) (sym (given_back known)) known.shuffle.ensures.same)
+
+pub draw-returns-clause-same {𝓁} : draw-returns-clause-same-goal {𝓁}
+draw-returns-clause-same known = elim known.if-i-len.branch [
+    inl way ↦
+      let old_is : way.deref_mut.result.old ≡ known.args.order.old = grind_qf only (way.deref_mut.ensures) in
+      let new_is : known.args.order.new ≡ way.deref_mut.result.new = grind_qf only (way.deref_mut.ensures) in
+      let swap = way.swap.ensures.value in
+      let is = swapped_is way.deref_mut.result.old way.deref_mut.result.new known.args.i way.other.result swap.0 swap.1 swap.2 swap.3 swap.4 in
+      transport (λ k. Perm (sym new_is k) (old_is k)) is.1
+  | inr way ↦ subst (λ l. Perm l known.args.order.old) (sym way.end-order) (Perm.refl known.args.order.old)
+  ]

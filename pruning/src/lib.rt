@@ -1,0 +1,160 @@
+//! At which values of `alpha` a tree loses its next branch, as `cost_complexity_pruning_path` in scikit-learn tells. These are
+//! what a grid search over `alpha` should choose from, since any other value gives one of the same trees.
+//!
+//! scikit-learn looks for the weakest branch of the whole tree, cuts it off, and begins again. This goes once from the
+//! leaves to the root. The steps of a branch are those of its two halves in the order of their `alpha`, up to the one at
+//! which the branch itself is no longer worth its leaves.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use algebra::line;
+use fixed::value;
+use forest::{pulls, unit_of};
+use math::{F, item, weighed_mean};
+use number_tree::{kinds, marks};
+use random::mix;
+use tree::{Limits, Mark, Plan, Tree, at_most, beyond, grow, heft, loaded, marks_at, tidy_columns, weighed_marks, worth};
+
+/// What one step takes from a tree: how many leaves, and what they were worth beyond the leaf that takes their place. It is
+/// taken when each leaf has to bring more than `price`.
+#[derive(Clone, Copy)]
+pub struct Step {
+    pub price: F,
+    pub worth: F,
+    pub leaves: F,
+}
+
+/// A tree's leaves, what they are worth together, and the steps until just one is left.
+#[derive(Drop)]
+pub struct Path {
+    pub worth: F,
+    pub leaves: F,
+    pub steps: Vec<Step>,
+}
+
+/// The steps of two branches in the order of their prices. Of equal ones the first branch's comes first.
+pub fn merged(a: &[Step], b: &[Step]) -> Vec<Step>
+    ensures { result ≡ specs.merged a.now b.now }
+{
+    let mut out = Vec::with_capacity(a.len());
+    let mut i = 0;
+    let mut j = 0;
+    'both: while i < a.len() && j < b.len() {
+        if a[i].price <= b[j].price {
+            out.push(a[i]);
+            i += 1;
+        } else {
+            out.push(b[j]);
+            j += 1;
+        }
+    }
+    'first: while i < a.len() {
+        out.push(a[i]);
+        i += 1;
+    }
+    'second: while j < b.len() {
+        out.push(b[j]);
+        j += 1;
+    }
+    out
+}
+
+/// The steps of a node, given those of its branches. `alone` is what it is worth as a leaf, and `worth` what its leaves are
+/// worth. The last step makes it a leaf.
+pub fn folded(alone: F, worth: F, leaves: F, steps: &[Step]) -> Vec<Step>
+    ensures { result ≡ specs.folded alone worth leaves steps.now }
+{
+    let mut out = Vec::with_capacity(steps.len());
+    let mut worth = worth;
+    let mut leaves = leaves;
+    for &step in steps {
+        if (worth - alone) / (leaves - F::new(1.0)) <= step.price {
+            break;
+        }
+        out.push(step);
+        worth = worth - step.worth;
+        leaves = leaves - step.leaves;
+    }
+    let price = (worth - alone) / (leaves - F::new(1.0));
+    out.push(Step { price, worth: worth - alone, leaves: leaves - F::new(1.0) });
+    out
+}
+
+/// The path of a tree that was grown for these samples.
+pub fn path(cols: &[Vec<F>], marks: &[Mark], classes: usize, tree: &Tree, places: &[usize]) -> Path
+    ensures { result ≡ specs.path cols.now marks.now classes tree.now places.now }
+{
+    let alone = worth(&marks_at(marks, places), classes);
+    match tree {
+        Tree::Leaf(_) => Path { worth: alone, leaves: F::new(1.0), steps: Vec::new() },
+        Tree::Split(feature, threshold, left, right) => {
+            let col = line(cols, *feature);
+            let lower = path(cols, marks, classes, left, &at_most(col, places, *threshold));
+            let upper = path(cols, marks, classes, right, &beyond(col, places, *threshold));
+            let both = lower.worth + upper.worth;
+            let leaves = lower.leaves + upper.leaves;
+            Path { worth: both, leaves, steps: folded(alone, both, leaves, &merged(&lower.steps, &upper.steps)) }
+        }
+    }
+}
+
+/// The path of the tree that such a plan grows for some marks, as values of `alpha`. A pull counts in units that are `rise`
+/// times as fine as those of the weights.
+pub fn alphas(cols: &[Vec<F>], marks: &[Mark], kinds: &[usize], classes: usize, plan: Plan, rise: F) -> Vec<F>
+    ensures { result ≡ specs.alphas cols.now marks.now kinds.now classes plan rise }
+{
+    let places = loaded(marks);
+    let limits = Limits { classes, least: plan.least, split: plan.split, tries: plan.tries };
+    let grown = grow(cols, marks, kinds, &places, limits, plan.depth, mix(plan.seed as u64));
+    let whole = value(heft(marks));
+    let mut out = Vec::new();
+    out.push(F::new(0.0));
+    for step in &path(cols, marks, classes, &grown, &places).steps {
+        out.push(step.price / rise / rise / whole);
+    }
+    out
+}
+
+/// For the tree for classes that `tree::fit_weighted` grows: 0, and the `alpha` of each step. The plan's own `alpha` doesn't
+/// matter. To let all rows count alike, give each the weight 1.
+pub fn class_steps(rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize, classes: usize, plan: Plan) -> Vec<F>
+    ensures { result ≡ specs.class_steps rows.now labels.now weights.now width classes plan }
+{
+    alphas(&tidy_columns(rows, width), &weighed_marks(labels, weights, rows.len()), labels, classes, plan, F::new(1.0))
+}
+
+/// The same for the tree for numbers that `number_tree::fit` grows.
+pub fn number_steps(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, plan: Plan) -> Vec<F>
+    ensures { result ≡ specs.number_steps rows.now targets.now weights.now width plan }
+{
+    let pulls = pulls(targets, weights, weighed_mean(weights, targets));
+    let scale = unit_of(&pulls);
+    let unit = unit_of(weights);
+    alphas(&tidy_columns(rows, width), &marks(&pulls, weights, scale, unit), &kinds(targets), 1, plan, scale / unit)
+}
+
+/// A value of `alpha` for each tree of a path, for a grid search: 0 for the whole tree, and otherwise the geometric mean of
+/// the steps before and after it. For the last tree, a single leaf, it is twice the last step. A step itself wouldn't do,
+/// since rounding would decide which of two trees it gives.
+///
+/// A large tree has more steps than anyone wants to try. So of more than `most` values, this gives at most `most`, evenly spread
+/// over the path, with the first and the last one among them. A `most` below 2 counts as 2.
+pub fn candidates(steps: &[F], most: usize) -> Vec<F>
+    ensures { result ≡ specs.candidates steps.now most }
+{
+    let mut out = Vec::new();
+    if steps.len() == 0 {
+        return out;
+    }
+    let last = steps.len() - 1;
+    let gaps = if most < 2 { 1 } else { most - 1 };
+    let stride = if last <= gaps { 1 } else { (last - 1) / gaps + 1 };
+    let mut i = 0;
+    while i < last {
+        out.push(item(steps, i).sqrt() * item(steps, i + 1).sqrt());
+        i += stride;
+    }
+    out.push(item(steps, last) * F::new(2.0));
+    out
+}

@@ -22,6 +22,7 @@ use algebra::{columns, line};
 use math::{F, argmax, item, maximum, sum};
 use fixed::{scale_for, value, whole};
 use neighbors::{items_at, label_at};
+use random::{draw, mix};
 
 ghost { from std.List use map };
 
@@ -42,12 +43,40 @@ pub struct Mark {
     pub load: u64,
 }
 
-/// The number of classes, how many samples each side of a cut has to have at least, and how many a node has to have to be cut.
+/// How a single tree grows, and how it is pruned.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    /// The greatest depth. The root is at depth 0.
+    pub depth: usize,
+    /// How many samples each leaf has at least. This is `min_samples_leaf`. 0 is the same as 1.
+    pub least: usize,
+    /// How many samples a node has at least, for it to be cut. This is `min_samples_split`. 0 is the same as 2.
+    pub split: usize,
+    /// How many random features each cut may choose from. This is `max_features`. If none of them allows a cut, more are
+    /// tried, one after the other. 0 is the same as 1. With as many as there are, or more, nothing is random.
+    pub tries: usize,
+    /// By how much a node has to lower what is left to explain for each leaf that it adds: the Gini index of all, or their mean
+    /// squared error. This is `ccp_alpha`. 0 prunes nothing.
+    pub alpha: F,
+    /// What the random features depend on.
+    pub seed: u32,
+}
+
+/// What `grow` has to know of a plan, and the number of classes.
 #[derive(Clone, Copy)]
 pub struct Limits {
     pub classes: usize,
     pub least: usize,
     pub split: usize,
+    pub tries: usize,
+}
+
+/// The best cut by one feature: how good it is, and the place in the list of the sample whose value it comes after.
+#[derive(Clone, Copy)]
+pub struct Pick {
+    pub score: F,
+    pub feature: usize,
+    pub at: usize,
 }
 
 /// A pruned tree with what `worth` says of its leaves together, and how many they are.
@@ -433,7 +462,73 @@ pub fn has_cut(scores: &[F]) -> bool
     F::new(f64::NEG_INFINITY) < maximum(scores)
 }
 
-/// `grow`, given the places in the order of each feature. `scratch` gets overwritten.
+/// What stands for no cut at all.
+pub fn no_pick() -> Pick
+    ensures { result ≡ specs.no_pick }
+{
+    Pick { score: F::new(f64::NEG_INFINITY), feature: 0, at: 0 }
+}
+
+/// The best cut by one feature, given the places in another order, in which its values should fall.
+pub fn pick_by(
+    cols: &[Vec<F>],
+    marks: &[Mark],
+    places: &[usize],
+    order: &[usize],
+    limits: Limits,
+    feature: usize,
+    scratch: &mut Vec<F>,
+) -> Pick
+    ensures { specs.Moved order.now places.now → result ≡ specs.pick_by cols.now marks.now places.now limits feature }
+{
+    let scores = quick_scores(line(cols, feature), marks, places, order, limits, scratch);
+    Pick { score: maximum(&scores), feature, at: argmax(&scores) }
+}
+
+/// The best cut by any feature, given the places in the order of each.
+pub fn first_pick(
+    cols: &[Vec<F>],
+    marks: &[Mark],
+    places: &[usize],
+    orders: &[Vec<usize>],
+    limits: Limits,
+    scratch: &mut Vec<F>,
+) -> Pick
+    ensures {
+        specs.Orders orders.now places.now × (length orders.now ≡ length cols.now)
+          → result ≡ specs.first_pick cols.now marks.now places.now limits
+    }
+{
+    let scores = feature_scores(cols, marks, places, orders, limits, scratch);
+    if !has_cut(&scores) {
+        return no_pick();
+    }
+    let feature = argmax(&scores);
+    pick_by(cols, marks, places, order_at(orders, feature), limits, feature, scratch)
+}
+
+/// The best cut by one of `limits.tries` random features, or by the first one after them that allows a cut.
+pub fn random_pick(cols: &[Vec<F>], marks: &[Mark], places: &[usize], limits: Limits, key: u64, scratch: &mut Vec<F>) -> Pick
+    ensures { result ≡ specs.random_pick cols.now marks.now places.now limits key }
+{
+    let count = cols.len();
+    let mut order = self::places(count);
+    let base = mix(key.wrapping_add(3));
+    let mut best = no_pick();
+    let mut i = 0;
+    while (i < count) && ((i < limits.tries) || !(F::new(f64::NEG_INFINITY) < best.score)) {
+        draw(&mut order, base, i);
+        let feature = label_at(&order, i);
+        let next = pick_by(cols, marks, places, &falling(line(cols, feature), places), limits, feature, scratch);
+        if best.score < next.score {
+            best = next;
+        }
+        i += 1;
+    }
+    best
+}
+
+/// `grow`, given the places in the order of each feature if all features are tried. `scratch` gets overwritten.
 pub fn grow_from(
     cols: &[Vec<F>],
     marks: &[Mark],
@@ -442,38 +537,53 @@ pub fn grow_from(
     orders: &[Vec<usize>],
     limits: Limits,
     depth: usize,
+    key: u64,
     scratch: &mut Vec<F>,
 ) -> Tree
     ensures {
-        specs.Orders orders.now places.now × (length orders.now ≡ length cols.now)
-          → result ≡ specs.grow cols.now marks.now kinds.now limits depth places.now
+        (length cols.now ≤ limits.tries → specs.Orders orders.now places.now × (length orders.now ≡ length cols.now))
+          → result ≡ specs.grow cols.now marks.now kinds.now limits depth key places.now
     }
 {
     if (depth == 0) || (places.len() < limits.split) || is_pure(kinds, places) {
         return Tree::Leaf(shares(&marks_at(marks, places), limits.classes));
     }
-    let scores = feature_scores(cols, marks, places, orders, limits, scratch);
-    if !has_cut(&scores) {
+    let pick = if limits.tries < cols.len() {
+        random_pick(cols, marks, places, limits, key, scratch)
+    } else {
+        first_pick(cols, marks, places, orders, limits, scratch)
+    };
+    if !(F::new(f64::NEG_INFINITY) < pick.score) {
         return Tree::Leaf(shares(&marks_at(marks, places), limits.classes));
     }
-    let feature = argmax(&scores);
-    let col = line(cols, feature);
-    let best = argmax(&quick_scores(col, marks, places, order_at(orders, feature), limits, scratch));
-    let threshold = threshold_at(col, places, best);
+    let col = line(cols, pick.feature);
+    let threshold = threshold_at(col, places, pick.at);
     let lower = at_most(col, places, threshold);
     let upper = beyond(col, places, threshold);
-    let left = grow_from(cols, marks, kinds, &lower, &orders_at_most(col, orders, threshold), limits, depth - 1, scratch);
-    let right = grow_from(cols, marks, kinds, &upper, &orders_beyond(col, orders, threshold), limits, depth - 1, scratch);
-    Tree::Split(feature, threshold, Box::new(left), Box::new(right))
+    let (low_key, high_key) = (mix(key.wrapping_add(1)), mix(key.wrapping_add(2)));
+    let low_orders = orders_at_most(col, orders, threshold);
+    let left = grow_from(cols, marks, kinds, &lower, &low_orders, limits, depth - 1, low_key, scratch);
+    let high_orders = orders_beyond(col, orders, threshold);
+    let right = grow_from(cols, marks, kinds, &upper, &high_orders, limits, depth - 1, high_key, scratch);
+    Tree::Split(pick.feature, threshold, Box::new(left), Box::new(right))
 }
 
-/// Grows a tree of at most this depth for some samples. Of equally good cuts it takes the first feature's first one. A
-/// node whose samples are all of one kind stays a leaf.
-pub fn grow(cols: &[Vec<F>], marks: &[Mark], kinds: &[usize], places: &[usize], limits: Limits, depth: usize) -> Tree
-    ensures { result ≡ specs.grow cols.now marks.now kinds.now limits depth places.now }
+/// Grows a tree of at most this depth for some samples. Of equally good cuts it takes the first feature's first one, or if
+/// features are random, that of the one that was tried first. A node whose samples are all of one kind stays a leaf.
+pub fn grow(
+    cols: &[Vec<F>],
+    marks: &[Mark],
+    kinds: &[usize],
+    places: &[usize],
+    limits: Limits,
+    depth: usize,
+    key: u64,
+) -> Tree
+    ensures { result ≡ specs.grow cols.now marks.now kinds.now limits depth key places.now }
 {
     let mut scratch = tidied(line(cols, 0));
-    grow_from(cols, marks, kinds, places, &all_falling(cols, places), limits, depth, &mut scratch)
+    let orders = if limits.tries < cols.len() { Vec::new() } else { all_falling(cols, places) };
+    grow_from(cols, marks, kinds, places, &orders, limits, depth, key, &mut scratch)
 }
 
 /// The numbers below `count`.
@@ -594,38 +704,31 @@ pub fn pruned(cols: &[Vec<F>], marks: &[Mark], classes: usize, bar: F, tree: Tre
     if F::new(0.0) < bar { trim(cols, marks, classes, bar, &tree, places).tree } else { tree }
 }
 
-/// Grows a tree of at most this depth for all samples, with at least `limits.least` of them in each leaf, and prunes it.
-///
-/// A node stays if it lowers the Gini index of all by more than `alpha` for each leaf that it adds. With 0 all stay.
-pub fn fit(rows: &[Vec<F>], labels: &[usize], width: usize, limits: Limits, depth: usize, alpha: F) -> Tree
-    ensures { result ≡ specs.fit rows.now labels.now width limits depth alpha }
+/// Grows a tree for some marks as planned, and prunes it. A pull counts in units that
+/// are `rise` times as fine as those of the weights.
+pub fn taught(cols: &[Vec<F>], marks: &[Mark], kinds: &[usize], classes: usize, plan: Plan, rise: F) -> Tree
+    ensures { result ≡ specs.taught cols.now marks.now kinds.now classes plan rise }
 {
-    let marks = plain_marks(labels, rows.len());
-    let cols = tidy_columns(rows, width);
-    let places = loaded(&marks);
-    let grown = grow(&cols, &marks, labels, &places, limits, depth);
-    pruned(&cols, &marks, limits.classes, alpha * value(heft(&marks)), grown, &places)
+    let places = loaded(marks);
+    let limits = Limits { classes, least: plan.least, split: plan.split, tries: plan.tries };
+    let grown = grow(cols, marks, kinds, &places, limits, plan.depth, mix(plan.seed as u64));
+    pruned(cols, marks, classes, plan.alpha * rise * rise * value(heft(marks)), grown, &places)
+}
+
+/// Grows a tree for all samples as planned, and prunes it.
+pub fn fit(rows: &[Vec<F>], labels: &[usize], width: usize, classes: usize, plan: Plan) -> Tree
+    ensures { result ≡ specs.fit rows.now labels.now width classes plan }
+{
+    taught(&tidy_columns(rows, width), &plain_marks(labels, rows.len()), labels, classes, plan, F::new(1.0))
 }
 
 /// The same with a weight for each sample. One that weighs nothing is as good as not there.
 ///
 /// The weights should be 0 or more, with a sum that is neither 0 nor infinite, as `weighing::usable` tests.
-pub fn fit_weighted(
-    rows: &[Vec<F>],
-    labels: &[usize],
-    weights: &[F],
-    width: usize,
-    limits: Limits,
-    depth: usize,
-    alpha: F,
-) -> Tree
-    ensures { result ≡ specs.fit_weighted rows.now labels.now weights.now width limits depth alpha }
+pub fn fit_weighted(rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize, classes: usize, plan: Plan) -> Tree
+    ensures { result ≡ specs.fit_weighted rows.now labels.now weights.now width classes plan }
 {
-    let marks = weighed_marks(labels, weights, rows.len());
-    let cols = tidy_columns(rows, width);
-    let places = loaded(&marks);
-    let grown = grow(&cols, &marks, labels, &places, limits, depth);
-    pruned(&cols, &marks, limits.classes, alpha * value(heft(&marks)), grown, &places)
+    taught(&tidy_columns(rows, width), &weighed_marks(labels, weights, rows.len()), labels, classes, plan, F::new(1.0))
 }
 
 impl Tree {

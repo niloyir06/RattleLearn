@@ -28,7 +28,7 @@ from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, T
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
 from sklearn.metrics import (
-    accuracy_score, adjusted_rand_score, calinski_harabasz_score, confusion_matrix, davies_bouldin_score, mean_squared_error,
+    accuracy_score, adjusted_mutual_info_score, adjusted_rand_score, calinski_harabasz_score, confusion_matrix, davies_bouldin_score, mean_squared_error,
     normalized_mutual_info_score, r2_score, roc_auc_score, silhouette_samples,
 )
 from sklearn.multiclass import OneVsRestClassifier
@@ -320,7 +320,7 @@ def tree(d, program):
         return [fit, use], guess
 
     def mine(guess, threads):
-        times, words = ours(program, "tree", WIDTH, CLASSES, 5, matrix(d.x), counts(d.classes))
+        times, words = ours(program, "tree", WIDTH, CLASSES, 5, WIDTH, matrix(d.x), counts(d.classes))
         return times, agreement(ints(words), guess, 0.9)
     return ["DecisionTreeClassifier fit", "DecisionTreeClassifier predict"], theirs, mine
 
@@ -332,9 +332,32 @@ def tree_numbers(d, program):
         return [fit, use], guess
 
     def mine(guess, threads):
-        times, words = ours(program, "tree-numbers", WIDTH, 5, matrix(d.x), vector(d.y))
+        times, words = ours(program, "tree-numbers", WIDTH, 5, WIDTH, matrix(d.x), vector(d.y))
         return times, np.mean(np.abs(floats(words) - guess) <= 1e-9 * np.abs(guess).max()) > 0.9
     return ["DecisionTreeRegressor fit", "DecisionTreeRegressor predict"], theirs, mine
+
+
+def tree_some(d, program):
+    def theirs():
+        fit, model = timed(lambda: DecisionTreeClassifier(max_features=4, random_state=0).fit(d.x, d.classes))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "tree", WIDTH, CLASSES, 999, 4, matrix(d.x), counts(d.classes))
+        return times, agreement(ints(words), guess, 1)
+    return ["DecisionTreeClassifier, 4 features per cut, fit", "DecisionTreeClassifier, 4 features per cut, predict"], theirs, mine
+
+
+def tree_steps(d, program):
+    def theirs():
+        find, path = timed(lambda: DecisionTreeRegressor(max_depth=12, random_state=0).cost_complexity_pruning_path(d.x, d.y))
+        return [find], path.ccp_alphas
+
+    def mine(alphas, threads):
+        times, words = ours(program, "tree-steps", WIDTH, 12, matrix(d.x), vector(d.y))
+        return times, abs(floats(words).max() / alphas.max() - 1) < 1e-6
+    return ["cost_complexity_pruning_path, depth 12"], theirs, mine
 
 
 def about_as_good(mine, theirs, slack=0.02):
@@ -581,12 +604,14 @@ def groups(d, program, kinds=8):
     def theirs():
         rand, first = timed(lambda: adjusted_rand_score(truth, guess))
         told, second = timed(lambda: normalized_mutual_info_score(truth, guess))
-        return [rand, told], [first, second]
+        adjusted, third = timed(lambda: adjusted_mutual_info_score(truth, guess))
+        return [rand, told, adjusted], [first, second, third]
 
     def mine(result, threads):
         times, words = ours(program, "agreement", counts(truth), counts(guess))
-        return times, close(floats(words), result, 1e-11)
-    return [f"adjusted_rand_score, {kinds} groups", f"normalized_mutual_info_score, {kinds} groups"], theirs, mine
+        return times, close(floats(words), result, 1e-10)
+    return [f"adjusted_rand_score, {kinds} groups", f"normalized_mutual_info_score, {kinds} groups",
+            f"adjusted_mutual_info_score, {kinds} groups"], theirs, mine
 
 
 def many_groups(d, program):
@@ -636,6 +661,7 @@ OPERATIONS = {
     scaler: 100_000, classification: 100_000, regression: 100_000, squares: 100_000, ridge: 100_000,
     logistic: 100_000, neighbors: 100_000, neighbors_few: 100_000, neighbors_many: 100_000, neighbors_close: 100_000, kmeans: 100_000,
     kmeans_starts: 100_000, kmeans_weighted: 100_000, bayes: 100_000, tree: 100_000, tree_numbers: 100_000,
+    tree_some: 100_000, tree_steps: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
     mixed: 10_000, texts: 10_000, text_classes: 10_000, text_pairs: 10_000,

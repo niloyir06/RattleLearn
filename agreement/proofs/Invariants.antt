@@ -1,9 +1,12 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.agreement.crate.given use counts-given, spread-given
+from Rattle.agreement.crate.given use by_chance-given, counts-given, expected_mutual_info-given, log_factorials-given, spread-given, tallied-given
 use Rattle.agreement.specs as specs
-from RattleGenerated.Prelude use ◌++◌, ◌≡◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌
+from Rattle.math.specs use sum, sum_from
+from Rattle.math.specs.Tables use over, table
+from RattleGenerated.Prelude use drop, length, ◌++◌, ◌≡◌, ◌≤◌
 from std.List use map
 
 abbrev pub counts {𝓁} : counts-given {𝓁, _}
@@ -11,3 +14,32 @@ counts = record { loop-size = λ now. now.out ++ specs.counts now.size-iterator 
 
 abbrev pub spread {𝓁} : spread-given {𝓁, _}
 spread = record { loop-size = λ now. now.out ++ map (specs.part now.rows) now.size-iterator ≡ map (specs.part now.rows) now.sizes.now }
+
+abbrev pub log_factorials {𝓁} : log_factorials-given {𝓁, _}
+log_factorials = record {
+  loop-i = λ now. (now.i ≤ now.top)
+    × (now.out ++ specs.log_factorials_from (now.top - now.i) (now.i + 1) now.total now.lost ≡ specs.log_factorials now.top);
+  loop-i-measure = λ now. now.top - now.i;
+}
+
+abbrev pub by_chance {𝓁} : by_chance-given {𝓁, _}
+by_chance = record {
+  shared = λ now. (now.k ≤ now.steps)
+    × (sum_from now.total
+          (over (λ k. specs.if_shared now.a now.b now.rows now.logs.now (specs.fewest now.a now.b now.rows + k)) now.k (suc now.steps - now.k))
+        ≡ specs.by_chance now.a now.b now.rows now.logs.now);
+  shared-measure = λ now. now.steps - now.k;
+}
+
+abbrev pub tallied {𝓁} : tallied-given {𝓁, _}
+tallied = record {
+  loop-i = λ now. now.out ++ specs.tallies (drop now.i now.levels) (drop now.i now.runs) ≡ specs.tallies now.levels now.runs;
+  loop-i-measure = λ now. length now.levels - now.i;
+}
+
+abbrev pub expected_mutual_info {𝓁} : expected_mutual_info-given {𝓁, _}
+expected_mutual_info = record {
+  loop-a = λ now. specs.expected_from now.rows now.logs now.total now.a-iterator now.second ≡ specs.expected now.args.first.now now.args.second.now now.rows;
+  loop-b = λ now. specs.expected_row now.rows now.logs now.total now.a now.b-iterator
+    ≡ specs.expected_row now.rows now.logs now.total-initial now.a now.second;
+}

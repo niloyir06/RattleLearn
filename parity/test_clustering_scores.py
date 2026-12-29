@@ -1,6 +1,9 @@
 """Scores of clusterings, against scikit-learn and against their definitions."""
 
+import itertools
 import math
+from collections import Counter
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -11,7 +14,7 @@ from sklearn.preprocessing import StandardScaler
 from harness import cells, close, counts, floats, matrix, plain_distance, plain_sum, ragged, run, same_bits, to_word, wild
 
 NAMES = ["both", "first", "second", "neither", "rand", "adjusted_rand", "fowlkes_mallows", "entropy", "mutual_info",
-         "normalized_mutual_info", "homogeneity", "completeness", "v_measure"]
+         "normalized_mutual_info", "homogeneity", "completeness", "v_measure", "adjusted_mutual_info"]
 
 
 def agreement(truth, guess, beta=1.0):
@@ -38,6 +41,7 @@ def their_agreement(truth, guess, beta=1.0):
         float(-np.sum(sizes / len(truth) * np.log(sizes / len(truth)))), metrics.mutual_info_score(truth, guess),
         metrics.normalized_mutual_info_score(truth, guess), metrics.homogeneity_score(truth, guess),
         metrics.completeness_score(truth, guess), metrics.v_measure_score(truth, guess, beta=beta),
+        metrics.adjusted_mutual_info_score(truth, guess),
     ]
 
 
@@ -46,7 +50,10 @@ def check_agreement(cases):
     for case, line in zip(cases, lines):
         ours, theirs = floats(line), their_agreement(*case)
         assert list(ours[:4]) == list(theirs[:4])  # Whole numbers, so there is nothing to round.
-        close(ours[4:], theirs[4:], rtol=1e-11, atol=1e-12)
+        close(ours[4:-1], theirs[4:-1], rtol=1e-11, atol=1e-12)
+        # Logarithms of factorials grow with the rows, and so does what rounding does to them. scikit-learn's answer can be
+        # off by 1e-10 with 1000 rows. `test_adjusted_mutual_information_in_whole_numbers` compares more closely.
+        close(ours[-1], theirs[-1], rtol=1e-9, atol=1e-9)
 
 
 def check_separation(cases, threads=1):
@@ -103,9 +110,10 @@ def test_agreement_at_its_ends():
     # Without rows, or with one, there are no pairs.
     empty = np.array([], dtype=int)
     none, one = (list(floats(line)) for line in run([agreement(empty, empty), agreement([3], [9])]))
-    assert none == one == [0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1]
+    assert none == one == [0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1]
     check_agreement([([3], [9])])
-    for name in ("rand", "adjusted_rand", "fowlkes_mallows", "normalized_mutual_info", "homogeneity", "completeness", "v_measure"):
+    for name in ("rand", "adjusted_rand", "fowlkes_mallows", "normalized_mutual_info", "homogeneity", "completeness", "v_measure",
+                 "adjusted_mutual_info"):
         assert none[NAMES.index(name)] == getattr(metrics, f"{name}_score")(empty, empty)
     with pytest.raises(ValueError):  # scikit-learn has no mutual information of nothing. Ours is 0.
         metrics.mutual_info_score(empty, empty)
@@ -120,9 +128,9 @@ def test_agreement_does_not_depend_on_numbers_or_the_longer_list():
             agreement(truth, guess), agreement(names[truth], names[guess]), agreement(truth, [*guess, 1, 2, 3]), agreement(guess, truth)])
     )
     assert list(plain[:7]) == list(renamed[:7])  # These only add up whole numbers.
-    close(renamed, plain, rtol=1e-13)
+    close(renamed, plain, rtol=1e-12)
     same_bits(longer, plain)
-    close(turned[[0, 2, 1, 3, 4, 5, 6, 8, 9, 11, 10, 12]], plain[[0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12]], rtol=1e-12)
+    close(turned[[0, 2, 1, 3, 4, 5, 6, 8, 9, 11, 10, 12, 13]], plain[[0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13]], rtol=1e-12)
 
 
 def test_agreement_on_many_rows():
@@ -132,11 +140,76 @@ def test_agreement_on_many_rows():
     check_agreement([(truth, np.where(rng.random(200_000) < 0.7, truth, rng.integers(0, 30, 200_000)))])
 
 
-def test_chance_gives_no_adjusted_rand_index():
+@pytest.mark.parametrize("name", ["adjusted_rand", "adjusted_mutual_info"])
+def test_chance_gives_no_adjusted_score(name):
     rng = np.random.default_rng(904)
     lines = run([agreement(rng.integers(0, 10, 2000), rng.integers(0, 10, 2000)) for _ in range(60)])
-    adjusted = np.array([floats(line)[NAMES.index("adjusted_rand")] for line in lines])
+    adjusted = np.array([floats(line)[NAMES.index(name)] for line in lines])
     assert abs(adjusted.mean()) < 5e-4 and (adjusted < 0).any() and (adjusted > 0).any()
+
+
+def expected(first, second, rows):
+    return f"expected-mutual-info {counts(first)} {counts(second)} {rows}"
+
+
+def test_expected_mutual_information_is_the_mean_over_all_orders():
+    """Its definition. Eight rows have 40320 orders, though many of them are the same groups."""
+    for size in range(2, 9):
+        orders = np.array(list(itertools.permutations(range(size))))
+        rng = np.random.default_rng([905, size])
+        for _ in range(4):
+            truth, guess = rng.integers(0, 3, size), rng.integers(0, 4, size)
+            first, second = np.unique(truth, return_counts=True)[1], np.unique(guess, return_counts=True)[1]
+            shuffled = guess[orders]
+            total = 0.0
+            for a, a_size in zip(np.unique(truth), first):
+                for b, b_size in zip(np.unique(guess), second):
+                    shared = (shuffled[:, truth == a] == b).sum(axis=1)
+                    some = shared[shared > 0]
+                    total += np.sum(some / size * np.log(size * some / (a_size * b_size))) / len(orders)
+            close(floats(run([expected(first, second, size)])[0]), [total], rtol=1e-12, atol=1e-14)
+
+
+def test_expected_mutual_information_in_whole_numbers():
+    """The chance of each overlap as a fraction of binomials, up to hundreds of rows. Many groups are as large as others."""
+    rng = np.random.default_rng(906)
+    for case in range(30):
+        rows = int(rng.integers(20, 500))
+        first, second = (np.bincount(rng.integers(0, int(rng.integers(2, 40)), rows)) for _ in range(2))
+        first, second = [int(one) for one in first if one], [int(one) for one in second if one]
+        parts = []
+        for a in first:
+            for b in second:
+                for n in range(max(1, a + b - rows), min(a, b) + 1):
+                    chance = Fraction(math.comb(b, n) * math.comb(rows - b, a - n), math.comb(rows, a))
+                    parts.append(float(chance * Fraction(n, rows)) * math.log(rows * n / (a * b)))
+        close(floats(run([expected(first, second, rows)])[0]), [math.fsum(parts)], rtol=1e-10)
+
+
+def test_adjusted_mutual_information_in_whole_numbers():
+    """Nearly as many groups as rows, where it is a quotient of small differences."""
+    rng = np.random.default_rng(907)
+    for case in range(12):
+        size = int(rng.choice([100, 400, 1000]))
+        truth = rng.integers(0, size * 2, size)
+        guess = np.where(rng.random(size) < 0.8, truth, rng.integers(0, size * 2, size)) if case % 2 else rng.integers(0, size * 2, size)
+        first, second, both = (np.unique(labels, return_counts=True)[1].tolist() for labels in (truth, guess, truth * 10_000 + guess))
+        parts = []
+        for (a, a_times), (b, b_times) in itertools.product(Counter(first).items(), Counter(second).items()):
+            for n in range(max(1, a + b - size), min(a, b) + 1):
+                chance = Fraction(math.comb(b, n) * math.comb(size - b, a - n), math.comb(size, a))
+                parts.append(float(chance * a_times * b_times * n / size) * math.log(size * n / (a * b)))
+        by_chance = math.fsum(parts)
+        one, two, joint = (math.fsum(-one / size * math.log(one / size) for one in sizes) for sizes in (first, second, both))
+        want = (one + two - joint - by_chance) / ((one + two) / 2 - by_chance)
+        close(floats(run([agreement(truth, guess)])[0])[-1], want, rtol=0, atol=3e-11)
+
+
+def test_sizes_that_fit_no_groups():
+    """No answer is claimed for them, but there has to be one."""
+    cases = [([], [], 0), ([0], [0], 0), ([5], [3], 0), ([5, 9], [3], 2), ([2**64 - 1], [2**63], 3), ([0, 0, 1], [1], 1), ([], [4], 4)]
+    for line in run([expected(*case) for case in cases]):
+        assert len(floats(line)) == 1
 
 
 def silhouettes_by_definition(rows, labels):

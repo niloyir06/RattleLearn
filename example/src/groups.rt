@@ -5,8 +5,9 @@
 use density::Density;
 use estimators::KMeans;
 use math::F;
-use model::{Clusterer, Grouper, Predictor};
+use model::Grouper;
 use random::Random;
+use tuning::cluster_search;
 
 fn shown(x: F) -> f64 {
     f64::from_bits(x.to_bits())
@@ -25,24 +26,14 @@ fn main() {
     }
 
     // The silhouette needs no truth. The nearer it is to 1, the better the clusters are apart.
-    let mut best: Option<(F, usize, Vec<usize>)> = None;
-    for clusters in 2..8 {
-        let model = KMeans { clusters, rounds: 100, tolerance: F::new(1e-4), tries: 4, starts: 10, seed: 1, threads: 1 }.fit(&rows, 2);
-        let labels = model.predict_all(&rows);
-        match separation::silhouette_score(&rows, &labels, 4) {
-            None => println!("{} clusters: no score", clusters),
-            Some(score) => {
-                println!("{} clusters: silhouette {:.3}", clusters, shown(score));
-                if best.as_ref().map_or(true, |(most, _, _)| *most < score) {
-                    best = Some((score, clusters, labels));
-                }
-            }
-        }
+    let settings = |clusters: usize| KMeans { clusters, rounds: 100, tolerance: F::new(1e-4), tries: 4, starts: 10, seed: 1, threads: 1 };
+    let candidates: Vec<KMeans> = (2..8).map(settings).collect();
+    let found = cluster_search(&candidates, &rows, 2, 4);
+    for (candidate, score) in candidates.iter().zip(&found.scores) {
+        println!("{} clusters: silhouette {:.3}", candidate.clusters, shown(*score));
     }
-    if let Some((_, clusters, labels)) = best {
-        let same = agreement::adjusted_rand_score(&truth, &labels);
-        println!("k-means: {} clusters, adjusted Rand index {:.3}", clusters, shown(same));
-    }
+    let same = agreement::adjusted_mutual_info_score(&truth, &found.labels[found.best]);
+    println!("k-means: {} clusters, adjusted mutual information {:.3}", candidates[found.best].clusters, shown(same));
 
     // DBSCAN finds the number by itself. Points without a cluster are `None`, which `marked` makes a group of its own.
     let labels = kinds::marked(&Density { reach: F::new(0.6), least: 5, threads: 1 }.groups(&rows));

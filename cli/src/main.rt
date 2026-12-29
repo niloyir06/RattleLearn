@@ -474,6 +474,16 @@ fn show_rows(rows: &[Vec<F>]) -> String {
     rows.iter().map(|row| show_all(row)).collect::<Vec<String>>().join(" ")
 }
 
+fn tree_plan(words: &mut Words) -> tree::Plan {
+    let (depth, least, split, tries) = (words.count(), words.count(), words.count(), words.count());
+    tree::Plan { depth, least, split, tries, alpha: words.float(), seed: words.count() as u32 }
+}
+
+/// A tree that isn't pruned, and has nothing random.
+fn whole_tree(depth: usize, least: usize) -> tree::Plan {
+    tree::Plan { depth, least, split: 2, tries: usize::MAX, alpha: F::new(0.0), seed: 0 }
+}
+
 fn forest_plan(words: &mut Words) -> forest::Plan {
     let (trees, depth, least) = (words.count(), words.count(), words.count() as u64);
     let (tries, bins, seed) = (words.count(), words.count(), words.count() as u32);
@@ -776,10 +786,10 @@ fn answer(line: &str) -> String {
             out.join(" ")
         }
         "tree-numbers" => {
-            let (width, depth, least) = (words.count(), words.count(), words.count());
-            let (split, alpha) = (words.count(), words.float());
+            let width = words.count();
+            let plan = tree_plan(&mut words);
             let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
-            let grown = number_tree::fit(&rows, &targets, &weights, width, least, split, depth, alpha);
+            let grown = number_tree::fit(&rows, &targets, &weights, width, plan);
             let mut out = Vec::new();
             for point in &words.matrix() {
                 out.push(show(grown.number(point)));
@@ -787,16 +797,53 @@ fn answer(line: &str) -> String {
             out.push(show_tree(&grown));
             out.join(" ")
         }
+        "number-steps" => {
+            let width = words.count();
+            let plan = tree_plan(&mut words);
+            let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
+            show_all(&pruning::number_steps(&rows, &targets, &weights, width, plan))
+        }
+        "class-steps" => {
+            let (width, classes) = (words.count(), words.count());
+            let plan = tree_plan(&mut words);
+            let (rows, labels, weights) = (words.matrix(), words.counts(), words.floats());
+            show_all(&pruning::class_steps(&rows, &labels, &weights, width, classes, plan))
+        }
+        // Finds by cross-validation how much to prune: the candidates, and then what `search` says.
+        "prune-classes" | "prune-numbers" => {
+            let (width, classes, most) = (words.count(), words.count(), words.count());
+            let plan = tree_plan(&mut words);
+            let (count, folds) = (words.count(), words.counts());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let ones = linear::constant(F::new(1.0), rows.len());
+            let data = Data { width, count, folds, rows, points };
+            if classes == 0 {
+                let targets = words.floats();
+                let alphas = pruning::candidates(&pruning::number_steps(&data.rows, &targets, &ones, width, plan), most);
+                let trees: Vec<DecisionTreeRegressor> =
+                    alphas.iter().map(|&alpha| DecisionTreeRegressor { plan: tree::Plan { alpha, ..plan } }).collect();
+                format!("{} {} {}", alphas.len(), show_all(&alphas), search(&trees, &R2, show, &data, &targets))
+            } else {
+                let labels = words.counts();
+                let alphas = pruning::candidates(&pruning::class_steps(&data.rows, &labels, &ones, width, classes, plan), most);
+                let trees: Vec<DecisionTree> =
+                    alphas.iter().map(|&alpha| DecisionTree { classes, plan: tree::Plan { alpha, ..plan } }).collect();
+                format!("{} {} {}", alphas.len(), show_all(&alphas), search(&trees, &Accuracy, |label| label.to_string(), &data, &labels))
+            }
+        }
+        "step-candidates" => {
+            let most = words.count();
+            show_all(&pruning::candidates(&words.floats(), most))
+        }
         name @ ("tree" | "tree-weighted") => {
-            let (width, classes, depth, least) = (words.count(), words.count(), words.count(), words.count());
-            let (split, alpha) = (words.count(), words.float());
-            let limits = tree::Limits { classes, least, split };
+            let (width, classes) = (words.count(), words.count());
+            let plan = tree_plan(&mut words);
             let rows = words.matrix();
             let labels = words.counts();
             let grown = if name == "tree" {
-                tree::fit(&rows, &labels, width, limits, depth, alpha)
+                tree::fit(&rows, &labels, width, classes, plan)
             } else {
-                tree::fit_weighted(&rows, &labels, &words.floats(), width, limits, depth, alpha)
+                tree::fit_weighted(&rows, &labels, &words.floats(), width, classes, plan)
             };
             let mut out = Vec::new();
             for point in &words.matrix() {
@@ -1025,11 +1072,11 @@ fn answer(line: &str) -> String {
                 }
                 "bayes" => likely(taught_classes(GaussianNB { classes, smoothing: number(0) }, &rows, &labels, width, &by), &points),
                 "tree" => {
-                    let estimator = DecisionTree { classes, depth: settings[0], least: settings[1], split: 2, alpha: F::new(0.0) };
+                    let estimator = DecisionTree { classes, plan: whole_tree(settings[0], settings[1]) };
                     likely(taught_classes(estimator, &rows, &labels, width, &by), &points)
                 }
                 "tree-mean" => {
-                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1], split: 2, alpha: F::new(0.0) };
+                    let estimator = DecisionTreeRegressor { plan: whole_tree(settings[0], settings[1]) };
                     numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
                 }
                 "forest" | "forest-mean" => {
@@ -1313,7 +1360,7 @@ fn answer(line: &str) -> String {
                 "tree" => {
                     let make = |&depth: &F| {
                         let depth = f64::from_bits(depth.to_bits()) as usize;
-                        let tree = DecisionTree { classes, depth, least: 1, split: 2, alpha: F::new(0.0) };
+                        let tree = DecisionTree { classes, plan: whole_tree(depth, 1) };
                         Pipeline { transformer: start(), estimator: Pipeline { transformer: Full, estimator: tree } }
                     };
                     text_studies(&numbers.iter().map(make).collect::<Vec<_>>(), &data, &labels, &weights)
@@ -1414,7 +1461,13 @@ fn answer(line: &str) -> String {
                 agreement::homogeneity_score(&truth, &guess),
                 agreement::completeness_score(&truth, &guess),
                 agreement::v_measure_score(&truth, &guess, beta),
+                agreement::adjusted_mutual_info_score(&truth, &guess),
             ])
+        }
+        // From the sizes of the groups and the number of rows.
+        "expected-mutual-info" => {
+            let (first, second, rows) = (words.counts(), words.counts(), words.count());
+            show(agreement::expected_mutual_info(&first, &second, rows))
         }
         // The three scores of clusters, and the silhouette of each row. Without enough clusters, a `-` for each.
         "separation" => {
@@ -1569,7 +1622,8 @@ fn answer(line: &str) -> String {
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
                 "tree-mean" => {
-                    let estimator = DecisionTreeRegressor { depth: settings[0], least: settings[1], split: settings[2], alpha: numbers[0] };
+                    let (depth, least, split, tries, seed) = (settings[0], settings[1], settings[2], settings[3], settings[4] as u32);
+                    let estimator = DecisionTreeRegressor { plan: tree::Plan { depth, least, split, tries, alpha: numbers[0], seed } };
                     piped(&before, estimator, &R2, show, &data, &targets)
                 }
                 name @ ("neighbors-mean" | "neighbors-mean-close") => {
@@ -1619,12 +1673,10 @@ fn answer(line: &str) -> String {
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
                 _ => {
+                    let (depth, least, split, tries, seed) = (settings[1], settings[2], settings[3], settings[4], settings[5] as u32);
                     let estimator = DecisionTree {
                         classes: settings[0],
-                        depth: settings[1],
-                        least: settings[2],
-                        split: settings[3],
-                        alpha: numbers[0],
+                        plan: tree::Plan { depth, least, split, tries, alpha: numbers[0], seed },
                     };
                     piped(&before, estimator, &Accuracy, show_class, &data, &labels)
                 }
@@ -1683,7 +1735,7 @@ fn answer(line: &str) -> String {
                 }
                 "bayes" => chance_piped(&before, GaussianNB { classes, smoothing: numbers[0] }, &data, &labels),
                 "tree" => {
-                    let estimator = DecisionTree { classes, depth: settings[1], least: 1, split: 2, alpha: F::new(0.0) };
+                    let estimator = DecisionTree { classes, plan: whole_tree(settings[1], 1) };
                     chance_piped(&before, estimator, &data, &labels)
                 }
                 "forest" => {
@@ -1707,6 +1759,30 @@ fn answer(line: &str) -> String {
                     chance_piped(&before, BoostingClassifier { classes, plan, threads: 4 }, &data, &labels)
                 }
             }
+        }
+        // For each number of clusters the score, its labels and the inertia of its centers, after the place of the best one.
+        "kmeans-search" => {
+            let counts = words.counts();
+            let (rounds, tolerance, tries) = (words.count(), words.float(), words.count());
+            let (starts, seed) = (words.count(), words.count() as u32);
+            let (threads, width) = (words.count(), words.count());
+            let rows = words.matrix();
+            let candidates: Vec<KMeans> =
+                counts.iter().map(|&clusters| KMeans { clusters, rounds, tolerance, tries, starts, seed, threads }).collect();
+            let found = tuning::cluster_search(&candidates, &rows, width, threads);
+            let mut out = vec![found.best.to_string(), show_all(&found.scores)];
+            out.extend(found.labels.iter().map(|labels| show_counts(labels)));
+            out.extend(found.models.iter().map(|model| show(cluster::inertia(&model.centers, &rows, threads))));
+            out.join(" ")
+        }
+        "hierarchy-search" => {
+            let (name, threads) = (words.count(), words.count());
+            let counts = words.counts();
+            let rows = words.matrix();
+            let found = Hierarchy { linkage: linkage(name), threads }.fit(&rows);
+            let labels: Vec<Vec<usize>> = counts.iter().map(|&count| found.labels(count)).collect();
+            let scores = tuning::silhouette_scores(&rows, &labels, threads);
+            format!("{} {}", tuning::best_of(&scores, false), show_all(&scores))
         }
         name @ ("random_kmeans" | "random_kmeans-weighted") => {
             let (clusters, rounds, tolerance, tries) = (words.count(), words.count(), words.float(), words.count());

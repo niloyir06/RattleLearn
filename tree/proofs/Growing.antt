@@ -8,10 +8,13 @@ from Rattle.neighbors.specs use items_at, label_at
 from Rattle.tree.crate.proofs.Cuts use All-moves, at_most-moves, beyond-moves
 from Rattle.tree.specs use
     marks_at,
-    All, Moved, Orders, Rated, at_most, best_feature, best_threshold, beyond, cut_score, cut_scores, feature_scores,
-    grow, has_cut, is_pure, order_at, place_of, split_threshold, threshold_after, threshold_at
-from Rattle.tree.types use Limits, Mark, Split, Tree
-from RattleIeee.Float use Float
+    All, Moved, Orders, Rated, at_most, better, beyond, branched, cut_score, cut_scores, feature_scores, goes_on,
+    grow, has_cut, is_pure, leaf, order_at, pick, place_of, search, threshold_after, threshold_at, threshold_of
+from Rattle.random.specs use drawn_at, key_after
+from Rattle.tree.types use Limits, Mark, Pick, Split, Tree
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, inf
+from std.Logic use inl, inr, ◌⊎◌
 from native.Bool use ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true
@@ -116,19 +119,25 @@ cut_inside : (scores : List Float) → has_cut scores ≡ true → argmax scores
 cut_inside [] never = absurd grind_qf
 cut_inside (x ∷ xs) _ = omega only (argmax_inside x 0 1 xs omega)
 
-pub best_inside : (cols : List (List Float)) (marks : List Mark) (places : List ℕ) (limits : Limits) →
-  has_cut (feature_scores cols marks places limits) ≡ true → best_feature cols marks places limits < length cols
-best_inside cols marks places limits some_cut =
-  subst (λ n. best_feature cols marks places limits < n) (length-over _ 0 (length cols)) (cut_inside _ some_cut)
+pub first_inside : (cols : List (List Float)) (marks : List Mark) (places : List ℕ) (limits : Limits) →
+  has_cut (feature_scores cols marks places limits) ≡ true → argmax (feature_scores cols marks places limits) < length cols
+first_inside cols marks places limits some_cut =
+  subst (λ n. argmax (feature_scores cols marks places limits) < n) (length-over _ 0 (length cols)) (cut_inside _ some_cut)
 
-pub grown : (cols : List (List Float)) (marks : List Mark) (kinds : List ℕ) (places : List ℕ) (limits : Limits) (depth less : ℕ) (left right : Tree) →
-  depth ≡ suc less → ltb (length places) limits.split ≡ false → is_pure kinds places ≡ false → has_cut (feature_scores cols marks places limits) ≡ true →
-  left ≡ grow cols marks kinds limits less
-    (at_most (line (best_feature cols marks places limits) cols) (split_threshold cols marks places limits) places) →
-  right ≡ grow cols marks kinds limits less
-    (beyond (line (best_feature cols marks places limits) cols) (split_threshold cols marks places limits) places) →
-  Split (best_feature cols marks places limits) (split_threshold cols marks places limits) left right
-    ≡ grow cols marks kinds limits depth places
-grown cols marks kinds places limits depth less left right deeper wide mixed some_cut is_left is_right =
-  (λ i. Split (best_feature cols marks places limits) (split_threshold cols marks places limits) (is_left i) (is_right i))
-  ∙ sym (ap (λ d. grow cols marks kinds limits d places) deeper ∙ rw (wide, mixed, some_cut) refl)
+-- ---- The tree
+
+pub grown : (cols : List (List Float)) (marks : List Mark) (kinds : List ℕ) (places : List ℕ) (limits : Limits) (depth less key : ℕ) (best : Pick) (left right : Tree) →
+  depth ≡ suc less → ltb (length places) limits.split ≡ false → is_pure kinds places ≡ false →
+  best ≡ pick cols marks places limits key → lt (inf true) best.score ≡ true →
+  left ≡ grow cols marks kinds limits less (key_after key 1) (at_most (line best.feature cols) (threshold_of cols places best) places) →
+  right ≡ grow cols marks kinds limits less (key_after key 2) (beyond (line best.feature cols) (threshold_of cols places best) places) →
+  Split best.feature (threshold_of cols places best) left right ≡ grow cols marks kinds limits depth key places
+grown cols marks kinds places limits depth less key best left right deeper wide mixed is_best some_cut is_left is_right =
+  let low : List ℕ → Tree = grow cols marks kinds limits less (key_after key 1) in
+  let high : List ℕ → Tree = grow cols marks kinds limits less (key_after key 2) in
+  (λ i. Split best.feature (threshold_of cols places best) (is_left i) (is_right i))
+  ∙ sym (ap (λ t. cond t (Split best.feature (threshold_of cols places best)
+      (low (at_most (line best.feature cols) (threshold_of cols places best) places))
+      (high (beyond (line best.feature cols) (threshold_of cols places best) places))) (leaf marks places limits.classes)) some_cut)
+  ∙ ap (λ b. branched cols places b low high (leaf marks places limits.classes)) is_best
+  ∙ sym (ap (λ d. grow cols marks kinds limits d key places) deeper ∙ rw (wide, mixed) refl)

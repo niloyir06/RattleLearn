@@ -34,12 +34,16 @@ from Rattle.tree.crate.proofs.Growing use
     gathered, length-snoc, order_found, order_missing, order_moved, orders-snoc, sorted_places
 from RattleGenerated.Prelude use Some, inl, inr, take, ℕ, ◌<◌, ◌++◌, ◌+◌, ◌-◌, ◌≡◌
 from Rattle.tree.crate.proofs.Going use Next, at_place, marks_at-append, none_less, none_more, one_less, one_more, onward, heft-snoc, heft_small, mark_found, mark_missing, masses_length, taken
-from Rattle.tree.crate.proofs.Growing use grown, orders_lower, orders_upper, length_mapped, best_inside
+from Rattle.tree.crate.proofs.Growing use grown, orders_lower, orders_upper, length_mapped, first_inside
 from std.List use [], map, ◌∷◌
 from Rattle.math.specs use argmax
-from Rattle.tree.types use Mark, Split
+from Rattle.tree.types use Mark, Pick, Split
+from RattleIeee.Compare use lt
+from Rattle.tree.crate.needs use first_pick-returns-goal
+from std.Bool use cond
+from std.List use List
 from RattleIeee.Arithmetic use add
-from RattleIeee.Float use binary64
+from RattleIeee.Float use Float, binary64, inf
 from std.Path use ap, refl, subst, ◌∙◌
 from std.Path use sym, transport
 from native.Bool use ltb
@@ -273,48 +277,73 @@ rate-returns known holds =
     (subst (specs.Rated known.args.col.now known.args.marks.now known.args.limits known.args.order.now known.loop-i.scores)
       (take_of_length-le known.args.order.now done) known.loop-i.invariant.1.7)
 
+pub first_pick-returns {𝓁} : first_pick-returns-goal {𝓁}
+first_pick-returns known sorted =
+  let cols : List (List Float) = known.args.cols.now in
+  let marks : List Mark = known.args.marks.now in
+  let places : List ℕ = known.args.places.now in
+  let scores : known.feature_scores-scores.result ≡ specs.feature_scores cols marks places known.args.limits = known.feature_scores-scores.ensures.value sorted in
+  let some_cut : specs.has_cut (specs.feature_scores cols marks places known.args.limits) ≡ true
+    = grind_qf only (known.if-not-has_cut.is, known.has_cut.ensures.value, known.deref.ensures.value, scores) in
+  let is_feature : known.argmax-feature.result ≡ argmax (specs.feature_scores cols marks places known.args.limits)
+    = known.argmax-feature.ensures.value ∙ ap argmax (known.deref-2.ensures.value ∙ scores) in
+  let inside = first_inside cols marks places known.args.limits some_cut in
+  let moves = order_moved known.args.orders.now places (argmax (specs.feature_scores cols marks places known.args.limits)) sorted.0 (omega only (inside, sorted.1)) in
+  let is_order : known.order_at.result.now ≡ specs.order_at (argmax (specs.feature_scores cols marks places known.args.limits)) known.args.orders.now
+    = known.order_at.ensures.value ∙ ap (λ j. specs.order_at j known.args.orders.now) is_feature in
+  known.pick_by.ensures.value (subst (λ o. specs.Moved o places) (sym is_order) moves)
+    ∙ ap (specs.pick_by cols marks places known.args.limits) is_feature
+    ∙ ap (λ t. cond t (specs.pick_by cols marks places known.args.limits (argmax (specs.feature_scores cols marks places known.args.limits))) specs.no_pick) (sym some_cut)
+
 pub grow_from-returns {𝓁} : grow_from-returns-goal {𝓁}
 grow_from-returns known sorted =
-  let feature = specs.best_feature known.args.cols.now known.args.marks.now known.args.places.now known.args.limits in
-  let cut = specs.split_threshold known.args.cols.now known.args.marks.now known.args.places.now known.args.limits in
-  let scores = known.feature_scores-scores.ensures.value sorted in
-  let some_cut : specs.has_cut (specs.feature_scores known.args.cols.now known.args.marks.now known.args.places.now known.args.limits) ≡ true
-    = grind_qf only (known.if-not-has_cut.is, known.has_cut.ensures.value, known.deref-2.ensures.value, scores) in
-  let mixed : specs.is_pure known.args.kinds.now known.args.places.now ≡ false
-    = grind_qf only (known.if-is_pure.is, known.is_pure.ensures.value) in
-  let wide : ltb (length known.args.places.now) known.args.limits.split ≡ false
-    = grind in
-  let is_feature : known.argmax-feature.result ≡ feature
-    = known.argmax-feature.ensures.value ∙ ap argmax (known.deref-3.ensures.value ∙ scores) in
-  let is_col : known.line-col.result.now ≡ line feature known.args.cols.now
-    = known.line-col.ensures.value ∙ ap (λ j. line j known.args.cols.now) is_feature in
-  let inside = best_inside known.args.cols.now known.args.marks.now known.args.places.now known.args.limits some_cut in
-  let moves = order_moved known.args.orders.now known.args.places.now feature sorted.0 (omega only (inside, sorted.1)) in
-  let is_order : known.order_at.result.now ≡ specs.order_at feature known.args.orders.now
-    = known.order_at.ensures.value ∙ ap (λ j. specs.order_at j known.args.orders.now) is_feature in
-  let cuts : known.quick_scores.result ≡ specs.cut_scores (line feature known.args.cols.now) known.args.marks.now known.args.places.now known.args.limits
-    = known.quick_scores.ensures.value (subst (λ o. specs.Moved o known.args.places.now) (sym is_order) moves)
-      ∙ ap (λ col. specs.cut_scores col known.args.marks.now known.args.places.now known.args.limits) is_col in
-  let is_best = known.argmax-best.ensures.value ∙ ap argmax (known.deref-4.ensures.value ∙ cuts) in
+  let cols : List (List Float) = known.args.cols.now in
+  let marks : List Mark = known.args.marks.now in
+  let kinds : List ℕ = known.args.kinds.now in
+  let places : List ℕ = known.args.places.now in
+  let orders : List (List ℕ) = known.args.orders.now in
+  let limits = known.args.limits in
+  let best : Pick = record { score = known.if-tries-len.pick-score; feature = known.if-tries-len.pick-feature; at = known.if-tries-len.pick-at } in
+  let col : List Float = line best.feature cols in
+  let cut : Float = specs.threshold_of cols places best in
+  let is_best : best ≡ specs.pick cols marks places limits known.args.key = elim known.if-tries-len.branch [
+      inl way ↦
+        (λ i. record { score = way.pick-score-is i; feature = way.pick-feature-is i; at = way.pick-at-is i })
+        ∙ way.random_pick-pick.ensures.value
+        ∙ ap (λ t. cond t (specs.random_pick cols marks places limits known.args.key) (specs.first_pick cols marks places limits))
+            (let e : true ≡ ltb limits.tries (length cols) = grind only (way.if-tries-len.is, known.len-2.ensures.value) in e)
+    | inr way ↦
+        (λ i. record { score = way.pick-score-is i; feature = way.pick-feature-is i; at = way.pick-at-is i })
+        ∙ way.first_pick-pick.ensures.value (sorted (grind only (way.if-tries-len.is, known.len-2.ensures.value)))
+        ∙ ap (λ t. cond t (specs.random_pick cols marks places limits known.args.key) (specs.first_pick cols marks places limits))
+            (let e : false ≡ ltb limits.tries (length cols) = grind only (way.if-tries-len.is, known.len-2.ensures.value) in e)
+    ] in
+  let some_cut : lt (inf true) best.score ≡ true
+    = ap (λ x. lt x best.score) (sym known.new.ensures.value) ∙ known.if-not-new-score.is in
+  let mixed : specs.is_pure kinds places ≡ false = grind_qf only (known.if-is_pure.is, known.is_pure.ensures.value) in
+  let wide : ltb (length places) limits.split ≡ false = grind only (known.if-len-split.is, known.len.ensures.value) in
+  let is_col : known.line-col.result.now ≡ col = known.line-col.ensures.value in
   let is_cut : known.threshold_at-threshold.result ≡ cut
-    = known.threshold_at-threshold.ensures.value ∙ (λ i. specs.threshold_at (is_col i) known.args.places.now (is_best i)) in
-  let lower : known.deref-5.result.now ≡ specs.at_most (line feature known.args.cols.now) cut known.args.places.now
-    = known.deref-5.ensures.value ∙ known.at_most-lower.ensures.value ∙ (λ i. specs.at_most (is_col i) (is_cut i) known.args.places.now) in
-  let upper : known.deref-7.result.now ≡ specs.beyond (line feature known.args.cols.now) cut known.args.places.now
-    = known.deref-7.ensures.value ∙ known.beyond-upper.ensures.value ∙ (λ i. specs.beyond (is_col i) (is_cut i) known.args.places.now) in
-  let lower_orders : known.deref-6.result.now ≡ map (specs.at_most (line feature known.args.cols.now) cut) known.args.orders.now
-    = known.deref-6.ensures.value ∙ known.orders_at_most.ensures.value ∙ (λ i. map (specs.at_most (is_col i) (is_cut i)) known.args.orders.now) in
-  let upper_orders : known.deref-8.result.now ≡ map (specs.beyond (line feature known.args.cols.now) cut) known.args.orders.now
-    = known.deref-8.ensures.value ∙ known.orders_beyond.ensures.value ∙ (λ i. map (specs.beyond (is_col i) (is_cut i)) known.args.orders.now) in
-  let left = known.grow_from-left.ensures.value
-    (transport (λ i. specs.Orders (sym lower_orders i) (sym lower i)) (orders_lower (line feature known.args.cols.now) cut known.args.orders.now known.args.places.now sorted.0),
-     ap length lower_orders ∙ length_mapped _ known.args.orders.now ∙ sorted.1) in
-  let right = known.grow_from-right.ensures.value
-    (transport (λ i. specs.Orders (sym upper_orders i) (sym upper i)) (orders_upper (line feature known.args.cols.now) cut known.args.orders.now known.args.places.now sorted.0),
-     ap length upper_orders ∙ length_mapped _ known.args.orders.now ∙ sorted.1) in
-  (λ i. Split (is_feature i) (is_cut i) (known.new.ensures.value i) (known.new-2.ensures.value i))
-  ∙ grown known.args.cols.now known.args.marks.now known.args.kinds.now known.args.places.now known.args.limits known.args.depth (known.args.depth - 1)
+    = known.threshold_at-threshold.ensures.value ∙ ap (λ c. specs.threshold_at c places best.at) is_col in
+  let lower : known.deref-2.result.now ≡ specs.at_most col cut places
+    = known.deref-2.ensures.value ∙ known.at_most-lower.ensures.value ∙ (λ i. specs.at_most (is_col i) (is_cut i) places) in
+  let upper : known.deref-4.result.now ≡ specs.beyond col cut places
+    = known.deref-4.ensures.value ∙ known.beyond-upper.ensures.value ∙ (λ i. specs.beyond (is_col i) (is_cut i) places) in
+  let lower_orders : known.deref-3.result.now ≡ map (specs.at_most col cut) orders
+    = known.deref-3.ensures.value ∙ known.orders_at_most-low_orders.ensures.value ∙ (λ i. map (specs.at_most (is_col i) (is_cut i)) orders) in
+  let upper_orders : known.deref-5.result.now ≡ map (specs.beyond col cut) orders
+    = known.deref-5.ensures.value ∙ known.orders_beyond-high_orders.ensures.value ∙ (λ i. map (specs.beyond (is_col i) (is_cut i)) orders) in
+  let low_key : known.mix.result ≡ specs.key_after known.args.key 1 = known.mix.ensures.value ∙ ap specs.mix known.wrapping_add.ensures.value in
+  let high_key : known.mix-2.result ≡ specs.key_after known.args.key 2 = known.mix-2.ensures.value ∙ ap specs.mix known.wrapping_add-2.ensures.value in
+  let left = known.grow_from-left.ensures.value (λ all.
+    (transport (λ i. specs.Orders (sym lower_orders i) (sym lower i)) (orders_lower col cut orders places (sorted all).0),
+     ap length lower_orders ∙ length_mapped _ orders ∙ (sorted all).1)) in
+  let right = known.grow_from-right.ensures.value (λ all.
+    (transport (λ i. specs.Orders (sym upper_orders i) (sym upper i)) (orders_upper col cut orders places (sorted all).0),
+     ap length upper_orders ∙ length_mapped _ orders ∙ (sorted all).1)) in
+  (λ i. Split best.feature (is_cut i) (known.new-2.ensures.value i) (known.new-3.ensures.value i))
+  ∙ grown cols marks kinds places limits known.args.depth (known.args.depth - 1) known.args.key best
       known.grow_from-left.result known.grow_from-right.result
-      (omega only (known.if-depth-eq0.is)) wide mixed some_cut
-      (left ∙ ap (specs.grow known.args.cols.now known.args.marks.now known.args.kinds.now known.args.limits (known.args.depth - 1)) lower)
-      (right ∙ ap (specs.grow known.args.cols.now known.args.marks.now known.args.kinds.now known.args.limits (known.args.depth - 1)) upper)
+      (omega only (known.if-depth-eq0.is)) wide mixed is_best some_cut
+      (left ∙ (λ i. specs.grow cols marks kinds limits (known.args.depth - 1) (low_key i) (lower i)))
+      (right ∙ (λ i. specs.grow cols marks kinds limits (known.args.depth - 1) (high_key i) (upper i)))

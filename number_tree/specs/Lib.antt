@@ -2,11 +2,11 @@
 
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.binning.specs use key_of
-from Rattle.fixed.specs use value, whole
+from Rattle.fixed.specs use whole
 from Rattle.forest.specs use pulls, scale_of
 from Rattle.math.specs use item, weighed_mean, zero
-from Rattle.tree.specs use grow, heft, loaded, pruned, tidy_columns
-from Rattle.tree.types use Leaf, Mark, Split, Tree
+from Rattle.tree.specs use taught, tidy_columns
+from Rattle.tree.types use Leaf, Mark, Plan, Split, Tree
 from RattleIeee.Arithmetic use add, div, mul
 from RattleIeee.Float use Float, binary64
 from std.List use List, [], map, ◌∷◌
@@ -37,17 +37,9 @@ number_marks targets weights =
   marks 0 (pulls 0 targets weights (weighed_mean weights targets)) weights
     (scale_of (pulls 0 targets weights (weighed_mean weights targets))) (scale_of weights)
 
--- What each further leaf has to bring, in the units of the marks: `scale` for the pulls and `unit` for the weights.
-abbrev pub bar_of : (alpha scale unit : Float) → (marks : List Mark) → Float
-bar_of alpha scale unit marks =
-  mul binary64 (mul binary64 (mul binary64 alpha (div binary64 scale unit)) (div binary64 scale unit)) (value (heft marks))
-
-abbrev pub fit : List (List Float) → (targets weights : List Float) → (width least split depth : ℕ) → (alpha : Float) → Tree
-fit rows targets weights width least split depth alpha =
+abbrev pub fit : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → Tree
+fit rows targets weights width plan =
   with_values (weighed_mean weights targets)
     (div binary64 (scale_of weights) (scale_of (pulls 0 targets weights (weighed_mean weights targets))))
-    (pruned (tidy_columns rows width) (number_marks targets weights) 1
-      (bar_of alpha (scale_of (pulls 0 targets weights (weighed_mean weights targets))) (scale_of weights) (number_marks targets weights))
-      (grow (tidy_columns rows width) (number_marks targets weights) (kinds targets)
-        (record { classes = 1; least = least; split = split }) depth (loaded 0 (number_marks targets weights)))
-      (loaded 0 (number_marks targets weights)))
+    (taught (tidy_columns rows width) (number_marks targets weights) (kinds targets) 1 plan
+      (div binary64 (scale_of (pulls 0 targets weights (weighed_mean weights targets))) (scale_of weights)))

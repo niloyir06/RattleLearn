@@ -1,0 +1,292 @@
+//! Extremely randomized trees, as `ExtraTreesClassifier` and `ExtraTreesRegressor`: forests whose trees cut at random values.
+//!
+//! For each feature that a node tries, a tree of a random forest looks for the best cut. This one draws a single value between
+//! the least and the greatest one there, and takes the best of these cuts. So a node has nothing to sort. It goes through its
+//! samples twice for each feature: once for the least and the greatest value, and once for the sums on one side.
+//!
+//! The sums are those of `grower`, and the forest is that of `forest`. Everything random depends on the seed alone, so the
+//! number of threads changes nothing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { use Rattle.grower.specs as of_grower };
+
+use algebra::{columns, line};
+use flat::{Flat, flatten};
+use forest::{Forest, Mark, class_marks, copies, drawn_counts, mask_for, number_marks, pulls, sampled, tree_key, unit_of};
+use grower::{Cell, Limits, NONE, Sample, cut_worth, is_pure, leaf, minus, plus, totals};
+use math::{F, item, weighed_mean};
+use neighbors::label_at;
+use parallel::Job;
+use random::{draw, fraction, mix};
+use tree::{Tree, places};
+
+/// How such a forest grows.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    /// The number of trees.
+    pub trees: usize,
+    /// The greatest depth of a tree. The root is at depth 0.
+    pub depth: usize,
+    /// How many rows each side of a cut has at least, whatever they weigh. This is `min_samples_leaf`. A row that was drawn
+    /// more than once counts once, and one that weighs nothing doesn't count. 0 is the same as 1.
+    pub least: u64,
+    /// How many rows a node has at least, for it to be cut. This is `min_samples_split`. 0 is the same as 2.
+    pub split: usize,
+    /// How many random features each node tries. This is `max_features`. If none of them allows a cut, it tries more, one after
+    /// the other. That is what scikit-learn's documentation says, but its code stops after one that isn't constant. So with a
+    /// `least` above 1, the trees are larger here.
+    pub tries: usize,
+    pub seed: u32,
+    /// Whether each tree gets as many random rows as there are, drawn with repeats. Otherwise it gets each row once, as is
+    /// usual for these trees.
+    pub bootstrap: bool,
+}
+
+/// A cut: how good it is, by which feature, and the greatest value on its lower side.
+#[derive(Clone, Copy)]
+pub struct Cut {
+    pub score: F,
+    pub feature: usize,
+    pub at: F,
+}
+
+/// Room for the sums of both sides of a cut, so that they don't need new memory for each cut.
+#[derive(Drop)]
+pub struct Room {
+    pub below: Vec<Cell>,
+    pub above: Vec<Cell>,
+}
+
+/// The least and the greatest value of some samples, without the NaNs. If there is none, this is infinity and -infinity.
+pub fn bounds(col: &[F], samples: &[Sample]) -> (F, F)
+    ensures { result ≡ specs.bounds col.now samples.now }
+{
+    let mut low: F = F::new(f64::INFINITY);
+    let mut high: F = F::new(f64::NEG_INFINITY);
+    for sample in samples {
+        let x = item(col, sample.place);
+        low = if x < low { x } else { low };
+        high = if high < x { x } else { high };
+    }
+    (low, high)
+}
+
+/// A value that is at least `low` and below `high`, as `part` says. If rounding leads out of there, it is `low`.
+pub fn value_within(low: F, high: F, part: F) -> F
+    ensures { result ≡ specs.value_within low high part }
+{
+    let x = low + (high - low) * part;
+    if low <= x && x < high { x } else { low }
+}
+
+/// The sums of the samples in the first slot whose value is at most `at`.
+pub fn sum_below(col: &[F], samples: &[Sample], at: F) -> Cell
+    ensures { result ≡ of_grower.total_from of_grower.NONE 0 (specs.side col.now at true samples.now) }
+{
+    let mut sum = NONE;
+    for &sample in samples {
+        let (pull, weight) = (sample.pull, sample.weight);
+        let counts = (item(col, sample.place) <= at) & (sample.slot == 0);
+        sum = plus(sum, if counts { Cell { pull, weight } } else { NONE });
+    }
+    sum
+}
+
+/// The same for each slot. They go to `out`, in place of what is there.
+pub fn sums_below(col: &[F], samples: &[Sample], at: F, slots: usize, out: &mut Vec<Cell>)
+    ensures { out.new ≡ of_grower.totals slots (specs.side col.now at true samples.now) }
+{
+    out.clear();
+    if slots == 1 {
+        out.push(sum_below(col, samples, at));
+        return;
+    }
+    let mut slot = 0;
+    while slot < slots {
+        out.push(NONE);
+        slot += 1;
+    }
+    for &sample in samples {
+        let (pull, weight) = (sample.pull, sample.weight);
+        let below = item(col, sample.place) <= at;
+        let cell = if below { Cell { pull, weight } } else { NONE };
+        if sample.slot < out.len() {
+            out[sample.slot] = plus(out[sample.slot], cell);
+        }
+    }
+}
+
+/// The sums of the others, from those of all. They go to `out`, in place of what is there.
+pub fn rest_of(all: &[Cell], some: &[Cell], out: &mut Vec<Cell>)
+    ensures { out.new ≡ specs.rest_of all.now some.now }
+{
+    out.clear();
+    let mut slot = 0;
+    while slot < all.len() {
+        out.push(minus(all[slot], if slot < some.len() { some[slot] } else { NONE }));
+        slot += 1;
+    }
+}
+
+/// The cut of some samples by one feature. `all` has their sums.
+pub fn cut_by(cols: &[Vec<F>], samples: &[Sample], all: &[Cell], limits: &Limits, key: u64, feature: usize, room: &mut Room) -> Cut
+    ensures { (slots : ℕ) → all.now ≡ of_grower.totals slots samples.now → result ≡ specs.cut_by cols.now slots limits.now key samples.now feature }
+{
+    let col = line(cols, feature);
+    let (low, high) = bounds(col, samples);
+    if !(low < high) {
+        return Cut { score: F::new(f64::NEG_INFINITY), feature, at: low };
+    }
+    let at = value_within(low, high, fraction(mix(key.wrapping_add(feature as u64))));
+    sums_below(col, samples, at, all.len(), &mut room.below);
+    rest_of(all, &room.below, &mut room.above);
+    Cut { score: cut_worth(&room.below, &room.above, limits), feature, at }
+}
+
+/// The best cut by one of `limits.tries` random features, or by the first one after them that allows a cut. The features are in
+/// a random order even if each gets its turn, since the first one wins among equally good cuts. Small nodes have many of those.
+pub fn best_cut(cols: &[Vec<F>], samples: &[Sample], all: &[Cell], limits: &Limits, key: u64, room: &mut Room) -> Cut
+    ensures { (slots : ℕ) → all.now ≡ of_grower.totals slots samples.now → result ≡ specs.best_cut cols.now slots limits.now key samples.now }
+{
+    let count = cols.len();
+    let mut order = places(count);
+    let base = mix(key.wrapping_add(3));
+    let values = mix(key.wrapping_add(4));
+    let mut best = Cut { score: F::new(f64::NEG_INFINITY), feature: 0, at: F::new(0.0) };
+    let mut i = 0;
+    while (i < count) && ((i < limits.tries) || !(F::new(f64::NEG_INFINITY) < best.score)) {
+        draw(&mut order, base, i);
+        let next = cut_by(cols, samples, all, limits, values, label_at(&order, i), room);
+        if best.score < next.score {
+            best = next;
+        }
+        i += 1;
+    }
+    best
+}
+
+/// Both sides of a cut.
+pub fn parted(col: &[F], samples: &[Sample], at: F) -> (Vec<Sample>, Vec<Sample>)
+    ensures low { result.0 ≡ specs.side col.now at true samples.now }
+    ensures high { result.1 ≡ specs.side col.now at false samples.now }
+{
+    let mut low = Vec::with_capacity(samples.len());
+    let mut high = Vec::with_capacity(samples.len());
+    for &sample in samples {
+        if item(col, sample.place) <= at {
+            low.push(sample);
+        } else {
+            high.push(sample);
+        }
+    }
+    (low, high)
+}
+
+/// Grows a tree of at most this depth. A node with fewer than `split` samples stays a leaf. `room` gets overwritten.
+pub fn grow(
+    cols: &[Vec<F>],
+    slots: usize,
+    limits: &Limits,
+    split: usize,
+    depth: usize,
+    key: u64,
+    samples: &[Sample],
+    room: &mut Room,
+) -> Tree
+    ensures { result ≡ specs.grow cols.now slots limits.now split depth key samples.now }
+{
+    let all = totals(samples, slots);
+    if depth == 0 || samples.len() < split || is_pure(samples, limits) {
+        return leaf(&all, limits);
+    }
+    let best = best_cut(cols, samples, &all, limits, key, room);
+    if !(F::new(f64::NEG_INFINITY) < best.score) {
+        return leaf(&all, limits);
+    }
+    let (low, high) = parted(line(cols, best.feature), samples, best.at);
+    let left = grow(cols, slots, limits, split, depth - 1, mix(key.wrapping_add(1)), &low, room);
+    let right = grow(cols, slots, limits, split, depth - 1, mix(key.wrapping_add(2)), &high, room);
+    Tree::Split(best.feature, best.at, Box::new(left), Box::new(right))
+}
+
+/// The work of growing a forest, a tree at a time.
+#[derive(Drop)]
+struct Growing<'a> {
+    cols: &'a [Vec<F>],
+    slots: usize,
+    limits: Limits,
+    marks: &'a [Mark],
+    plan: Plan,
+}
+
+impl Job for Growing<'_> {
+    type Out = Flat;
+
+    ghost made = { λ it i. specs.flat_tree it.cols.now it.slots it.limits it.marks.now it.plan i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Flat {
+        let plan = self.plan;
+        let key = tree_key(plan.seed, i);
+        let size = self.marks.len();
+        let counts = if plan.bootstrap { drawn_counts(size, (key % 4294967296) as u32) } else { copies(1, size) };
+        let samples = sampled(self.marks, &counts, if self.limits.mask == 0 { 0 } else { 1 });
+        let mut room = Room { below: Vec::new(), above: Vec::new() };
+        flatten(&grow(self.cols, self.slots, &self.limits, plan.split, plan.depth, key, &samples, &mut room), self.slots)
+    }
+}
+
+/// Grows the trees for some marks. If there is a mask, their weights have to leave room for it.
+fn grown(rows: &[Vec<F>], marks: &[Mark], width: usize, slots: usize, mask: u64, rate: F, plan: Plan, threads: usize) -> Vec<Flat>
+    ensures { result ≡ specs.grown rows.now marks.now width slots mask rate plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limits = Limits {
+        least: 1,
+        rows: if mask == 0 { 0 } else { plan.least },
+        mask,
+        tries: plan.tries,
+        ridge: F::new(0.0),
+        gain: F::new(f64::NEG_INFINITY),
+        rate,
+    };
+    let cols = columns(rows, width);
+    parallel::run(&Growing { cols: &cols, slots, limits, marks, plan }, plan.trees, threads)
+}
+
+/// Learns to tell classes apart. Each cut is the best of the random ones by the Gini index. `weights` says how much each
+/// row counts.
+pub fn fit_classes(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    classes: usize,
+    plan: Plan,
+    threads: usize,
+) -> Forest
+    ensures { result ≡ specs.fit_classes rows.now labels.now weights.now width classes plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mask = mask_for(plan.least, labels.len());
+    let marks = class_marks(labels, weights, mask);
+    let trees = grown(rows, &marks, width, classes, mask, F::new(1.0), plan, threads);
+    Forest { base: F::new(0.0), slots: classes, trees }
+}
+
+/// Learns numbers. Each cut is the best of the random ones by the squared error. `weights` says how much each row counts.
+pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, plan: Plan, threads: usize) -> Forest
+    ensures { result ≡ specs.fit_numbers rows.now targets.now weights.now width plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let base = weighed_mean(weights, targets);
+    let pulls = pulls(targets, weights, base);
+    let scale = unit_of(&pulls);
+    let unit = unit_of(weights);
+    let mask = mask_for(plan.least, targets.len());
+    let marks = number_marks(&pulls, weights, scale, unit, mask);
+    let trees = grown(rows, &marks, width, 1, mask, unit / scale, plan, threads);
+    Forest { base, slots: 1, trees }
+}

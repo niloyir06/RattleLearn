@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.extra_trees.crate.given use best_cut-given, bounds-given, grow-given, grow-size-type, parted-given, rest_of-given, sum_below-given, sums_below-given
+use Rattle.extra_trees.specs as specs
+from Rattle.grower.specs use NONE, cell_at, minus, nones, total_from, totals
+from Rattle.grower.types use Cell
+from Rattle.math.specs.Tables use over
+from RattleGenerated.Prelude use length, true, false, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub Small : Cell → Type 0
+Small cell = (cell.pull < 18446744073709551616) × (cell.weight < 18446744073709551616)
+
+abbrev pub bounds {𝓁} : bounds-given {𝓁, _}
+bounds = record { loop-sample = λ now. specs.bounds_from (now.low, now.high) now.col.now now.sample-iterator ≡ specs.bounds now.col.now now.samples.now }
+
+abbrev pub sum_below {𝓁} : sum_below-given {𝓁, _}
+sum_below = record {
+  loop-sample = λ now.
+    Small now.sum × (total_from now.sum 0 (specs.side now.col.now now.at true now.sample-iterator)
+      ≡ total_from NONE 0 (specs.side now.col.now now.at true now.samples.now));
+}
+
+abbrev pub sums_below {𝓁} : sums_below-given {𝓁, _}
+sums_below = record {
+  loop-slot = λ now. now.out.old ++ over (λ _. NONE) now.slot (now.slots - now.slot) ≡ nones now.slots;
+  loop-slot-measure = λ now. now.slots - now.slot;
+  loop-sample = λ now.
+    (length now.out.old ≡ now.slots)
+    × ((slot : ℕ) → slot < now.slots →
+        Small (cell_at slot now.out.old)
+        × (total_from (cell_at slot now.out.old) slot (specs.side now.col.now now.at true now.sample-iterator)
+            ≡ total_from NONE slot (specs.side now.col.now now.at true now.samples.now)));
+}
+
+abbrev pub rest_of {𝓁} : rest_of-given {𝓁, _}
+rest_of = record {
+  loop-slot = λ now.
+    now.out.old ++ over (λ slot. minus (cell_at slot now.all.now) (cell_at slot now.some.now)) now.slot (length now.all.now - now.slot)
+      ≡ specs.rest_of now.all.now now.some.now;
+  loop-slot-measure = λ now. length now.all - now.slot;
+}
+
+abbrev pub best_cut {𝓁} : best_cut-given {𝓁, _}
+best_cut = record {
+  loop-i = λ now.
+    (now.i ≤ now.count)
+    × ((slots : ℕ) → now.all.now ≡ totals slots now.samples.now →
+        specs.search (specs.cut_by now.cols.now slots now.limits.now now.values now.samples.now) now.limits.now.tries now.base
+          (now.count - now.i) now.i now.order now.best ≡ specs.best_cut now.cols.now slots now.limits.now now.key now.samples.now);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub parted {𝓁} : parted-given {𝓁, _}
+parted = record {
+  loop-sample = λ now.
+    (now.low ++ specs.side now.col.now now.at true now.sample-iterator ≡ specs.side now.col.now now.at true now.samples.now)
+    × (now.high ++ specs.side now.col.now now.at false now.sample-iterator ≡ specs.side now.col.now now.at false now.samples.now);
+}
+
+abbrev pub grow-size {𝓁} : grow-size-type {𝓁}
+grow-size cols slots limits split depth key samples _ = depth

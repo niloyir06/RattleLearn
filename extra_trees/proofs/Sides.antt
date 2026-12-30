@@ -1,0 +1,202 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sides ⦃this_target : ThisTarget⦄ where
+
+-- The sums of both sides of a cut, and how a node grows.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
+from Rattle.algebra.specs use line
+from Rattle.extra_trees.specs use best_cut, better, goes_on, grow, is_on, rest_of, search, side
+from Rattle.extra_trees.types use Cut
+from Rattle.extra_trees.crate.invariants use Small
+from Rattle.grower.specs use NONE, cell_at, is_pure, leaf, load, minus, plus, total_from, totals
+from Rattle.grower.types use Cell, Limits, Sample
+from Rattle.math.specs.Tables use length-over, over, table, table_same
+from Rattle.neighbors.specs use label_at
+from Rattle.random.specs use drawn_at, key_after
+from Rattle.tree.types use Split, Tree
+from RattleGenerated.Prelude use Some
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, inf
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length, set
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+pub get_or_set : {A : Type 0} (l : List A) (i j : ℕ) (x d : A) → i < length l → get_or (set l i x) j d ≡ cond (eqb i j) x (get_or l j d)
+get_or_set [] i j x d inside = absurd omega
+get_or_set (y ∷ l) zero zero x d inside = refl
+get_or_set (y ∷ l) zero (suc j) x d inside = grind
+get_or_set (y ∷ l) (suc i) zero x d inside = grind
+get_or_set (y ∷ l) (suc i) (suc j) x d inside = get_or_set l i j x d omega ∙ ap (λ t. cond t x (get_or l j d)) (let e : eqb i j ≡ eqb (suc i) (suc j) = grind in e)
+
+pub get_or_at : {A : Type 0} (l : List A) (i : ℕ) (x d : A) → get_elem? l i ≡ Some x → get_or l i d ≡ x
+get_or_at [] i x d at = absurd grind
+get_or_at (y ∷ l) zero x d at = grind
+get_or_at (y ∷ l) (suc i) x d at = get_or_at l i x d at
+
+pub get_or_past : {A : Type 0} (l : List A) (i : ℕ) (d : A) → length l ≤ i → get_or l i d ≡ d
+get_or_past [] i d past = refl
+get_or_past (y ∷ l) zero d past = absurd omega
+get_or_past (y ∷ l) (suc i) d past = get_or_past l i d omega
+
+get_or_over : {A : Type 0} (f : ℕ → A) (start count i : ℕ) (d : A) → i < count → get_or (over f start count) i d ≡ f (start + i)
+get_or_over f start zero i d inside = absurd omega
+get_or_over f start (suc count) zero d inside = ap f (let e : start ≡ start + 0 = omega in e)
+get_or_over f start (suc count) (suc i) d inside = get_or_over f (start + 1) count i d omega ∙ ap f (let e : start + 1 + i ≡ start + suc i = omega in e)
+
+pub get_or_table : {A : Type 0} (f : ℕ → A) (count i : ℕ) (d : A) → i < count → get_or (table f count) i d ≡ f i
+get_or_table f count i d inside = get_or_over f 0 count i d inside ∙ ap f (let e : 0 + i ≡ i = omega in e)
+
+list_over : {A : Type 0} (l : List A) (f : ℕ → A) (start : ℕ) (d : A) → ((i : ℕ) → i < length l → get_or l i d ≡ f (start + i)) → l ≡ over f start (length l)
+list_over [] f start d is = refl
+list_over (x ∷ l) f start d is =
+  λ k. (is 0 omega ∙ ap f (let e : start + 0 ≡ start = omega in e)) k ∷ list_over l f (start + 1) d (λ i inside. is (suc i) omega ∙ ap f (let e : start + suc i ≡ start + 1 + i = omega in e)) k
+
+pub list_table : {A : Type 0} (l : List A) (f : ℕ → A) (count : ℕ) (d : A) → length l ≡ count → ((i : ℕ) → i < count → get_or l i d ≡ f i) → l ≡ table f count
+list_table l f count d size is =
+  list_over l f 0 d (λ i inside. is i (omega only (size, inside)) ∙ ap f (let e : i ≡ 0 + i = omega in e)) ∙ ap (over f 0) size
+
+pub inside_of : {A : Type 0} (l : List A) (i : ℕ) (x : A) → get_elem? l i ≡ Some x → i < length l
+inside_of [] i x at = absurd grind
+inside_of (y ∷ l) zero x at = omega
+inside_of (y ∷ l) (suc i) x at = let rest : i < length l = inside_of l i x at in omega only rest
+
+pub joined : {A : Type 0} (a b : ℕ) (x : A) (f : ℕ → A) (y : A) → x ≡ f a → cond (eqb a b) x y ≡ cond (eqb a b) (f b) y
+joined a b x f y is = go (eqb a b) refl
+  where
+    go : (t : _) → eqb a b ≡ t → cond t x y ≡ cond t (f b) y
+    go false _ = refl
+    go true same = is ∙ ap f (let e : a ≡ b = grind_qf only (same) in e)
+
+-- ---- Sums that wrap
+
+add_swap : (s t x : ℕ) → ((s + t) % 18446744073709551616 + x) % 18446744073709551616 ≡ ((s + x) % 18446744073709551616 + t) % 18446744073709551616
+add_swap s t x = omega
+
+add_later : (s t x : ℕ) → ((s + t) % 18446744073709551616 + x) % 18446744073709551616 ≡ (s + (t + x) % 18446744073709551616) % 18446744073709551616
+add_later s t x = omega
+
+plus_swap : (s t x : Cell) → plus (plus s t) x ≡ plus (plus s x) t
+plus_swap s t x = λ i. record { pull = add_swap s.pull t.pull x.pull i; weight = add_swap s.weight t.weight x.weight i }
+
+plus_later : (s t x : Cell) → plus (plus s t) x ≡ plus s (plus t x)
+plus_later s t x = λ i. record { pull = add_later s.pull t.pull x.pull i; weight = add_later s.weight t.weight x.weight i }
+
+minus_first : (a b : Cell) → Small a → Small b → minus (plus a b) a ≡ b
+minus_first a b small_a small_b = λ i. record {
+  pull = (let e : (minus (plus a b) a).pull ≡ b.pull = omega only (small_a.0, small_b.0) in e) i;
+  weight = (let e : (minus (plus a b) a).weight ≡ b.weight = omega only (small_a.1, small_b.1) in e) i;
+}
+
+plus_none : (c : Cell) → Small c → plus c NONE ≡ c
+plus_none c small = λ i. record {
+  pull = (let e : (plus c NONE).pull ≡ c.pull = omega only (small.0) in e) i;
+  weight = (let e : (plus c NONE).weight ≡ c.weight = omega only (small.1) in e) i;
+}
+
+pub small_none : Small NONE
+small_none = (omega, omega)
+
+pub small_plus : (a b : Cell) → Small (plus a b)
+small_plus a b = (omega, omega)
+
+pub small_if : (t : Bool) (a b c : Cell) → Small c → Small (cond t (plus a b) c)
+small_if true a b c small = small_plus a b
+small_if false a b c small = small
+
+total_small : (sum : Cell) (slot : ℕ) (samples : List Sample) → Small sum → Small (total_from sum slot samples)
+total_small sum slot [] small = small
+total_small sum slot (sample ∷ samples) small =
+  total_small (cond (eqb sample.slot slot) (plus sum (load sample)) sum) slot samples (small_if (eqb sample.slot slot) sum (load sample) sum small)
+
+-- One sample goes to the first sum or to the second one.
+to_first : (t : Bool) (s u x : Cell) → cond t (plus (plus s u) x) (plus s u) ≡ plus (cond t (plus s x) s) u
+to_first true s u x = plus_swap s u x
+to_first false s u x = refl
+
+to_second : (t : Bool) (s u x : Cell) → cond t (plus (plus s u) x) (plus s u) ≡ plus s (cond t (plus u x) u)
+to_second true s u x = plus_later s u x
+to_second false s u x = refl
+
+total_halves : (s u : Cell) (col : List Float) (at : Float) (slot : ℕ) (samples : List Sample) →
+  total_from (plus s u) slot samples ≡ plus (total_from s slot (side col at true samples)) (total_from u slot (side col at false samples))
+total_halves s u col at slot [] = refl
+total_halves s u col at slot (sample ∷ samples) = go (is_on col at true sample)
+    (total_halves (cond (eqb sample.slot slot) (plus s (load sample)) s) u col at slot samples)
+    (total_halves s (cond (eqb sample.slot slot) (plus u (load sample)) u) col at slot samples)
+  where
+    go : (first : Bool) →
+      total_from (plus (cond (eqb sample.slot slot) (plus s (load sample)) s) u) slot samples
+        ≡ plus (total_from (cond (eqb sample.slot slot) (plus s (load sample)) s) slot (side col at true samples)) (total_from u slot (side col at false samples)) →
+      total_from (plus s (cond (eqb sample.slot slot) (plus u (load sample)) u)) slot samples
+        ≡ plus (total_from s slot (side col at true samples)) (total_from (cond (eqb sample.slot slot) (plus u (load sample)) u) slot (side col at false samples)) →
+      total_from (cond (eqb sample.slot slot) (plus (plus s u) (load sample)) (plus s u)) slot samples
+        ≡ plus (total_from s slot (cond first (sample ∷ side col at true samples) (side col at true samples)))
+            (total_from u slot (cond (not first) (sample ∷ side col at false samples) (side col at false samples)))
+    go true low _ = ap (λ sum. total_from sum slot samples) (to_first (eqb sample.slot slot) s u (load sample)) ∙ low
+    go false _ high = ap (λ sum. total_from sum slot samples) (to_second (eqb sample.slot slot) s u (load sample)) ∙ high
+
+-- The sums of the upper side are those of all less those of the lower side.
+pub rest_is : (slots : ℕ) (col : List Float) (at : Float) (samples : List Sample) →
+  rest_of (totals slots samples) (totals slots (side col at true samples)) ≡ totals slots (side col at false samples)
+rest_is slots col at samples =
+  ap (table (λ slot. minus (cell_at slot (totals slots samples)) (cell_at slot (totals slots (side col at true samples))))) (length-over (λ slot. total_from NONE slot samples) 0 slots)
+    ∙ table_same _ _ slots (λ slot inside.
+        (λ k. minus (get_or_table (λ slot. total_from NONE slot samples) slots slot NONE inside k) (get_or_table (λ slot. total_from NONE slot (side col at true samples)) slots slot NONE inside k))
+          ∙ ap (λ sum. minus sum (total_from NONE slot (side col at true samples))) (total_halves NONE NONE col at slot samples)
+          ∙ minus_first _ _ (total_small NONE slot (side col at true samples) small_none) (total_small NONE slot (side col at false samples) small_none))
+
+same_both : {A : Type 0} (t : Bool) (x : A) → cond t x x ≡ x
+same_both true x = refl
+same_both false x = refl
+
+-- A sample above the cut adds nothing.
+pub one_more : (below : Bool) (slot : ℕ) (sample : Sample) (rest : List Sample) (c new cell : Cell) → Small c →
+  new ≡ cond (eqb sample.slot slot) (plus c cell) c → cell ≡ cond below (load sample) NONE →
+  total_from new slot rest ≡ total_from c slot (cond below (sample ∷ rest) rest)
+one_more true slot sample rest c new cell small is cell_is =
+  ap (λ sum. total_from sum slot rest) (is ∙ ap (λ x. cond (eqb sample.slot slot) (plus c x) c) cell_is)
+one_more false slot sample rest c new cell small is cell_is =
+  ap (λ sum. total_from sum slot rest)
+    (is ∙ ap (λ x. cond (eqb sample.slot slot) (plus c x) c) cell_is ∙ ap (λ x. cond (eqb sample.slot slot) x c) (plus_none c small) ∙ same_both (eqb sample.slot slot) c)
+
+-- ---- The search
+
+pub search_next : (cut_of : ℕ → Cut) (tries base count i : ℕ) (order : List ℕ) (best : Cut) → i < count → goes_on tries i best ≡ true →
+  search cut_of tries base (count - i) i order best
+    ≡ search cut_of tries base (count - (i + 1)) (i + 1) (drawn_at base i order) (better best (cut_of (label_at i (drawn_at base i order))))
+search_next cut_of tries base count i order best inside goes =
+  ap (λ n. search cut_of tries base n i order best) (let e : count - i ≡ suc (count - (i + 1)) = omega in e)
+    ∙ ap (λ t. cond t (search cut_of tries base (count - (i + 1)) (i + 1) (drawn_at base i order) (better best (cut_of (label_at i (drawn_at base i order))))) best) goes
+
+pub search_stop : (cut_of : ℕ → Cut) (tries base left i : ℕ) (order : List ℕ) (best : Cut) →
+  (left ≡ 0) ⊎ (goes_on tries i best ≡ false) → search cut_of tries base left i order best ≡ best
+search_stop cut_of tries base zero i order best why = refl
+search_stop cut_of tries base (suc left) i order best why = elim why [
+    inl none ↦ absurd (omega only none)
+  | inr stops ↦ ap (λ t. cond t (search cut_of tries base left (i + 1) (drawn_at base i order) (better best (cut_of (label_at i (drawn_at base i order))))) best) stops
+  ]
+
+-- ---- The tree
+
+pub grow_is : (cols : List (List Float)) (slots : ℕ) (limits : Limits) (split depth key : ℕ) (samples : List Sample) (best : Cut) →
+  depth ≢ 0 → ltb (length samples) split ≡ false → is_pure limits samples ≡ false → best ≡ best_cut cols slots limits key samples →
+  cond (lt (inf true) best.score)
+    (Split best.feature best.at
+      (grow cols slots limits split (depth - 1) (key_after key 1) (side (line best.feature cols) best.at true samples))
+      (grow cols slots limits split (depth - 1) (key_after key 2) (side (line best.feature cols) best.at false samples)))
+    (leaf limits (totals slots samples))
+    ≡ grow cols slots limits split depth key samples
+grow_is cols slots limits split zero key samples best deep wide mixed is = absurd (deep refl)
+grow_is cols slots limits split (suc depth) key samples best deep wide mixed is =
+  let next : suc depth - 1 ≡ depth = omega in
+  let branch : ℕ → Cut → Tree = λ d best. cond (lt (inf true) best.score)
+    (Split best.feature best.at
+      (grow cols slots limits split d (key_after key 1) (side (line best.feature cols) best.at true samples))
+      (grow cols slots limits split d (key_after key 2) (side (line best.feature cols) best.at false samples)))
+    (leaf limits (totals slots samples)) in
+  (λ k. branch (next k) (is k)) ∙ sym (rw (wide, mixed) refl)

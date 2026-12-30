@@ -22,7 +22,7 @@ from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans, kmeans_plus
 from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
 from sklearn.ensemble import (
-    HistGradientBoostingClassifier, HistGradientBoostingRegressor, RandomForestClassifier, RandomForestRegressor,
+    HistGradientBoostingClassifier, HistGradientBoostingRegressor, ExtraTreesClassifier, ExtraTreesRegressor, RandomForestClassifier, RandomForestRegressor,
 )
 from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
 from sklearn.impute import SimpleImputer
@@ -393,6 +393,32 @@ def forest_numbers(d, program):
     return ["RandomForestRegressor fit", "RandomForestRegressor predict"], theirs, mine
 
 
+def extra_classes(d, program):
+    tries = max(1, int(WIDTH**0.5))
+
+    def theirs(jobs):
+        fit, model = timed(lambda: ExtraTreesClassifier(20, random_state=0, n_jobs=jobs).fit(d.x, d.classes))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "extra-classes", threads, 20, tries, WIDTH, CLASSES, matrix(d.x), counts(d.classes))
+        return times, about_as_good(np.mean(ints(words) == d.classes), np.mean(guess == d.classes))
+    return ["ExtraTreesClassifier fit", "ExtraTreesClassifier predict"], theirs, mine
+
+
+def extra_numbers(d, program):
+    def theirs(jobs):
+        fit, model = timed(lambda: ExtraTreesRegressor(10, random_state=0, n_jobs=jobs).fit(d.x, d.y))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "extra-numbers", threads, 10, WIDTH, matrix(d.x), vector(d.y))
+        return times, about_as_good(r2_score(d.y, floats(words)), r2_score(d.y, guess))
+    return ["ExtraTreesRegressor fit", "ExtraTreesRegressor predict"], theirs, mine
+
+
 def boosting(d, program, kind):
     options = dict(max_iter=20, max_depth=6, max_leaf_nodes=None, early_stopping=False)
     y = {"numbers": d.y, "chances": d.two, "classes": d.classes}[kind]
@@ -675,7 +701,7 @@ OPERATIONS = {
     logistic: 100_000, neighbors: 100_000, neighbors_few: 100_000, neighbors_many: 100_000, neighbors_close: 100_000, kmeans: 100_000,
     kmeans_starts: 100_000, kmeans_weighted: 100_000, bayes: 100_000, tree: 100_000, tree_numbers: 100_000,
     tree_some: 100_000, tree_steps: 100_000,
-    forest_classes: 100_000, forest_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
+    forest_classes: 100_000, forest_numbers: 100_000, extra_classes: 100_000, extra_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
     boosted_judged: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
     mixed: 10_000, texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
@@ -685,11 +711,11 @@ OPERATIONS = {
     joining_grid: 10_000, joining_coarse: 10_000,
 }
 THREADED = {
-    squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, boosted_numbers, boosted_two, boosted_many, boosted_judged,
+    squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, extra_classes, extra_numbers, boosted_numbers, boosted_two, boosted_many, boosted_judged,
     principal, exact_principal, lasso, one_vs_rest, multinomial, spread, mixed, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }
-JOBS = {forest_classes, forest_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
+JOBS = {forest_classes, forest_numbers, extra_classes, extra_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
 
 
 def pretty(seconds):

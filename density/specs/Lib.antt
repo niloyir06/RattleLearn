@@ -5,9 +5,11 @@ pub mod Growing
 from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌<◌, ◌≤◌
 from Rattle.boxes.specs use within
 from Rattle.density.types use Clusters, Density
+from Rattle.math.specs use count, item, zero
 from Rattle.math.specs.Every use All
 from Rattle.math.specs.Tables use table
-from RattleIeee.Arithmetic use mul
+from RattleIeee.Arithmetic use add, mul
+from RattleIeee.Compare use le
 from RattleIeee.Float use Float, binary64
 from native.Bool use leb, ltb
 from native.List use length, set
@@ -69,10 +71,23 @@ Grouped near cores found =
 abbrev pub cores_of : ℕ → List (List ℕ) → List Bool
 cores_of least near = map (λ some_near. leb least (length some_near)) near
 
+abbrev pub weigh_from : (total : Float) → List Float → List ℕ → Float
+weigh_from total weights [] = total
+weigh_from total weights (j ∷ some_near) = weigh_from (add binary64 total (item j weights)) weights some_near
+
+abbrev pub cores_by_weight : ℕ → List Float → List (List ℕ) → List Bool
+cores_by_weight least weights near = map (λ some_near. le (count least) (weigh_from zero weights some_near)) near
+
 abbrev pub Clustered : Density → List (List Float) → Clusters → Type 0
 Clustered it rows found =
   let near : List (List ℕ) = map (within rows (mul binary64 it.reach it.reach)) rows in
   Grouped near (cores_of it.least near) found
+
+-- The same with a weight for each row.
+abbrev pub WeightedClustered : Density → List (List Float) → List Float → Clusters → Type 0
+WeightedClustered it rows weights found =
+  let near : List (List ℕ) = map (within rows (mul binary64 it.reach it.reach)) rows in
+  Grouped near (cores_by_weight it.least weights near) found
 
 -- ---- One cluster
 

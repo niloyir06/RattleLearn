@@ -6,9 +6,11 @@
 #![total]
 
 ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
 ghost { from Rattle.estimators.specs use vote_shares };
 ghost { use Rattle.spot_lines.specs as of_spot_lines };
+ghost { use Rattle.tuning.specs as of_tuning };
 
 use algebra::copied;
 use boosting::Boosted;
@@ -20,6 +22,7 @@ use selection::{fit_without, fit_without_weighted, picked, picked_rows};
 use softmax::softmax;
 use spot_lines::SpotLines;
 use spots::Spot;
+use tuning::{Found, best_of, mean_score};
 
 /// A model that gives each class a chance.
 pub trait Chances {
@@ -446,4 +449,188 @@ where
         fold += 1;
     }
     out
+}
+
+// ---- The best settings
+
+/// The mean score of each candidate's chances on the first `count` folds.
+pub fn mean_scores<E: Estimator<Target = usize>, S: ChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<F>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Chances.chances (S-ChanceScore.worth score.now) rows.now labels.now width folds.now count)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(mean_score(&cross_val_score(candidate, score, rows, labels, width, folds, count)));
+    }
+    out
+}
+
+/// Scores the chances of each candidate on the first `count` folds, and lets the best one learn from all rows. This is
+/// `GridSearchCV` with a score like "roc_auc" or "neg_log_loss". Scores that aren't a number are the worst.
+pub fn grid_search<E: Estimator<Target = usize>, S: ChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Found<E::Model>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Chances.chances (S-ChanceScore.worth score.now) rows.now labels.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-ChanceScore.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now labels.now width
+    }
+{
+    let means = mean_scores(candidates, score, rows, labels, width, folds, count);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, labels, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `mean_scores`, where each row counts for the models as much as its weight says. The scores count each row alike.
+pub fn mean_scores_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<F>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ map
+              (specs.weighted_mean_of E-Weighted.learned_weighted E-Model-Chances.chances (S-ChanceScore.worth score.now)
+                rows.now labels.now weights.now width folds.now count)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(mean_score(&cross_val_score_weighted(candidate, score, rows, labels, weights, width, folds, count)));
+    }
+    out
+}
+
+/// `grid_search`, where each row counts for the models as much as its weight says, while all rows count the same for the
+/// scores. This is what `GridSearchCV.fit` does with a `sample_weight` for which only the estimator asks. For weighed scores
+/// there is `grid_search_by_weight`.
+pub fn grid_search_weighted<E: Weighted<Target = usize>, S: ChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Found<E::Model>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.weighted_mean_of E-Weighted.learned_weighted E-Model-Chances.chances (S-ChanceScore.worth score.now)
+                rows.now labels.now weights.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-ChanceScore.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate →
+          result.model ≡ E-Weighted.learned_weighted candidate rows.now labels.now weights.now width
+    }
+{
+    let means = mean_scores_weighted(candidates, score, rows, labels, weights, width, folds, count);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit_weighted(rows, labels, weights, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `mean_scores_weighted`, but each row counts for the scores as well as its weight says. The mean counts each fold alike.
+pub fn mean_scores_by_weight<E: Weighted<Target = usize>, S: WeightedChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<F>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ map
+              (specs.mean_by_weight_of E-Weighted.learned_weighted E-Model-Chances.chances (S-WeightedChanceScore.weighed_worth score.now)
+                rows.now labels.now weights.now width folds.now count)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(mean_score(&cross_val_score_by_weight(candidate, score, rows, labels, weights, width, folds, count)));
+    }
+    out
+}
+
+/// `grid_search_weighted`, but each row counts for the scores as well as its weight says. This is what `GridSearchCV.fit`
+/// does with a `sample_weight` for which both the estimator and the score ask.
+///
+/// If the weights in one of the folds add up to 0, most scores are a NaN there. Then every mean is one too, and the first
+/// candidate counts as the best.
+pub fn grid_search_by_weight<E: Weighted<Target = usize>, S: WeightedChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Found<E::Model>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_by_weight_of E-Weighted.learned_weighted E-Model-Chances.chances (S-WeightedChanceScore.weighed_worth score.now)
+                rows.now labels.now weights.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-ChanceScore.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate →
+          result.model ≡ E-Weighted.learned_weighted candidate rows.now labels.now weights.now width
+    }
+{
+    let means = mean_scores_by_weight(candidates, score, rows, labels, weights, width, folds, count);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit_weighted(rows, labels, weights, width) } else { None };
+    Found { best, means, model }
 }

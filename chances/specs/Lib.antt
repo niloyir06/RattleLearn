@@ -17,6 +17,7 @@ from Rattle.scores.specs use log_loss, roc_auc
 from Rattle.selection.specs use picked, taught, taught_weighted
 from Rattle.softmax.specs use softmax
 use Rattle.tree.specs as of_tree
+from Rattle.tuning.specs use mean_score
 use Rattle.weighed_scores.specs as of_weights
 from std.Bool use true
 from std.List use List, [], map, ◌∷◌
@@ -92,3 +93,23 @@ abbrev pub fold_score_by_weight : {Item M : Type 0} → (learned : List (List It
 fold_score_by_weight learned chances worth rows labels weights width folds fold =
   scored chances (λ truth guess. worth truth guess (picked fold true folds weights)) (picked fold true folds rows) (picked fold true folds labels)
     (taught_weighted learned rows labels weights width folds fold)
+
+-- ---- The mean of these scores over the first `count` folds, for one candidate
+
+abbrev pub mean_of : {E Item M : Type 0} → (learned : E → List (List Item) → List ℕ → ℕ → Option M) →
+  (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → Float) →
+  List (List Item) → List ℕ → ℕ → List ℕ → (count : ℕ) → E → Float
+mean_of learned chances worth rows labels width folds count candidate =
+  mean_score (table (fold_score (learned candidate) chances worth rows labels width folds) count)
+
+abbrev pub weighted_mean_of : {E Item M : Type 0} → (learned : E → List (List Item) → List ℕ → List Float → ℕ → Option M) →
+  (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → Float) →
+  List (List Item) → List ℕ → (weights : List Float) → ℕ → List ℕ → (count : ℕ) → E → Float
+weighted_mean_of learned chances worth rows labels weights width folds count candidate =
+  mean_score (table (weighted_fold_score (learned candidate) chances worth rows labels weights width folds) count)
+
+abbrev pub mean_by_weight_of : {E Item M : Type 0} → (learned : E → List (List Item) → List ℕ → List Float → ℕ → Option M) →
+  (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → List Float → Float) →
+  List (List Item) → List ℕ → (weights : List Float) → ℕ → List ℕ → (count : ℕ) → E → Float
+mean_by_weight_of learned chances worth rows labels weights width folds count candidate =
+  mean_score (table (fold_score_by_weight (learned candidate) chances worth rows labels weights width folds) count)

@@ -11,6 +11,7 @@ ghost { from std.List use map };
 ghost { use Rattle.bayes.specs as of_bayes };
 ghost { use Rattle.boosting.specs as of_boosting };
 ghost { use Rattle.cluster.specs as of_cluster };
+ghost { use Rattle.extra_trees.specs as of_extra };
 ghost { use Rattle.forest.specs as of_forest };
 ghost { use Rattle.kmeans.specs as of_kmeans };
 ghost { use Rattle.linear.specs as of_linear };
@@ -842,6 +843,85 @@ impl Weighted for RandomForestRegressor {
             return None;
         }
         let forest = forest::fit_numbers(rows, targets, weights, width, self.plan, self.threads);
+        Some(NumberForest { forest, threads: self.threads })
+    }
+}
+
+/// `ExtraTreesClassifier`.
+#[derive(Clone, Copy)]
+pub struct ExtraTreesClassifier {
+    pub classes: usize,
+    pub plan: extra_trees::Plan,
+    pub threads: usize,
+}
+
+impl Estimator for ExtraTreesClassifier {
+    type Item = F;
+    type Target = usize;
+    type Model = ClassForest;
+
+    ghost learned = { λ it rows targets width. Some (record { forest = of_extra.fit_classes rows targets (of_linear.constant of_linear.one (length targets)) width it.classes it.plan; threads = it.threads }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<ClassForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let ones = linear::constant(1.0, targets.len());
+        let forest = extra_trees::fit_classes(rows, targets, &ones, width, self.classes, self.plan, self.threads);
+        Some(ClassForest { forest, threads: self.threads })
+    }
+}
+
+impl Weighted for ExtraTreesClassifier {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { forest = of_extra.fit_classes rows targets weights width it.classes it.plan; threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<ClassForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let forest = extra_trees::fit_classes(rows, targets, weights, width, self.classes, self.plan, self.threads);
+        Some(ClassForest { forest, threads: self.threads })
+    }
+}
+
+/// `ExtraTreesRegressor`.
+#[derive(Clone, Copy)]
+pub struct ExtraTreesRegressor {
+    pub plan: extra_trees::Plan,
+    pub threads: usize,
+}
+
+impl Estimator for ExtraTreesRegressor {
+    type Item = F;
+    type Target = F;
+    type Model = NumberForest;
+
+    ghost learned = { λ it rows targets width. Some (record { forest = of_extra.fit_numbers rows targets (of_linear.constant of_linear.one (length targets)) width it.plan; threads = it.threads }) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<NumberForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let ones = linear::constant(1.0, targets.len());
+        let forest = extra_trees::fit_numbers(rows, targets, &ones, width, self.plan, self.threads);
+        Some(NumberForest { forest, threads: self.threads })
+    }
+}
+
+impl Weighted for ExtraTreesRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (of_weighing.usable weights (length targets)) (Some (record { forest = of_extra.fit_numbers rows targets weights width it.plan; threads = it.threads })) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<NumberForest>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let forest = extra_trees::fit_numbers(rows, targets, weights, width, self.plan, self.threads);
         Some(NumberForest { forest, threads: self.threads })
     }
 }

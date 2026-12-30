@@ -6,7 +6,8 @@ from sklearn import datasets
 from sklearn.cluster import DBSCAN
 from sklearn.neighbors import KDTree, radius_neighbors_graph
 
-from harness import SPECIAL, matrix, of_word, plain_distance, run, to_word
+from harness import SPECIAL, matrix, of_word, plain_distance, run, to_word, vector
+from histogram import plain_total
 
 
 def lists(line):
@@ -22,8 +23,9 @@ def within(rows, points, limit, threads=1):
     return f"within {threads} {to_word(limit)} {matrix(rows)} {matrix(points)}"
 
 
-def density(rows, reach, least, threads=1):
-    return f"density {threads} {to_word(reach)} {least} {matrix(rows)}"
+def density(rows, reach, least, threads=1, weights=None):
+    name, last = ("density", "") if weights is None else ("density-weighted", vector(weights))
+    return f"{name} {threads} {to_word(reach)} {least} {matrix(rows)} {last}"
 
 
 def clusters(line, size):
@@ -36,11 +38,15 @@ def clusters(line, size):
     return labels, seeds, cores
 
 
-def by_definition(rows, reach, least):
+def by_definition(rows, reach, least, weights=None):
     """The definition, computed in the plainest way."""
     limit = float(reach) * float(reach)
     near = [[j for j in range(len(rows)) if plain_distance(rows[i], rows[j]) <= limit] for i in range(len(rows))]
-    cores = [len(some) >= least for some in near]
+    if weights is None:
+        cores = [len(some) >= least for some in near]
+    else:
+        listed = list(weights) + [0.0] * len(rows)
+        cores = [plain_total(listed[j] for j in some) >= least for some in near]
     labels, seeds = [-1] * len(rows), []
     for i in range(len(rows)):
         if cores[i] and labels[i] < 0:
@@ -58,9 +64,9 @@ def by_definition(rows, reach, least):
     return np.array(labels, dtype=int), seeds, np.array(cores, dtype=bool)
 
 
-def check(rows, reach, least, line):
+def check(rows, reach, least, line, weights=None):
     labels, seeds, cores = clusters(line, len(rows))
-    theirs = DBSCAN(eps=reach, min_samples=least).fit(rows)
+    theirs = DBSCAN(eps=reach, min_samples=least).fit(rows, sample_weight=weights)
     np.testing.assert_array_equal(labels, theirs.labels_)
     np.testing.assert_array_equal(np.flatnonzero(cores), theirs.core_sample_indices_)
     assert seeds == [int(np.flatnonzero((labels == k) & cores)[0]) for k in range(labels.max(initial=-1) + 1)]
@@ -226,6 +232,68 @@ def test_density_by_definition():
         np.testing.assert_array_equal(labels, expected[0])
         assert seeds == expected[1]
         np.testing.assert_array_equal(cores, expected[2])
+
+
+def test_weights_by_definition():
+    """Wild weights, and lists of them that are too short or too long."""
+    rng = np.random.default_rng(722)
+    cases = []
+    for case in range(240):
+        width, height = int(rng.integers(1, 4)), int(rng.integers(0, 60))
+        rows = [list(row) for row in rng.integers(-3, 4, (height, width)).astype(float)]
+        size = height if case % 4 else int(rng.integers(0, 2 * height + 1))
+        weights = [rng.random(size) * 3, rng.normal(size=size) * 4, np.full(size, 0.1), rng.choice(SPECIAL + [1.0, 2.0, 3.0], size=size)][case % 3 + (case % 7 == 0)]
+        cases.append((rows, float(rng.choice([0.0, 1.0, 1.5])), int(rng.integers(0, 6)), 1 + case % 3, weights))
+    cores_seen = 0
+    for (rows, reach, least, _, weights), line in zip(cases, run([density(*case) for case in cases])):
+        labels, seeds, cores = clusters(line, len(rows))
+        expected = by_definition(rows, reach, least, weights)
+        np.testing.assert_array_equal(labels, expected[0])
+        assert seeds == expected[1]
+        np.testing.assert_array_equal(cores, expected[2])
+        cores_seen += 0 < cores.sum() < len(rows)
+    assert cores_seen > 60
+
+
+@pytest.mark.parametrize("kind", ["real", "eighths", "below zero", "mostly zero"])
+def test_weights_against_scikit_learn(kind):
+    """Sums of eighths are exact, so they often equal the limit."""
+    rng = np.random.default_rng(723)
+    cases = []
+    for case in range(80):
+        width, height = int(rng.integers(1, 5)), int(rng.integers(1, 260))
+        centers = rng.normal(size=(int(rng.integers(1, 6)), width)) * 4
+        rows = centers[rng.integers(0, len(centers), height)] + rng.normal(size=(height, width)) * rng.choice([0.2, 0.6, 1.0])
+        if case % 2:
+            rows = np.round(rows * 2) / 2
+        weights = {
+            "real": rng.random(height) * 3,
+            "eighths": rng.integers(0, 17, size=height) / 8,
+            "below zero": rng.integers(-8, 17, size=height) / 8,
+            "mostly zero": np.where(rng.random(height) < 0.8, 0.0, 4.0),
+        }[kind]
+        weights[0] = 1.0  # scikit-learn wants one that isn't 0.
+        cases.append((rows, float(rng.choice([0.5, 1.0, 1.5])), int(rng.integers(1, 9)), 1 + case % 3, weights))
+    for (rows, reach, least, _, weights), line in zip(cases, run([density(*case) for case in cases])):
+        check(rows, reach, least, line, weights)
+
+
+def test_a_whole_weight_is_that_many_rows():
+    rng = np.random.default_rng(724)
+    requests, sizes = [], []
+    for case in range(60):
+        rows = np.round(rng.normal(size=(120, 2)) * 4) / 4
+        weights = rng.integers(1, 5, size=120)
+        again = np.repeat(np.arange(120), weights)
+        requests += [density(rows, 0.5, 12, 1, weights.astype(float)), density(rows[again], 0.5, 12), density(rows, 0.5, 12, 1, np.ones(120)), density(rows, 0.5, 12)]
+        sizes.append(again)
+    lines = run(requests)
+    for i, again in enumerate(sizes):
+        few, many, ones, none = lines[4 * i : 4 * i + 4]
+        few, many = clusters(few, 120), clusters(many, len(again))
+        np.testing.assert_array_equal(few[0][again], many[0])
+        np.testing.assert_array_equal(few[2][again], many[2])
+        assert ones == none
 
 
 def test_real_data_and_shapes():

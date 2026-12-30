@@ -13,7 +13,8 @@ use linear::Linear;
 use math::F;
 use preprocessing::{MinMaxScaler, StandardScaler};
 use estimators::{
-    BoostingClassifier, BoostingRegressor, DecisionTree, DecisionTreeRegressor, ElasticNet, GaussianNB, KMeans, KNeighborsClassifier,
+    BoostingClassifier, BoostingRegressor, DecisionTree, DecisionTreeRegressor, ElasticNet, ExtraTreesClassifier, ExtraTreesRegressor,
+    GaussianNB, KMeans, KNeighborsClassifier,
     KNeighborsRegressor, Logistic, Multinomial, OneVsRest, RandomForestClassifier, RandomForestRegressor, Rescale,
     Ridge, Standardize,
 };
@@ -23,7 +24,7 @@ use preparing::{Fill, Filler, MaxAbs, Norm, Normalize, OneHot, Ordinal, Polynomi
 use random::Random;
 use density::Density;
 use hierarchy::{Agglomerative, Hierarchy, Linkage, Until, join_single};
-use chances::{AreaUnder, Chances, LogLoss};
+use chances::{AreaUnder, Chances, LogLoss, WeightedChanceScore};
 use reduction::Principal;
 use saving::{Saved, pack, unpack};
 use scores::{BalancedAccuracy, MacroF1, MeanAbsoluteError};
@@ -433,6 +434,28 @@ where
     areas.iter().chain(&losses).map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ")
 }
 
+/// The best candidate by a score of its chances, the mean score of each, and what the best one says about some points.
+fn chance_search<E: Weighted<Target = usize>, S: WeightedChanceScore>(
+    mode: &str,
+    candidates: &[E],
+    score: &S,
+    data: &Data<E::Item>,
+    labels: &[usize],
+    weights: &[F],
+) -> String
+where
+    E::Model: Chances<Item = E::Item>,
+{
+    let (rows, width, folds, count) = (&data.rows, data.width, &data.folds, data.count);
+    let found = match mode {
+        "model" => chances::grid_search_weighted(candidates, score, rows, labels, weights, width, folds, count),
+        "both" => chances::grid_search_by_weight(candidates, score, rows, labels, weights, width, folds, count),
+        _ => chances::grid_search(candidates, score, rows, labels, width, folds, count),
+    };
+    let shown = found.model.map_or("none".to_string(), |model| show_rows(&model.chances_all(&data.points)));
+    format!("{} {} {}", found.best, show_all(&found.means), shown)
+}
+
 /// `T` is what a row is made of.
 struct Data<T> {
     width: usize,
@@ -525,6 +548,12 @@ fn forest_plan(words: &mut Words) -> forest::Plan {
     let (trees, depth, least) = (words.count(), words.count(), words.count() as u64);
     let (tries, bins, seed) = (words.count(), words.count(), words.count() as u32);
     forest::Plan { trees, depth, least, tries, bins, seed, bootstrap: words.count() == 1 }
+}
+
+fn extra_plan(words: &mut Words) -> extra_trees::Plan {
+    let (trees, depth, least, split) = (words.count(), words.count(), words.count() as u64, words.count());
+    let (tries, seed) = (words.count(), words.count() as u32);
+    extra_trees::Plan { trees, depth, least, split, tries, seed, bootstrap: words.count() == 1 }
 }
 
 fn boosting_plan(words: &mut Words) -> boosting::Plan {
@@ -963,6 +992,26 @@ fn answer(line: &str) -> String {
                 format!("{} {} {}", show_all(&grown.numbers(&points, threads)), show(grown.base), show_trees(&grown.trees))
             }
         }
+        name @ ("extra" | "extra-weighted") => {
+            let kind = words.text().to_string();
+            let plan = extra_plan(&mut words);
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            if kind == "classes" {
+                let labels = words.counts();
+                let points = words.matrix();
+                let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                let grown = extra_trees::fit_classes(&rows, &labels, &weights, width, classes, plan, threads);
+                let (answers, shares) = (grown.classes(&points, threads), grown.shares(&points, threads));
+                format!("{} {} {}", show_counts(&answers), show_rows(&shares), show_trees(&grown.trees))
+            } else {
+                let targets = words.floats();
+                let points = words.matrix();
+                let weights = weights_of(&mut words, name.ends_with("weighted"), rows.len());
+                let grown = extra_trees::fit_numbers(&rows, &targets, &weights, width, plan, threads);
+                format!("{} {} {}", show_all(&grown.numbers(&points, threads)), show(grown.base), show_trees(&grown.trees))
+            }
+        }
         name @ ("boosting" | "boosting-weighted") => {
             let kind = words.text().to_string();
             let plan = boosting_plan(&mut words);
@@ -1089,6 +1138,38 @@ fn answer(line: &str) -> String {
                 format!("{} {}", show_counts(&stopping::sides(targets.len(), &stop)), shown)
             }
         }
+        // A search by the area under the curve, and one by the logarithmic loss. The mode says for what the weights count.
+        "chance_search" => {
+            let (mode, name) = (words.text().to_string(), words.text().to_string());
+            let (classes, others) = (words.count(), words.floats());
+            let (width, count, folds) = (words.count(), words.count(), words.counts());
+            let (rows, points) = (words.matrix(), words.matrix());
+            let data = Data { width, count, folds, rows, points };
+            let (labels, weights) = (words.counts(), words.floats());
+            let tolerance = F::new(1e-11);
+            match name.as_str() {
+                "bayes" => {
+                    let all: Vec<GaussianNB> = others.iter().map(|&smoothing| GaussianNB { classes, smoothing }).collect();
+                    let first = chance_search(&mode, &all, &AreaUnder, &data, &labels, &weights);
+                    format!("{} {}", first, chance_search(&mode, &all, &LogLoss, &data, &labels, &weights))
+                }
+                "logistic" => {
+                    let one = |&c: &F| Pipeline { transformer: Standardize, estimator: Logistic { c, rounds: 100, tolerance } };
+                    let all: Vec<Pipeline<Standardize, Logistic>> = others.iter().map(one).collect();
+                    let first = chance_search(&mode, &all, &AreaUnder, &data, &labels, &weights);
+                    format!("{} {}", first, chance_search(&mode, &all, &LogLoss, &data, &labels, &weights))
+                }
+                _ => {
+                    let one = |tries: usize| {
+                        let plan = extra_trees::Plan { trees: 60, depth: 1000, least: 1, split: 2, tries, seed: 1, bootstrap: false };
+                        ExtraTreesClassifier { classes, plan, threads: 4 }
+                    };
+                    let all: Vec<ExtraTreesClassifier> = (1..others.len() + 1).map(one).collect();
+                    let first = chance_search(&mode, &all, &AreaUnder, &data, &labels, &weights);
+                    format!("{} {}", first, chance_search(&mode, &all, &LogLoss, &data, &labels, &weights))
+                }
+            }
+        }
         // Scores on each fold of models whose training rows have weights, then a search over the same candidates.
         "weighted_study" | "study_by_weight" => {
             let both = line.starts_with("study_by_weight");
@@ -1199,6 +1280,16 @@ fn answer(line: &str) -> String {
                 "tree-mean" => {
                     let estimator = DecisionTreeRegressor { plan: whole_tree(settings[0], settings[1]) };
                     numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                }
+                "extra" | "extra-mean" => {
+                    let (trees, depth, tries) = (settings[0], settings[1], settings[2]);
+                    let plan = extra_trees::Plan { trees, depth, least: 1, split: 2, tries, seed: 3, bootstrap: settings[3] == 1 };
+                    if name == "extra" {
+                        likely(taught_classes(ExtraTreesClassifier { classes, plan, threads }, &rows, &labels, width, &by), &points)
+                    } else {
+                        let estimator = ExtraTreesRegressor { plan, threads };
+                        numbered(taught(&estimator, &rows, &targets, width, &by).map(|model| model.predict_all(&points)))
+                    }
                 }
                 "forest" | "forest-mean" => {
                     let (trees, depth, tries) = (settings[0], settings[1], settings[2]);
@@ -1529,9 +1620,10 @@ fn answer(line: &str) -> String {
             all.iter().map(|places| show_places(places)).collect::<Vec<String>>().join(" ")
         }
         // The label of each row (`-` for noise), the first cores and whether each row is a core.
-        "density" => {
+        name @ ("density" | "density-weighted") => {
             let (threads, reach, least) = (words.count(), words.float(), words.count());
-            let found = Density { reach, least, threads }.fit(&words.matrix());
+            let (rows, settings) = (words.matrix(), Density { reach, least, threads });
+            let found = if name == "density" { settings.fit(&rows) } else { settings.fit_weighted(&rows, &words.floats()) };
             let mut out: Vec<String> = found.labels.iter().map(|label| label.map_or("-".to_string(), |k| k.to_string())).collect();
             out.push(show_places(&found.seeds));
             out.extend(found.cores.iter().map(|&core| (core as usize).to_string()));
@@ -1858,6 +1950,11 @@ fn answer(line: &str) -> String {
                 "tree" => {
                     let estimator = DecisionTree { classes, plan: whole_tree(settings[1], 1) };
                     chance_piped(&before, estimator, &data, &labels)
+                }
+                "extra" => {
+                    let (trees, depth, tries) = (settings[1], settings[2], settings[3]);
+                    let plan = extra_trees::Plan { trees, depth, least: 1, split: 2, tries, seed: 3, bootstrap: false };
+                    chance_piped(&before, ExtraTreesClassifier { classes, plan, threads: 4 }, &data, &labels)
                 }
                 "forest" => {
                     let (trees, depth, tries) = (settings[1], settings[2], settings[3]);

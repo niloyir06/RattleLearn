@@ -7,8 +7,10 @@
 #![targets("x86_64-linux")]
 #![total]
 
+ghost { use Rattle.math.specs as of_math };
+
 use boxes::all_within;
-use math::F;
+use math::{F, count, item};
 use model::Grouper;
 
 #[derive(Clone, Copy)]
@@ -131,6 +133,28 @@ fn cores_of(near: &[Vec<usize>], least: usize) -> Vec<bool>
     out
 }
 
+/// What some rows weigh together, added up in their order. A row without a weight weighs nothing.
+fn weigh(weights: &[F], some: &[usize]) -> F
+    ensures { result ≡ specs.weigh_from of_math.zero weights.now some.now }
+{
+    let mut total = F::new(0.0);
+    for &j in some {
+        total += item(weights, j);
+    }
+    total
+}
+
+/// Which rows have enough weight near them.
+fn cores_by_weight(near: &[Vec<usize>], weights: &[F], least: usize) -> Vec<bool>
+    ensures { result ≡ specs.cores_by_weight least weights.now near.now }
+{
+    let mut out = Vec::with_capacity(near.len());
+    for some in near {
+        out.push(count(least) <= weigh(weights, some));
+    }
+    out
+}
+
 impl Density {
     pub fn fit(&self, rows: &[Vec<F>]) -> Clusters
         ensures { specs.Clustered self.now rows.now result }
@@ -138,6 +162,17 @@ impl Density {
     {
         let near = all_within(rows, rows, self.reach * self.reach, self.threads);
         let cores = cores_of(&near, self.least);
+        grouped(&near, cores)
+    }
+
+    /// The same with a weight for each row, as with a `sample_weight`. A row is a core if those near it weigh at least `least`
+    /// together, itself included. So a whole weight stands for that many equal rows. One below 0 keeps others from being cores.
+    pub fn fit_weighted(&self, rows: &[Vec<F>], weights: &[F]) -> Clusters
+        ensures { specs.WeightedClustered self.now rows.now weights.now result }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let near = all_within(rows, rows, self.reach * self.reach, self.threads);
+        let cores = cores_by_weight(&near, weights, self.least);
         grouped(&near, cores)
     }
 }

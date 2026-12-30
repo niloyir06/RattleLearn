@@ -183,13 +183,17 @@ def binned(x, bins):
 # ---- Forests
 
 
+def tree_key(seed, i):
+    return key_after(mix(seed), i)
+
+
 def forest(x, marks, slots, rate, plan):
     """`marks` has the slot, the pull and the weight of each row. A row counts once, however often it was drawn."""
     cuts, codes = binned(x, plan["bins"])
     limits = dict(least=1, rows=plan["least"], tries=plan["tries"], ridge=0.0, gain=-math.inf, rate=rate)
     trees = []
     for i in range(plan["trees"]):
-        key, counts = key_after(plan["seed"], i), [1] * len(x)
+        key, counts = tree_key(plan["seed"], i), [1] * len(x)
         if plan["bootstrap"]:
             random = np.random.RandomState(key % 2**32)
             counts = np.bincount([random.randint(len(x)) for _ in x], minlength=len(x)).tolist()
@@ -224,19 +228,79 @@ def weighed_mean(weights, values):
     return divided(plain_dot(weights, values), plain_total(weights))
 
 
-def class_forest(x, labels, classes, plan, weights=None):
+def class_forest(x, labels, classes, plan, weights=None, make=forest):
     weights = even(weights, len(x))
     marks = [(int(label), weight, weight) for label, weight in zip(labels, heavy(weights, scale_of(weights), plan["least"] > 1))]
-    return forest(x, marks, classes, 1.0, plan)
+    return make(x, marks, classes, 1.0, plan)
 
 
-def number_forest(x, targets, plan, weights=None):
+def number_forest(x, targets, plan, weights=None, make=forest):
     weights = even(weights, len(x))
     base = weighed_mean(weights, targets)
     pulls = [weight * (target - base) for weight, target in zip(weights, targets)]
     scale, unit = scale_of(pulls), scale_of(weights)
     marks = [(0, whole(pull, scale), weight) for pull, weight in zip(pulls, heavy(weights, unit, plan["least"] > 1))]
-    return base, forest(x, marks, 1, unit / scale, plan)
+    return base, make(x, marks, 1, unit / scale, plan)
+
+
+# ---- Extremely randomized trees
+
+
+def random_cut(samples, slots, limits, key, feature):
+    """A value between the least and the greatest one, and how good it is to cut there."""
+    seen = [sample[0][feature] for sample in samples if not math.isnan(sample[0][feature])]
+    if not seen or min(seen) == max(seen):
+        return -math.inf, feature, 0.0
+    low, high = min(seen), max(seen)
+    at = low + (high - low) * ((key_after(key, feature) >> 11) / 2**53)
+    if not low <= at < high:
+        at = low
+    sides = [sample for sample in samples if sample[0][feature] <= at], [sample for sample in samples if not sample[0][feature] <= at]
+    if any(totals(side, slots)[1] < 1 or sum(sample[4] for sample in side if sample[1] < slots) < limits["rows"] for side in sides):
+        return -math.inf, feature, at
+    return worth(sides[0], slots, 0.0) + worth(sides[1], slots, 0.0), feature, at
+
+
+def grow_extra(samples, slots, limits, width, split, depth, key):
+    pulls, weight = totals(samples, slots)
+    leaf = [0.0 if value(weight) == 0 else divided(value(pull), value(weight)) * limits["rate"] for pull in pulls]
+    is_pure = all(s[1] == samples[0][1] and share(s) == share(samples[0]) for s in samples)
+    if depth == 0 or len(samples) < split or is_pure:
+        return leaf
+    order, best = list(range(width)), (-math.inf, 0, 0.0)
+    for i in range(width):
+        if i >= limits["tries"] and best[0] > -math.inf:
+            break
+        j = i + key_after(key_after(key, 3), i) % (width - i)
+        order[i], order[j] = order[j], order[i]
+        here = random_cut(samples, slots, limits, key_after(key, 4), order[i])
+        if here[0] > best[0]:
+            best = here
+    if best[0] == -math.inf:
+        return leaf
+    _, feature, at = best
+    low, high = [s for s in samples if s[0][feature] <= at], [s for s in samples if not s[0][feature] <= at]
+    return (
+        feature, at,
+        grow_extra(low, slots, limits, width, split, depth - 1, key_after(key, 1)),
+        grow_extra(high, slots, limits, width, split, depth - 1, key_after(key, 2)),
+    )
+
+
+def extra_trees(x, marks, slots, rate, plan):
+    rows, trees = [list(map(float, row)) for row in x], []
+    for i in range(plan["trees"]):
+        key, counts = tree_key(plan["seed"], i), [1] * len(x)
+        if plan["bootstrap"]:
+            random = np.random.RandomState(key % 2**32)
+            counts = np.bincount([random.randint(len(x)) for _ in x], minlength=len(x)).tolist()
+        samples = [
+            (row, slot, pull * n % WORDS, weight * n % WORDS, 1)
+            for row, (slot, pull, weight), n in zip(rows, marks, counts) if weight * n % WORDS
+        ]
+        limits = dict(rows=plan["least"], tries=plan["tries"], rate=rate)
+        trees.append(grow_extra(samples, slots, limits, x.shape[1], plan["split"], plan["depth"], key))
+    return trees
 
 
 # ---- Boosting

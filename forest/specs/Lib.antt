@@ -61,18 +61,21 @@ counts_for plan size key =
 
 -- ---- The trees
 
+abbrev pub tree_key : (seed i : ℕ) → ℕ
+tree_key seed i = key_after (mix seed) i
+
 abbrev pub tree_of :
   List (List ℕ) → List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Tree
 tree_of codes cuts slots limits marks plan i =
-  grow codes cuts slots limits plan.depth (key_after plan.seed i)
-    (sampled 0 marks (counts_for plan (length marks) (key_after plan.seed i)) (cond (eqb limits.mask 0) 0 1))
+  grow codes cuts slots limits plan.depth (tree_key plan.seed i)
+    (sampled 0 marks (counts_for plan (length marks) (tree_key plan.seed i)) (cond (eqb limits.mask 0) 0 1))
 
 abbrev pub flat_tree : List (List ℕ) → List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Flat
 flat_tree codes cuts slots limits marks plan i = flatten slots (tree_of codes cuts slots limits marks plan i)
 
 -- What counts the rows, if a side of a cut has to have more than one.
-abbrev pub mask_for : Plan → (size : ℕ) → ℕ
-mask_for plan size = cond (ltb 1 plan.least) (mask_over size) 0
+abbrev pub mask_for : (least size : ℕ) → ℕ
+mask_for least size = cond (ltb 1 least) (mask_over size) 0
 
 abbrev pub part_of : (unit : Float) → (mask : ℕ) → Float
 part_of unit mask = div binary64 unit (add binary64 (count mask) one)
@@ -111,8 +114,8 @@ fit_classes rows labels weights width classes plan = record {
   slots = classes;
   trees =
     grown rows
-      (class_marks 0 labels weights (part_of (scale_of weights) (mask_for plan (length labels))) (span_of (mask_for plan (length labels))))
-      width classes (mask_for plan (length labels)) one plan;
+      (class_marks 0 labels weights (part_of (scale_of weights) (mask_for plan.least (length labels))) (span_of (mask_for plan.least (length labels))))
+      width classes (mask_for plan.least (length labels)) one plan;
 }
 
 abbrev pub pulls : (i : ℕ) → (targets weights : List Float) → (base : Float) → List Float
@@ -132,8 +135,8 @@ fit_numbers rows targets weights width plan = record {
     grown rows
       (number_marks 0 (pulls 0 targets weights (weighed_mean weights targets)) weights
         (scale_of (pulls 0 targets weights (weighed_mean weights targets)))
-        (part_of (scale_of weights) (mask_for plan (length targets))) (span_of (mask_for plan (length targets))))
-      width 1 (mask_for plan (length targets)) (div binary64 (scale_of weights) (scale_of (pulls 0 targets weights (weighed_mean weights targets)))) plan;
+        (part_of (scale_of weights) (mask_for plan.least (length targets))) (span_of (mask_for plan.least (length targets))))
+      width 1 (mask_for plan.least (length targets)) (div binary64 (scale_of weights) (scale_of (pulls 0 targets weights (weighed_mean weights targets)))) plan;
 }
 
 -- ---- The answers

@@ -1,0 +1,160 @@
+-- How trees grow that cut at random values.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌%◌
+from Rattle.algebra.specs use columns, line
+from Rattle.extra_trees.types use Cut, Plan
+from Rattle.flat.specs use flatten
+from Rattle.flat.types use Flat
+from Rattle.forest.specs use class_marks, copies, drawn_counts, mask_for, number_marks, part_of, pulls, sampled, scale_of, seeded, span_of, tree_key
+from Rattle.forest.types use Forest, Mark
+from Rattle.grower.specs use NONE, cell_at, cut_worth, is_pure, leaf, minus, totals
+from Rattle.grower.types use Cell, Limits, Sample
+from Rattle.math.specs use item, one, weighed_mean, zero
+from Rattle.math.specs.Tables use table
+from Rattle.random.specs use drawn_at, fraction, key_after
+from Rattle.neighbors.specs use label_at
+from Rattle.tree.specs use places
+from Rattle.tree.types use Split, Tree
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+-- ---- One cut
+
+abbrev pub value_of : List Float → Sample → Float
+value_of col sample = item sample.place col
+
+abbrev pub bounds_from : Float × Float → List Float → List Sample → Float × Float
+bounds_from ends col [] = ends
+bounds_from ends col (sample ∷ samples) =
+  bounds_from
+    (cond (lt (value_of col sample) ends.0) (value_of col sample) ends.0, cond (lt ends.1 (value_of col sample)) (value_of col sample) ends.1)
+    col samples
+
+-- The least and the greatest value.
+abbrev pub bounds : List Float → List Sample → Float × Float
+bounds col samples = bounds_from (inf false, inf true) col samples
+
+abbrev pub within : (low high x : Float) → Float
+within low high x = cond (le low x && lt x high) x low
+
+abbrev pub value_within : (low high part : Float) → Float
+value_within low high part = within low high (add binary64 low (mul binary64 (sub binary64 high low) part))
+
+-- The samples whose value is at most `at`, or the others.
+abbrev pub is_on : List Float → (at : Float) → (low : Bool) → Sample → Bool
+is_on col at low sample = cond low (le (value_of col sample) at) (not (le (value_of col sample) at))
+
+abbrev pub side : List Float → (at : Float) → (low : Bool) → List Sample → List Sample
+side col at low [] = []
+side col at low (sample ∷ samples) = cond (is_on col at low sample) (sample ∷ side col at low samples) (side col at low samples)
+
+abbrev pub worth_of : List Float → (slots : ℕ) → Limits → List Sample → (at : Float) → Float
+worth_of col slots limits samples at = cut_worth limits (totals slots (side col at true samples)) (totals slots (side col at false samples))
+
+-- Each feature has a random part of the way from its least to its greatest value. If these are the same, there is no cut.
+abbrev pub cut_at : List Float → (slots : ℕ) → Limits → List Sample → (feature : ℕ) → (ends : Float × Float) → (part : Float) → Cut
+cut_at col slots limits samples feature ends part =
+  cond (lt ends.0 ends.1)
+    (record {
+      score = worth_of col slots limits samples (value_within ends.0 ends.1 part);
+      feature = feature;
+      at = value_within ends.0 ends.1 part;
+    })
+    (record { score = inf true; feature = feature; at = ends.0 })
+
+abbrev pub cut_by : List (List Float) → (slots : ℕ) → Limits → (key : ℕ) → List Sample → (feature : ℕ) → Cut
+cut_by cols slots limits key samples feature =
+  cut_at (line feature cols) slots limits samples feature (bounds (line feature cols) samples) (fraction (key_after key feature))
+
+-- ---- The best one of some features
+
+abbrev pub better : (best next : Cut) → Cut
+better best next = cond (lt best.score next.score) next best
+
+abbrev pub goes_on : (tries i : ℕ) → Cut → Bool
+goes_on tries i best = ltb i tries || not (lt (inf true) best.score)
+
+-- Goes through the features in a random order: `tries` of them, and more until one allows a cut.
+abbrev pub search : (cut_of : ℕ → Cut) → (tries base left i : ℕ) → (order : List ℕ) → Cut → Cut
+search cut_of tries base none i order best = best
+search cut_of tries base (suc left) i order best =
+  cond (goes_on tries i best)
+    (search cut_of tries base left (i + 1) (drawn_at base i order) (better best (cut_of (label_at i (drawn_at base i order)))))
+    best
+
+abbrev pub no_cut : Cut
+no_cut = record { score = inf true; feature = 0; at = zero }
+
+abbrev pub best_cut : List (List Float) → (slots : ℕ) → Limits → (key : ℕ) → List Sample → Cut
+best_cut cols slots limits key samples =
+  search (cut_by cols slots limits (key_after key 4) samples) limits.tries (key_after key 3) (length cols) 0 (places (length cols)) no_cut
+
+abbrev pub rest_of : (all some : List Cell) → List Cell
+rest_of all some = table (λ slot. minus (cell_at slot all) (cell_at slot some)) (length all)
+
+-- ---- The trees
+
+-- A node with such a cut, if it is one. The two trees are for the samples on its sides.
+abbrev pub branched : List (List Float) → List Sample → Cut → (left right : List Sample → Tree) → (otherwise : Tree) → Tree
+branched cols samples best left right otherwise =
+  cond (lt (inf true) best.score)
+    (Split best.feature best.at
+      (left (side (line best.feature cols) best.at true samples)) (right (side (line best.feature cols) best.at false samples)))
+    otherwise
+
+abbrev pub grow : List (List Float) → (slots : ℕ) → Limits → (split depth key : ℕ) → List Sample → Tree
+grow cols slots limits split none key samples = leaf limits (totals slots samples)
+grow cols slots limits split (suc depth) key samples =
+  cond (ltb (length samples) split || is_pure limits samples)
+    (leaf limits (totals slots samples))
+    (branched cols samples (best_cut cols slots limits key samples)
+      (grow cols slots limits split depth (key_after key 1)) (grow cols slots limits split depth (key_after key 2))
+      (leaf limits (totals slots samples)))
+
+abbrev pub counts_for : Plan → (size key : ℕ) → List ℕ
+counts_for plan size key =
+  cond plan.bootstrap (drawn_counts size size (seeded (key % 4294967296)) (copies 0 size)) (copies 1 size)
+
+abbrev pub tree_of : List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Tree
+tree_of cols slots limits marks plan i =
+  grow cols slots limits plan.split plan.depth (tree_key plan.seed i)
+    (sampled 0 marks (counts_for plan (length marks) (tree_key plan.seed i)) (cond (eqb limits.mask 0) 0 1))
+
+abbrev pub flat_tree : List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Flat
+flat_tree cols slots limits marks plan i = flatten slots (tree_of cols slots limits marks plan i)
+
+abbrev pub limits_of : Plan → (mask : ℕ) → (rate : Float) → Limits
+limits_of plan mask rate = record { least = 1; rows = cond (eqb mask 0) 0 plan.least; mask = mask; tries = plan.tries; ridge = zero; gain = inf true; rate = rate }
+
+abbrev pub grown : List (List Float) → List Mark → (width slots mask : ℕ) → (rate : Float) → Plan → List Flat
+grown rows marks width slots mask rate plan = table (flat_tree (columns rows width) slots (limits_of plan mask rate) marks plan) plan.trees
+
+abbrev pub fit_classes : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → Forest
+fit_classes rows labels weights width classes plan = record {
+  base = zero;
+  slots = classes;
+  trees =
+    grown rows
+      (class_marks 0 labels weights (part_of (scale_of weights) (mask_for plan.least (length labels))) (span_of (mask_for plan.least (length labels))))
+      width classes (mask_for plan.least (length labels)) one plan;
+}
+
+-- How far each target is from the mean of all, times its weight.
+abbrev pub own_pulls : (targets weights : List Float) → List Float
+own_pulls targets weights = pulls 0 targets weights (weighed_mean weights targets)
+
+abbrev pub fit_numbers : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → Forest
+fit_numbers rows targets weights width plan = record {
+  base = weighed_mean weights targets;
+  slots = 1;
+  trees =
+    grown rows
+      (number_marks 0 (own_pulls targets weights) weights (scale_of (own_pulls targets weights))
+        (part_of (scale_of weights) (mask_for plan.least (length targets))) (span_of (mask_for plan.least (length targets))))
+      width 1 (mask_for plan.least (length targets)) (div binary64 (scale_of weights) (scale_of (own_pulls targets weights))) plan;
+}

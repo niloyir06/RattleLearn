@@ -230,6 +230,17 @@ def test_threads_change_nothing():
     assert all(line == one for line in others)
 
 
+def test_seeds_in_a_row_give_other_trees():
+    rng = np.random.default_rng(2)
+    x, y = rng.normal(size=(60, 3)), rng.normal(size=60)
+    seen = []
+    for line in run([forest_request("numbers", dict(FOREST, trees=20, seed=seed), 1, x, y, x) for seed in range(6)]):
+        words = iter(line.split())
+        of_words(words, 61)
+        seen += [str(tree_of(words, 1)) for _ in range(20)]
+    assert len(set(seen)) == 120
+
+
 def test_one_whole_tree_against_scikit_learn():
     """With each row once, all features and few enough values, a forest of one tree is a `DecisionTreeRegressor`."""
     rng = np.random.default_rng(9)
@@ -256,7 +267,7 @@ def test_a_least_number_of_rows_against_scikit_learn(least, bootstrap, weighted)
         plan = dict(FOREST, trees=1, depth=depth, least=least, tries=4, bins=255, seed=seed, bootstrap=bootstrap)
         times = np.ones(250)
         if bootstrap:
-            random = np.random.RandomState(plain.key_after(seed, 0) % 2**32)
+            random = np.random.RandomState(plain.tree_key(seed, 0) % 2**32)
             times = np.bincount([random.randint(250) for _ in x], minlength=250)
         options = dict(max_depth=depth, min_samples_leaf=max(least, 1), random_state=0)
         requests = [forest_request("numbers", plan, 1, x, targets, x, weights=weights), forest_request("classes", plan, 3, x, labels, x, weights=weights)]

@@ -1,0 +1,101 @@
+//! Decides which engines need a look, from sensors that fail now and then. It compares some models, joins two of them, makes their
+//! chances honest, and chooses how high a chance has to be for an alarm.
+
+#![dialect(Rust)]
+
+use calibration::{CalibratedClassifier, Method};
+use chances::{AreaUnder, Chances, cross_val_score};
+use curves::{Point, average_precision_score, brier_score_loss, threshold_for_recall};
+use estimators::{Logistic, RandomForestClassifier, Standardize};
+use gaps::Gaps;
+use kernels::Kernel;
+use machines::SVC;
+use math::F;
+use measures::Average;
+use model::{Accuracy, Estimator, Pipeline};
+use preparing::{Fill, Filler};
+use random::Random;
+use teams::{And, SaysChances, Voting};
+
+const NAMES: [&str; 4] = ["heat", "noise", "oil", "age"];
+
+fn shown(x: F) -> f64 {
+    f64::from_bits(x.to_bits())
+}
+
+/// The mean score over the folds that have a model.
+fn mean_of(scores: Vec<Option<F>>) -> f64 {
+    let known: Vec<F> = scores.into_iter().flatten().collect();
+    shown(math::mean(&known))
+}
+
+/// Engines whose trouble shows in heat and noise together, or in old oil. A hot engine is more likely to lose its noise sensor.
+fn engines(count: usize, random: &mut Random) -> (Vec<Vec<F>>, Vec<usize>) {
+    let mut rows = Vec::new();
+    let mut labels = Vec::new();
+    for _ in 0..count {
+        let mut row: Vec<F> = NAMES.iter().map(|_| random.uniform()).collect();
+        let trouble = row[0] * row[1] + row[2] * row[2] * F::new(0.7) + random.uniform() * F::new(0.4);
+        labels.push(if F::new(0.95) < trouble { 1 } else { 0 });
+        if random.uniform() < row[0] * F::new(0.3) {
+            row[1] = F::new(f64::NAN);
+        }
+        rows.push(row);
+    }
+    (rows, labels)
+}
+
+fn main() {
+    let mut random = Random::new(3);
+    let (rows, labels) = engines(600, &mut random);
+    let width = NAMES.len();
+    println!("{} engines, {} of them with trouble", rows.len(), labels.iter().sum::<usize>());
+
+    // Forests can learn from a gap itself, so `Gaps` keeps it. The other models calculate with the numbers and need `Fill`.
+    let plan = forest::Plan { trees: 200, depth: 12, least: 3, tries: 2, bins: 255, bootstrap: true, seed: 5 };
+    let forest = Pipeline { transformer: Gaps, estimator: RandomForestClassifier { classes: 2, plan, threads: 4 } };
+    let logistic = Logistic { c: F::new(1.0), rounds: 50, tolerance: F::new(1e-8) };
+    let line = Pipeline { transformer: Fill { filler: Filler::Median }, estimator: Pipeline { transformer: Standardize, estimator: logistic } };
+    let machine = SVC { classes: 2, kernel: Kernel::Rbf(F::new(0.25)), c: F::new(3.0), rounds: 1_000_000, tolerance: F::new(1e-3), megabytes: 50, threads: 1 };
+    let machine = Pipeline { transformer: Fill { filler: Filler::Median }, estimator: Pipeline { transformer: Standardize, estimator: machine } };
+
+    let folds = selection::stratified_folds(&labels, 5);
+    println!("accuracy on unseen rows");
+    println!("  forest    {:.3}", mean_of(selection::cross_val_score(&forest, &Accuracy, &rows, &labels, width, &folds, 5)));
+    println!("  logistic  {:.3}", mean_of(selection::cross_val_score(&line, &Accuracy, &rows, &labels, width, &folds, 5)));
+    println!("  machine   {:.3}", mean_of(selection::cross_val_score(&machine, &Accuracy, &rows, &labels, width, &folds, 5)));
+
+    // Both models that tell chances, as one. The forest's count twice.
+    let both = And { first: SaysChances { estimator: forest, classes: 2 }, second: SaysChances { estimator: line, classes: 2 } };
+    let vote = Voting { adviser: both, classes: 2, weights: vec![F::new(2.0), F::new(1.0)] };
+    println!("area under the ROC curve on unseen rows");
+    println!("  forest    {:.3}", mean_of(cross_val_score(&forest, &AreaUnder, &rows, &labels, width, &folds, 5)));
+    println!("  both      {:.3}", mean_of(cross_val_score(&vote, &AreaUnder, &rows, &labels, width, &folds, 5)));
+
+    // Some rows choose the threshold, and others test it. Neither were there when the model was fitted.
+    let calibrated = CalibratedClassifier { estimator: forest, method: Method::Sigmoid, classes: 2, count: 5 };
+    let (chosen_by, chosen_labels) = engines(400, &mut random);
+    let (tested_by, tested_labels) = engines(400, &mut random);
+    let (Some(plain), Some(model)) = (forest.fit(&rows, &labels, width), calibrated.fit(&rows, &labels, width)) else {
+        println!("no fit within the tolerance");
+        return;
+    };
+    let of_trouble = |chances: Vec<Vec<F>>| -> Vec<F> { chances.iter().map(|row| row[1]).collect() };
+    let before = of_trouble(plain.chances_all(&tested_by));
+    let after = of_trouble(model.chances_all(&tested_by));
+    println!("Brier score: {:.4} as they are, {:.4} calibrated", shown(brier_score_loss(&tested_labels, &before)), shown(brier_score_loss(&tested_labels, &after)));
+    println!("average precision: {:.3}", shown(average_precision_score(&tested_labels, &after)));
+
+    let Some(Point { threshold, .. }) = threshold_for_recall(&chosen_labels, &of_trouble(model.chances_all(&chosen_by)), F::new(0.9)) else {
+        println!("no threshold finds 9 of 10");
+        return;
+    };
+    let alarms = curves::at_least(&after, threshold);
+    println!(
+        "alarm from a chance of {:.3} on: {} alarms, which find {:.2} of the trouble, and {:.2} of them are right",
+        shown(threshold),
+        alarms.iter().sum::<usize>(),
+        shown(measures::recall_score(&tested_labels, &alarms, 2, Average::Only(1))),
+        shown(measures::precision_score(&tested_labels, &alarms, 2, Average::Only(1))),
+    );
+}

@@ -7,22 +7,22 @@ pub mod Halves
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
-from Rattle.grower.crate.invariants use Gathered
+from Rattle.grower.crate.invariants use Gathered, Half, Laid
 from Rattle.grower.crate.needs use
     all_sums-returns-then-len-goal, impl-Job-for-Pairs-make-returns-goal, all_sums-twos-preserved-goal, two_sums-loop-sample-init-goal, two_sums-loop-sample-preserved-goal,
-    two_sums-returns-clause-first-goal, two_sums-returns-clause-second-goal,
-    bin_sums-loop-sample-init-goal, bin_sums-loop-sample-preserved-goal, bin_sums-returns-goal, first_split-loop-j-preserved-goal, first_split-loop-j-smaller-goal, grow_one-returns-goal,
-    grow_one-returns-then-len-lt256-goal, grow_one-returns-then-is_pure-goal, grow_one-join-left-ends-goal, halves-returns-goal, grow_one-returns-then-not-worth-score-goal, one_cut-loop-bin-init-goal, one_cut-loop-bin-preserved-goal, one_cut-returns-goal, part-loop-sample-preserved-goal,
+    two_sums-returns-clause-first-goal, two_sums-returns-clause-second-goal, raise-returns-goal, cells_of-loop-i-preserved-goal, cells_of-returns-goal,
+    bin_sums-loop-sample-init-goal, bin_sums-loop-sample-preserved-goal, bin_sums-returns-goal, grow_one-returns-goal,
+    grow_one-returns-then-len-lt256-goal, grow_one-returns-then-is_pure-goal, grow_one-join-left-ends-goal, halves-returns-goal, grow_one-returns-then-not-worth-score-goal, one_cut-loop-bin-init-goal, one_cut-loop-bin-preserved-goal, one_cut-returns-goal, part-loop-sample-preserved-goal, part-returns-clause-low-goal, part-returns-clause-high-goal,
     take_all-loop-j-preserved-goal, take_away-loop-i-preserved-goal,
-    add_up-loop-sample-preserved-goal, best_cut-loop-bin-init-goal, best_cut-loop-bin-preserved-goal, best_cut-returns-goal, best_split-loop-i-init-goal,
+    add_up-loop-sample-preserved-goal, best_cut-loop-bin-init-goal, best_cut-loop-bin-preserved-goal, best_cut-returns-goal, best_split-loop-i-init-goal, known_split-in_bounds-sums-goal, known_split-loop-i-init-goal, known_split-loop-i-preserved-goal, known_split-returns-goal,
     best_split-loop-i-preserved-goal, best_split-returns-goal, grow-returns-goal, grow-returns-then-not-worth-score-goal,
     move_over-loop-c-preserved-goal, move_over-loop-d-preserved-goal, move_over-returns-clause-emptied-goal, totals-loop-sample-init-goal,
     bins_at-returns-goal, code_at-returns-goal, is_empty-loop-c-preserved-goal,
     is_empty-returns-then-pull-weight-goal, nones-loop-c-preserved-goal, room-loop-c-preserved-goal, room-returns-goal, squares-loop-c-preserved-goal, squares-returns-goal,
     totals-loop-sample-preserved-goal, totals-returns-goal, mask_over-returns-goal
 from Rattle.grower.crate.proofs.Scan use
-    empty_nothing, empty_same, grow_is, search_next, search_stop, split_is, sweep_move, sweep_skip, swept_as, with_same, without_same
-from Rattle.grower.crate.proofs.Halves use heavy, light, one_move, one_skip, search_is_first, total_push, total_rest, without_high, without_low
+    drawn_within, empty_nothing, empty_same, grow_is, length_drawn, places_within, search_next, search_stop, split_is, sweep_move, sweep_skip, swept_as, with_same, without_same
+from Rattle.grower.crate.proofs.Halves use heavy, light, one_move, one_skip, known_is_best, total_push, total_rest, without_high, without_low
 from Rattle.grower.crate.proofs.Sums use
     add_step, all_none, clear_is, code_is, get_or_at, get_or_past, get_or_replicate, get_or_set, get_or_table, get_or_unset, inside_of, list_table, sums_set, unseen_is
 use Rattle.grower.specs as specs
@@ -31,15 +31,15 @@ from Rattle.tree.types use Leaf, Split, Tree
 from Rattle.algebra.specs use line
 from Rattle.math.specs use item
 from Rattle.tree.specs use places
-from Rattle.random.specs use swapped, swapped_values
+from Rattle.random.specs use drawn_at
 from Rattle.math.specs.Tables use every_done, every_from, every_next, length-over, over, table, fill_done, fill_length, fill_next, fill_reads, over_last, table_done, table_push
 from RattleGenerated.Prelude use Bool, Some, cond, false, inl, inr, length, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌&&◌, ◌||◌, ◌%◌, ◌*◌, ◌/◌, not
 from native.Bool use eqb, leb, ltb
 from RattleIeee.Compare use lt
 from RattleIeee.Arithmetic use add
 from RattleIeee.Float use Float, binary64, inf
-from native.List use get_or_irrel, drop, drop_of_length-le, get_elem?, get_or, length-replicate, length-set, replicate, set
-from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from native.List use take, length-map, get_elem?-eq-get_or, get_or_irrel, drop, drop_of_length-le, get_elem?, get_or, length-replicate, length-set, replicate, set
+from std.List use zip_with, map, List, [], append-nil, append_assoc, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌
 
@@ -376,6 +376,17 @@ or_true : (t : _) → (t || true) ≡ true
 or_true true = refl
 or_true false = refl
 
+-- What the code makes of the order, whether it draws or not.
+order_done : (limits : _) (base i count : ℕ) (order new : List ℕ) → length order ≡ count →
+  (((limits.mixed || ltb limits.tries count) ≡ true) × (new ≡ drawn_at base i order)) ⊎ (((limits.mixed || ltb limits.tries count) ≡ false) × (new ≡ order)) →
+  (new ≡ specs.drawn limits base i order) × (length new ≡ count)
+order_done limits base i count order new size way =
+  let is : new ≡ specs.drawn limits base i order = elim way [
+      inl go ↦ go.1 ∙ ap (λ t. cond t (drawn_at base i order) order) (sym ((λ k. limits.mixed || ltb limits.tries (size k)) ∙ go.0))
+    | inr go ↦ go.1 ∙ ap (λ t. cond t (drawn_at base i order) order) (sym ((λ k. limits.mixed || ltb limits.tries (size k)) ∙ go.0))
+    ] in
+  (is, ap length is ∙ length_drawn limits base i order ∙ size)
+
 pub best_split-loop-i-init {𝓁} : best_split-loop-i-init-goal {𝓁}
 best_split-loop-i-init known =
   let limits = known.args.limits.now in
@@ -400,30 +411,16 @@ best_split-loop-i-preserved known =
   let base : ℕ = known.mix-base.result in
   let order : List ℕ = known.loop-i.order in
   let size : length order ≡ count = known.loop-i.invariant.1 in
-  let order_is : (known.if-tries-count.order ≡ specs.drawn limits.tries base i order) × (length known.if-tries-count.order ≡ count) =
-    elim known.if-tries-count.branch [
-        inl way ↦
-          let old_is : way.deref_mut.result.old ≡ order = grind_qf only (way.deref_mut.ensures) in
-          let new_is : known.if-tries-count.order ≡ way.deref_mut.result.new = grind_qf only (way.order-is, way.deref_mut.ensures) in
-          let swap = way.swap.ensures.value in
-          let other_is : way.other.result ≡ i + specs.key_after base i % (length order - i) =
-            way.other.is ∙ (λ k. i + (way.mix.ensures.value ∙ ap specs.mix way.wrapping_add-then-tries-count.ensures.value) k % (sym size k - i)) in
-          let swapped_is : known.if-tries-count.order ≡ swapped order i way.other.result =
-            new_is ∙ swap.4 ∙ ap (λ l. set (set l i swap.1) way.other.result swap.0) old_is
-              ∙ (λ k. swapped_values order i way.other.result
-                   ((sym (ap (λ l. get_elem? l i) (sym old_is) ∙ swap.2)) k) ((sym (ap (λ l. get_elem? l way.other.result) (sym old_is) ∙ swap.3)) k)) in
-          let test : ltb limits.tries (length order) ≡ true = grind only (way.if-tries-count.is, size) in
-          (swapped_is ∙ ap (swapped order i) other_is ∙ ap (λ t. cond t (swapped order i (i + specs.key_after base i % (length order - i))) order) (sym test),
-           ap length new_is ∙ ap length swap.4 ∙ length-set _ way.other.result _ ∙ length-set _ i _ ∙ ap length old_is ∙ size)
-      | inr way ↦
-          let test : ltb limits.tries (length order) ≡ false = grind only (way.if-tries-count.is, size) in
-          (way.order-is ∙ ap (λ t. cond t (swapped order i (i + specs.key_after base i % (length order - i))) order) (sym test), ap length way.order-is ∙ size)
-      ] in
+  let order_is : (known.if-mixed-tries.order ≡ specs.drawn limits base i order) × (length known.if-mixed-tries.order ≡ count) =
+    order_done limits base i count order known.if-mixed-tries.order size (elim known.if-mixed-tries.branch [
+        inl way ↦ inl ((let e : (limits.mixed || ltb limits.tries count) ≡ true = way.if-mixed-tries.is in e), way.order-is ∙ way.draw.ensures.value)
+      | inr way ↦ inr ((let e : (limits.mixed || ltb limits.tries count) ≡ false = way.if-mixed-tries.is in e), way.order-is)
+      ]) in
   (omega only (known.i.is, known.if-i-count.is), order_is.1, λ clear.
     let so_far = known.loop-i.invariant.2 clear in
     let j : ℕ = known.element-value.value in
-    let j_is : j ≡ get_or (specs.drawn limits.tries base i order) i 0 =
-      sym (get_or_at known.if-tries-count.order i j 0 (subst (λ l. get_elem? l i ≡ Some j) (let e : known.deref-feature.result.now ≡ known.if-tries-count.order = grind_qf only (known.deref-feature.ensures.value) in e) known.element-value.is))
+    let j_is : j ≡ get_or (specs.drawn limits base i order) i 0 =
+      sym (get_or_at known.if-mixed-tries.order i j 0 (subst (λ l. get_elem? l i ≡ Some j) (let e : known.deref-feature.result.now ≡ known.if-mixed-tries.order = grind_qf only (known.deref-feature.ensures.value) in e) known.element-value.is))
         ∙ ap (λ l. get_or l i 0) order_is.0 in
     let filled = known.add_up.ensures.value (length all) so_far.0 in
     let found = known.best_cut-score.ensures.value known.bins_at.result.now samples filled in
@@ -611,43 +608,138 @@ none_yet : (codes : List ℕ) (samples rest : List Sample) → rest ≡ samples 
 none_yet codes samples rest same =
   (length-replicate 256 specs.NONE, λ b inside k. specs.gathered (get_or_replicate 256 b specs.NONE k) codes 0 b (same k))
 
+-- ---- The same with both numbers of a cell in the lanes of a vector
+
+lanes_at : (cells : List Cell) (i : ℕ) (x : List ℕ) → get_elem? (map specs.lanes_of cells) i ≡ Some x → x ≡ specs.lanes_of (specs.cell_at i cells)
+lanes_at [] i x at = absurd (grind only (at))
+lanes_at (cell ∷ cells) zero x at = grind_qf only (at)
+lanes_at (cell ∷ cells) (suc i) x at = lanes_at cells i x (grind only (at))
+
+lanes_set : (cells : List Cell) (i : ℕ) (cell : Cell) → set (map specs.lanes_of cells) i (specs.lanes_of cell) ≡ map specs.lanes_of (set cells i cell)
+lanes_set [] i cell = refl
+lanes_set (one ∷ cells) zero cell = refl
+lanes_set (one ∷ cells) (suc i) cell = ap (λ l. specs.lanes_of one ∷ l) (lanes_set cells i cell)
+
+lanes_back : (cells : List Cell) → map specs.of_lanes (map specs.lanes_of cells) ≡ cells
+lanes_back [] = refl
+lanes_back (cell ∷ cells) = ap (λ l. cell ∷ l) (lanes_back cells)
+
+-- The sum of two vectors of whole numbers.
+abbrev added : List ℕ → List ℕ → List ℕ
+added a b = zip_with (λ x y. (x + y) % 18446744073709551616) a b
+
+added_is : (a b : Cell) → added (specs.lanes_of a) (specs.lanes_of b) ≡ specs.lanes_of (specs.plus a b)
+unfolding zip_with
+added_is a b = refl
+
+lanes_mapped : (sums : List (List ℕ)) (b : ℕ) (d : Cell) → b < length sums → get_or (map specs.of_lanes sums) b d ≡ specs.of_lanes (get_or sums b [])
+lanes_mapped [] b d inside = absurd omega
+lanes_mapped (one ∷ sums) zero d inside = refl
+lanes_mapped (one ∷ sums) (suc b) d inside = lanes_mapped sums b d omega
+
+pub raise-returns {𝓁} : raise-returns-goal {𝓁}
+raise-returns known cells one old_is one_is =
+  let i : ℕ = known.at.result in
+  let there : known.element-sums.value ≡ specs.lanes_of (specs.cell_at i cells) =
+    lanes_at cells i known.element-sums.value ((λ k. get_elem? (sym old_is k) i) ∙ known.element-sums.is) in
+  let sum : known.add-sums.result ≡ specs.lanes_of (specs.plus (specs.cell_at i cells) one) =
+    known.add-sums.ensures.value ∙ (λ k. added (there k) (one_is k)) ∙ added_is (specs.cell_at i cells) one in
+  known.end-sums ∙ (λ k. set (old_is k) i (sum k)) ∙ lanes_set cells i (specs.plus (specs.cell_at i cells) one)
+    ∙ ap (λ i. map specs.lanes_of (specs.raised cells i one)) known.at.is
+
+pub cells_of-loop-i-preserved {𝓁} : cells_of-loop-i-preserved-goal {𝓁}
+cells_of-loop-i-preserved known =
+  let f : ℕ → Cell = λ i. specs.of_lanes (get_or known.args.sums.now i []) in
+  let lanes : get_or known.args.sums.now known.loop-i.i [] ≡ known.to_array-pair.result =
+    get_or_at known.args.sums.now known.loop-i.i known.element-sums.value [] known.element-sums.is ∙ sym (known.to_array-pair.ensures.value) in
+  fill_next f known.loop-i.out (replicate 256 specs.NONE) known.loop-i.i known.i.result _ known.loop-i.invariant
+    (subst (λ n. known.loop-i.i < n) (sym (length-replicate 256 specs.NONE)) (omega only (known.loop-i-test.is)))
+    (λ k. record { pull = (sym (get_or_at known.to_array-pair.result 0 known.element-pair.value 0 known.element-pair.is) ∙ (λ j. get_or (sym lanes j) 0 0)) k;
+                   weight = (sym (get_or_at known.to_array-pair.result 1 known.element-pair-2.value 0 known.element-pair-2.is) ∙ (λ j. get_or (sym lanes j) 1 0)) k })
+    known.i.is
+
+pub cells_of-returns {𝓁} : cells_of-returns-goal {𝓁}
+cells_of-returns known =
+  let sums : List (List ℕ) = known.args.sums.now in
+  let f : ℕ → Cell = λ i. specs.of_lanes (get_or sums i []) in
+  let size : length sums ≡ 256 = known.ranges.sums-length in
+  let made : known.loop-i.out ≡ table f 256 =
+    fill_done f known.loop-i.out (replicate 256 specs.NONE) known.loop-i.i known.loop-i.invariant (omega only (known.loop-i-test.is, length-replicate 256 specs.NONE))
+      ∙ ap (table f) (length-replicate 256 specs.NONE) in
+  made ∙ sym (list_table (map specs.of_lanes sums) f 256 (length-map sums specs.of_lanes ∙ size) (λ b d inside. lanes_mapped sums b d (omega only (inside, size))))
+
+-- One more sample in the first slot, or in another.
+one_laid : (codes : List ℕ) (samples : List Sample) (old new : List (List ℕ)) (sample : Sample) (left : List Sample) (bin : ℕ) (cell : List ℕ) →
+  true ≡ eqb sample.slot 0 → bin ≡ specs.code_at sample.place codes → cell ≡ specs.lanes_of (specs.load sample) → bin < 256 →
+  ((cells : List Cell) (one : Cell) → old ≡ map specs.lanes_of cells → cell ≡ specs.lanes_of one → new ≡ map specs.lanes_of (specs.raised cells bin one)) →
+  Laid codes samples old (sample ∷ left) → Laid codes samples new left
+one_laid codes samples old new sample left bin cell in_slot to_is cell_is inside raise so_far =
+  let cells : List Cell = so_far.0 in
+  let there : bin < length cells = subst (λ n. bin < n) (sym so_far.2.0) inside in
+  (specs.raised cells bin (specs.load sample), raise cells (specs.load sample) so_far.1 cell_is,
+   one_more codes samples cells (specs.raised cells bin (specs.load sample)) sample left bin (specs.cell_at bin cells) (specs.plus (specs.cell_at bin cells) (specs.load sample))
+     in_slot to_is (get_elem?-eq-get_or cells specs.NONE there) refl refl so_far.2)
+
+none_laid : (codes : List ℕ) (samples : List Sample) (old new : List (List ℕ)) (sample : Sample) (left : List Sample) → eqb sample.slot 0 ≡ false →
+  new ≡ old → Laid codes samples old (sample ∷ left) → Laid codes samples new left
+none_laid codes samples old new sample left elsewhere same so_far =
+  (so_far.0, same ∙ so_far.1, none_more codes samples so_far.0 so_far.0 sample left elsewhere refl so_far.2)
+
+all_laid : (codes : List ℕ) (samples : List Sample) (lanes : List (List ℕ)) (rest : List Sample) (out : List Cell) → rest ≡ [] → out ≡ map specs.of_lanes lanes →
+  Laid codes samples lanes rest → out ≡ specs.bin_sums codes samples
+all_laid codes samples lanes rest out empty out_is so_far =
+  out_is ∙ ap (map specs.of_lanes) so_far.1 ∙ lanes_back so_far.0 ∙ all_gathered codes samples so_far.0 rest empty so_far.2
+
+lanes_none : (n : ℕ) → replicate n (specs.lanes_of specs.NONE) ≡ map specs.lanes_of (replicate n specs.NONE)
+unfolding replicate
+lanes_none zero = refl
+lanes_none (suc n) = ap (λ l. specs.lanes_of specs.NONE ∷ l) (lanes_none n)
+
+none_laid_yet : (codes : List ℕ) (samples rest : List Sample) (empty : List ℕ) → empty ≡ specs.lanes_of specs.NONE → rest ≡ samples → Laid codes samples (replicate 256 empty) rest
+none_laid_yet codes samples rest empty empty_is same =
+  (replicate 256 specs.NONE, ap (replicate 256) empty_is ∙ lanes_none 256, none_yet codes samples rest same)
+
 pub two_sums-loop-sample-init {𝓁} : two_sums-loop-sample-init-goal {𝓁}
 two_sums-loop-sample-init known =
   let same : known.into_iter.result ≡ known.args.samples.now = grind_qf only (known.into_iter.ensures.value) in
-  (none_yet known.args.one.now known.args.samples.now known.into_iter.result same, none_yet known.args.two.now known.args.samples.now known.into_iter.result same)
+  let samples : List Sample = known.args.samples.now in
+  let empty = known.from_array-empty in
+  (none_laid_yet known.args.one.now samples known.into_iter.result empty.result empty.ensures.value same,
+   none_laid_yet known.args.two.now samples known.into_iter.result empty.result empty.ensures.value same)
 
 pub two_sums-loop-sample-preserved {𝓁} : two_sums-loop-sample-preserved-goal {𝓁}
 two_sums-loop-sample-preserved known =
   let sample : Sample = known.in-Some.field-0.now in
   let samples : List Sample = known.args.samples.now in
-  let one : List ℕ = known.args.one.now in
-  let two : List ℕ = known.args.two.now in
   let left : List Sample = known.borrow-next.new in
   let next : known.loop-sample.sample-iterator ≡ sample ∷ left = grind_qf only (known.next.ensures.value, known.in-Some.is) in
-  let first : Gathered one samples known.loop-sample.a (sample ∷ left) = subst (Gathered one samples known.loop-sample.a) next known.loop-sample.invariant.0 in
-  let second : Gathered two samples known.loop-sample.b (sample ∷ left) = subst (Gathered two samples known.loop-sample.b) next known.loop-sample.invariant.1 in
+  let so_far = known.loop-sample.invariant in
+  let was_a : Laid known.args.one.now samples known.loop-sample.a (sample ∷ left) = subst (Laid known.args.one.now samples known.loop-sample.a) next so_far.0 in
+  let was_b : Laid known.args.two.now samples known.loop-sample.b (sample ∷ left) = subst (Laid known.args.two.now samples known.loop-sample.b) next so_far.1 in
   elim known.if-slot-eq0.branch [
       inl way ↦
         let in_slot : true ≡ eqb sample.slot 0 = grind only (way.if-slot-eq0.is) in
-        (one_more one samples known.loop-sample.a known.if-slot-eq0.a sample left way.bin.result way.element-a.value way.plus-a.result in_slot
-           (way.bin.is ∙ way.code_at.ensures.value) way.element-a.is way.plus-a.ensures.value way.a-is first,
-         one_more two samples known.loop-sample.b known.if-slot-eq0.b sample left way.other.result way.element-b.value way.plus-b.result in_slot
-           (way.other.is ∙ way.code_at-then-slot-eq0.ensures.value) way.element-b.is way.plus-b.ensures.value way.b-is second)
+        (one_laid known.args.one.now samples known.loop-sample.a known.if-slot-eq0.a sample left way.code_at-i.result way.from_array-cell.result in_slot
+           way.code_at-i.ensures.value way.from_array-cell.ensures.value way.code_at-i.range
+           (λ cells one old_is one_is. way.a-is ∙ way.raise.ensures.value cells one old_is one_is) was_a,
+         one_laid known.args.two.now samples known.loop-sample.b known.if-slot-eq0.b sample left way.code_at-j.result way.from_array-cell.result in_slot
+           way.code_at-j.ensures.value way.from_array-cell.ensures.value way.code_at-j.range
+           (λ cells one old_is one_is. way.b-is ∙ way.raise-then-slot-eq0.ensures.value cells one old_is one_is) was_b)
     | inr way ↦
         let elsewhere : eqb sample.slot 0 ≡ false = grind only (way.if-slot-eq0.is) in
-        (none_more one samples known.loop-sample.a known.if-slot-eq0.a sample left elsewhere way.a-is first,
-         none_more two samples known.loop-sample.b known.if-slot-eq0.b sample left elsewhere way.b-is second)
+        (none_laid known.args.one.now samples known.loop-sample.a known.if-slot-eq0.a sample left elsewhere way.a-is was_a,
+         none_laid known.args.two.now samples known.loop-sample.b known.if-slot-eq0.b sample left elsewhere way.b-is was_b)
     ]
 
 pub two_sums-returns-clause-first {𝓁} : two_sums-returns-clause-first-goal {𝓁}
 two_sums-returns-clause-first known =
-  all_gathered known.args.one.now known.args.samples.now known.loop-sample.a known.loop-sample.sample-iterator
-    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-sample.invariant.0
+  let rest : known.loop-sample.sample-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  all_laid known.args.one.now known.args.samples.now known.loop-sample.a known.loop-sample.sample-iterator known.cells_of.result rest known.cells_of.ensures.value known.loop-sample.invariant.0
 
 pub two_sums-returns-clause-second {𝓁} : two_sums-returns-clause-second-goal {𝓁}
 two_sums-returns-clause-second known =
-  all_gathered known.args.two.now known.args.samples.now known.loop-sample.b known.loop-sample.sample-iterator
-    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-sample.invariant.1
+  let rest : known.loop-sample.sample-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  all_laid known.args.two.now known.args.samples.now known.loop-sample.b known.loop-sample.sample-iterator known.cells_of-2.result rest known.cells_of-2.ensures.value known.loop-sample.invariant.1
 
 -- The number of a feature that isn't there stands for any other such.
 picked : (codes : List (List ℕ)) (inside : Bool) (k want got : ℕ) → (inside ≡ true → got ≡ want) → (inside ≡ false → (got ≡ length codes) × (length codes ≤ want)) →
@@ -804,22 +896,127 @@ one_cut-returns known =
       (sym (let e : 256 - known.loop-bin.bin ≡ 0 = omega only known.loop-bin-test.is in e))
     ∙ known.loop-bin.invariant.3
 
-pub first_split-loop-j-smaller {𝓁} : first_split-loop-j-smaller-goal {𝓁}
-first_split-loop-j-smaller known = omega only (known.j.is, known.loop-j-test.is, known.len.ensures.value)
+pub known_split-loop-i-init {𝓁} : known_split-loop-i-init-goal {𝓁}
+known_split-loop-i-init known =
+  let sums : List (List Cell) = known.args.sums.now in
+  let count_is : known.len-count.result ≡ length sums = known.len-count.ensures.value in
+  let base_is : known.mix-base.result ≡ specs.key_after known.args.key 3 = known.mix-base.ensures.value ∙ ap specs.mix known.wrapping_add.ensures.value in
+  (omega only, ap length known.places-order.ensures.value ∙ length-over (λ i. i) 0 known.len-count.result, count_is,
+   subst (specs.Within known.len-count.result) (sym known.places-order.ensures.value) (places_within known.len-count.result),
+   (λ k. specs.search known.args.limits.now (specs.known_cut known.args.limits.now known.args.all sums) (base_is k)
+      (((let e : known.len-count.result - 0 ≡ known.len-count.result = omega in e) ∙ count_is) k) 0 ((known.places-order.ensures.value ∙ ap places count_is) k)
+      (record { score = known.new.ensures.value k; feature = 0; bin = 0 })))
 
-pub first_split-loop-j-preserved {𝓁} : first_split-loop-j-preserved-goal {𝓁}
-first_split-loop-j-preserved known =
+pub known_split-in_bounds-sums {𝓁} : known_split-in_bounds-sums-goal {𝓁}
+known_split-in_bounds-sums known =
+  let limits = known.args.limits.now in
+  let i : ℕ = known.loop-i.i in
+  let count : ℕ = known.len-count.result in
+  let base : ℕ = known.mix-base.result in
+  let order : List ℕ = known.loop-i.order in
+  let so_far = known.loop-i.invariant in
+  let order_is : (known.if-mixed-tries.order ≡ specs.drawn limits base i order) × (length known.if-mixed-tries.order ≡ count) =
+    order_done limits base i count order known.if-mixed-tries.order so_far.1 (elim known.if-mixed-tries.branch [
+        inl way ↦ inl ((let e : (limits.mixed || ltb limits.tries count) ≡ true = way.if-mixed-tries.is in e), way.order-is ∙ way.draw.ensures.value)
+      | inr way ↦ inr ((let e : (limits.mixed || ltb limits.tries count) ≡ false = way.if-mixed-tries.is in e), way.order-is)
+      ]) in
+  let j : ℕ = known.element-value.value in
+  let j_is : j ≡ get_or (specs.drawn limits base i order) i 0 =
+    sym (get_or_at known.if-mixed-tries.order i j 0 (subst (λ l. get_elem? l i ≡ Some j) (let e : known.deref-feature.result.now ≡ known.if-mixed-tries.order = grind_qf only (known.deref-feature.ensures.value) in e) known.element-value.is))
+      ∙ ap (λ l. get_or l i 0) order_is.0 in
+  let there : i < length (specs.drawn limits base i order) = subst (λ n. i < n) (sym (length_drawn limits base i order ∙ so_far.1)) known.if-i-count.is in
+  subst (λ n. j < n) so_far.2 (subst (λ v. v < count) (sym j_is) (drawn_within limits count base i order so_far.3 i there))
+
+pub known_split-loop-i-preserved {𝓁} : known_split-loop-i-preserved-goal {𝓁}
+known_split-loop-i-preserved known =
   let limits = known.args.limits.now in
   let sums : List (List Cell) = known.args.sums.now in
-  let j : ℕ = known.loop-j.j in
-  let best_is : known.if-score-score.best ≡ specs.better known.loop-j.best j (specs.one_cut limits known.args.all known.element-sums.value) =
-    elim known.if-score-score.branch [
-        inl way ↦ way.best-is ∙ ap (λ t. cond t (record { score = known.one_cut-score.result.0; feature = j; bin = known.one_cut-score.result.1 }) known.loop-j.best) (sym way.if-score-score.is)
-      | inr way ↦ way.best-is ∙ ap (λ t. cond t (record { score = known.one_cut-score.result.0; feature = j; bin = known.one_cut-score.result.1 }) known.loop-j.best) (sym way.if-score-score.is)
-      ] ∙ ap (specs.better known.loop-j.best j) known.one_cut-score.ensures.value in
-  (omega only (known.j.is, known.loop-j-test.is, known.len.ensures.value),
-   (λ k. specs.first_from limits known.args.all (known.j.is k) (drop (known.j.is k) sums) (best_is k))
-     ∙ sym (ap (λ l. specs.first_from limits known.args.all j l known.loop-j.best) (drop_next sums j known.element-sums.is)) ∙ known.loop-j.invariant.1)
+  let all : Cell = known.args.all in
+  let i : ℕ = known.loop-i.i in
+  let count : ℕ = known.len-count.result in
+  let base : ℕ = known.mix-base.result in
+  let order : List ℕ = known.loop-i.order in
+  let so_far = known.loop-i.invariant in
+  let order_is : (known.if-mixed-tries.order ≡ specs.drawn limits base i order) × (length known.if-mixed-tries.order ≡ count) =
+    order_done limits base i count order known.if-mixed-tries.order so_far.1 (elim known.if-mixed-tries.branch [
+        inl way ↦ inl ((let e : (limits.mixed || ltb limits.tries count) ≡ true = way.if-mixed-tries.is in e), way.order-is ∙ way.draw.ensures.value)
+      | inr way ↦ inr ((let e : (limits.mixed || ltb limits.tries count) ≡ false = way.if-mixed-tries.is in e), way.order-is)
+      ]) in
+  let j : ℕ = known.element-value.value in
+  let j_is : j ≡ get_or (specs.drawn limits base i order) i 0 =
+    sym (get_or_at known.if-mixed-tries.order i j 0 (subst (λ l. get_elem? l i ≡ Some j) (let e : known.deref-feature.result.now ≡ known.if-mixed-tries.order = grind_qf only (known.deref-feature.ensures.value) in e) known.element-value.is))
+      ∙ ap (λ l. get_or l i 0) order_is.0 in
+  let found_is : known.one_cut-score.result ≡ specs.known_cut limits all sums j =
+    known.one_cut-score.ensures.value ∙ ap (specs.one_cut limits all) (sym (get_or_at sums j known.element-sums.value [] known.element-sums.is)) in
+  let goes : specs.goes_on limits.tries i known.loop-i.best ≡ true = elim known.after-if-i-tries.branch [
+      inl way ↦ (let e : ltb i limits.tries ≡ true = grind only (way.if-i-tries.is) in ap (λ t. t || not (lt (inf true) known.loop-i.best.score)) e)
+    | inr way ↦ (let e : lt (inf true) known.loop-i.best.score ≡ false = ap (λ x. lt x known.loop-i.best.score) (sym way.new-else-i-tries.ensures.value) ∙ way.if-not-new-score.is in
+        ap (λ t. ltb i limits.tries || not t) e ∙ or_true (ltb i limits.tries))
+    ] in
+  let best_is : known.if-score-score.best ≡ specs.better known.loop-i.best j known.one_cut-score.result = elim known.if-score-score.branch [
+      inl way ↦ way.best-is ∙ ap (λ t. cond t (record { score = known.one_cut-score.result.0; feature = j; bin = known.one_cut-score.result.1 }) known.loop-i.best) (sym way.if-score-score.is)
+    | inr way ↦ way.best-is ∙ ap (λ t. cond t (record { score = known.one_cut-score.result.0; feature = j; bin = known.one_cut-score.result.1 }) known.loop-i.best) (sym way.if-score-score.is)
+    ] in
+  (omega only (known.i.is, known.if-i-count.is), order_is.1, so_far.2, subst (specs.Within count) (sym order_is.0) (drawn_within limits count base i order so_far.3),
+   (λ k. specs.search limits (specs.known_cut limits all sums) base (count - known.i.is k) (known.i.is k) (order_is.0 k)
+      ((best_is ∙ (λ m. specs.better known.loop-i.best (j_is m) ((found_is ∙ ap (specs.known_cut limits all sums) j_is) m))) k))
+     ∙ sym (search_next limits (specs.known_cut limits all sums) base count i order known.loop-i.best known.if-i-count.is goes) ∙ so_far.4)
+
+pub known_split-returns {𝓁} : known_split-returns-goal {𝓁}
+known_split-returns known =
+  let limits = known.args.limits.now in
+  let stops : (known.len-count.result - known.loop-i.i ≡ 0) ⊎ (specs.goes_on limits.tries known.loop-i.i known.loop-i.best ≡ false) =
+    elim known.not-then-i-count.branch [
+        inl way ↦ inl (omega only way.if-i-count.is)
+      | inr way ↦ inr (
+          let one : ltb known.loop-i.i limits.tries ≡ false = grind only (way.if-i-tries.is) in
+          let two : lt (inf true) known.loop-i.best.score ≡ true = ap (λ x. lt x known.loop-i.best.score) (sym way.new-else-i-tries.ensures.value) ∙ way.if-not-new-score.is in
+          λ k. one k || not (two k))
+      ] in
+  sym (search_stop limits (specs.known_cut limits known.args.all known.args.sums.now) known.mix-base.result
+      (known.len-count.result - known.loop-i.i) known.loop-i.i known.loop-i.order known.loop-i.best stops) ∙ known.loop-i.invariant.4
+
+-- A list whose first places count: with one more place, and with none.
+take_more : (xs : List Sample) (count : ℕ) (x : Sample) → count < length xs → take (suc count) (set xs count x) ≡ take count xs ++ [ x ]
+take_more [] count x inside = absurd omega
+take_more (one ∷ xs) zero x inside = refl
+take_more (one ∷ xs) (suc count) x inside = ap (λ l. one ∷ l) (take_more xs count x omega)
+
+take_same : (xs : List Sample) (count : ℕ) (x : Sample) → take count (set xs count x) ≡ take count xs
+take_same [] count x = refl
+take_same (one ∷ xs) zero x = refl
+take_same (one ∷ xs) (suc count) x = ap (λ l. one ∷ l) (take_same xs count x)
+
+one_half : (codes : List ℕ) (bin : ℕ) (low : Bool) (samples old new : List Sample) (count next : ℕ) (sample : Sample) (left : List Sample) (goes : Bool) →
+  cond low (leb (specs.code_at sample.place codes) bin) (not (leb (specs.code_at sample.place codes) bin)) ≡ goes → count < length old →
+  new ≡ set old count sample → next ≡ count + cond goes 1 0 → Half codes bin low samples old count (sample ∷ left) → Half codes bin low samples new next left
+one_half codes bin low samples old new count next sample left true test inside new_is next_is so_far =
+  let up : next ≡ suc count = omega only (next_is) in
+  (ap length new_is ∙ length-set old count sample ∙ so_far.0,
+   (λ k. take (up k) (new_is k) ++ specs.side codes bin low left)
+     ∙ ap (λ l. l ++ specs.side codes bin low left) (take_more old count sample inside)
+     ∙ append_assoc (take count old) [ sample ] (specs.side codes bin low left)
+     ∙ ap (λ t. take count old ++ cond t (sample ∷ specs.side codes bin low left) (specs.side codes bin low left)) (sym test) ∙ so_far.1)
+one_half codes bin low samples old new count next sample left false test inside new_is next_is so_far =
+  let stays : next ≡ count = omega only (next_is) in
+  (ap length new_is ∙ length-set old count sample ∙ so_far.0,
+   (λ k. take (stays k) (new_is k) ++ specs.side codes bin low left)
+     ∙ ap (λ l. l ++ specs.side codes bin low left) (take_same old count sample)
+     ∙ ap (λ t. take count old ++ cond t (sample ∷ specs.side codes bin low left) (specs.side codes bin low left)) (sym test) ∙ so_far.1)
+
+other : (test : Bool) → 1 - cond test 1 0 ≡ cond (not test) 1 0
+other true = refl
+other false = refl
+
+counted : (test : Bool) (a b c d n : ℕ) → c ≡ a + cond test 1 0 → d ≡ b + (1 - cond test 1 0) → c + d + n ≡ a + b + suc n
+counted true a b c d n one two = omega only (one, two)
+counted false a b c d n one two = omega only (one, two)
+
+-- One side, when there is no sample left.
+half_done : (codes : List ℕ) (bin : ℕ) (low : Bool) (samples out : List Sample) (count : ℕ) (rest : List Sample) → rest ≡ [] → Half codes bin low samples out count rest →
+  take count out ≡ specs.side codes bin low samples
+half_done codes bin low samples out count rest empty so_far =
+  sym (append-nil (take count out)) ∙ (λ k. take count out ++ specs.side codes bin low (sym empty k)) ∙ so_far.1
 
 pub part-loop-sample-preserved {𝓁} : part-loop-sample-preserved-goal {𝓁}
 part-loop-sample-preserved known =
@@ -827,43 +1024,36 @@ part-loop-sample-preserved known =
   let codes : List ℕ = known.args.codes.now in
   let bin : ℕ = known.args.bin in
   let left : List Sample = known.borrow-next.new in
+  let samples : List Sample = known.args.samples.now in
   let next : known.loop-sample.sample-iterator ≡ sample ∷ left = grind_qf only (known.next.ensures.value, known.in-Some.is) in
   let so_far = known.loop-sample.invariant in
-  let low_far : known.loop-sample.low ++ specs.side codes bin true (sample ∷ left) ≡ specs.side codes bin true known.args.samples.now =
-    ap (λ l. known.loop-sample.low ++ specs.side codes bin true l) (sym next) ∙ so_far.0 in
-  let high_far : known.loop-sample.high ++ specs.side codes bin false (sample ∷ left) ≡ specs.side codes bin false known.args.samples.now =
-    ap (λ l. known.loop-sample.high ++ specs.side codes bin false l) (sym next) ∙ so_far.1 in
-  elim known.if-code_at-bin.branch [
-      inl way ↦
-        let test : leb (specs.code_at sample.place codes) bin ≡ true = grind only (way.if-code_at-bin.is, known.code_at.ensures.value) in
-        let low_is : known.if-code_at-bin.low ≡ known.loop-sample.low ++ [ sample ] = way.low-is ∙ way.push.ensures.value in
-        (ap (λ l. l ++ specs.side codes bin true left) low_is ∙ append_assoc known.loop-sample.low [ sample ] (specs.side codes bin true left)
-           ∙ ap (λ t. known.loop-sample.low ++ cond t (sample ∷ specs.side codes bin true left) (specs.side codes bin true left)) (sym test) ∙ low_far,
-         ap (λ l. l ++ specs.side codes bin false left) way.high-is
-           ∙ ap (λ t. known.loop-sample.high ++ cond (not t) (sample ∷ specs.side codes bin false left) (specs.side codes bin false left)) (sym test) ∙ high_far,
-         way.sum-is ∙ elim way.if-slot-eq0.branch [
-             inl go ↦ go.sum-is ∙ go.plus-sum.ensures.value ∙ ap (λ s. specs.plus s (specs.load sample)) so_far.2
-               ∙ ap (λ t. cond t (specs.plus (specs.total_from specs.NONE 0 known.loop-sample.low) (specs.load sample)) (specs.total_from specs.NONE 0 known.loop-sample.low))
-                   (let e : true ≡ eqb sample.slot 0 = grind only (go.if-slot-eq0.is) in e)
-           | inr go ↦ go.sum-is ∙ so_far.2
-               ∙ ap (λ t. cond t (specs.plus (specs.total_from specs.NONE 0 known.loop-sample.low) (specs.load sample)) (specs.total_from specs.NONE 0 known.loop-sample.low))
-                   (let e : false ≡ eqb sample.slot 0 = grind only (go.if-slot-eq0.is) in e)
-           ] ∙ sym (ap (specs.total_from specs.NONE 0) low_is ∙ total_push specs.NONE 0 known.loop-sample.low sample))
-    | inr way ↦
-        let test : leb (specs.code_at sample.place codes) bin ≡ false = grind only (way.if-code_at-bin.is, known.code_at.ensures.value) in
-        (ap (λ l. l ++ specs.side codes bin true left) way.low-is
-           ∙ ap (λ t. known.loop-sample.low ++ cond t (sample ∷ specs.side codes bin true left) (specs.side codes bin true left)) (sym test) ∙ low_far,
-         ap (λ l. l ++ specs.side codes bin false left) (way.high-is ∙ way.push-else-code_at-bin.ensures.value) ∙ append_assoc known.loop-sample.high [ sample ] (specs.side codes bin false left)
-           ∙ ap (λ t. known.loop-sample.high ++ cond (not t) (sample ∷ specs.side codes bin false left) (specs.side codes bin false left)) (sym test) ∙ high_far,
-         way.sum-is ∙ so_far.2 ∙ ap (specs.total_from specs.NONE 0) (sym way.low-is))
-    ]
+  let test : Bool = leb (specs.code_at sample.place codes) bin in
+  let below : known.below.result ≡ cond test 1 0 = known.below.is ∙ ap (λ c. cond (leb c bin) 1 0) known.code_at.ensures.value in
+  let room : known.loop-sample.a + known.loop-sample.b + suc (length left) ≡ length samples = ap (λ l. known.loop-sample.a + known.loop-sample.b + length l) (sym next) ∙ so_far.2 in
+  let low_is : known.borrow-deref_mut.new ≡ set known.loop-sample.low known.loop-sample.a sample = grind_qf only (known.deref_mut.ensures, known.end-value) in
+  let high_is : known.borrow-deref_mut-2.new ≡ set known.loop-sample.high known.loop-sample.b sample = grind_qf only (known.deref_mut-2.ensures, known.end-value-2) in
+  (one_half codes bin true samples known.loop-sample.low known.borrow-deref_mut.new known.loop-sample.a known.a.result sample left test refl (omega only (room, so_far.0.0))
+     low_is (known.a.is ∙ ap (λ n. known.loop-sample.a + n) below) (subst (Half codes bin true samples known.loop-sample.low known.loop-sample.a) next so_far.0),
+   one_half codes bin false samples known.loop-sample.high known.borrow-deref_mut-2.new known.loop-sample.b known.b.result sample left (not test) refl (omega only (room, so_far.1.0))
+     high_is (known.b.is ∙ ap (λ n. known.loop-sample.b + n) (ap (λ n. 1 - n) below ∙ other test)) (subst (Half codes bin false samples known.loop-sample.high known.loop-sample.b) next so_far.1),
+   counted test known.loop-sample.a known.loop-sample.b known.a.result known.b.result (length left) (known.a.is ∙ ap (λ n. known.loop-sample.a + n) below)
+     (known.b.is ∙ ap (λ n. known.loop-sample.b + n) (ap (λ n. 1 - n) below)) ∙ room)
 
-one_best : (limits : _) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (key : ℕ) (sums : List (List Cell)) → length codes ≤ limits.tries →
+pub part-returns-clause-low {𝓁} : part-returns-clause-low-goal {𝓁}
+part-returns-clause-low known =
+  known.truncate.ensures.keeps ∙ half_done known.args.codes.now known.args.bin true known.args.samples.now known.loop-sample.low known.loop-sample.a known.loop-sample.sample-iterator
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-sample.invariant.0
+
+pub part-returns-clause-high {𝓁} : part-returns-clause-high-goal {𝓁}
+part-returns-clause-high known =
+  known.truncate-2.ensures.keeps ∙ half_done known.args.codes.now known.args.bin false known.args.samples.now known.loop-sample.high known.loop-sample.b known.loop-sample.sample-iterator
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-sample.invariant.1
+
+one_best : (limits : _) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (key : ℕ) (sums : List (List Cell)) →
   all ≡ specs.total_from specs.NONE 0 samples → sums ≡ specs.all_sums codes samples →
-  specs.first_from limits all 0 sums specs.no_cut ≡ specs.best_split limits codes samples (specs.totals 1 samples) key
-one_best limits codes samples all key sums enough all_is sums_is =
-  ap (λ s. specs.first_from limits all 0 s specs.no_cut) sums_is
-    ∙ search_is_first limits codes samples all (specs.key_after key 3) (length codes) 0 specs.no_cut (omega only) enough
+  specs.known_split limits all sums key ≡ specs.best_split limits codes samples (specs.totals 1 samples) key
+one_best limits codes samples all key sums all_is sums_is =
+  ap (λ s. specs.known_split limits all s key) sums_is ∙ known_is_best limits codes samples all key
     ∙ ap (λ a. specs.best_split limits codes samples [ a ] key) all_is
 
 when_true : {A : Type 0} {t : _} {x y : A} → t ≡ true → cond t x y ≡ x
@@ -881,7 +1071,7 @@ at_pure codes cuts slots limits key samples zero _ = refl
 at_pure codes cuts slots limits key samples (suc depth) pure = sym (when_true pure)
 
 pub grow_one-returns-then-is_pure {𝓁} : grow_one-returns-then-is_pure-goal {𝓁}
-grow_one-returns-then-is_pure known enough all_is sums_is clear =
+grow_one-returns-then-is_pure known all_is sums_is clear =
   let limits = known.args.limits.now in
   let codes : List (List ℕ) = known.args.codes.now in
   let cuts : List (List Float) = known.args.cuts.now in
@@ -894,14 +1084,14 @@ grow_one-returns-then-is_pure known enough all_is sums_is clear =
   (known.leaf.ensures.value ∙ ap (λ a. specs.leaf limits [ a ]) all_is ∙ shown, subst (specs.IsClear 1) (sym known.end-room) clear)
 
 pub grow_one-returns-then-not-worth-score {𝓁} : grow_one-returns-then-not-worth-score-goal {𝓁}
-grow_one-returns-then-not-worth-score known enough all_is sums_is clear =
+grow_one-returns-then-not-worth-score known all_is sums_is clear =
   let limits = known.args.limits.now in
   let codes : List (List ℕ) = known.args.codes.now in
   let samples : List Sample = known.args.samples.now in
   let key : ℕ = known.args.key in
   let all : List Cell = specs.totals 1 samples in
-  let best_is : known.first_split-best.result ≡ specs.best_split limits codes samples all key =
-    known.first_split-best.ensures.value ∙ one_best limits codes samples known.args.all key known.deref.result.now enough all_is (grind_qf only (known.deref.ensures.value) ∙ sums_is) in
+  let best_is : known.known_split-best.result ≡ specs.best_split limits codes samples all key =
+    known.known_split-best.ensures.value ∙ one_best limits codes samples known.args.all key known.deref.result.now all_is (grind_qf only (known.deref.ensures.value) ∙ sums_is) in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all key) ≡ false =
     sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
   (known.leaf-then-not-worth-score.ensures.value ∙ ap (λ a. specs.leaf limits [ a ]) all_is
@@ -909,24 +1099,24 @@ grow_one-returns-then-not-worth-score known enough all_is sums_is clear =
    subst (specs.IsClear 1) (sym known.end-room) clear)
 
 -- What the code knows of a node that it splits.
-one_node : (limits : _) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (key : ℕ) (sums : List (List Cell)) (best : Cut) (own : Float) → length codes ≤ limits.tries →
-  all ≡ specs.total_from specs.NONE 0 samples → sums ≡ specs.all_sums codes samples → best ≡ specs.first_from limits all 0 sums specs.no_cut →
+one_node : (limits : _) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (key : ℕ) (sums : List (List Cell)) (best : Cut) (own : Float) →
+  all ≡ specs.total_from specs.NONE 0 samples → sums ≡ specs.all_sums codes samples → best ≡ specs.known_split limits all sums key →
   own ≡ specs.worth limits [ all ] → lt (add binary64 own limits.gain) best.score ≡ true →
   (best ≡ specs.best_split limits codes samples (specs.totals 1 samples) key) × (specs.is_worth_it limits (specs.totals 1 samples) best ≡ true)
-one_node limits codes samples all key sums best own enough all_is sums_is best_is own_is test =
-  (best_is ∙ one_best limits codes samples all key sums enough all_is sums_is,
+one_node limits codes samples all key sums best own all_is sums_is best_is own_is test =
+  (best_is ∙ one_best limits codes samples all key sums all_is sums_is,
    sym (ap (λ w. lt (add binary64 w limits.gain) best.score) (own_is ∙ ap (λ a. specs.worth limits [ a ]) all_is)) ∙ test)
 
 pub grow_one-returns-then-len-lt256 {𝓁} : grow_one-returns-then-len-lt256-goal {𝓁}
-grow_one-returns-then-len-lt256 known enough all_is sums_is clear =
+grow_one-returns-then-len-lt256 known all_is sums_is clear =
   let limits = known.args.limits.now in
   let codes : List (List ℕ) = known.args.codes.now in
   let cuts : List (List Float) = known.args.cuts.now in
   let samples : List Sample = known.args.samples.now in
   let key : ℕ = known.args.key in
-  let best : Cut = known.first_split-best.result in
-  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth.result enough all_is
-      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.first_split-best.ensures.value known.worth.ensures.value known.if-not-worth-score.is in
+  let best : Cut = known.known_split-best.result in
+  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth.result all_is
+      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth.ensures.value known.if-not-worth-score.is in
   let cut_is : known.item-cut.result ≡ item best.bin (line best.feature cuts) = known.item-cut.ensures.value ∙ ap (item best.bin) known.line.ensures.value in
   let low : known.part-low.result.0 ≡ specs.side (specs.bins_at best.feature codes) best.bin true samples =
     known.part-low.ensures.low ∙ ap (λ b. specs.side b best.bin true samples) known.bins_at.ensures.value in
@@ -948,20 +1138,20 @@ grow_one-returns-then-len-lt256 known enough all_is sums_is clear =
 pub grow_one-join-left-ends {𝓁} : grow_one-join-left-ends-goal {𝓁}
 grow_one-join-left-ends known permitted limit fits =
   let enough : 2 + known.args.threads < known.this-call.lock_limit = permitted known.if-threads.is in
-  let halves : (known.half.result < known.args.threads) × (known.others.result < known.args.threads) = grind only (known.half.is, known.others.is, known.if-threads.is) in
+  let halves : (known.share_of-half.result < known.args.threads) × (known.others.result < known.args.threads) = omega only (known.share_of-half.ensures.value known.if-threads.is, known.others.is, known.if-threads.is) in
   let less : known.below.result + known.below.result + 1 < limit = omega only (known.below.is, known.if-depth-eq0.is, fits) in
   (omega only enough, (record { lower = omega only (enough, halves.0) }, less), (record { lower = omega only (enough, halves.1) }, less))
 
 pub grow_one-returns {𝓁} : grow_one-returns-goal {𝓁}
-grow_one-returns known enough all_is sums_is clear =
+grow_one-returns known all_is sums_is clear =
   let limits = known.args.limits.now in
   let codes : List (List ℕ) = known.args.codes.now in
   let cuts : List (List Float) = known.args.cuts.now in
   let samples : List Sample = known.args.samples.now in
   let key : ℕ = known.args.key in
-  let best : Cut = known.first_split-best.result in
-  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth.result enough all_is
-      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.first_split-best.ensures.value known.worth.ensures.value known.if-not-worth-score.is in
+  let best : Cut = known.known_split-best.result in
+  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth.result all_is
+      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth.ensures.value known.if-not-worth-score.is in
   let cut_is : known.item-cut.result ≡ item best.bin (line best.feature cuts) = known.item-cut.ensures.value ∙ ap (item best.bin) known.line.ensures.value in
   let low_side : List Sample = specs.side (specs.bins_at best.feature codes) best.bin true samples in
   let high_side : List Sample = specs.side (specs.bins_at best.feature codes) best.bin false samples in
@@ -997,15 +1187,15 @@ grow_one-returns known enough all_is sums_is clear =
           let a : one.lower.deref.result.now ≡ low_side = grind_qf only (one.lower.deref.ensures) ∙ low in
           let b : two.lower.deref.result.now ≡ high_side = grind_qf only (two.lower.deref.ensures) ∙ high in
           (way.value-field-0-is ∙ one.lower.self-returns
-             ∙ (one.lower.grow_one.ensures enough (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) one.lower.room.ensures).0 ∙ to_low _ a,
+             ∙ (one.lower.grow_one.ensures (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) one.lower.room.ensures).0 ∙ to_low _ a,
            way.value-field-1-is ∙ two.lower.self-returns
-             ∙ (two.lower.grow_one.ensures enough (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) two.lower.room.ensures).0 ∙ to_high _ b,
+             ∙ (two.lower.grow_one.ensures (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) two.lower.room.ensures).0 ∙ to_high _ b,
            subst (specs.IsClear 1) (sym way.end-room) clear)
       | inr way ↦
           let a : way.deref-else-threads.result.now ≡ low_side = grind_qf only (way.deref-else-threads.ensures) ∙ low in
           let b : way.deref-else-threads-2.result.now ≡ high_side = grind_qf only (way.deref-else-threads-2.ensures) ∙ high in
-          let one = way.grow_one-left.ensures.value enough (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) clear in
-          let two = way.grow_one-right.ensures.value enough (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) one.1 in
+          let one = way.grow_one-left.ensures.value (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) clear in
+          let two = way.grow_one-right.ensures.value (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) one.1 in
           (way.value-field-0-is ∙ one.0 ∙ to_low _ a, way.value-field-1-is ∙ two.0 ∙ to_high _ b, two.1)
       ] in
   (end known.new-2.result known.new-3.result (known.new-2.ensures.value ∙ both_trees.0) (known.new-3.ensures.value ∙ both_trees.1), both_trees.2)

@@ -1,0 +1,335 @@
+-- Lines with a logarithm between them and the means of the targets, and lines that don't mind outliers.
+
+pub mod Certificate
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use add_scaled, improved, inverse, line, plus, product, row_all, scale_all, times, zeros
+pub from Rattle.algebra.specs use is_flat
+from Rattle.batches.specs use add_products, all_products, block_count, sums_along, with_column
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.generalized.types use
+    LogLine, Family, Gamma, Huber, HuberRegressor, Log, LogRegressor, Look, Loss, Place, Poisson, Steady, Tweedie, Work
+pub from Rattle.linear.specs use constant, grown, lines, prediction
+from Rattle.linear.specs use front, penalized, sampled, scores, stride
+from Rattle.linear.types use Linear
+pub from Rattle.math.specs use exp, item, one, part, zero
+from Rattle.math.specs use dot, ln, sum, two
+from Rattle.math.specs.Tables use table
+pub from Rattle.weighing.specs use usable
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ◌≡◌
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub power : Family → Float
+power Poisson = one
+power Gamma = two
+power (Tweedie p) = p
+
+abbrev pub is_possible : Family → (target : Float) → Bool
+is_possible Poisson target = le zero target
+is_possible Gamma target = lt zero target
+is_possible (Tweedie p) target = le zero target && lt one p && lt p two
+
+abbrev pub all_possible : Family → List Float → Bool
+all_possible family [] = true
+all_possible family (target ∷ targets) = cond (is_possible family target) (all_possible family targets) false
+
+-- ---- What each row adds
+
+abbrev pub raised_one : (height x : Float) → Float
+raised_one height x = add binary64 x height
+
+abbrev pub powers : (factor : Float) → (heights : List Float) → List Float
+powers factor heights = cond (eq factor zero) (constant one (length heights)) (map exp (grown factor heights))
+
+abbrev pub log_loss : Family → (target height low high : Float) → Float
+log_loss Poisson target height low high = sub binary64 high (mul binary64 target height)
+log_loss Gamma target height low high = add binary64 (mul binary64 target low) height
+log_loss (Tweedie p) target height low high =
+  add binary64 (div binary64 high (sub binary64 two p)) (div binary64 (mul binary64 target low) (sub binary64 p one))
+
+abbrev pub log_loss_at : Family → (targets heights lows highs : List Float) → ℕ → Float
+log_loss_at family targets heights lows highs i = log_loss family (item i targets) (item i heights) (item i lows) (item i highs)
+
+abbrev pub log_losses : Family → (targets heights lows highs : List Float) → List Float
+log_losses family targets heights lows highs = table (log_loss_at family targets heights lows highs) (length heights)
+
+abbrev pub log_fall : (targets lows highs : List Float) → ℕ → Float
+log_fall targets lows highs i = sub binary64 (mul binary64 (item i targets) (item i lows)) (item i highs)
+
+abbrev pub log_falls : (targets lows highs : List Float) → List Float
+log_falls targets lows highs = table (log_fall targets lows highs) (length lows)
+
+abbrev pub log_bend : (power : Float) → (targets lows highs : List Float) → ℕ → Float
+log_bend power targets lows highs i =
+  add binary64 (mul binary64 (sub binary64 two power) (item i highs))
+    (mul binary64 (sub binary64 power one) (mul binary64 (item i targets) (item i lows)))
+
+abbrev pub log_bends : (power : Float) → (targets lows highs : List Float) → List Float
+log_bends power targets lows highs = table (log_bend power targets lows highs) (length lows)
+
+abbrev pub distance : (targets heights : List Float) → (scale : Float) → ℕ → Float
+distance targets heights scale i = div binary64 (sub binary64 (item i targets) (item i heights)) scale
+
+abbrev pub distances : (targets heights : List Float) → (scale : Float) → List Float
+distances targets heights scale = table (distance targets heights scale) (length heights)
+
+abbrev pub huber : (edge distance : Float) → Float
+huber edge distance = cond (le (abs distance) edge) (mul binary64 distance distance)
+  (sub binary64 (mul binary64 (mul binary64 two edge) (abs distance)) (mul binary64 edge edge))
+
+abbrev pub huber_loss : (edge scale distance : Float) → Float
+huber_loss edge scale distance = add binary64 scale (mul binary64 (huber edge distance) scale)
+
+abbrev pub held : (edge distance : Float) → Float
+held edge distance = cond (lt edge distance) edge (cond (lt distance (sub binary64 zero edge)) (sub binary64 zero edge) distance)
+
+abbrev pub huber_fall : (edge distance : Float) → Float
+huber_fall edge distance = mul binary64 two (held edge distance)
+
+abbrev pub scale_fall : (edge distance : Float) → Float
+scale_fall edge distance = sub binary64 (mul binary64 (held edge distance) (held edge distance)) one
+
+abbrev pub huber_bend : (edge scale distance : Float) → Float
+huber_bend edge scale distance = cond (le (abs distance) edge) (div binary64 two scale) zero
+
+-- ---- Sums over the rows
+
+abbrev pub low_factor : Family → Float
+low_factor family = sub binary64 one (power family)
+
+abbrev pub high_factor : Family → Float
+high_factor family = sub binary64 two (power family)
+
+abbrev pub log_look_by : Family → (rows : List (List Float)) → (width : ℕ) → (targets shares heights lows highs : List Float) → Look
+log_look_by family rows width targets shares heights lows highs = record {
+  loss = dot shares (log_losses family targets heights lows highs);
+  falls = sums_along rows width (times shares (log_falls targets lows highs));
+}
+
+abbrev pub log_look : Family → (rows : List (List Float)) → (width : ℕ) → (targets shares heights : List Float) → Look
+log_look family rows width targets shares heights =
+  log_look_by family rows width targets shares heights (powers (low_factor family) heights) (powers (high_factor family) heights)
+
+abbrev pub huber_look : (edge scale : Float) → (rows : List (List Float)) → (width : ℕ) → (shares distances : List Float) → Look
+huber_look edge scale rows width shares distances = record {
+  loss = cond (lt zero scale) (dot shares (map (huber_loss edge scale) distances)) (inf false);
+  falls = sums_along rows width (times shares (map (huber_fall edge) distances)) ++ [ dot shares (map (scale_fall edge) distances) ];
+}
+
+abbrev pub scale_of : (weights : List Float) → ℕ → Float
+scale_of weights width = item ((width + 1) % 18446744073709551616) weights
+
+abbrev pub distances_at : (rows : List (List Float)) → (width : ℕ) → (targets weights : List Float) → List Float
+distances_at rows width targets weights = distances targets (scores rows weights width) (scale_of weights width)
+
+abbrev pub block_look : Loss → (rows : List (List Float)) → (width : ℕ) → (targets shares weights : List Float) → Look
+block_look (Log family) rows width targets shares weights = log_look family rows width targets shares (scores rows weights width)
+block_look (Huber edge) rows width targets shares weights =
+  huber_look edge (scale_of weights width) rows width shares (distances_at rows width targets weights)
+
+abbrev pub log_products : Family → (rows : List (List Float)) → (width : ℕ) → (targets shares heights : List Float) → List (List Float)
+log_products family rows width targets shares heights =
+  all_products rows width (times shares (log_bends (power family) targets (powers (low_factor family) heights) (powers (high_factor family) heights)))
+
+abbrev pub huber_products_by : (rows : List (List Float)) → (width : ℕ) → (distances bends : List Float) → List (List Float)
+huber_products_by rows width distances bends =
+  with_column (all_products rows width bends) (sums_along rows width (times bends distances) ++ [ dot (times bends distances) distances ])
+
+abbrev pub huber_products : (edge scale : Float) → (rows : List (List Float)) → (width : ℕ) → (shares distances : List Float) → List (List Float)
+huber_products edge scale rows width shares distances = huber_products_by rows width distances (times shares (map (huber_bend edge scale) distances))
+
+abbrev pub block_products : Loss → (rows : List (List Float)) → (width : ℕ) → (targets shares weights : List Float) → List (List Float)
+block_products (Log family) rows width targets shares weights = log_products family rows width targets shares (scores rows weights width)
+block_products (Huber edge) rows width targets shares weights =
+  huber_products edge (scale_of weights width) rows width shares (distances_at rows width targets weights)
+
+-- What the rows are worked on in blocks of.
+abbrev pub start_of : ℕ → ℕ
+start_of b = b * 256 % 18446744073709551616
+
+abbrev pub end_of : ℕ → ℕ
+end_of start = (start + 256) % 18446744073709551616
+
+abbrev pub no_look : ℕ → Look
+no_look size = record { loss = zero; falls = zeros size }
+
+abbrev pub plus_look : (all more : Look) → Look
+plus_look all more = record { loss = add binary64 all.loss more.loss; falls = plus all.falls more.falls }
+
+abbrev pub add_looks : (all : Look) → List Look → Look
+add_looks all [] = all
+add_looks all (look ∷ looks) = add_looks (plus_look all look) looks
+
+abbrev pub is_no_worse : (loss before : Float) → Bool
+is_no_worse loss before = le loss (add binary64 before (mul binary64 (abs before) (fin false 4951760157141521 (negsuc 91))))
+
+abbrev pub is_much_flatter : (falls before : List Float) → Bool
+is_much_flatter falls before = le (dot falls falls) (mul binary64 (dot before before) (fin false 3602879701896397 (negsuc 54)))
+
+abbrev pub Rounds : Type 0
+Rounds = (weights : List Float) → Look → (inverse : List (List Float)) → (is_old : Bool) → (far : Float) → Option Place
+
+abbrev pub minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+abbrev pub renewed : (inverse : List (List Float)) → (step change : List Float) → List (List Float)
+renewed inverse step change = cond (lt zero (dot step change)) (improved inverse step change) inverse
+
+abbrev pub place : (weights : List Float) → (inverse : List (List Float)) → Place
+place weights inverse = record { weights = weights; inverse = inverse }
+
+mod _ (work : Work) (rows : List (List Float)) (targets shares : List Float) where
+  abbrev pub look_in : (weights : List Float) → (start end : ℕ) → Look
+  look_in weights start end = block_look work.loss (part start end rows) work.width (part start end targets) (part start end shares) weights
+
+  abbrev pub look_at : (weights : List Float) → ℕ → Look
+  look_at weights b = look_in weights (start_of b) (end_of (start_of b))
+
+  abbrev pub products_in : (weights : List Float) → (start end : ℕ) → List (List Float)
+  products_in weights start end =
+    block_products work.loss (part start end rows) work.width (part start end targets) (part start end shares) weights
+
+  abbrev pub products_at : (weights : List Float) → ℕ → List (List Float)
+  products_at weights b = products_in weights (start_of b) (end_of (start_of b))
+
+  abbrev pub look_from : (weights : List Float) → Look → Look
+  look_from weights all = record {
+    loss = add binary64 all.loss (mul binary64 half (dot (times work.penalties weights) weights));
+    falls = penalized all.falls work.penalties weights;
+  }
+
+  abbrev pub look : (weights : List Float) → Look
+  look weights = look_from weights (add_looks (no_look (length work.penalties)) (table (look_at weights) (block_count (length rows))))
+
+  abbrev pub inverse_at : (weights : List Float) → List (List Float)
+  inverse_at weights =
+    inverse (add_products (lines (length work.penalties) (length work.penalties)) (table (products_at weights) (block_count (length rows))))
+      work.penalties
+
+  abbrev pub chosen : (again : Rounds) → (weights : List Float) → (seen : Look) → (inverse : List (List Float)) → (far : Float) →
+    (step next : List Float) → (there : Look) → Option Place
+  chosen again weights seen inverse far step next there = cond (is_no_worse there.loss seen.loss)
+    (again next there (renewed inverse step (add_scaled seen.falls minus_one there.falls)) (not (is_much_flatter there.falls seen.falls)) one)
+    (again weights seen inverse false (mul binary64 far half))
+
+  abbrev pub tried : (again : Rounds) → (weights : List Float) → (seen : Look) → (inverse : List (List Float)) → (far : Float) → (step : List Float) →
+    Option Place
+  tried again weights seen inverse far step = chosen again weights seen inverse far step (plus weights step) (look (plus weights step))
+
+  abbrev pub stepped : (again : Rounds) → (weights : List Float) → (seen : Look) → (far : Float) → (inverse : List (List Float)) → Option Place
+  stepped again weights seen far inverse = tried again weights seen inverse far (grown far (product inverse seen.falls))
+
+  abbrev pub settle : ℕ → Rounds
+  settle none weights seen inverse is_old far = nothing
+  settle (suc left) weights seen inverse is_old far = cond (is_flat seen.falls work.bounds) (some (place weights inverse))
+    (stepped (settle left) weights seen far (cond is_old (inverse_at weights) inverse))
+
+  abbrev pub settled : (start : Place) → (rounds : ℕ) → Option Place
+  settled start rounds = settle rounds start.weights (look start.weights) start.inverse (eqb (length start.inverse) 0) one
+
+-- The certificate: the slope at some weights, from the rows themselves, is within the bounds.
+abbrev pub Flat : Work → (rows : List (List Float)) → (targets shares weights : List Float) → Type 0
+Flat work rows targets shares weights = is_flat (look work rows targets shares weights).falls work.bounds ≡ true
+
+abbrev pub all_grown : (factor : Float) → List (List Float) → List (List Float)
+all_grown factor rows = map (grown factor) rows
+
+abbrev pub or_first : (first : List Float) → (factor : Float) → Option Place → Place
+or_first first factor nothing = place first []
+or_first first factor (some near) = place near.weights (all_grown factor near.inverse)
+
+abbrev pub warm : Work → (rows : List (List Float)) → (targets shares : List Float) → (step : ℕ) → (first : List Float) → (rounds : ℕ) → Place
+warm work rows targets shares step first rounds =
+  or_first first (div binary64 (sum (sampled step 0 shares)) (sum shares))
+    (settled work (sampled step 0 rows) (sampled step 0 targets) (sampled step 0 shares) (place first []) rounds)
+
+-- ---- The models
+
+abbrev pub curve : Linear → (row : List Float) → Float
+curve line row = exp (prediction line.weights line.intercept row)
+
+abbrev pub always : Float → ℕ → Float
+always x _ = x
+
+abbrev pub for_weights : (x : Float) → (width : ℕ) → (last : Float) → (more : ℕ) → List Float
+for_weights x width last more = constant x width ++ table (always last) more
+
+abbrev pub mean_by : (shares xs : List Float) → Float
+mean_by shares xs = div binary64 (dot shares xs) (sum shares)
+
+abbrev pub work_threads : (threads size : ℕ) → ℕ
+work_threads threads size = cond (ltb (1 + size / 2048) threads) (1 + size / 2048) threads
+
+abbrev pub line_of : (weights : List Float) → ℕ → Linear
+line_of weights width = record { weights = front weights width; intercept = item width weights }
+
+abbrev pub curve_of : ℕ → Option Place → Option LogLine
+curve_of width nothing = nothing
+curve_of width (some found) = some (record { line = line_of found.weights width })
+
+abbrev pub log_work : LogRegressor → (total : Float) → (width rows : ℕ) → Work
+log_work it total width rows = record {
+  loss = Log it.family; width = width;
+  penalties = for_weights (mul binary64 it.alpha total) width zero 1;
+  bounds = for_weights (mul binary64 it.tolerance total) width (mul binary64 it.tolerance total) 1;
+  threads = work_threads it.threads rows;
+}
+
+-- The number of rows from one of the sample to the next.
+abbrev pub step_of : (rows : List (List Float)) → ℕ → ℕ
+step_of rows width = stride (length rows) ((width + 1) % 18446744073709551616)
+
+abbrev pub log_first : (targets shares : List Float) → ℕ → List Float
+log_first targets shares width = for_weights zero width (ln (mean_by shares targets)) 1
+
+abbrev pub log_start : LogRegressor → (rows : List (List Float)) → (targets shares : List Float) → (width step : ℕ) → Place
+log_start it rows targets shares width step = cond (ltb 1 step)
+  (warm (log_work it (sum (sampled step 0 shares)) width 0) rows targets shares step (log_first targets shares width) it.rounds)
+  (place (log_first targets shares width) [])
+
+abbrev pub log_fit : LogRegressor → (rows : List (List Float)) → (targets shares : List Float) → ℕ → Option LogLine
+log_fit it rows targets shares width = cond (eqb (length targets) (length rows) && all_possible it.family targets)
+  (curve_of width (settled (log_work it (sum shares) width (length rows)) rows targets shares
+    (log_start it rows targets shares width (step_of rows width)) it.rounds)) nothing
+
+abbrev pub gaps_from : (xs : List Float) → (mean : Float) → List Float
+gaps_from xs mean = map (raised_one (sub binary64 zero mean)) xs
+
+abbrev pub spread_by : (shares xs : List Float) → (mean : Float) → Float
+spread_by shares xs mean = sqrt binary64 (mean_by shares (times (gaps_from xs mean) (gaps_from xs mean)))
+
+abbrev pub steady_of : ℕ → Option Place → Option Steady
+steady_of width nothing = nothing
+steady_of width (some found) = some (record { line = line_of found.weights width; scale = scale_of found.weights width })
+
+abbrev pub huber_work : HuberRegressor → (width rows : ℕ) → Work
+huber_work it width rows = record {
+  loss = Huber it.edge; width = width;
+  penalties = for_weights (mul binary64 two it.alpha) width zero 2;
+  bounds = for_weights it.tolerance width it.tolerance 2;
+  threads = work_threads it.threads rows;
+}
+
+abbrev pub huber_first : (targets shares : List Float) → ℕ → List Float
+huber_first targets shares width =
+  for_weights zero width (mean_by shares targets) 1 ++ [ spread_by shares targets (mean_by shares targets) ]
+
+abbrev pub huber_start : HuberRegressor → (rows : List (List Float)) → (targets shares : List Float) → (width step : ℕ) → Place
+huber_start it rows targets shares width step = cond (ltb 1 step)
+  (warm (huber_work it width 0) rows targets shares step (huber_first targets shares width) it.rounds) (place (huber_first targets shares width) [])
+
+abbrev pub huber_fit : HuberRegressor → (rows : List (List Float)) → (targets shares : List Float) → ℕ → Option Steady
+huber_fit it rows targets shares width = cond (eqb (length targets) (length rows))
+  (steady_of width (settled (huber_work it width (length rows)) rows targets shares
+    (huber_start it rows targets shares width (step_of rows width)) it.rounds)) nothing

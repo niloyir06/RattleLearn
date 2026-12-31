@@ -29,6 +29,7 @@ BEFORE = {
     "plain": lambda: [],
     "standard": lambda: [StandardScaler()],
     "ranged": lambda: [MinMaxScaler((-1, 2))],
+    "gaps": lambda: [],
     "median-standard": lambda: [SimpleImputer(strategy="median"), StandardScaler()],
     "squares-standard": lambda: [PolynomialFeatures(2, include_bias=False), StandardScaler()],
     "standard-principal": lambda: [StandardScaler(), PCA(3)],
@@ -127,29 +128,31 @@ def boosted(**others):
 
 @pytest.mark.parametrize("data", ["iris", "wine", "cancer", "digits"])
 @pytest.mark.parametrize("name", ["forest", "boosting"])
-def test_forests_and_boosting_on_classes(name, data):
-    # Trees take gaps from the median: this library has no rule for them inside a tree.
+@pytest.mark.parametrize("before", ["median-standard", "gaps"])
+def test_forests_and_boosting_on_classes(before, name, data):
+    """With `gaps`, scikit-learn's trees get the missing values as they are."""
     rows, labels, folds = classes(data, holes=0.05)
     count, tries = int(labels.max()) + 1, max(1, int(np.sqrt(rows.shape[1])))
     if name == "forest":
         whole, model = [count, 4, 300, 40, 1, tries], RandomForestClassifier(300, random_state=0, n_jobs=-1)
     else:
         whole, model = [count, 4, 60, 3, 0, rows.shape[1]], HistGradientBoostingClassifier(max_iter=60, max_depth=3, **boosted())
-    ours, answers = study("median-standard", name, whole, [], rows, folds, labels=labels)
-    scores, _ = theirs("median-standard", model, rows, labels, folds, "accuracy")
+    ours, answers = study(before, name, whole, [], rows, folds, labels=labels)
+    scores, _ = theirs(before, model, rows, labels, folds, "accuracy")
     print(name, data, ours.mean(), scores.mean())
     assert abs(ours.mean() - scores.mean()) < 0.02
     assert (np.array([int(word) for word in answers]) == labels).mean() > 0.98
 
 
 @pytest.mark.parametrize("name", ["forest-mean", "boosting-mean"])
-def test_forests_and_boosting_on_numbers(name):
+@pytest.mark.parametrize("before", ["median-standard", "gaps"])
+def test_forests_and_boosting_on_numbers(before, name):
     rows, targets, folds = diabetes(holes=0.05)
     if name == "forest-mean":
         whole, model = [0, 4, 300, 40, 5, 4], RandomForestRegressor(300, min_samples_leaf=5, max_features=4, random_state=0, n_jobs=-1)
     else:
         whole, model = [0, 4, 60, 3, 0, 10], HistGradientBoostingRegressor(max_iter=60, max_depth=3, **boosted())
-    ours, _ = study("median-standard", name, whole, [], rows, folds, targets=targets)
-    scores, _ = theirs("median-standard", model, rows, targets, folds, "r2")
+    ours, _ = study(before, name, whole, [], rows, folds, targets=targets)
+    scores, _ = theirs(before, model, rows, targets, folds, "r2")
     print(name, ours.mean(), scores.mean())
     assert abs(ours.mean() - scores.mean()) < 0.03

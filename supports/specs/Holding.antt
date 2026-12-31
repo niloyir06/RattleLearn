@@ -1,0 +1,215 @@
+-- Lines that are kept, and what a step leaves as it is.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.kernels.specs use line_with
+from Rattle.supports.specs use
+    add_line, base, climbed, down_edge_at, faller_for, fallen, far as far_of, best_from, free_from, gap_at, has, is_free, is_optimal, is_solved, put,
+    renewed, resumed, risen, riser, row_line, scores_from, search, shifted, solve_from, step, up_edge_at
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use length-over
+from Rattle.supports.types use Problem, Solved, Walk
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from native.Bool use ltb
+from native.List use length, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none as nothing, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub line_put : (rows : List (List Float)) (i : ℕ) (x : List Float) → i < length rows → line i (set rows i x) ≡ x
+line_put [] i x inside = absurd omega
+line_put (row ∷ rows) none x inside = refl
+line_put (row ∷ rows) (suc i) x inside = line_put rows i x omega
+
+pub line_other : (rows : List (List Float)) (i r : ℕ) (x : List Float) → (r ≡ i → ⊥) → line r (set rows i x) ≡ line r rows
+line_other [] i r x other = refl
+line_other (row ∷ rows) none none x other = absurd (other refl)
+line_other (row ∷ rows) none (suc r) x other = refl
+line_other (row ∷ rows) (suc i) none x other = refl
+line_other (row ∷ rows) (suc i) (suc r) x other = line_other rows i r x (λ same. other (ap suc same))
+
+pub line_past : (rows : List (List Float)) (i : ℕ) → length rows ≤ i → line i rows ≡ []
+line_past [] i past = refl
+line_past (row ∷ rows) none past = absurd omega
+line_past (row ∷ rows) (suc i) past = line_past rows i omega
+
+-- Lines without anything in them.
+pub line_blank : (rows : List (List Float)) → ((r : ℕ) → line r rows ≡ []) → (r : ℕ) → line r (rows ++ [ [] ]) ≡ []
+line_blank [] blank none = refl
+line_blank [] blank (suc r) = refl
+line_blank (row ∷ rows) blank none = blank none
+line_blank (row ∷ rows) blank (suc r) = line_blank rows (λ r. blank (suc r)) r
+
+-- Each line is a row's kernels or nothing.
+abbrev pub Kept : Problem → List (List Float) → Type 0
+Kept problem kept = (i : ℕ) → (line i kept ≡ []) ⊎ (line i kept ≡ row_line problem i)
+
+same_or : (r i : ℕ) → (r ≡ i) ⊎ (r ≡ i → ⊥)
+same_or none none = inl refl
+same_or none (suc i) = inr (λ same. absurd omega)
+same_or (suc r) none = inr (λ same. absurd omega)
+same_or (suc r) (suc i) = elim (same_or r i) [ inl same ↦ inl (ap suc same) | inr other ↦ inr (λ same. other omega) ]
+
+pub kept_put : (problem : Problem) (kept : List (List Float)) (i : ℕ) (x : List Float) → i < length kept →
+  (x ≡ []) ⊎ (x ≡ row_line problem i) → Kept problem kept → Kept problem (set kept i x)
+kept_put problem kept i x inside good was r = elim (same_or r i) [
+    inl same ↦
+      (let here : line r (set kept i x) ≡ x = ap (λ r. line r (set kept i x)) same ∙ line_put kept i x inside in
+       elim good [ inl gone ↦ inl (here ∙ gone) | inr full ↦ inr (here ∙ full ∙ ap (row_line problem) (sym same)) ])
+  | inr other ↦
+      (let there = line_other kept i r x other in
+       elim (was r) [ inl gone ↦ inl (there ∙ gone) | inr full ↦ inr (there ∙ full) ])
+  ]
+
+-- ---- Lengths
+
+-- One with the lengths of another.
+abbrev pub AsLong : (walk old : Walk) → Type 0
+AsLong walk old = (length walk.betas ≡ length old.betas) × (length walk.ups ≡ length old.ups) × (length walk.downs ≡ length old.downs)
+
+either_long : (test : Bool) (a b old : Walk) → AsLong a old → AsLong b old → AsLong (cond test a b) old
+either_long true a b old first second = first
+either_long false a b old first second = second
+
+pub put_long : (problem : Problem) (walk : Walk) (i : ℕ) (beta : Float) → AsLong (put problem walk i beta) walk
+put_long problem walk i beta =
+  either_long (has walk i) _ walk walk (length-set walk.betas i beta, length-set walk.ups i _, length-set walk.downs i _) (refl, refl, refl)
+
+pub step_long : (problem : Problem) (walk : Walk) (i j : ℕ) (up down : List Float) → AsLong (step problem walk i j up down) walk
+step_long problem walk i j up down =
+  let far = far_of problem walk i j up in
+  let moved = shifted walk far up down in
+  let first = put_long problem moved i (risen (item i walk.betas) (item i problem.caps.now) far) in
+  let second = put_long problem (put problem moved i (risen (item i walk.betas) (item i problem.caps.now) far)) j
+    (fallen (item j walk.betas) (item j problem.caps.now) far) in
+  (second.0 ∙ first.0, second.1 ∙ first.1, second.2 ∙ first.2)
+
+-- ---- A search
+
+-- The walk after the step that is best now.
+abbrev pub after_step : Problem → Walk → Walk
+after_step problem walk =
+  step problem walk (riser walk.ups walk.heights) (faller_for problem walk (riser walk.ups walk.heights)) (row_line problem (riser walk.ups walk.heights))
+    (row_line problem (faller_for problem walk (riser walk.ups walk.heights)))
+
+pub climb_on : (problem : Problem) (rounds next : ℕ) (walk : Walk) → rounds ≡ suc next → ltb (riser walk.ups walk.heights) (length walk.ups) ≡ true →
+  ltb (faller_for problem walk (riser walk.ups walk.heights)) (length walk.downs) ≡ true → climbed problem rounds walk ≡ climbed problem next (after_step problem walk)
+climb_on problem rounds next walk more first second =
+  let on = climbed problem next (after_step problem walk) in
+  ap (λ n. climbed problem n walk) more
+    ∙ ap (λ test. cond test (cond (ltb (faller_for problem walk (riser walk.ups walk.heights)) (length walk.downs)) on (walk, true)) (walk, true)) first
+    ∙ ap (λ test. cond test on (walk, true)) second
+
+pub climb_first : (problem : Problem) (rounds next : ℕ) (walk : Walk) → rounds ≡ suc next → ltb (riser walk.ups walk.heights) (length walk.ups) ≡ false →
+  climbed problem rounds walk ≡ (walk, true)
+climb_first problem rounds next walk more stops =
+  ap (λ n. climbed problem n walk) more
+    ∙ ap (λ test. cond test (cond (ltb (faller_for problem walk (riser walk.ups walk.heights)) (length walk.downs)) (climbed problem next (after_step problem walk)) (walk, true)) (walk, true)) stops
+
+pub climb_second : (problem : Problem) (rounds next : ℕ) (walk : Walk) → rounds ≡ suc next → ltb (riser walk.ups walk.heights) (length walk.ups) ≡ true →
+  ltb (faller_for problem walk (riser walk.ups walk.heights)) (length walk.downs) ≡ false → climbed problem rounds walk ≡ (walk, true)
+climb_second problem rounds next walk more goes stops =
+  let on = climbed problem next (after_step problem walk) in
+  ap (λ n. climbed problem n walk) more
+    ∙ ap (λ test. cond test (cond (ltb (faller_for problem walk (riser walk.ups walk.heights)) (length walk.downs)) on (walk, true)) (walk, true)) goes
+    ∙ ap (λ test. cond test on (walk, true)) stops
+
+-- One round of a loop that looks for the greatest number.
+pub first_after : (f : ℕ → Float) (best : Float) (at i next count : ℕ) (x : Float) (best' : Float) (at' : ℕ) → i < count → next ≡ i + 1 → x ≡ f i →
+  ((lt best x ≡ true) × (best' ≡ x) × (at' ≡ i)) ⊎ ((lt best x ≡ false) × (best' ≡ best) × (at' ≡ at)) →
+  best_from f best' at' next (count - next) ≡ best_from f best at i (count - i)
+first_after f best at i next count x best' at' inside next_is x_is ways =
+  let more : count - i ≡ suc (count - (i + 1)) = omega in
+  let rest = count - (i + 1) in
+  elim ways [
+      inl (test, best_is, at_is) ↦
+        (λ k. best_from f ((best_is ∙ x_is) k) (at_is k) (next_is k) (count - next_is k))
+          ∙ sym (ap (λ test. cond test (best_from f (f i) i (i + 1) rest) (best_from f best at (i + 1) rest)) (ap (lt best) (sym x_is) ∙ test))
+          ∙ sym (ap (best_from f best at i) more)
+    | inr (test, best_is, at_is) ↦
+        (λ k. best_from f (best_is k) (at_is k) (next_is k) (count - next_is k))
+          ∙ sym (ap (λ test. cond test (best_from f (f i) i (i + 1) rest) (best_from f best at (i + 1) rest)) (ap (lt best) (sym x_is) ∙ test))
+          ∙ sym (ap (best_from f best at i) more)
+    ]
+
+-- ---- The searches one after the other
+
+pub solve_found : (problem : Problem) (rounds left goes : ℕ) (walk next : Walk) (found : Float) → left ≡ suc goes → next ≡ renewed problem (search problem rounds walk).betas →
+  found ≡ base problem next → is_solved problem next found ≡ true → solve_from problem rounds left walk ≡ some (record { betas = next.betas; base = found })
+solve_found problem rounds left goes walk next found more next_is found_is good =
+  let after = renewed problem (search problem rounds walk).betas in
+  let found_after : found ≡ base problem after = found_is ∙ ap (base problem) next_is in
+  ap (λ n. solve_from problem rounds n walk) more
+    ∙ ap (λ test. cond test (some (record { betas = after.betas; base = base problem after })) (solve_from problem rounds goes after))
+        ((λ k. is_solved problem (sym next_is k) (sym found_after k)) ∙ good)
+    ∙ (λ k. some (record { betas = (sym next_is k).betas; base = sym found_after k }))
+
+pub solve_on : (problem : Problem) (rounds left goes : ℕ) (walk next : Walk) (found : Float) → left ≡ suc goes → next ≡ renewed problem (search problem rounds walk).betas →
+  found ≡ base problem next → is_solved problem next found ≡ false → solve_from problem rounds left walk ≡ solve_from problem rounds goes next
+solve_on problem rounds left goes walk next found more next_is found_is bad =
+  let after = renewed problem (search problem rounds walk).betas in
+  let found_after : found ≡ base problem after = found_is ∙ ap (base problem) next_is in
+  ap (λ n. solve_from problem rounds n walk) more
+    ∙ ap (λ test. cond test (some (record { betas = after.betas; base = base problem after })) (solve_from problem rounds goes after))
+        ((λ k. is_solved problem (sym next_is k) (sym found_after k)) ∙ bad)
+    ∙ ap (solve_from problem rounds goes) (sym next_is)
+
+abbrev held : Solved → Option Solved → Solved
+held other nothing = other
+held other (some solved) = solved
+
+pub solved_right : (problem : Problem) (betas : List Float) (next : Walk) (found : Float) (solved : Solved) → next ≡ renewed problem betas → is_solved problem next found ≡ true →
+  some (record { betas = next.betas; base = found }) ≡ some solved → is_optimal problem solved ≡ true
+solved_right problem betas next found solved next_is good same =
+  let is : solved ≡ record { betas = next.betas; base = found } = sym (ap (held solved) same) in
+  let again : renewed problem next.betas ≡ next = ap (λ walk. renewed problem walk.betas) next_is ∙ sym next_is in
+  ap (is_optimal problem) is ∙ ap (λ walk. is_solved problem walk found) again ∙ good
+
+pub resumed_long : (problem : Problem) (betas heights : List Float) (size : ℕ) → length betas ≡ size →
+  (length (resumed problem betas heights).ups ≡ size) × (length (resumed problem betas heights).downs ≡ size)
+resumed_long problem betas heights size long =
+  (length-over (up_edge_at problem betas) 0 (length betas) ∙ long, length-over (down_edge_at problem betas) 0 (length betas) ∙ long)
+
+pub below : (a b : ℕ) → a < b → ltb a b ≡ true
+below a b less = grind
+
+pub not_below : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+not_below a b more = grind
+
+-- A line that isn't empty is the row's kernels.
+pub full_line : (problem : Problem) (kept : List (List Float)) (i : ℕ) → Kept problem kept → (length (line i kept) ≡ 0 → ⊥) → line i kept ≡ row_line problem i
+full_line problem kept i held full = elim (held i) [ inl gone ↦ absurd (full (ap length gone)) | inr there ↦ there ]
+
+-- Putting a row's kernels in leaves another line as it was, or makes it the same.
+pub kept_line : (problem : Problem) (kept : List (List Float)) (i r : ℕ) → i < length kept → line r kept ≡ row_line problem r →
+  line r (set kept i (row_line problem i)) ≡ row_line problem r
+kept_line problem kept i r inside there = elim (same_or r i) [
+    inl same ↦ ap (λ r. line r (set kept i (row_line problem i))) same ∙ line_put kept i (row_line problem i) inside ∙ ap (row_line problem) (sym same)
+  | inr other ↦ line_other kept i r (row_line problem i) other ∙ there
+  ]
+
+-- ---- One round of the other loops
+
+pub scores_next : (problem : Problem) (betas sums new : List Float) (i next count : ℕ) → i < count → next ≡ i + 1 → new ≡ add_line problem sums (item i betas) i →
+  scores_from problem betas new next (count - next) ≡ scores_from problem betas sums i (count - i)
+scores_next problem betas sums new i next count inside next_is new_is =
+  (λ k. scores_from problem betas (new_is k) (next_is k) (count - next_is k))
+    ∙ sym (ap (scores_from problem betas sums i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more))
+
+pub free_yes : (problem : Problem) (walk : Walk) (out new : List Float) (x : Float) (i next count : ℕ) → i < count → next ≡ i + 1 → is_free problem walk i ≡ true →
+  new ≡ out ++ [ x ] → x ≡ gap_at walk.ups walk.heights i → new ++ free_from problem walk next (count - next) ≡ out ++ free_from problem walk i (count - i)
+free_yes problem walk out new x i next count inside next_is free pushed x_is =
+  (λ k. (pushed ∙ ap (λ x. out ++ [ x ]) x_is) k ++ free_from problem walk (next_is k) (count - next_is k))
+    ∙ append_assoc out [ gap_at walk.ups walk.heights i ] (free_from problem walk (i + 1) (count - (i + 1)))
+    ∙ sym (ap (λ rest. out ++ rest) (ap (free_from problem walk i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more)
+        ∙ ap (λ test. cond test (gap_at walk.ups walk.heights i ∷ free_from problem walk (i + 1) (count - (i + 1))) (free_from problem walk (i + 1) (count - (i + 1)))) free))
+
+pub free_no : (problem : Problem) (walk : Walk) (out : List Float) (i next count : ℕ) → i < count → next ≡ i + 1 → is_free problem walk i ≡ false →
+  out ++ free_from problem walk next (count - next) ≡ out ++ free_from problem walk i (count - i)
+free_no problem walk out i next count inside next_is free =
+  (λ k. out ++ free_from problem walk (next_is k) (count - next_is k))
+    ∙ sym (ap (λ rest. out ++ rest) (ap (free_from problem walk i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more)
+        ∙ ap (λ test. cond test (gap_at walk.ups walk.heights i ∷ free_from problem walk (i + 1) (count - (i + 1))) (free_from problem walk (i + 1) (count - (i + 1)))) free))

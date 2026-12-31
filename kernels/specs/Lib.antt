@@ -1,0 +1,53 @@
+-- How alike two rows are.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use product
+from Rattle.kernels.types use Kernel, Linear, Polynomial, Rbf
+from Rattle.linear.specs use front
+from Rattle.math.specs use count, dot, exp, item, one, variance, zero
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+abbrev pub power_from : (out x : Float) → ℕ → Float
+power_from out x none = out
+power_from out x (suc degree) = power_from (mul binary64 out x) x degree
+
+abbrev pub power : Float → ℕ → Float
+power x degree = power_from one x degree
+
+abbrev pub nearness : (gamma both own other : Float) → Float
+nearness gamma both own other = mul binary64 gamma (sub binary64 (add binary64 both both) (add binary64 own other))
+
+-- The kernel of two rows, whose product is `both`. That of each with itself is `own` and `other`.
+abbrev pub value : Kernel → (both own other : Float) → Float
+value Linear both own other = both
+value (Rbf gamma) both own other = exp (nearness gamma both own other)
+value (Polynomial gamma shift degree) both own other = power (add binary64 (mul binary64 gamma both) shift) degree
+
+abbrev pub values : Kernel → (boths owns : List Float) → (other : Float) → List Float
+values kernel boths owns other = table (λ i. value kernel (item i boths) (item i owns) other) (length boths)
+
+abbrev pub own : List Float → Float
+own row = dot row row
+
+-- The kernels of a point with some rows.
+abbrev pub line_with : Kernel → (rows : List (List Float)) → (owns : List Float) → (point : List Float) → (own : Float) → List Float
+line_with kernel rows owns point own = values kernel (product rows point) owns own
+
+abbrev pub fronts : ℕ → List (List Float) → List (List Float)
+fronts width rows = map (λ row. front row width) rows
+
+abbrev pub joined : List (List Float) → List Float
+joined [] = []
+joined (row ∷ rows) = row ++ joined rows
+
+abbrev pub gamma_of : (width : ℕ) → (spread : Float) → Float
+gamma_of width spread = cond (lt zero spread) (div binary64 one (mul binary64 (count width) spread)) one
+
+abbrev pub scale_gamma : List (List Float) → (width : ℕ) → Float
+scale_gamma rows width = gamma_of width (variance (joined (fronts width rows)))

@@ -1,0 +1,135 @@
+-- How much the cuts at each column gain.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌%◌
+from Rattle.algebra.specs use column_sums
+pub from Rattle.algebra.specs use zeros
+pub from Rattle.choosing.specs use asked
+from Rattle.choosing.specs use class_sums
+pub from Rattle.flat.specs use flatten
+from Rattle.flat.specs use end_of
+from Rattle.flat.types use Flat, Node
+pub from Rattle.forest.specs use pulls
+pub from Rattle.forest.specs use copies, drawn_counts
+from Rattle.forest.specs use tree_key
+pub from Rattle.linear.specs use constant
+pub from Rattle.math.specs use one, weighed_mean
+from Rattle.math.specs use count, item, sum, zero
+from Rattle.math.specs.Tables use over, table
+pub from Rattle.neighbors.specs use label_at
+pub from Rattle.random.specs use seeded
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, not
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none as nothing, some
+
+abbrev pub place_of : (slots past at slot : ℕ) → ℕ
+place_of slots past at slot = cond (ltb slot slots) ((at * slots % 18446744073709551616 + slot) % 18446744073709551616) past
+
+abbrev pub places_of : (slots past : ℕ) → (kinds : List ℕ) → ℕ → List ℕ → List ℕ
+places_of slots past kinds i [] = []
+places_of slots past kinds i (at ∷ ends) = place_of slots past at (label_at i kinds) ∷ places_of slots past kinds (i + 1) ends
+
+abbrev pub splits : ℕ → Option Node → Bool
+splits at nothing = false
+splits at (some node) = not (eqb node.high at)
+
+abbrev pub is_split : List Node → ℕ → Bool
+is_split nodes at = splits at (get_elem? nodes at)
+
+abbrev pub upper_of : Option Node → ℕ
+upper_of nothing = 0
+upper_of (some node) = node.high
+
+abbrev pub upper : List Node → ℕ → ℕ
+upper nodes at = upper_of (get_elem? nodes at)
+
+-- What both sides of a node have.
+abbrev pub both : List Node → List Float → ℕ → Float
+both nodes xs at = add binary64 (item (at + 1) xs) (item (upper nodes at) xs)
+
+-- Gives the first `left` nodes the sums of their sides, from the last one on.
+abbrev pub rolled : List Node → (left : ℕ) → List Float → List Float
+rolled nodes none sums = sums
+rolled nodes (suc left) sums = rolled nodes left (cond (is_split nodes left) (set sums left (both nodes sums left)) sums)
+
+abbrev pub slot_values : (sums : List Float) → (slots slot size : ℕ) → List Float
+slot_values sums slots slot size = table (λ at. item (place_of slots (length sums) at slot) sums) size
+
+abbrev pub squares_from : (sums xs : List Float) → (start size : ℕ) → List Float
+squares_from sums xs start size = over (λ i. add binary64 (item i sums) (mul binary64 (item i xs) (item i xs))) start size
+
+-- Each sum with the square of a number added.
+abbrev pub with_squares : (sums xs : List Float) → List Float
+with_squares sums xs = squares_from sums xs 0 (length sums)
+
+abbrev pub worth_at : (squares weights : List Float) → ℕ → Float
+worth_at squares weights i = cond (lt zero (item i weights)) (div binary64 (item i squares) (item i weights)) zero
+
+abbrev pub worths : (squares weights : List Float) → List Float
+worths squares weights = table (worth_at squares weights) (length squares)
+
+abbrev pub gain_at : List Node → (worths : List Float) → ℕ → Float
+gain_at nodes worths at = cond (is_split nodes at) (sub binary64 (both nodes worths at) (item at worths)) zero
+
+abbrev pub node_gains : List Node → (worths : List Float) → List Float
+node_gains nodes worths = table (gain_at nodes worths) (length nodes)
+
+abbrev pub features_of : List Node → List ℕ
+features_of nodes = map (λ node. node.feature) nodes
+
+abbrev pub share_of : (total x : Float) → Float
+share_of total x = cond (lt zero total) (div binary64 x total) zero
+
+abbrev pub shares_of : List Float → List Float
+shares_of xs = map (share_of (sum xs)) xs
+
+-- The squares of the sums of the next `left` slots.
+abbrev pub all_squares : List Node → (sums : List Float) → (slots slot left : ℕ) → (squares : List Float) → List Float
+all_squares nodes sums slots slot none squares = squares
+all_squares nodes sums slots slot (suc left) squares =
+  all_squares nodes sums slots (slot + 1) left
+    (with_squares squares (rolled nodes (length (slot_values sums slots slot (length nodes))) (slot_values sums slots slot (length nodes))))
+
+abbrev pub summed : (size : ℕ) → (places : List ℕ) → List Float → List Float
+summed size places xs = class_sums zero places 0 (zeros size) xs
+
+-- From the node that each row ends in.
+abbrev pub gains_from : Flat → (ends kinds : List ℕ) → (pulls weights : List Float) → ℕ → List Float
+gains_from tree ends kinds pulls weights width =
+  shares_of
+    (summed width (features_of tree.nodes)
+      (node_gains tree.nodes
+        (worths
+          (all_squares tree.nodes (summed (length tree.values) (places_of tree.slots (length tree.values) kinds 0 ends) pulls) tree.slots 0 tree.slots
+            (zeros (length tree.nodes)))
+          (rolled tree.nodes (length (summed (length tree.nodes) ends weights)) (summed (length tree.nodes) ends weights)))))
+
+abbrev pub tree_gains : Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → List Float
+tree_gains tree rows kinds pulls weights width = gains_from tree (map (end_of tree) rows) kinds pulls weights width
+
+abbrev pub repeated : (counts : List ℕ) → ℕ → List Float → List Float
+repeated counts i [] = []
+repeated counts i (x ∷ xs) = mul binary64 x (count (label_at i counts)) ∷ repeated counts (i + 1) xs
+
+abbrev pub counts_of : (size seed i : ℕ) → List ℕ
+counts_of size seed i = drawn_counts size size (seeded (tree_key seed i % 4294967296)) (copies 0 size)
+
+abbrev pub gains_if : Option Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → (drawn : Option ℕ) → ℕ → List Float
+gains_if nothing rows kinds pulls weights width drawn i = []
+gains_if (some tree) rows kinds pulls weights width nothing i = tree_gains tree rows kinds pulls weights width
+gains_if (some tree) rows kinds pulls weights width (some seed) i =
+  tree_gains tree rows kinds (repeated (counts_of (length pulls) seed i) 0 pulls) (repeated (counts_of (length pulls) seed i) 0 weights) width
+
+abbrev pub gains_of : List Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → (drawn : Option ℕ) → ℕ → List Float
+gains_of trees rows kinds pulls weights width drawn i = gains_if (get_elem? trees i) rows kinds pulls weights width drawn i
+
+abbrev pub forest_gains : List Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → (drawn : Option ℕ) → List Float
+forest_gains trees rows kinds pulls weights width drawn =
+  shares_of (column_sums (table (gains_of trees rows kinds pulls weights width drawn) (length trees)) width)
+
+abbrev pub seed_if : Bool → ℕ → Option ℕ
+seed_if bootstrap seed = cond bootstrap (some seed) nothing

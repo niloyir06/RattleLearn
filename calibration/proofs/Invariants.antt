@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.calibration.crate.given as given
+use Rattle.calibration.specs as specs
+from Rattle.math.specs use count, one
+from Rattle.math.specs.Tables use over
+use Rattle.teams.specs as of_teams
+from RattleGenerated.Prelude use length, ◌++◌, ◌-◌, ◌≡◌
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub alone {𝓁} : given.alone-given {𝓁, _}
+alone = record { loop-score = λ now. now.out ++ map (specs.alone now.reach) now.score-iterator ≡ map (specs.alone now.reach) now.scores.now }
+
+abbrev pub goals {𝓁} : given.goals-given {𝓁, _}
+goals = record { loop-one = λ now. now.out ++ map (specs.goal now.ups now.downs) now.one-iterator ≡ map (specs.goal now.ups now.downs) now.ones.now }
+
+abbrev pub impl-SigmoidCurve-chances {𝓁} : given.impl-SigmoidCurve-chances-given {𝓁, _}
+impl-SigmoidCurve-chances = record {
+  loop-score = λ now. now.out ++ map (specs.on_sigmoid now.self.now) now.score-iterator ≡ map (specs.on_sigmoid now.self.now) now.scores.now;
+}
+
+abbrev pub impl-Transform-for-Corrected-transform_all {𝓁} : given.impl-Transform-for-Corrected-transform_all-given {𝓁, _}
+impl-Transform-for-Corrected-transform_all = record {
+  loop-chance = λ now. now.out ++ map (λ x. x ∷ []) now.chance-iterator ≡ map (λ x. x ∷ []) now.chances;
+}
+
+abbrev pub settled {𝓁} : given.settled-given {𝓁, _}
+settled = record { loop-chance = λ now. now.out ++ map (specs.evened now.total now.even) now.chance-iterator ≡ map (specs.evened now.total now.even) now.chances.now }
+
+abbrev pub impl-Chances-for-Calibrated-M-chances_all {𝓁} : (generics : _) → given.impl-Chances-for-Calibrated-M-chances_all-given {𝓁, _} generics
+impl-Chances-for-Calibrated-M-chances_all generics = record { loop-row = λ now. now.out ++ map specs.settled now.row-iterator ≡ map specs.settled now.made }
+
+abbrev pub impl-Predictor-for-Calibrated-M-predict_all {𝓁} : (generics : _) → given.impl-Predictor-for-Calibrated-M-predict_all-given {𝓁, _} generics
+impl-Predictor-for-Calibrated-M-predict_all generics = record { loop-row = λ now. now.out ++ map specs.argmax now.row-iterator ≡ map specs.argmax now.chances }
+
+abbrev pub fit_curves {𝓁} : given.fit_curves-given {𝓁, _}
+fit_curves = record {
+  loop-class = λ now.
+    let one = specs.fit_class now.method now.chances.now now.labels.now now.weights.now in
+    of_teams.after now.models (of_teams.all_there (map one now.class-iterator)) ≡ of_teams.all_there (map one now.used);
+}
+
+abbrev pub fit_folds {𝓁} : (generics : _) → given.fit_folds-given {𝓁, _} generics
+fit_folds generics = record {
+  loop-fold = λ now.
+    let it = now.it.now in
+    let one = specs.fit_fold (λ model curves. record { model = record { model = model; curves = curves }; classes = it.classes })
+      (generics.E-Estimator.learned it.estimator) generics.E-Model-Signals.signals it.method it.classes now.rows.now now.labels.now now.width now.folds.now in
+    of_teams.after now.models (of_teams.all_there (over one now.fold (it.count - now.fold))) ≡ of_teams.all_there (over one 0 it.count);
+  loop-fold-measure = λ now. now.it.count - now.fold;
+}
+
+abbrev pub fit_weighted_folds {𝓁} : (generics : _) → given.fit_weighted_folds-given {𝓁, _} generics
+fit_weighted_folds generics = record {
+  loop-fold = λ now.
+    let it = now.it.now in
+    let one = specs.fit_weighted_fold (λ model curves. record { model = record { model = model; curves = curves }; classes = it.classes })
+      (generics.E-Weighted.learned_weighted it.estimator) generics.E-Model-Signals.signals it.method it.classes now.rows.now now.labels.now now.weights.now now.width now.folds.now in
+    of_teams.after now.models (of_teams.all_there (over one now.fold (it.count - now.fold))) ≡ of_teams.all_there (over one 0 it.count);
+  loop-fold-measure = λ now. now.it.count - now.fold;
+}

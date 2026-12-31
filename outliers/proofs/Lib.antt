@@ -1,0 +1,146 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.algebra.specs use line
+from Rattle.math.specs use one
+from Rattle.math.specs.Tables use table_push
+from Rattle.neighbors.specs use label_at
+from Rattle.extra_trees.specs use side
+from Rattle.grower.types use Sample
+from Rattle.outliers.crate.needs use
+    densities-loop-i-preserved-goal, depth_for-returns-then-size-room-goal, factors-loop-i-preserved-goal, first_cut-returns-in-Some-goal,
+    grow-returns-goal, grow-returns-then-len-lt2-goal, impl-Isolated-scores-returns-goal,
+    impl-Predictor-for-Isolated-predict_all-returns-goal, rarities-returns-goal
+use Rattle.outliers.specs as specs
+from Rattle.random.specs use drawn_at, key_after, mix
+from Rattle.tree.types use Split, Tree
+from RattleGenerated.Prelude use Option, Some, inl, inr, length, refl, true, false, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+from native.Bool use ltb
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+twice : {A B C : Type 0} (g : B → C) (f : A → B) (xs : List A) → map g (map f xs) ≡ map (λ x. g (f x)) xs
+twice g f [] = refl
+twice g f (x ∷ xs) = ap (λ l. g (f x) ∷ l) (twice g f xs)
+
+enough : (size left depth room : ℕ) → 0 < left → size ≤ room → specs.depth_from size left depth room ≡ depth
+enough size none depth room some at_most = absurd omega
+enough size (suc left) depth room some at_most = grind
+
+pub depth_for-returns-then-size-room {𝓁} : depth_for-returns-then-size-room-goal {𝓁}
+depth_for-returns-then-size-room known =
+  sym (enough known.args.size known.loop-left.left known.loop-left.depth known.loop-left.room known.loop-left-test.is known.if-size-room.is)
+    ∙ known.loop-left.invariant.1
+
+pub densities-loop-i-preserved {𝓁} : densities-loop-i-preserved-goal {𝓁}
+densities-loop-i-preserved known =
+  let gaps : List (List Float) = known.args.gaps.now in
+  let near : List (List ℕ) = known.args.near.now in
+  let ends : List Float = known.args.ends.now in
+  table_push (specs.density_at gaps near ends) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result (length gaps) known.density_of.result
+    (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value
+    (known.density_of.ensures.value ∙ (λ k. specs.density_of (known.line.ensures.value k) (known.order_at.ensures.value k) ends)) known.loop-i.invariant
+
+pub factors-loop-i-preserved {𝓁} : factors-loop-i-preserved-goal {𝓁}
+factors-loop-i-preserved known =
+  let own : List Float = known.args.own.now in
+  let near : List (List ℕ) = known.args.near.now in
+  let densities : List Float = known.args.densities.now in
+  table_push (specs.factor_at own near densities) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result (length own) known.factor_of.result
+    (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value
+    (known.factor_of.ensures.value ∙ (λ k. specs.factor_of (known.item.ensures.value k) (known.order_at.ensures.value k) densities)) known.loop-i.invariant
+
+-- ---- Rows by their numbers
+
+pub rarities-returns {𝓁} : rarities-returns-goal {𝓁}
+rarities-returns known =
+  known.negated.ensures.value ∙ ap (map specs.negated) (known.deref.ensures.value ∙ known.numbers.ensures.value)
+    ∙ twice specs.negated (specs.number known.args.forest.now) known.args.rows.now
+
+pub impl-Isolated-scores-returns {𝓁} : impl-Isolated-scores-returns-goal {𝓁}
+impl-Isolated-scores-returns known =
+  known.powers.ensures.value ∙ ap (map specs.power) (known.deref.ensures.value ∙ known.rarities.ensures.value)
+    ∙ twice specs.power (specs.rarity known.args.self.now.forest) known.args.rows.now
+
+pub impl-Predictor-for-Isolated-predict_all-returns {𝓁} : impl-Predictor-for-Isolated-predict_all-returns-goal {𝓁}
+impl-Predictor-for-Isolated-predict_all-returns known =
+  known.all_over.ensures.value ∙ ap (map (specs.is_over known.args.self.now.bar)) (known.deref.ensures.value ∙ known.rarities.ensures.value)
+    ∙ twice (specs.is_over known.args.self.now.bar) (specs.rarity known.args.self.now.forest) known.args.rows.now
+
+-- ---- Trees
+
+found_at : (cut_of : ℕ → Option (ℕ × Float)) (base left i : ℕ) (order : List ℕ) (cut : ℕ × Float) → 0 < left →
+  Some cut ≡ cut_of (label_at i (drawn_at base i order)) → Some cut ≡ specs.cut_from cut_of base left i order
+found_at cut_of base none i order cut some is = absurd omega
+found_at cut_of base (suc left) i order cut some is = ap (λ found. specs.or_else found (specs.cut_from cut_of base left (i + 1) (drawn_at base i order))) is
+
+pub first_cut-returns-in-Some {𝓁} : first_cut-returns-in-Some-goal {𝓁}
+first_cut-returns-in-Some known =
+  let cut_of : ℕ → Option (ℕ × Float) = specs.cut_by known.args.cols.now known.args.samples.now known.mix-values.result in
+  found_at cut_of known.mix-base.result known.loop-left.left known.loop-left.i known.loop-left.order known.in-Some.field-0 known.loop-left-test.is
+      (sym known.in-Some.is ∙ known.cut_by.ensures.value
+        ∙ ap cut_of (known.label_at.ensures.value ∙ ap (label_at known.loop-left.i) (known.deref.ensures.value ∙ known.draw.ensures.value)))
+    ∙ known.loop-left.invariant.1
+
+stops : (cols : List (List Float)) (whole : Float) (depth : ℕ) (level : Float) (key : ℕ) (samples : List Sample) → (depth ≡ 0) ⊎ (length samples < 2) →
+  specs.ending level (length samples) whole ≡ specs.grow cols whole depth level key samples
+stops cols whole none level key samples why = refl
+stops cols whole (suc depth) level key samples (inl is) = absurd omega
+stops cols whole (suc depth) level key samples (inr few) = (let e : ltb (length samples) 2 ≡ true = grind in sym (rw e refl))
+
+goes_on : (cols : List (List Float)) (whole : Float) (depth : ℕ) (level : Float) (key : ℕ) (samples : List Sample) → ¬ (depth ≡ 0) → 2 ≤ length samples →
+  specs.branched cols samples (specs.grow cols whole (depth - 1) (add binary64 level one) (key_after key 1))
+      (specs.grow cols whole (depth - 1) (add binary64 level one) (key_after key 2)) (specs.ending level (length samples) whole) (specs.first_cut cols samples key)
+    ≡ specs.grow cols whole depth level key samples
+goes_on cols whole none level key samples deep many = absurd (deep refl)
+goes_on cols whole (suc depth) level key samples deep many =
+  let next : suc depth - 1 ≡ depth = omega in
+  let few : ltb (length samples) 2 ≡ false = grind in
+  (λ k. specs.branched cols samples (specs.grow cols whole (next k) (add binary64 level one) (key_after key 1))
+      (specs.grow cols whole (next k) (add binary64 level one) (key_after key 2)) (specs.ending level (length samples) whole) (specs.first_cut cols samples key))
+    ∙ sym (rw few refl)
+
+pub grow-returns-then-len-lt2 {𝓁} : grow-returns-then-len-lt2-goal {𝓁}
+grow-returns-then-len-lt2 known =
+  let samples : List Sample = known.args.samples.now in
+  let why : (known.args.depth ≡ 0) ⊎ (length samples < 2) = elim known.after-if-depth-eq0-2.branch [
+      inl way ↦ inl way.if-depth-eq0.is
+    | inr way ↦ inr (omega only (way.if-len-lt2.is, way.len.ensures.value))
+    ] in
+  known.ending.ensures.value ∙ ap (λ size. specs.ending known.args.level size known.args.whole) known.len-then-len-lt2.ensures.value
+    ∙ stops known.args.cols.now known.args.whole known.args.depth known.args.level known.args.key samples why
+
+pub grow-returns {𝓁} : grow-returns-goal {𝓁}
+grow-returns known =
+  let cols : List (List Float) = known.args.cols.now in
+  let samples : List Sample = known.args.samples.now in
+  let whole : Float = known.args.whole in
+  let level : Float = known.args.level in
+  let key : ℕ = known.args.key in
+  let less : ℕ = known.args.depth - 1 in
+  let side_of : ℕ → List Sample → Tree = λ step. specs.grow cols whole less (add binary64 level one) (key_after key step) in
+  let node : Option (ℕ × Float) → Tree = specs.branched cols samples (side_of 1) (side_of 2) (specs.ending level (length samples) whole) in
+  let whole_is : node (specs.first_cut cols samples key) ≡ specs.grow cols whole known.args.depth level key samples =
+    goes_on cols whole known.args.depth level key samples known.if-depth-eq0.is (omega only (known.if-len-lt2.is, known.len.ensures.value)) in
+  elim known.match-first_cut.branch [
+      inl way ↦ way.value-is ∙ way.ending-in-None.ensures.value ∙ ap (λ size. specs.ending level size whole) way.len-in-None.ensures.value
+        ∙ ap node (sym way.in-None.is ∙ known.first_cut.ensures.value) ∙ whole_is
+    | inr way ↦
+        let cut : ℕ × Float = way.in-Some.field-0 in
+        let next_is : way.next.result ≡ add binary64 level one = way.next.is ∙ ap (add binary64 level) way.new.ensures.value in
+        let low : way.deref.result.now ≡ side (line cut.0 cols) cut.1 true samples =
+          way.deref.ensures.value ∙ way.parted-low.ensures.low ∙ ap (λ c. side c cut.1 true samples) way.line.ensures.value in
+        let high : way.deref-in-Some.result.now ≡ side (line cut.0 cols) cut.1 false samples =
+          way.deref-in-Some.ensures.value ∙ way.parted-low.ensures.high ∙ ap (λ c. side c cut.1 false samples) way.line.ensures.value in
+        let left : way.new-in-Some.result ≡ side_of 1 (side (line cut.0 cols) cut.1 true samples) = way.new-in-Some.ensures.value ∙ way.grow-left.ensures.value
+          ∙ (λ k. specs.grow cols whole less (next_is k) ((way.mix.ensures.value ∙ ap mix way.wrapping_add.ensures.value) k) (low k)) in
+        let right : way.new-in-Some-2.result ≡ side_of 2 (side (line cut.0 cols) cut.1 false samples) = way.new-in-Some-2.ensures.value ∙ way.grow-right.ensures.value
+          ∙ (λ k. specs.grow cols whole less (next_is k) ((way.mix-in-Some.ensures.value ∙ ap mix way.wrapping_add-in-Some.ensures.value) k) (high k)) in
+        way.value-is ∙ (λ k. Split cut.0 cut.1 (left k) (right k)) ∙ ap node (sym way.in-Some.is ∙ known.first_cut.ensures.value) ∙ whole_is
+    ]

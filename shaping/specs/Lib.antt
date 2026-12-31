@@ -1,0 +1,409 @@
+-- Ranks, bins, and powers that make a column about normal.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+pub from Rattle.algebra.specs use columns, line
+from Rattle.binning.specs use bin_of
+pub from Rattle.binning.specs use is_rising
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use count, dot, exp, item, ln, maximum, one, sum, two
+pub from Rattle.math.specs use mean, variance
+pub from Rattle.math.specs use zero
+from Rattle.math.specs.Tables use table
+pub from Rattle.preparing.specs use ordered, present
+pub from Rattle.preprocessing.specs use is_constant
+from Rattle.shaping.types use RankCurve, PowerShape
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, fin, is_nan
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length, set
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- ---- Numbers
+
+abbrev pub center_top : List Float
+center_top = [
+    fin false 2758763656169775 (negsuc 39)
+  , fin false 1148665830543737 (negsuc 34)
+  , fin false 144452143135865 (negsuc 30)
+  , fin false 3155732644870805 (negsuc 35)
+  , fin false 7549078482118429 (negsuc 38)
+  , fin false 2167787175079987 (negsuc 39)
+  , fin false 2342252991816119 (negsuc 43)
+  , fin false 7627145171890037 (negsuc 50)
+  ]
+
+abbrev pub center_bottom : List Float
+center_bottom = [
+    fin false 5746592331615081 (negsuc 39)
+  , fin false 3948495477724987 (negsuc 36)
+  , fin false 2701218030975583 (negsuc 35)
+  , fin false 2915601687980339 (negsuc 36)
+  , fin false 5930981248059551 (negsuc 39)
+  , fin false 6044560841552887 (negsuc 42)
+  , fin false 5955071886891701 (negsuc 46)
+  , fin false 1 (pos 0)
+  ]
+
+abbrev pub tail_top : List Float
+tail_top = [
+    fin false 7143916825980137 (negsuc 62)
+  , fin false 6549702388870247 (negsuc 57)
+  , fin false 8711068670516279 (negsuc 54)
+  , fin false 2860817656167129 (negsuc 50)
+  , fin false 2053556044513457 (negsuc 48)
+  , fin false 3247938192085685 (negsuc 48)
+  , fin false 5213296949637531 (negsuc 49)
+  , fin false 3205295420778805 (negsuc 50)
+  ]
+
+abbrev pub tail_bottom : List Float
+tail_bottom = [
+    fin false 1270278891572857 (negsuc 79)
+  , fin false 631332677608677 (negsuc 59)
+  , fin false 8761434761271231 (negsuc 58)
+  , fin false 83375126631361 (negsuc 48)
+  , fin false 6212871825622473 (negsuc 52)
+  , fin false 7549766096545331 (negsuc 51)
+  , fin false 4623376522323017 (negsuc 50)
+  , fin false 1 (pos 0)
+  ]
+
+abbrev pub growth : List Float
+growth = [
+    fin false 1626697008263629 (negsuc 68)
+  , fin false 3660068268593165 (negsuc 66)
+  , fin false 3660068268593165 (negsuc 63)
+  , fin false 6405119470038039 (negsuc 61)
+  , fin false 4803839602528529 (negsuc 58)
+  , fin false 6004799503160661 (negsuc 56)
+  , fin false 6004799503160661 (negsuc 54)
+  , fin false 1 (negsuc 0)
+  , fin false 1 (pos 0)
+  ]
+
+abbrev pub bend : List Float
+bend = [
+    fin false 2366104739292551 (negsuc 72)
+  , fin false 732013653718633 (negsuc 67)
+  , fin false 1626697008263629 (negsuc 65)
+  , fin false 6405119470038039 (negsuc 64)
+  , fin false 1372525600722437 (negsuc 59)
+  , fin false 2001599834386887 (negsuc 57)
+  , fin false 4803839602528529 (negsuc 56)
+  , fin false 1 (negsuc 2)
+  , fin false 6004799503160661 (negsuc 53)
+  , fin false 1 (negsuc 0)
+  ]
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub quarter_ish : Float
+quarter_ish = fin false 7656119366529843 (negsuc 53)
+
+abbrev pub ish_square : Float
+ish_square = fin false 6507701461550367 (negsuc 54)
+
+abbrev pub lead : Float
+lead = fin false 3602879701896397 (negsuc 50)
+
+abbrev pub edge : Float
+edge = fin false 944473296573929 (negsuc 72)
+
+abbrev pub far_edge : Float
+far_edge = fin false 9007198354021067 (negsuc 52)
+
+abbrev pub small : Float
+small = fin false 3602879701896397 (negsuc 54)
+
+abbrev pub widest : Float
+widest = fin false 21 (pos 4)
+
+abbrev pub twenty : Float
+twenty = fin false 5 (pos 2)
+
+abbrev pub close : Float
+close = fin false 6189700196426901 (negsuc 88)
+
+-- ---- Ranks
+
+abbrev pub polynomial : (x out : Float) → (factors : List Float) → Float
+polynomial x out [] = out
+polynomial x out (factor ∷ factors) = polynomial x (add binary64 (mul binary64 out x) factor) factors
+
+abbrev pub value_of : (factors : List Float) → (x : Float) → Float
+value_of factors x = polynomial x zero factors
+
+abbrev pub inside : Float → Float
+inside chance = cond (lt chance edge) edge (cond (lt far_edge chance) far_edge chance)
+
+abbrev pub tail_size : (rest : Float) → Float
+tail_size rest =
+  let x = sub binary64 (sqrt binary64 (sub binary64 zero (ln rest))) lead in
+  div binary64 (value_of tail_top x) (value_of tail_bottom x)
+
+abbrev pub quantile_at : (chance far : Float) → Float
+quantile_at chance far =
+  let x = sub binary64 ish_square (mul binary64 far far) in
+  cond (le (abs far) quarter_ish)
+    (mul binary64 far (div binary64 (value_of center_top x) (value_of center_bottom x)))
+    (cond (lt far zero) (sub binary64 zero (tail_size chance)) (tail_size (sub binary64 one chance)))
+
+abbrev pub normal_quantile : Float → Float
+normal_quantile chance = quantile_at (inside chance) (sub binary64 (inside chance) half)
+
+abbrev pub with_knot : RankCurve → (value share : Float) → RankCurve
+with_knot curve value share =
+  let size = length curve.values in
+  cond (eqb size 0 || lt (item (size - 1) curve.values) value)
+    (record { values = curve.values ++ [ value ]; lows = curve.lows ++ [ share ]; highs = curve.highs ++ [ share ] })
+    (record { values = curve.values; lows = curve.lows; highs = cond (ltb (length curve.highs) size) curve.highs (set curve.highs (size - 1) share) })
+
+abbrev pub words : ℕ
+words = 18446744073709551616
+
+abbrev pub portion_of : List Float → (whole left k parts : ℕ) → Float
+portion_of xs whole left k parts =
+  let place = (whole * k % words + left * k % words / parts) % words in
+  let low = item place xs in
+  let high = item ((place + 1) % words) xs in
+  let part = div binary64 (count (left * k % words % parts)) (count parts) in
+  cond (eqb (left * k % words % parts) 0) low
+    (cond (lt part half) (add binary64 low (mul binary64 (sub binary64 high low) part))
+      (sub binary64 high (mul binary64 (sub binary64 high low) (sub binary64 one part))))
+
+abbrev pub portion : List Float → (k parts : ℕ) → Float
+portion xs k parts = cond (eqb parts 0) zero (portion_of xs ((length xs - 1) / parts) ((length xs - 1) % parts) k parts)
+
+abbrev pub no_curve : RankCurve
+no_curve = record { values = []; lows = []; highs = [] }
+
+-- The curve with the knots from `k` on.
+abbrev pub curve_from : List Float → (parts : ℕ) → RankCurve → (k left : ℕ) → RankCurve
+curve_from xs parts curve k none = curve
+curve_from xs parts curve k (suc left) =
+  curve_from xs parts (with_knot curve (portion xs k parts) (div binary64 (count k) (count parts))) (k + 1) left
+
+abbrev pub parts_of : ℕ → ℕ
+parts_of size = cond (ltb size 2) 1 (size - 1)
+
+abbrev pub curve_of : List Float → (size : ℕ) → RankCurve
+curve_of xs size = curve_from xs (parts_of size) no_curve 0 size
+
+abbrev pub curve_rises : RankCurve → Bool
+curve_rises curve = is_rising curve.values
+
+abbrev pub part_way : (from to : Float) (start end x : Float) → Float
+part_way from to start end x =
+  let begin = mul binary64 start half in
+  add binary64 from
+    (mul binary64 (div binary64 (sub binary64 (mul binary64 x half) begin) (sub binary64 (mul binary64 end half) begin)) (sub binary64 to from))
+
+abbrev pub share_at : RankCurve → (x : Float) → ℕ → Float
+share_at curve x i =
+  cond (eqb i 0) zero
+    (cond (not (ltb i (length curve.values))) one
+      (cond (eq x (item i curve.values))
+        (cond (not (ltb (i + 1) (length curve.values))) one (mul binary64 (add binary64 (item i curve.lows) (item i curve.highs)) half))
+        (part_way (item (i - 1) curve.highs) (item i curve.lows) (item (i - 1) curve.values) (item i curve.values) x)))
+
+abbrev pub share_below : RankCurve → Float → Float
+share_below curve x = cond (is_nan x) canonical_nan (share_at curve x (bin_of x curve.values))
+
+abbrev pub ranked_item : (normal : Bool) → RankCurve → Float → Float
+ranked_item normal curve x = cond normal (normal_quantile (share_below curve x)) (share_below curve x)
+
+abbrev pub ranked_from : (normal : Bool) → (j : ℕ) → List RankCurve → List Float → List Float
+ranked_from normal j [] row = []
+ranked_from normal j (curve ∷ curves) row = ranked_item normal curve (item j row) ∷ ranked_from normal (j + 1) curves row
+
+abbrev pub ranked : (normal : Bool) → List RankCurve → List Float → List Float
+ranked normal curves row = ranked_from normal 0 curves row
+
+abbrev pub sized : (count size : ℕ) → ℕ
+sized count size =
+  let least = cond (ltb size count) size count in
+  cond (eqb least 0) 1 least
+
+abbrev pub curves : List (List Float) → (width size : ℕ) → List RankCurve
+curves rows width size = table (λ j. curve_of (ordered (line j (columns rows width))) size) width
+
+-- ---- Bins
+
+abbrev pub border_of : List Float → (whole left k parts : ℕ) → Float
+border_of xs whole left k parts =
+  let place = (whole * k % words + left * k % words / parts) % words in
+  cond (eqb (left * k % words % parts) 0) (mul binary64 (add binary64 (item (place - 1) xs) (item place xs)) half) (item place xs)
+
+abbrev pub border : List Float → (k parts : ℕ) → Float
+border xs k parts = cond (eqb parts 0) zero (border_of xs (length xs / parts) (length xs % parts) k parts)
+
+abbrev pub next_border : List Float → (parts : ℕ) → (by_count : Bool) → (low step : Float) → ℕ → Float
+next_border xs parts by_count low step k = cond by_count (border xs k parts) (add binary64 low (mul binary64 (count k) step))
+
+-- The borders from the one with number `k` on that are above the last one.
+abbrev pub borders_from : (next : ℕ → Float) → (high last : Float) → (k left : ℕ) → List Float
+borders_from next high last k none = []
+borders_from next high last k (suc left) =
+  cond (lt last (next k) && lt (next k) high)
+    (next k ∷ borders_from next high (next k) (k + 1) left)
+    (borders_from next high last (k + 1) left)
+
+abbrev pub borders : List Float → (parts : ℕ) → (by_count : Bool) → List Float
+borders xs parts by_count =
+  let low = item 0 xs in
+  let high = item (length xs - 1) xs in
+  borders_from (next_border xs parts by_count low (div binary64 (sub binary64 high low) (count parts))) high low 1 (parts - 1)
+
+abbrev pub bin_from : (x : Float) → ℕ → List Float → ℕ
+bin_from x below [] = below
+bin_from x below (border ∷ borders) = bin_from x (cond (le border x) (below + 1) below) borders
+
+abbrev pub bin : (x : Float) → List Float → ℕ
+bin x borders = bin_from x 0 borders
+
+abbrev pub mark : (at i : ℕ) → Float
+mark at i = cond (eqb i at) one zero
+
+abbrev pub marks : (at last : ℕ) → List Float
+marks at last = table (mark at) last ++ [ mark at last ]
+
+abbrev pub binned_item : (is_marked : Bool) → List Float → Float → List Float
+binned_item true borders x = marks (cond (is_nan x) (words - 1) (bin x borders)) (length borders)
+binned_item false borders x = [ cond (is_nan x) canonical_nan (count (bin x borders)) ]
+
+abbrev pub binned : (is_marked : Bool) → (j : ℕ) → List (List Float) → List Float → List Float
+binned is_marked j [] row = []
+binned is_marked j (borders ∷ rest) row = binned_item is_marked borders (item j row) ++ binned is_marked (j + 1) rest row
+
+abbrev pub all_borders : List (List Float) → (width parts : ℕ) → (by_count : Bool) → List (List Float)
+all_borders rows width parts by_count = map (λ col. borders (ordered col) parts by_count) (columns rows width)
+
+-- ---- Powers
+
+abbrev pub log_above : Float → Float
+log_above x =
+  let all = add binary64 one x in
+  let part = sub binary64 all one in
+  cond (eq part x) (ln all) (cond (eq part zero) x (mul binary64 (ln all) (div binary64 x part)))
+
+abbrev pub raised : (power log grown : Float) → Float
+raised power log grown =
+  cond (lt (abs (mul binary64 power log)) small) (mul binary64 log (value_of growth (mul binary64 power log)))
+    (div binary64 (sub binary64 grown one) power)
+
+abbrev pub slope_of : (power log grown : Float) → Float
+slope_of power log grown =
+  cond (lt (abs (mul binary64 power log)) small) (mul binary64 (mul binary64 log log) (value_of bend (mul binary64 power log)))
+    (div binary64 (sub binary64 (mul binary64 log grown) (div binary64 (sub binary64 grown one) power)) power)
+
+abbrev pub grown_at : (factor : Float) → List Float → ℕ → Float
+grown_at factor xs i = exp (mul binary64 factor (item i xs))
+
+abbrev pub grown_all : (factor : Float) → List Float → List Float
+grown_all factor xs = table (grown_at factor xs) (length xs)
+
+abbrev pub reshaped_below : (other log : Float) → Float
+reshaped_below other log = sub binary64 zero (raised other log (exp (mul binary64 other log)))
+
+abbrev pub reshaped_above : (power log : Float) → Float
+reshaped_above power log = raised power log (exp (mul binary64 power log))
+
+abbrev pub reshaped : (power x : Float) → Float
+reshaped power x =
+  cond (lt x zero) (reshaped_below (sub binary64 two power) (log_above (sub binary64 zero x))) (reshaped_above power (log_above x))
+
+abbrev pub logs : (below : Bool) → List Float → List Float
+logs below [] = []
+logs below (x ∷ xs) = cond (cond below (lt x zero) (not (lt x zero))) [ log_above (abs x) ] [] ++ logs below xs
+
+abbrev pub less : (middle x : Float) → Float
+less middle x = sub binary64 x middle
+
+abbrev pub centered : List Float → List Float
+centered xs = map (less (mean xs)) xs
+
+abbrev pub signed : (is_below : Bool) → Float → Float
+signed is_below size = cond is_below (sub binary64 zero size) size
+
+abbrev pub all_raised : (is_below : Bool) → (power : Float) → (logs : List Float) → ℕ → (grown : List Float) → List Float
+all_raised is_below power logs i [] = []
+all_raised is_below power logs i (one ∷ grown) = signed is_below (raised power (item i logs) one) ∷ all_raised is_below power logs (i + 1) grown
+
+abbrev pub all_slopes : (power : Float) → (logs : List Float) → ℕ → (grown : List Float) → List Float
+all_slopes power logs i [] = []
+all_slopes power logs i (one ∷ grown) = slope_of power (item i logs) one ∷ all_slopes power logs (i + 1) grown
+
+abbrev pub lean_of : (ups downs changed slopes : List Float) → Float
+lean_of ups downs changed slopes =
+  sub binary64 (sub binary64 (sum ups) (sum downs))
+    (mul binary64 (count (length changed))
+      (div binary64 (dot (centered changed) (centered slopes)) (dot (centered changed) (centered changed))))
+
+abbrev pub lean : (ups downs : List Float) → (power : Float) → Float
+lean ups downs power =
+  let other = sub binary64 two power in
+  lean_of ups downs
+    (all_raised false power ups 0 (grown_all power ups) ++ all_raised true other downs 0 (grown_all other downs))
+    (all_slopes power ups 0 (grown_all power ups) ++ all_slopes other downs 0 (grown_all other downs))
+
+abbrev pub next_power : (low high at slope before last : Float) → Float
+next_power low high at slope before last =
+  let next = sub binary64 at (mul binary64 slope (div binary64 (sub binary64 at before) (sub binary64 slope last))) in
+  cond (lt low next && lt next high) next (add binary64 low (mul binary64 (sub binary64 high low) half))
+
+abbrev pub rounds : ℕ
+rounds = 100
+
+abbrev pub power_after : (is_first : Bool) → (low high at slope before last : Float) → Float
+power_after is_first low high at slope before last =
+  cond is_first (cond (lt zero slope) (add binary64 at one) (sub binary64 at one)) (next_power low high at slope before last)
+
+abbrev pub settled_from : (slope_at : Float → Float) → (limit : Float) → (left : ℕ) → (low high at before last : Float) → Float
+settled_from slope_at limit none low high at before last = at
+settled_from slope_at limit (suc left) low high at before last =
+  let slope = slope_at at in
+  let low = cond (lt zero slope) at low in
+  let high = cond (lt zero slope) high at in
+  cond (le (abs slope) limit) at (settled_from slope_at limit left low high (power_after (eqb left (rounds - 1)) low high at slope before last) at slope)
+
+abbrev pub settled : (ups downs : List Float) → (low high : Float) → Float
+settled ups downs low high =
+  settled_from (lean ups downs) (mul binary64 (add binary64 (sum ups) (sum downs)) close) rounds low high one zero zero
+
+abbrev pub power_within : (ups downs : List Float) → (bound : Float) → Float
+power_within ups downs bound =
+  settled ups downs
+    (cond (eqb (length downs) 0) (sub binary64 zero bound) (sub binary64 two bound))
+    (cond (eqb (length ups) 0) (add binary64 two bound) bound)
+
+abbrev pub best_power : List Float → Float
+best_power xs =
+  cond (is_constant (variance xs) (mean xs) (count (length xs))) one
+    (power_within (logs false xs) (logs true xs) (div binary64 widest (log_above (mul binary64 twenty (maximum (map abs xs))))))
+
+abbrev pub shape_by : (power : Float) → (changed : List Float) → PowerShape
+shape_by power changed = record {
+  power = power;
+  middle = mean changed;
+  scale = cond (is_constant (variance changed) (mean changed) (count (length changed))) one (sqrt binary64 (variance changed));
+}
+
+abbrev pub shape_of : List Float → (scales : Bool) → PowerShape
+shape_of col scales =
+  let xs = present col in
+  let power = best_power xs in
+  cond (not scales || eqb (length xs) 0) (record { power = power; middle = zero; scale = one }) (shape_by power (map (reshaped power) xs))
+
+abbrev pub shapes : List (List Float) → (width : ℕ) → (scales : Bool) → List PowerShape
+shapes rows width scales = table (λ j. shape_of (line j (columns rows width)) scales) width
+
+abbrev pub powered_item : PowerShape → Float → Float
+powered_item shape x = cond (is_nan x) canonical_nan (div binary64 (sub binary64 (reshaped shape.power x) shape.middle) shape.scale)
+
+abbrev pub powered : (j : ℕ) → List PowerShape → List Float → List Float
+powered j [] row = []
+powered j (shape ∷ shapes) row = powered_item shape (item j row) ∷ powered (j + 1) shapes row

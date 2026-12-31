@@ -1,0 +1,964 @@
+//! Models made of other models: votes, means, bagging and stacking.
+//!
+//! What a model says about a row can be written as a row of numbers: the number that it foretells, or the chance of each class. An
+//! `Adviser` is a model seen like that, and since what it learns is a `Transform`, it can be put in front of any other model.
+//!
+//! `SaysNumber`, `SaysClass`, `SaysChances` and `SaysChance` make an adviser of an estimator. `And` puts two different ones side by side,
+//! and as either of them can be an `And` too, there is room for any number. `Several` holds a list of one kind, and `Bagged` fits one
+//! kind to many random samples of the rows.
+//!
+//! `Voting` and `Averaging` make an estimator of an adviser: every member has a say. `Stacking` lets another model learn how
+//! much to trust each. So `BaggingClassifier` is `Voting` over `Bagged`, and a vote among three models is `Voting` over two `And`s.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.selection.specs as of_selection };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use chances::Chances;
+use columns::beside;
+use math::{F, argmax, item};
+use model::{Estimator, Piped, Predictor, Transform, Weighted};
+use random::Random;
+use selection::{folds, picked, picked_rows, stratified_folds};
+use splits::{gathered, gathered_rows};
+use weighing::usable;
+
+/// The settings of something that learns to say some numbers about a row.
+pub trait Adviser {
+    /// What a row is made of.
+    type Item: Copy;
+    type Target: Copy;
+    type Model: Transform<Input = Self::Item, Output = F> + Drop;
+
+    ghost taught: { Self → List (List Self-Item) → List Self-Target → ℕ → Option Self-Model };
+
+    /// What it learns from these rows of `width` columns. It is `None` if there is no good model.
+    fn fit(&self, rows: &[Vec<Self::Item>], targets: &[Self::Target], width: usize) -> Option<Self::Model>
+        ensures { result ≡ taught self.now rows.now targets.now width };
+}
+
+/// An adviser that can count some rows more than others.
+pub trait WeightedAdviser: Adviser {
+    ghost taught_weighted: { Self → List (List Self-Item) → List Self-Target → (weights : List Float) → ℕ → Option Self-Model };
+
+    /// What it learns from these rows, where each counts as much as its weight says, as for `model::Weighted`.
+    fn fit_weighted(&self, rows: &[Vec<Self::Item>], targets: &[Self::Target], weights: &[F], width: usize) -> Option<Self::Model>
+        ensures { result ≡ taught_weighted self.now rows.now targets.now weights.now width };
+}
+
+// ---- What one model says
+
+/// The number that a model foretells.
+#[derive(Clone, Copy, Drop)]
+pub struct SaysNumber<E: Drop> {
+    pub estimator: E,
+}
+
+/// A 1 for the class that a model foretells and a 0 for each other class. A vote that counts these is what scikit-learn calls hard.
+#[derive(Clone, Copy, Drop)]
+pub struct SaysClass<E: Drop> {
+    pub estimator: E,
+    pub classes: usize,
+}
+
+/// The chance of each class. A vote that counts these is what scikit-learn calls soft.
+#[derive(Clone, Copy, Drop)]
+pub struct SaysChances<E: Drop> {
+    pub estimator: E,
+    pub classes: usize,
+}
+
+/// The chance of one class. For two classes it says as much as both chances do, and a line on top of it has no weights that cancel out.
+#[derive(Clone, Copy, Drop)]
+pub struct SaysChance<E: Drop> {
+    pub estimator: E,
+    pub class: usize,
+}
+
+/// What `SaysNumber` learns.
+#[derive(Drop)]
+pub struct NumberOf<M: Drop> {
+    pub model: M,
+}
+
+/// What `SaysClass` learns.
+#[derive(Drop)]
+pub struct ClassOf<M: Drop> {
+    pub model: M,
+    pub classes: usize,
+}
+
+/// What `SaysChances` learns.
+#[derive(Drop)]
+pub struct ChancesOf<M: Drop> {
+    pub model: M,
+    pub classes: usize,
+}
+
+/// What `SaysChance` learns.
+#[derive(Drop)]
+pub struct ChanceOf<M: Drop> {
+    pub model: M,
+    pub class: usize,
+}
+
+/// A row with one number.
+fn alone(x: F) -> Vec<F>
+    ensures { result ≡ [ x ] }
+{
+    let mut out = Vec::with_capacity(1);
+    out.push(x);
+    out
+}
+
+/// A 1 at the place of a class, and 0 for all others.
+fn marked(classes: usize, class: usize) -> Vec<F>
+    ensures { result ≡ specs.marked classes class }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut other = 0;
+    while other < classes {
+        out.push(if other == class { F::new(1.0) } else { F::new(0.0) });
+        other += 1;
+    }
+    out
+}
+
+/// The first `count` numbers, with a 0 for each one that is missing.
+fn exactly(count: usize, xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.exactly count xs.now }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(item(xs, i));
+        i += 1;
+    }
+    out
+}
+
+impl<M: Predictor<Answer = F> + Drop> Transform for NumberOf<M> {
+    type Input = M::Item;
+    type Output = F;
+    ghost changed = { λ it row. [ M-Predictor.answer it.model row ] };
+    ghost new_width = { λ _ _. 1 };
+
+    fn transform_all(&self, rows: &[Vec<M::Item>]) -> Vec<Vec<F>> {
+        let answers = self.model.predict_all(rows);
+        let mut out = Vec::with_capacity(answers.len());
+        for &one in &answers {
+            out.push(alone(one));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        1
+    }
+}
+
+impl<M: Predictor<Answer = usize> + Drop> Transform for ClassOf<M> {
+    type Input = M::Item;
+    type Output = F;
+    ghost changed = { λ it row. specs.marked it.classes (M-Predictor.answer it.model row) };
+    ghost new_width = { λ it _. it.classes };
+
+    fn transform_all(&self, rows: &[Vec<M::Item>]) -> Vec<Vec<F>> {
+        let answers = self.model.predict_all(rows);
+        let mut out = Vec::with_capacity(answers.len());
+        for &one in &answers {
+            out.push(marked(self.classes, one));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.classes
+    }
+}
+
+impl<M: Chances + Drop> Transform for ChancesOf<M> {
+    type Input = M::Item;
+    type Output = F;
+    ghost changed = { λ it row. specs.exactly it.classes (M-Chances.chances it.model row) };
+    ghost new_width = { λ it _. it.classes };
+
+    fn transform_all(&self, rows: &[Vec<M::Item>]) -> Vec<Vec<F>> {
+        let answers = self.model.chances_all(rows);
+        let mut out = Vec::with_capacity(answers.len());
+        for one in &answers {
+            out.push(exactly(self.classes, one));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.classes
+    }
+}
+
+impl<M: Chances + Drop> Transform for ChanceOf<M> {
+    type Input = M::Item;
+    type Output = F;
+    ghost changed = { λ it row. [ specs.item it.class (M-Chances.chances it.model row) ] };
+    ghost new_width = { λ _ _. 1 };
+
+    fn transform_all(&self, rows: &[Vec<M::Item>]) -> Vec<Vec<F>> {
+        let answers = self.model.chances_all(rows);
+        let mut out = Vec::with_capacity(answers.len());
+        for one in &answers {
+            out.push(alone(item(one, self.class)));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        1
+    }
+}
+
+impl<E: Estimator<Target = F> + Drop> Adviser for SaysNumber<E> {
+    type Item = E::Item;
+    type Target = F;
+    type Model = NumberOf<E::Model>;
+    ghost taught = {
+        λ it rows targets width. specs.mapped (λ model. record { model = model }) (E-Estimator.learned it.estimator rows targets width)
+    };
+
+    fn fit(&self, rows: &[Vec<E::Item>], targets: &[F], width: usize) -> Option<NumberOf<E::Model>> {
+        match self.estimator.fit(rows, targets, width) {
+            None => None,
+            Some(model) => Some(NumberOf { model }),
+        }
+    }
+}
+
+impl<E: Estimator<Target = usize> + Drop> Adviser for SaysClass<E> {
+    type Item = E::Item;
+    type Target = usize;
+    type Model = ClassOf<E::Model>;
+    ghost taught = {
+        λ it rows labels width.
+          specs.mapped (λ model. record { model = model; classes = it.classes }) (E-Estimator.learned it.estimator rows labels width)
+    };
+
+    fn fit(&self, rows: &[Vec<E::Item>], labels: &[usize], width: usize) -> Option<ClassOf<E::Model>> {
+        match self.estimator.fit(rows, labels, width) {
+            None => None,
+            Some(model) => Some(ClassOf { model, classes: self.classes }),
+        }
+    }
+}
+
+impl<E: Estimator<Target = usize> + Drop> Adviser for SaysChances<E>
+where
+    E::Model: Chances<Item = E::Item>,
+{
+    type Item = E::Item;
+    type Target = usize;
+    type Model = ChancesOf<E::Model>;
+    ghost taught = {
+        λ it rows labels width.
+          specs.mapped (λ model. record { model = model; classes = it.classes }) (E-Estimator.learned it.estimator rows labels width)
+    };
+
+    fn fit(&self, rows: &[Vec<E::Item>], labels: &[usize], width: usize) -> Option<ChancesOf<E::Model>> {
+        match self.estimator.fit(rows, labels, width) {
+            None => None,
+            Some(model) => Some(ChancesOf { model, classes: self.classes }),
+        }
+    }
+}
+
+impl<E: Estimator<Target = usize> + Drop> Adviser for SaysChance<E>
+where
+    E::Model: Chances<Item = E::Item>,
+{
+    type Item = E::Item;
+    type Target = usize;
+    type Model = ChanceOf<E::Model>;
+    ghost taught = {
+        λ it rows labels width.
+          specs.mapped (λ model. record { model = model; class = it.class }) (E-Estimator.learned it.estimator rows labels width)
+    };
+
+    fn fit(&self, rows: &[Vec<E::Item>], labels: &[usize], width: usize) -> Option<ChanceOf<E::Model>> {
+        match self.estimator.fit(rows, labels, width) {
+            None => None,
+            Some(model) => Some(ChanceOf { model, class: self.class }),
+        }
+    }
+}
+
+// ---- Several of them
+
+/// Two advisers. The numbers of the first come before those of the second.
+#[derive(Clone, Copy, Drop)]
+pub struct And<A: Drop, B: Drop> {
+    pub first: A,
+    pub second: B,
+}
+
+/// What `And` learns.
+#[derive(Drop)]
+pub struct Both<A: Drop, B: Drop> {
+    pub first: A,
+    pub second: B,
+}
+
+impl<A: Transform<Output = F> + Drop, B: Transform<Input = A::Input, Output = F> + Drop> Transform for Both<A, B> {
+    type Input = A::Input;
+    type Output = F;
+    ghost changed = { λ it row. A-Transform.changed it.first row ++ B-Transform.changed it.second row };
+    ghost new_width = { λ it width. (A-Transform.new_width it.first width + B-Transform.new_width it.second width) % 2 ^ 64 };
+
+    fn transform_all(&self, rows: &[Vec<A::Input>]) -> Vec<Vec<F>> {
+        beside(&self.first.transform_all(rows), &self.second.transform_all(rows))
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.first.width_after(width).wrapping_add(self.second.width_after(width))
+    }
+}
+
+impl<A: Adviser + Drop, B: Adviser<Item = A::Item, Target = A::Target> + Drop> Adviser for And<A, B> {
+    type Item = A::Item;
+    type Target = A::Target;
+    type Model = Both<A::Model, B::Model>;
+    ghost taught = {
+        λ it rows targets width.
+          specs.paired (λ first second. record { first = first; second = second })
+            (A-Adviser.taught it.first rows targets width) (B-Adviser.taught it.second rows targets width)
+    };
+
+    fn fit(&self, rows: &[Vec<A::Item>], targets: &[A::Target], width: usize) -> Option<Both<A::Model, B::Model>> {
+        match self.first.fit(rows, targets, width) {
+            None => None,
+            Some(first) => match self.second.fit(rows, targets, width) {
+                None => None,
+                Some(second) => Some(Both { first, second }),
+            },
+        }
+    }
+}
+
+/// A list of advisers of one kind.
+#[derive(Drop)]
+pub struct Several<A: Drop> {
+    pub members: Vec<A>,
+}
+
+/// What a list of advisers learns.
+#[derive(Drop)]
+pub struct All<M: Drop> {
+    pub models: Vec<M>,
+}
+
+/// Row `i` of each table, one after the other.
+fn joined_lines(parts: &[Vec<Vec<F>>], i: usize) -> Vec<F>
+    ensures { result ≡ specs.joined_lines i parts.now }
+{
+    let mut out = Vec::new();
+    for part in parts {
+        for &x in algebra::line(part, i) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+impl<M: Transform<Output = F> + Drop> Transform for All<M> {
+    type Input = M::Input;
+    type Output = F;
+    ghost changed = { λ it row. specs.all_say M-Transform.changed it.models row };
+    ghost new_width = { λ it width. specs.all_widths M-Transform.new_width width 0 it.models };
+
+    fn transform_all(&self, rows: &[Vec<M::Input>]) -> Vec<Vec<F>> {
+        let mut parts = Vec::with_capacity(self.models.len());
+        for model in &self.models {
+            parts.push(model.transform_all(rows));
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        let mut i = 0;
+        while i < rows.len() {
+            out.push(joined_lines(&parts, i));
+            i += 1;
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        let mut total: usize = 0;
+        for model in &self.models {
+            total = total.wrapping_add(model.width_after(width));
+        }
+        total
+    }
+}
+
+impl<A: Adviser + Drop> Adviser for Several<A> {
+    type Item = A::Item;
+    type Target = A::Target;
+    type Model = All<A::Model>;
+    ghost taught = {
+        λ it rows targets width.
+          specs.mapped (λ models. record { models = models })
+            (specs.all_there (map (λ member. A-Adviser.taught member rows targets width) it.members))
+    };
+
+    fn fit(&self, rows: &[Vec<A::Item>], targets: &[A::Target], width: usize) -> Option<All<A::Model>> {
+        let mut models = Vec::with_capacity(self.members.len());
+        for member in &self.members {
+            match member.fit(rows, targets, width) {
+                None => return None,
+                Some(model) => models.push(model),
+            }
+        }
+        Some(All { models })
+    }
+}
+
+/// The same adviser, fitted to many random samples of the rows.
+#[derive(Clone, Copy, Drop)]
+pub struct Bagged<A: Drop> {
+    pub member: A,
+    /// How many samples, each for a model of its own.
+    pub count: usize,
+    /// How many rows are in a sample. 0 stands for as many as there are.
+    pub size: usize,
+    /// Whether a sample can have the same row more than once. This is `bootstrap`.
+    pub repeats: bool,
+    pub seed: u32,
+}
+
+/// The rows of one sample, by their numbers.
+fn sample(rows: usize, size: usize, repeats: bool, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.sample rows size repeats random.old).0 }
+    ensures rest { random.new ≡ (specs.sample rows size repeats random.old).1 }
+{
+    if repeats { drawing::whole_draws(0, rows.saturating_sub(1), size, random) } else { drawing::picks(rows, size, random) }
+}
+
+/// The rows of each sample.
+pub fn samples(rows: usize, count: usize, size: usize, repeats: bool, seed: u32) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.samples rows count size repeats seed }
+{
+    let mut random = Random::new(seed);
+    let size = if size == 0 { rows } else { size };
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(sample(rows, size, repeats, &mut random));
+        i += 1;
+    }
+    out
+}
+
+impl<A: Adviser + Drop> Adviser for Bagged<A> {
+    type Item = A::Item;
+    type Target = A::Target;
+    type Model = All<A::Model>;
+    ghost taught = {
+        λ it rows targets width.
+          specs.mapped (λ models. record { models = models })
+            (specs.all_there
+              (map (specs.taught_on (A-Adviser.taught it.member) rows targets width) (specs.samples (length rows) it.count it.size it.repeats it.seed)))
+    };
+
+    fn fit(&self, rows: &[Vec<A::Item>], targets: &[A::Target], width: usize) -> Option<All<A::Model>> {
+        let all = samples(rows.len(), self.count, self.size, self.repeats, self.seed);
+        let mut models = Vec::with_capacity(all.len());
+        for places in &all {
+            match self.member.fit(&gathered_rows(rows, places), &gathered(targets, places), width) {
+                None => return None,
+                Some(model) => models.push(model),
+            }
+        }
+        Some(All { models })
+    }
+}
+
+// ---- Votes and means
+
+/// What member `k` says about a class, in a row where each has `classes` numbers.
+fn said(row: &[F], classes: usize, class: usize, k: usize) -> F
+    ensures { result ≡ specs.said row.now classes class k }
+{
+    item(row, k.saturating_mul(classes).saturating_add(class))
+}
+
+/// How much member `k` counts. Without any weights each counts as much.
+fn weight(weights: &[F], k: usize) -> F
+    ensures { result ≡ specs.weight weights.now k }
+{
+    if weights.len() == 0 { F::new(1.0) } else { item(weights, k) }
+}
+
+/// The weighted mean of what the members say about a class.
+fn share(row: &[F], weights: &[F], classes: usize, class: usize) -> F
+    ensures { result ≡ specs.share weights.now classes row.now class }
+{
+    let members = if classes == 0 { 0 } else { row.len() / classes };
+    let mut total = F::new(0.0);
+    let mut whole = F::new(0.0);
+    let mut k = 0;
+    while k < members {
+        total += weight(weights, k) * said(row, classes, class, k);
+        whole += weight(weights, k);
+        k += 1;
+    }
+    total / whole
+}
+
+fn shares(row: &[F], weights: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.shares weights.now classes row.now }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(share(row, weights, classes, class));
+        class += 1;
+    }
+    out
+}
+
+fn copied(xs: &[F]) -> Vec<F>
+    ensures { result ≡ xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x);
+    }
+    out
+}
+
+/// Answers with the class of the highest mean, over all that an adviser says. This is `VotingClassifier`, and `BaggingClassifier` if the
+/// adviser is `Bagged`.
+///
+/// The adviser has to say `classes` numbers for each of its members, as `SaysClass` and `SaysChances` do. There may be a weight for each
+/// member, or none at all.
+#[derive(Drop)]
+pub struct Voting<A: Drop> {
+    pub adviser: A,
+    pub classes: usize,
+    pub weights: Vec<F>,
+}
+
+/// What `Voting` learns. Its chances are the means.
+#[derive(Drop)]
+pub struct Voted<T: Drop> {
+    pub members: T,
+    pub classes: usize,
+    pub weights: Vec<F>,
+}
+
+impl<T: Transform<Output = F> + Drop> Predictor for Voted<T> {
+    type Item = T::Input;
+    type Answer = usize;
+    ghost answer = { λ it row. specs.argmax (specs.shares it.weights it.classes (T-Transform.changed it.members row)) };
+
+    fn predict_all(&self, rows: &[Vec<T::Input>]) -> Vec<usize> {
+        let said = self.members.transform_all(rows);
+        let mut out = Vec::with_capacity(said.len());
+        for row in &said {
+            out.push(argmax(&shares(row, &self.weights, self.classes)));
+        }
+        out
+    }
+}
+
+impl<T: Transform<Output = F> + Drop> Chances for Voted<T> {
+    type Item = T::Input;
+    ghost chances = { λ it row. specs.shares it.weights it.classes (T-Transform.changed it.members row) };
+
+    fn chances_all(&self, rows: &[Vec<T::Input>]) -> Vec<Vec<F>> {
+        let said = self.members.transform_all(rows);
+        let mut out = Vec::with_capacity(said.len());
+        for row in &said {
+            out.push(shares(row, &self.weights, self.classes));
+        }
+        out
+    }
+}
+
+impl<A: Adviser<Target = usize> + Drop> Estimator for Voting<A> {
+    type Item = A::Item;
+    type Target = usize;
+    type Model = Voted<A::Model>;
+    ghost learned = {
+        λ it rows labels width.
+          specs.mapped (λ members. record { members = members; classes = it.classes; weights = it.weights })
+            (A-Adviser.taught it.adviser rows labels width)
+    };
+
+    fn fit(&self, rows: &[Vec<A::Item>], labels: &[usize], width: usize) -> Option<Voted<A::Model>> {
+        match self.adviser.fit(rows, labels, width) {
+            None => None,
+            Some(members) => Some(Voted { members, classes: self.classes, weights: copied(&self.weights) }),
+        }
+    }
+}
+
+/// Answers with the mean of all numbers that an adviser says. This is `VotingRegressor`, and `BaggingRegressor` if the adviser is `Bagged`.
+/// There may be a weight for each member, or none at all.
+#[derive(Drop)]
+pub struct Averaging<A: Drop> {
+    pub adviser: A,
+    pub weights: Vec<F>,
+}
+
+/// What `Averaging` learns.
+#[derive(Drop)]
+pub struct Averaged<T: Drop> {
+    pub members: T,
+    pub weights: Vec<F>,
+}
+
+impl<T: Transform<Output = F> + Drop> Predictor for Averaged<T> {
+    type Item = T::Input;
+    type Answer = F;
+    ghost answer = { λ it row. specs.share it.weights 1 (T-Transform.changed it.members row) 0 };
+
+    fn predict_all(&self, rows: &[Vec<T::Input>]) -> Vec<F> {
+        let said = self.members.transform_all(rows);
+        let mut out = Vec::with_capacity(said.len());
+        for row in &said {
+            out.push(share(row, &self.weights, 1, 0));
+        }
+        out
+    }
+}
+
+impl<A: Adviser<Target = F> + Drop> Estimator for Averaging<A> {
+    type Item = A::Item;
+    type Target = F;
+    type Model = Averaged<A::Model>;
+    ghost learned = {
+        λ it rows targets width.
+          specs.mapped (λ members. record { members = members; weights = it.weights }) (A-Adviser.taught it.adviser rows targets width)
+    };
+
+    fn fit(&self, rows: &[Vec<A::Item>], targets: &[F], width: usize) -> Option<Averaged<A::Model>> {
+        match self.adviser.fit(rows, targets, width) {
+            None => None,
+            Some(members) => Some(Averaged { members, weights: copied(&self.weights) }),
+        }
+    }
+}
+
+// ---- Stacking
+
+/// A target that can be dealt out to folds.
+pub trait Dealt: Copy {
+    ghost dealt: { (targets : List Self) → (count : ℕ) → List ℕ };
+
+    /// The fold of each target.
+    fn deal(targets: &[Self], count: usize) -> Vec<usize>
+        ensures { result ≡ dealt targets.now count };
+}
+
+/// Each fold gets about the same share of every class.
+impl Dealt for usize {
+    ghost dealt = { of_selection.stratified_folds };
+
+    fn deal(targets: &[usize], count: usize) -> Vec<usize> {
+        stratified_folds(targets, count)
+    }
+}
+
+impl Dealt for F {
+    ghost dealt = { λ targets count. of_selection.folds (length targets) count };
+
+    fn deal(targets: &[F], count: usize) -> Vec<usize> {
+        folds(targets.len(), count)
+    }
+}
+
+/// What an adviser says about each row when it hasn't seen it, and the targets of these rows.
+///
+/// The rows go by folds. For each, the adviser learns from all other folds. It is `None` if that fails for one of them.
+pub fn unseen_advice<A: Adviser>(
+    adviser: &A,
+    rows: &[Vec<A::Item>],
+    targets: &[A::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Option<(Vec<Vec<F>>, Vec<A::Target>)>
+    ensures {
+        result
+          ≡ specs.unseen_from (A-Adviser.taught adviser.now) A-Model-Transform.changed rows.now targets.now width folds.now 0 count
+    }
+{
+    let mut advice = Vec::new();
+    let mut truth = Vec::new();
+    let mut fold = 0;
+    while fold < count {
+        match adviser.fit(&picked_rows(rows, folds, fold, false), &picked(targets, folds, fold, false), width) {
+            None => return None,
+            Some(model) => {
+                let mut said = model.transform_all(&picked_rows(rows, folds, fold, true));
+                let mut held = picked(targets, folds, fold, true);
+                advice.append(&mut said);
+                truth.append(&mut held);
+            }
+        }
+        fold += 1;
+    }
+    Some((advice, truth))
+}
+
+/// Lets a model learn from what others say. This is `StackingClassifier` or `StackingRegressor`.
+///
+/// It must not learn from what they say about rows that they know, since it would trust the one that is best at learning by heart. So
+/// the rows are cut into `count` folds, and what `last` learns from is said by models that haven't seen the row. In the end the adviser
+/// learns from all rows.
+#[derive(Clone, Copy, Drop)]
+pub struct Stacking<A: Drop, E: Drop> {
+    pub adviser: A,
+    pub last: E,
+    pub count: usize,
+}
+
+impl<A: Adviser + Drop, E: Estimator<Item = F, Target = A::Target> + Drop> Estimator for Stacking<A, E>
+where
+    A::Target: Dealt,
+{
+    type Item = A::Item;
+    type Target = A::Target;
+    type Model = Piped<A::Model, E::Model>;
+    ghost learned = {
+        λ it rows targets width.
+          specs.stacked (λ transform model. record { transform = transform; model = model })
+            (A-Adviser.taught it.adviser) A-Model-Transform.changed A-Model-Transform.new_width (E-Estimator.learned it.last)
+            rows targets width (A-Target-Dealt.dealt targets it.count) it.count
+    };
+
+    fn fit(&self, rows: &[Vec<A::Item>], targets: &[A::Target], width: usize) -> Option<Piped<A::Model, E::Model>> {
+        let folds = <A::Target as Dealt>::deal(targets, self.count);
+        match unseen_advice(&self.adviser, rows, targets, width, &folds, self.count) {
+            None => None,
+            Some((advice, truth)) => match self.adviser.fit(rows, targets, width) {
+                None => None,
+                Some(transform) => match self.last.fit(&advice, &truth, transform.width_after(width)) {
+                    None => None,
+                    Some(model) => Some(Piped { transform, model }),
+                },
+            },
+        }
+    }
+}
+
+// ---- Rows that count more than others
+
+impl<E: Weighted<Target = F> + Drop> WeightedAdviser for SaysNumber<E> {
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.mapped (λ model. record { model = model }) (E-Weighted.learned_weighted it.estimator rows targets weights width)
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[F], weights: &[F], width: usize) -> Option<NumberOf<E::Model>> {
+        match self.estimator.fit_weighted(rows, targets, weights, width) {
+            None => None,
+            Some(model) => Some(NumberOf { model }),
+        }
+    }
+}
+
+impl<E: Weighted<Target = usize> + Drop> WeightedAdviser for SaysClass<E> {
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.mapped (λ model. record { model = model; classes = it.classes }) (E-Weighted.learned_weighted it.estimator rows targets weights width)
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[usize], weights: &[F], width: usize) -> Option<ClassOf<E::Model>> {
+        match self.estimator.fit_weighted(rows, targets, weights, width) {
+            None => None,
+            Some(model) => Some(ClassOf { model, classes: self.classes }),
+        }
+    }
+}
+
+impl<E: Weighted<Target = usize> + Drop> WeightedAdviser for SaysChances<E>
+where
+    E::Model: Chances<Item = E::Item>,
+{
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.mapped (λ model. record { model = model; classes = it.classes }) (E-Weighted.learned_weighted it.estimator rows targets weights width)
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[usize], weights: &[F], width: usize) -> Option<ChancesOf<E::Model>> {
+        match self.estimator.fit_weighted(rows, targets, weights, width) {
+            None => None,
+            Some(model) => Some(ChancesOf { model, classes: self.classes }),
+        }
+    }
+}
+
+impl<E: Weighted<Target = usize> + Drop> WeightedAdviser for SaysChance<E>
+where
+    E::Model: Chances<Item = E::Item>,
+{
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.mapped (λ model. record { model = model; class = it.class }) (E-Weighted.learned_weighted it.estimator rows targets weights width)
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[usize], weights: &[F], width: usize) -> Option<ChanceOf<E::Model>> {
+        match self.estimator.fit_weighted(rows, targets, weights, width) {
+            None => None,
+            Some(model) => Some(ChanceOf { model, class: self.class }),
+        }
+    }
+}
+
+impl<A: WeightedAdviser + Drop, B: WeightedAdviser<Item = A::Item, Target = A::Target> + Drop> WeightedAdviser for And<A, B> {
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.paired (λ first second. record { first = first; second = second })
+            (A-WeightedAdviser.taught_weighted it.first rows targets weights width)
+            (B-WeightedAdviser.taught_weighted it.second rows targets weights width)
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], targets: &[A::Target], weights: &[F], width: usize) -> Option<Both<A::Model, B::Model>> {
+        match self.first.fit_weighted(rows, targets, weights, width) {
+            None => None,
+            Some(first) => match self.second.fit_weighted(rows, targets, weights, width) {
+                None => None,
+                Some(second) => Some(Both { first, second }),
+            },
+        }
+    }
+}
+
+impl<A: WeightedAdviser + Drop> WeightedAdviser for Several<A> {
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.mapped (λ models. record { models = models })
+            (specs.all_there (map (λ member. A-WeightedAdviser.taught_weighted member rows targets weights width) it.members))
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], targets: &[A::Target], weights: &[F], width: usize) -> Option<All<A::Model>> {
+        let mut models = Vec::with_capacity(self.members.len());
+        for member in &self.members {
+            match member.fit_weighted(rows, targets, weights, width) {
+                None => return None,
+                Some(model) => models.push(model),
+            }
+        }
+        Some(All { models })
+    }
+}
+
+/// Each member learns from the weighted rows. A row's weight has nothing to do with the weights of the members.
+impl<A: WeightedAdviser<Target = usize> + Drop> Weighted for Voting<A> {
+    ghost learned_weighted = {
+        λ it rows labels weights width.
+          cond (of_weighing.usable weights (length labels))
+            (specs.mapped (λ members. record { members = members; classes = it.classes; weights = it.weights })
+              (A-WeightedAdviser.taught_weighted it.adviser rows labels weights width)) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], labels: &[usize], weights: &[F], width: usize) -> Option<Voted<A::Model>> {
+        if !usable(weights, labels.len()) {
+            return None;
+        }
+        match self.adviser.fit_weighted(rows, labels, weights, width) {
+            None => None,
+            Some(members) => Some(Voted { members, classes: self.classes, weights: copied(&self.weights) }),
+        }
+    }
+}
+
+impl<A: WeightedAdviser<Target = F> + Drop> Weighted for Averaging<A> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets))
+            (specs.mapped (λ members. record { members = members; weights = it.weights })
+              (A-WeightedAdviser.taught_weighted it.adviser rows targets weights width)) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], targets: &[F], weights: &[F], width: usize) -> Option<Averaged<A::Model>> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        match self.adviser.fit_weighted(rows, targets, weights, width) {
+            None => None,
+            Some(members) => Some(Averaged { members, weights: copied(&self.weights) }),
+        }
+    }
+}
+
+/// `unseen_advice` for rows with weights. These come last in the answer, in the order of the advice.
+fn unseen_weighted<A: WeightedAdviser>(
+    adviser: &A,
+    rows: &[Vec<A::Item>],
+    targets: &[A::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Option<(Vec<Vec<F>>, (Vec<A::Target>, Vec<F>))>
+    ensures {
+        result
+          ≡ specs.weighted_from (A-WeightedAdviser.taught_weighted adviser.now) A-Model-Transform.changed rows.now targets.now weights.now width
+              folds.now 0 count
+    }
+{
+    let mut advice = Vec::new();
+    let mut truth = Vec::new();
+    let mut heavy = Vec::new();
+    let mut fold = 0;
+    while fold < count {
+        let own = picked(weights, folds, fold, false);
+        match adviser.fit_weighted(&picked_rows(rows, folds, fold, false), &picked(targets, folds, fold, false), &own, width) {
+            None => return None,
+            Some(model) => {
+                let mut said = model.transform_all(&picked_rows(rows, folds, fold, true));
+                let mut held = picked(targets, folds, fold, true);
+                let mut held_weights = picked(weights, folds, fold, true);
+                advice.append(&mut said);
+                truth.append(&mut held);
+                heavy.append(&mut held_weights);
+            }
+        }
+        fold += 1;
+    }
+    Some((advice, (truth, heavy)))
+}
+
+/// The members and the last model all count the rows by their weights. The folds are the same as without weights.
+impl<A: WeightedAdviser + Drop, E: Weighted<Item = F, Target = A::Target> + Drop> Weighted for Stacking<A, E>
+where
+    A::Target: Dealt,
+{
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets))
+            (specs.stacked_weighted (λ transform model. record { transform = transform; model = model })
+              (A-WeightedAdviser.taught_weighted it.adviser) A-Model-Transform.changed A-Model-Transform.new_width (E-Weighted.learned_weighted it.last)
+              rows targets weights width (A-Target-Dealt.dealt targets it.count) it.count) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], targets: &[A::Target], weights: &[F], width: usize) -> Option<Piped<A::Model, E::Model>> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let folds = <A::Target as Dealt>::deal(targets, self.count);
+        match unseen_weighted(&self.adviser, rows, targets, weights, width, &folds, self.count) {
+            None => None,
+            Some((advice, (truth, heavy))) => match self.adviser.fit_weighted(rows, targets, weights, width) {
+                None => None,
+                Some(transform) => match self.last.fit_weighted(&advice, &truth, &heavy, transform.width_after(width)) {
+                    None => None,
+                    Some(model) => Some(Piped { transform, model }),
+                },
+            },
+        }
+    }
+}

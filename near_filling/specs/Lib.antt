@@ -1,0 +1,101 @@
+-- What the nearest rows have where a row has a hole.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+pub from Rattle.algebra.specs use columns, line, zeros
+from Rattle.algebra.specs use add_to
+pub from Rattle.math.specs use item
+from Rattle.math.specs use count, one, weighed_mean, zero
+from Rattle.math.specs.Tables use table
+from Rattle.near_filling.types use FillByNearest, FilledByNearest
+from Rattle.neighbors.specs use limit, placed
+from Rattle.preparing.specs use fill_of
+from Rattle.preparing.types use Mean
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, is_nan
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub square : Float → Float
+square x = mul binary64 x x
+
+abbrev pub gap_added : (x : Float) → (col marks sums : List Float) → ℕ → Float
+gap_added x col marks sums i = add binary64 (item i sums) (mul binary64 (item i marks) (square (sub binary64 x (item i col))))
+
+abbrev pub gaps_added : (x : Float) → (col marks sums : List Float) → List Float
+gaps_added x col marks sums = table (gap_added x col marks sums) (length sums)
+
+abbrev pub with_gaps : (x : Float) → (col marks sums : List Float) → List Float
+with_gaps x col marks sums = cond (is_nan x) sums (gaps_added x col marks sums)
+
+abbrev pub with_marks : (x : Float) → (marks seen : List Float) → List Float
+with_marks x marks seen = cond (is_nan x) seen (add_to seen marks)
+
+-- The sums after the columns from `j` on.
+abbrev pub sums_from : (cols marks : List (List Float)) → (row : List Float) → (j left : ℕ) → (sums : List Float) → List Float
+sums_from cols marks row j none sums = sums
+sums_from cols marks row j (suc left) sums = sums_from cols marks row (j + 1) left (with_gaps (item j row) (line j cols) (line j marks) sums)
+
+abbrev pub seen_from : (marks : List (List Float)) → (row : List Float) → (j left : ℕ) → (seen : List Float) → List Float
+seen_from marks row j none seen = seen
+seen_from marks row j (suc left) seen = seen_from marks row (j + 1) left (with_marks (item j row) (line j marks) seen)
+
+abbrev pub reach_at : (width : Float) → (sums seen : List Float) → ℕ → Float
+reach_at width sums seen i = div binary64 (mul binary64 (item i sums) width) (item i seen)
+
+abbrev pub reaches : (cols marks : List (List Float)) → ℕ → (row : List Float) → List Float
+reaches cols marks size row =
+  table (reach_at (count (length cols)) (sums_from cols marks row 0 (length cols) (zeros size)) (seen_from marks row 0 (length cols) (zeros size))) size
+
+abbrev pub taken : (k : ℕ) → (reach : Float) → (at : ℕ) → List (Float × ℕ) → List (Float × ℕ)
+taken k reach at best = cond (lt reach (limit k best)) (take k (placed (reach, at) best)) best
+
+abbrev pub donors_from : (k : ℕ) → (marks : List Float) → List (Float × ℕ) → ℕ → (reaches : List Float) → List (Float × ℕ)
+donors_from k marks best i [] = best
+donors_from k marks best i (reach ∷ reaches) = donors_from k marks (cond (lt zero (item i marks)) (taken k reach i best) best) (i + 1) reaches
+
+abbrev pub trust : (by_distance : Bool) → (least reach : Float) → Float
+trust false least reach = one
+trust true least reach = cond (eq least zero) (cond (eq reach zero) one zero) (div binary64 one (sqrt binary64 reach))
+
+abbrev pub share_of : (by_distance : Bool) → (least : Float) → Float × ℕ → Float
+share_of by_distance least entry = trust by_distance least entry.0
+
+abbrev pub value_at : List Float → Float × ℕ → Float
+value_at col entry = item entry.1 col
+
+abbrev pub mixed : List (Float × ℕ) → (col : List Float) → (by_distance : Bool) → (otherwise : Float) → Float
+mixed [] col by_distance otherwise = otherwise
+mixed (first ∷ rest) col by_distance otherwise =
+  weighed_mean (map (share_of by_distance first.0) (first ∷ rest)) (map (value_at col) (first ∷ rest))
+
+abbrev pub has_hole : List Float → (j left : ℕ) → Bool
+has_hole row j none = false
+has_hole row j (suc left) = cond (is_nan (item j row)) true (has_hole row (j + 1) left)
+
+abbrev pub filled_item : FilledByNearest → (reaches : List Float) → (x : Float) → ℕ → Float
+filled_item it reaches x j =
+  cond (is_nan x) (mixed (donors_from it.by.k (line j it.marks) [] 0 reaches) (line j it.cols) it.by.by_distance (item j it.means)) x
+
+abbrev pub reaches_if : Bool → FilledByNearest → List Float → List Float
+reaches_if needed it row = cond needed (reaches it.cols it.marks it.size row) []
+
+abbrev pub filled_at : FilledByNearest → (reaches row : List Float) → ℕ → Float
+filled_at it reaches row j = filled_item it reaches (item j row) j
+
+abbrev pub filled : FilledByNearest → List Float → List Float
+filled it row = table (filled_at it (reaches_if (has_hole row 0 (length it.cols)) it row) row) (length it.cols)
+
+abbrev pub plug : Float → Float
+plug x = cond (is_nan x) zero x
+
+abbrev pub mark : Float → Float
+mark x = cond (is_nan x) zero one
+
+abbrev pub mean_of : List Float → Float
+mean_of col = fill_of Mean col
+
+abbrev pub learned : FillByNearest → (cols : List (List Float)) → ℕ → FilledByNearest
+learned by cols size = record { cols = map (map plug) cols; marks = map (map mark) cols; means = map mean_of cols; size = size; by = by }

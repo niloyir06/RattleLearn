@@ -12,22 +12,38 @@ ghost { use Rattle.tree.types as of_tree };
 
 use bayes::Gaussian;
 use boosting::{Boosted, ManyBoosted};
+use calibration::{Calibrated, Corrected, Fitted, SigmoidCurve};
+use choosing::Chosen;
 use columns::{Chained, Divided, Nothing, Unchanged};
+use encoding::{Encoded, Encoder};
 use estimators::{
     BoostedClasses, BoostedNumbers, Booster, Centers, ClassForest, Grown, Highest, KNeighborsClassifier, KNeighborsRegressor,
     Likeliest, Means, NumberForest, NumberTree, Regression, Rescaled, Side, Softmaxed, Standardized, Votes,
 };
 use flat::{Flat, Node};
 use forest::Forest;
+use gaps::Sided;
+use generalized::{LogLine, Steady};
+use isotonic::{Curve, Level};
+use kernels::Kernel;
 use linear::Linear;
+use machines::{Machine, SupportCurve, Voters};
+use margins::{Margins, Tube};
 use math::F;
 use mixed::{FullTo, Numbers, Paired, Text};
+use mixtures::{Mixture, Part, Shape};
 use model::Piped;
+use near_filling::{FillByNearest, FilledByNearest};
+use outliers::{Bar, Isolated, Local};
 use preparing::{Filled, Marked, Norm, Normalize, Ordered, Polynomial, Threshold};
 use preprocessing::{MinMaxScaler, StandardScaler};
+use quantiles::QuantileLine;
 use reduction::Projection;
+use shaping::{Binning, PowerShape, Powered, RankCurve, Ranked};
 use sheets::Raw;
 use spot_lines::SpotLines;
+use spot_reduction::SpotProjection;
+use teams::{All, Averaged, Both, ChanceOf, ChancesOf, ClassOf, NumberOf, Voted};
 use tfidf::Weights;
 use tree::Tree;
 use words::{Counter, Dictionary, Reading};
@@ -451,6 +467,324 @@ impl<T: Saved + Drop, M: Saved + Drop> Saved for Piped<T, M> {
                 None => None,
                 Some((model, end)) => Some((Piped { transform, model }, end)),
             },
+        }
+    }
+}
+
+// ---- Models made of others, and chances that are corrected
+
+impl<M: Saved + Drop> Saved for NumberOf<M> {
+    ghost Means = { λ words value. M-Saved.Means words value.model };
+    ghost kind = { specs.mix 80 M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(80, M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.model.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(NumberOf<M>, usize)> {
+        match M::load(from, at) {
+            None => None,
+            Some((model, end)) => Some((NumberOf { model }, end)),
+        }
+    }
+}
+
+impl<M: Saved + Drop> Saved for ClassOf<M> {
+    ghost Means = { λ words value. specs.Both specs.IsNumber M-Saved.Means words value.classes value.model };
+    ghost kind = { specs.mix 81 M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(81, M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.classes.save(out);
+        self.model.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ClassOf<M>, usize)> {
+        match <(usize, M)>::load(from, at) {
+            None => None,
+            Some(((classes, model), end)) => Some((ClassOf { classes, model }, end)),
+        }
+    }
+}
+
+impl<M: Saved + Drop> Saved for ChancesOf<M> {
+    ghost Means = { λ words value. specs.Both specs.IsNumber M-Saved.Means words value.classes value.model };
+    ghost kind = { specs.mix 82 M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(82, M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.classes.save(out);
+        self.model.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ChancesOf<M>, usize)> {
+        match <(usize, M)>::load(from, at) {
+            None => None,
+            Some(((classes, model), end)) => Some((ChancesOf { classes, model }, end)),
+        }
+    }
+}
+
+impl<M: Saved + Drop> Saved for ChanceOf<M> {
+    ghost Means = { λ words value. specs.Both specs.IsNumber M-Saved.Means words value.class value.model };
+    ghost kind = { specs.mix 83 M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(83, M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.class.save(out);
+        self.model.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ChanceOf<M>, usize)> {
+        match <(usize, M)>::load(from, at) {
+            None => None,
+            Some(((class, model), end)) => Some((ChanceOf { class, model }, end)),
+        }
+    }
+}
+
+impl<A: Saved + Drop, B: Saved + Drop> Saved for Both<A, B> {
+    ghost Means = { λ words value. specs.Both A-Saved.Means B-Saved.Means words value.first value.second };
+    ghost kind = { specs.mix (specs.mix 84 A-Saved.kind) B-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(mix(84, A::mark()), B::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.first.save(out);
+        self.second.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Both<A, B>, usize)> {
+        match <(A, B)>::load(from, at) {
+            None => None,
+            Some(((first, second), end)) => Some((Both { first, second }, end)),
+        }
+    }
+}
+
+impl<M: Saved + Drop> Saved for All<M> {
+    ghost Means = { λ words value. specs.Listed M-Saved.Means words value.models };
+    ghost kind = { specs.mix 85 M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(85, M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.models.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(All<M>, usize)> {
+        match <Vec<M>>::load(from, at) {
+            None => None,
+            Some((models, end)) => Some((All { models }, end)),
+        }
+    }
+}
+
+impl<T: Saved + Drop> Saved for Voted<T> {
+    ghost Means = {
+        λ words value.
+          specs.Both specs.IsNumber (specs.Pair (specs.Listed specs.IsFloat) T-Saved.Means) words value.classes (value.weights, value.members)
+    };
+    ghost kind = { specs.mix 86 T-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(86, T::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.classes.save(out);
+        self.weights.save(out);
+        self.members.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Voted<T>, usize)> {
+        match <(usize, (Vec<F>, T))>::load(from, at) {
+            None => None,
+            Some(((classes, (weights, members)), end)) => Some((Voted { classes, weights, members }, end)),
+        }
+    }
+}
+
+impl<T: Saved + Drop> Saved for Averaged<T> {
+    ghost Means = { λ words value. specs.Both (specs.Listed specs.IsFloat) T-Saved.Means words value.weights value.members };
+    ghost kind = { specs.mix 87 T-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(87, T::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.weights.save(out);
+        self.members.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Averaged<T>, usize)> {
+        match <(Vec<F>, T)>::load(from, at) {
+            None => None,
+            Some(((weights, members), end)) => Some((Averaged { weights, members }, end)),
+        }
+    }
+}
+
+impl Saved for Level {
+    ghost Means = { specs.IsLevel };
+    ghost kind = { 88 };
+
+    fn mark() -> u64 {
+        88
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.low.save(out);
+        self.high.save(out);
+        self.value.save(out);
+        self.weight.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Level, usize)> {
+        match <(F, (F, (F, F)))>::load(from, at) {
+            None => None,
+            Some(((low, (high, (value, weight))), end)) => Some((Level { low, high, value, weight }, end)),
+        }
+    }
+}
+
+impl Saved for Curve {
+    ghost Means = { specs.IsCurve };
+    ghost kind = { 89 };
+
+    fn mark() -> u64 {
+        89
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.levels.save(out);
+        self.goes_on.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Curve, usize)> {
+        match <(Vec<Level>, bool)>::load(from, at) {
+            None => None,
+            Some(((levels, goes_on), end)) => Some((Curve { levels, goes_on }, end)),
+        }
+    }
+}
+
+impl Saved for SigmoidCurve {
+    ghost Means = { specs.IsSigmoidCurve };
+    ghost kind = { 90 };
+
+    fn mark() -> u64 {
+        90
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.slope.save(out);
+        self.intercept.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(SigmoidCurve, usize)> {
+        match <(F, F)>::load(from, at) {
+            None => None,
+            Some(((slope, intercept), end)) => Some((SigmoidCurve { slope, intercept }, end)),
+        }
+    }
+}
+
+impl Saved for Fitted {
+    ghost Means = { specs.IsFitted };
+    ghost kind = { 91 };
+
+    fn mark() -> u64 {
+        91
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        match self {
+            Fitted::Sigmoid(curve) => {
+                out.push(0);
+                curve.save(out);
+            }
+            Fitted::Isotonic(curve) => {
+                out.push(1);
+                curve.save(out);
+            }
+        }
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Fitted, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        if from[at] == 0 {
+            match SigmoidCurve::load(from, at + 1) {
+                None => None,
+                Some((curve, end)) => Some((Fitted::Sigmoid(curve), end)),
+            }
+        } else {
+            match Curve::load(from, at + 1) {
+                None => None,
+                Some((curve, end)) => Some((Fitted::Isotonic(curve), end)),
+            }
+        }
+    }
+}
+
+impl Saved for Corrected {
+    ghost Means = { specs.IsCorrected };
+    ghost kind = { 92 };
+
+    fn mark() -> u64 {
+        92
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.class.save(out);
+        self.curve.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Corrected, usize)> {
+        match <(usize, Fitted)>::load(from, at) {
+            None => None,
+            Some(((class, curve), end)) => Some((Corrected { class, curve }, end)),
+        }
+    }
+}
+
+impl<M: Saved + Drop> Saved for Calibrated<M> {
+    ghost Means = { λ words value. specs.Both M-Saved.Means specs.IsAllCorrected words value.model value.curves };
+    ghost kind = { specs.mix 93 M-Saved.kind };
+
+    fn mark() -> u64 {
+        mix(93, M::mark())
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.model.save(out);
+        self.curves.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Calibrated<M>, usize)> {
+        match <(M, All<Corrected>)>::load(from, at) {
+            None => None,
+            Some(((model, curves), end)) => Some((Calibrated { model, curves }, end)),
         }
     }
 }
@@ -1446,6 +1780,626 @@ impl Saved for FullTo {
         match usize::load(from, at) {
             None => None,
             Some((width, end)) => Some((FullTo { width }, end)),
+        }
+    }
+}
+
+impl Saved for Sided {
+    ghost Means = { specs.IsSided };
+    ghost kind = { 63 };
+
+    fn mark() -> u64 {
+        63
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.width.save(out);
+        self.twice.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Sided, usize)> {
+        match <(usize, Vec<usize>)>::load(from, at) {
+            None => None,
+            Some(((width, twice), end)) => Some((Sided { width, twice }, end)),
+        }
+    }
+}
+
+// ---- Support vector machines
+
+impl Saved for Kernel {
+    ghost Means = { specs.IsKernel };
+    ghost kind = { 70 };
+
+    fn mark() -> u64 {
+        70
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        match self {
+            Kernel::Linear => out.push(0),
+            Kernel::Rbf(gamma) => {
+                out.push(1);
+                gamma.save(out);
+            }
+            Kernel::Polynomial(gamma, shift, degree) => {
+                out.push(2);
+                gamma.save(out);
+                shift.save(out);
+                degree.save(out);
+            }
+        }
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Kernel, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        if from[at] == 0 {
+            return Some((Kernel::Linear, at + 1));
+        }
+        if from[at] == 1 {
+            return match F::load(from, at + 1) {
+                None => None,
+                Some((gamma, end)) => Some((Kernel::Rbf(gamma), end)),
+            };
+        }
+        match <(F, (F, usize))>::load(from, at + 1) {
+            None => None,
+            Some(((gamma, (shift, degree)), end)) => Some((Kernel::Polynomial(gamma, shift, degree), end)),
+        }
+    }
+}
+
+impl Saved for Machine {
+    ghost Means = { specs.IsMachine };
+    ghost kind = { 71 };
+
+    fn mark() -> u64 {
+        71
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.kernel.save(out);
+        self.width.save(out);
+        self.supports.save(out);
+        self.owns.save(out);
+        self.coefs.save(out);
+        self.bases.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Machine, usize)> {
+        match <(Kernel, (usize, (Vec<Vec<F>>, (Vec<F>, (Vec<Vec<F>>, Vec<F>)))))>::load(from, at) {
+            None => None,
+            Some(((kernel, (width, (supports, (owns, (coefs, bases))))), end)) => Some((Machine { kernel, width, supports, owns, coefs, bases }, end)),
+        }
+    }
+}
+
+impl Saved for Voters {
+    ghost Means = { specs.IsVoters };
+    ghost kind = { 72 };
+
+    fn mark() -> u64 {
+        72
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.machine.save(out);
+        self.classes.save(out);
+        self.pairs.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Voters, usize)> {
+        match <(Machine, (usize, (Vec<(usize, usize)>, usize)))>::load(from, at) {
+            None => None,
+            Some(((machine, (classes, (pairs, threads))), end)) => Some((Voters { machine, classes, pairs, threads }, end)),
+        }
+    }
+}
+
+impl Saved for SupportCurve {
+    ghost Means = { specs.IsSupportCurve };
+    ghost kind = { 73 };
+
+    fn mark() -> u64 {
+        73
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.machine.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(SupportCurve, usize)> {
+        match <(Machine, usize)>::load(from, at) {
+            None => None,
+            Some(((machine, threads), end)) => Some((SupportCurve { machine, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Margins {
+    ghost Means = { specs.IsMargins };
+    ghost kind = { 74 };
+
+    fn mark() -> u64 {
+        74
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.lines.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Margins, usize)> {
+        match <(Vec<Linear>, usize)>::load(from, at) {
+            None => None,
+            Some(((lines, threads), end)) => Some((Margins { lines, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Tube {
+    ghost Means = { specs.IsTube };
+    ghost kind = { 75 };
+
+    fn mark() -> u64 {
+        75
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.line.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Tube, usize)> {
+        match Linear::load(from, at) {
+            None => None,
+            Some((line, end)) => Some((Tube { line }, end)),
+        }
+    }
+}
+
+// ---- Changes learned from targets or ranks, mixtures, outliers and other lines
+
+impl Saved for Chosen {
+    ghost Means = { specs.IsChosen };
+    ghost kind = { 100 };
+
+    fn mark() -> u64 {
+        100
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.places.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Chosen, usize)> {
+        match <Vec<usize>>::load(from, at) {
+            None => None,
+            Some((places, end)) => Some((Chosen { places }, end)),
+        }
+    }
+}
+
+impl Saved for RankCurve {
+    ghost Means = { specs.IsRankCurve };
+    ghost kind = { 101 };
+
+    fn mark() -> u64 {
+        101
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.values.save(out);
+        self.lows.save(out);
+        self.highs.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(RankCurve, usize)> {
+        match <(Vec<F>, (Vec<F>, Vec<F>))>::load(from, at) {
+            None => None,
+            Some(((values, (lows, highs)), end)) => Some((RankCurve { values, lows, highs }, end)),
+        }
+    }
+}
+
+impl Saved for Ranked {
+    ghost Means = { specs.IsRanked };
+    ghost kind = { 102 };
+
+    fn mark() -> u64 {
+        102
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.curves.save(out);
+        self.normal.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Ranked, usize)> {
+        match <(Vec<RankCurve>, (bool, usize))>::load(from, at) {
+            None => None,
+            Some(((curves, (normal, threads)), end)) => Some((Ranked { curves, normal, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Binning {
+    ghost Means = { specs.IsBinning };
+    ghost kind = { 103 };
+
+    fn mark() -> u64 {
+        103
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.borders.save(out);
+        self.marks.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Binning, usize)> {
+        match <(Vec<Vec<F>>, bool)>::load(from, at) {
+            None => None,
+            Some(((borders, marks), end)) => Some((Binning { borders, marks }, end)),
+        }
+    }
+}
+
+impl Saved for PowerShape {
+    ghost Means = { specs.IsPowerShape };
+    ghost kind = { 104 };
+
+    fn mark() -> u64 {
+        104
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.power.save(out);
+        self.middle.save(out);
+        self.scale.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(PowerShape, usize)> {
+        match <(F, (F, F))>::load(from, at) {
+            None => None,
+            Some(((power, (middle, scale)), end)) => Some((PowerShape { power, middle, scale }, end)),
+        }
+    }
+}
+
+impl Saved for Powered {
+    ghost Means = { specs.IsPowered };
+    ghost kind = { 105 };
+
+    fn mark() -> u64 {
+        105
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.shapes.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Powered, usize)> {
+        match <(Vec<PowerShape>, usize)>::load(from, at) {
+            None => None,
+            Some(((shapes, threads), end)) => Some((Powered { shapes, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Encoder {
+    ghost Means = { specs.IsEncoder };
+    ghost kind = { 106 };
+
+    fn mark() -> u64 {
+        106
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.values.save(out);
+        self.tables.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Encoder, usize)> {
+        match <(Vec<F>, Vec<Vec<F>>)>::load(from, at) {
+            None => None,
+            Some(((values, tables), end)) => Some((Encoder { values, tables }, end)),
+        }
+    }
+}
+
+impl Saved for Encoded {
+    ghost Means = { specs.IsEncoded };
+    ghost kind = { 107 };
+
+    fn mark() -> u64 {
+        107
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.encoders.save(out);
+        self.slots.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Encoded, usize)> {
+        match <(Vec<Encoder>, usize)>::load(from, at) {
+            None => None,
+            Some(((encoders, slots), end)) => Some((Encoded { encoders, slots }, end)),
+        }
+    }
+}
+
+impl Saved for FillByNearest {
+    ghost Means = { specs.IsFillByNearest };
+    ghost kind = { 108 };
+
+    fn mark() -> u64 {
+        108
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.k.save(out);
+        self.by_distance.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(FillByNearest, usize)> {
+        match <(usize, (bool, usize))>::load(from, at) {
+            None => None,
+            Some(((k, (by_distance, threads)), end)) => Some((FillByNearest { k, by_distance, threads }, end)),
+        }
+    }
+}
+
+impl Saved for FilledByNearest {
+    ghost Means = { specs.IsFilledByNearest };
+    ghost kind = { 109 };
+
+    fn mark() -> u64 {
+        109
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.cols.save(out);
+        self.marks.save(out);
+        self.means.save(out);
+        self.size.save(out);
+        self.by.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(FilledByNearest, usize)> {
+        match <(Vec<Vec<F>>, (Vec<Vec<F>>, (Vec<F>, (usize, FillByNearest))))>::load(from, at) {
+            None => None,
+            Some(((cols, (marks, (means, (size, by)))), end)) => Some((FilledByNearest { cols, marks, means, size, by }, end)),
+        }
+    }
+}
+
+impl Saved for Part {
+    ghost Means = { specs.IsPart };
+    ghost kind = { 110 };
+
+    fn mark() -> u64 {
+        110
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.share.save(out);
+        self.center.save(out);
+        self.covariance.save(out);
+        self.whitening.save(out);
+        self.height.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Part, usize)> {
+        match <(F, (Vec<F>, (Vec<Vec<F>>, (Vec<Vec<F>>, F))))>::load(from, at) {
+            None => None,
+            Some(((share, (center, (covariance, (whitening, height)))), end)) => Some((Part { share, center, covariance, whitening, height }, end)),
+        }
+    }
+}
+
+impl Saved for Shape {
+    ghost Means = { specs.IsShape };
+    ghost kind = { 111 };
+
+    fn mark() -> u64 {
+        111
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(match self {
+            Shape::Full => 0,
+            Shape::Diagonal => 1,
+        });
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Shape, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        Some((if from[at] == 0 { Shape::Full } else { Shape::Diagonal }, at + 1))
+    }
+}
+
+impl Saved for Mixture {
+    ghost Means = { specs.IsMixture };
+    ghost kind = { 112 };
+
+    fn mark() -> u64 {
+        112
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.parts.save(out);
+        self.shape.save(out);
+        self.width.save(out);
+        self.measure.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Mixture, usize)> {
+        match <(Vec<Part>, (Shape, (usize, (F, usize))))>::load(from, at) {
+            None => None,
+            Some(((parts, (shape, (width, (measure, threads)))), end)) => Some((Mixture { parts, shape, width, measure, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Bar {
+    ghost Means = { specs.IsBar };
+    ghost kind = { 113 };
+
+    fn mark() -> u64 {
+        113
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.at.save(out);
+        self.closed.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Bar, usize)> {
+        match <(F, bool)>::load(from, at) {
+            None => None,
+            Some(((at, closed), end)) => Some((Bar { at, closed }, end)),
+        }
+    }
+}
+
+impl Saved for Isolated {
+    ghost Means = { specs.IsIsolated };
+    ghost kind = { 114 };
+
+    fn mark() -> u64 {
+        114
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.forest.save(out);
+        self.bar.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Isolated, usize)> {
+        match <(Forest, (Bar, usize))>::load(from, at) {
+            None => None,
+            Some(((forest, (bar, threads)), end)) => Some((Isolated { forest, bar, threads }, end)),
+        }
+    }
+}
+
+impl Saved for Local {
+    ghost Means = { specs.IsLocal };
+    ghost kind = { 115 };
+
+    fn mark() -> u64 {
+        115
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.rows.save(out);
+        self.ends.save(out);
+        self.densities.save(out);
+        self.factors.save(out);
+        self.bar.save(out);
+        self.k.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Local, usize)> {
+        match <(Vec<Vec<F>>, (Vec<F>, (Vec<F>, (Vec<F>, (Bar, (usize, usize))))))>::load(from, at) {
+            None => None,
+            Some(((rows, (ends, (densities, (factors, (bar, (k, threads)))))), end)) => Some((Local { rows, ends, densities, factors, bar, k, threads }, end)),
+        }
+    }
+}
+
+impl Saved for LogLine {
+    ghost Means = { specs.IsLogLine };
+    ghost kind = { 116 };
+
+    fn mark() -> u64 {
+        116
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.line.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(LogLine, usize)> {
+        match Linear::load(from, at) {
+            None => None,
+            Some((line, end)) => Some((LogLine { line }, end)),
+        }
+    }
+}
+
+impl Saved for Steady {
+    ghost Means = { specs.IsSteady };
+    ghost kind = { 117 };
+
+    fn mark() -> u64 {
+        117
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.line.save(out);
+        self.scale.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Steady, usize)> {
+        match <(Linear, F)>::load(from, at) {
+            None => None,
+            Some(((line, scale), end)) => Some((Steady { line, scale }, end)),
+        }
+    }
+}
+
+impl Saved for QuantileLine {
+    ghost Means = { specs.IsQuantileLine };
+    ghost kind = { 118 };
+
+    fn mark() -> u64 {
+        118
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.line.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(QuantileLine, usize)> {
+        match Linear::load(from, at) {
+            None => None,
+            Some((line, end)) => Some((QuantileLine { line }, end)),
+        }
+    }
+}
+
+impl Saved for SpotProjection {
+    ghost Means = { specs.IsSpotProjection };
+    ghost kind = { 119 };
+
+    fn mark() -> u64 {
+        119
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.lines.save(out);
+        self.lengths.save(out);
+        self.variances.save(out);
+        self.total.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(SpotProjection, usize)> {
+        match <(Vec<Linear>, (Vec<F>, (Vec<F>, (F, usize))))>::load(from, at) {
+            None => None,
+            Some(((lines, (lengths, (variances, (total, threads)))), end)) => Some((SpotProjection { lines, lengths, variances, total, threads }, end)),
         }
     }
 }

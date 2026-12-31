@@ -1,0 +1,95 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.columns.specs use beside, beside_map
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs.Tables use table, table_done
+from Rattle.teams.crate.needs use
+    impl-Transform-for-NumberOf-M-transform_all-returns-goal,
+    impl-Transform-for-ClassOf-M-transform_all-returns-goal,
+    impl-Transform-for-ChancesOf-M-transform_all-returns-goal,
+    impl-Transform-for-ChanceOf-M-transform_all-returns-goal,
+    impl-Transform-for-Both-A-B-transform_all-returns-goal,
+    impl-Transform-for-All-M-transform_all-returns-goal,
+    impl-Chances-for-Voted-T-chances_all-returns-goal,
+    impl-Predictor-for-Voted-T-predict_all-returns-goal,
+    impl-Predictor-for-Averaged-T-predict_all-returns-goal
+use Rattle.teams.specs as specs
+from Rattle.teams.specs.Steps use maps_done, side_by_side
+from RattleGenerated.Prelude use length, ◌++◌, ◌∷◌, ◌≡◌, ℕ
+from RattleIeee.Float use Float
+from std.List use List, [], append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub impl-Transform-for-NumberOf-M-transform_all-returns {𝓁} : impl-Transform-for-NumberOf-M-transform_all-returns-goal {𝓁}
+impl-Transform-for-NumberOf-M-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let g : Float → List Float = λ x. x ∷ [] in
+  maps_done (generics.M-Predictor.answer it.model) g known.loop-one.out known.loop-one.one-iterator known.predict_all-answers.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-one.invariant known.predict_all-answers.ensures.value
+
+pub impl-Transform-for-ClassOf-M-transform_all-returns {𝓁} : impl-Transform-for-ClassOf-M-transform_all-returns-goal {𝓁}
+impl-Transform-for-ClassOf-M-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let g : ℕ → List Float = specs.marked it.classes in
+  maps_done (generics.M-Predictor.answer it.model) g known.loop-one.out known.loop-one.one-iterator known.predict_all-answers.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-one.invariant known.predict_all-answers.ensures.value
+
+pub impl-Transform-for-ChancesOf-M-transform_all-returns {𝓁} : impl-Transform-for-ChancesOf-M-transform_all-returns-goal {𝓁}
+impl-Transform-for-ChancesOf-M-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let g : List Float → List Float = specs.exactly it.classes in
+  maps_done (generics.M-Chances.chances it.model) g known.loop-one.out known.loop-one.one-iterator known.chances_all-answers.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-one.invariant known.chances_all-answers.ensures.value
+
+pub impl-Transform-for-ChanceOf-M-transform_all-returns {𝓁} : impl-Transform-for-ChanceOf-M-transform_all-returns-goal {𝓁}
+impl-Transform-for-ChanceOf-M-transform_all-returns generics known =
+  let it = known.args.self.now in
+  let g : List Float → List Float = λ xs. specs.item it.class xs ∷ [] in
+  maps_done (generics.M-Chances.chances it.model) g known.loop-one.out known.loop-one.one-iterator known.chances_all-answers.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-one.invariant known.chances_all-answers.ensures.value
+
+pub impl-Transform-for-Both-A-B-transform_all-returns {𝓁} : impl-Transform-for-Both-A-B-transform_all-returns-goal {𝓁}
+impl-Transform-for-Both-A-B-transform_all-returns generics known =
+  let first = generics.A-Transform.changed known.args.self.now.first in
+  let second = generics.B-Transform.changed known.args.self.now.second in
+  let rows = known.args.rows.now in
+  known.beside.ensures.value
+    ∙ (λ k. beside ((known.deref.ensures.value ∙ known.transform_all.ensures.value) k) ((known.deref-2.ensures.value ∙ known.transform_all-2.ensures.value) k))
+    ∙ beside_map first second rows
+
+pub impl-Transform-for-All-M-transform_all-returns {𝓁} : impl-Transform-for-All-M-transform_all-returns-goal {𝓁}
+impl-Transform-for-All-M-transform_all-returns generics known =
+  let models = known.args.self.now.models in
+  let changed = generics.M-Transform.changed in
+  let rows = known.args.rows.now in
+  let one : generics.M.Value → List (List Float) = λ model. map (changed model) rows in
+  let lines : List (List (List Float)) → ℕ → List Float = λ parts i. specs.joined_lines i parts in
+  let parts : known.loop-model.parts ≡ map one models =
+    sym (append-nil known.loop-model.parts) ∙ ap (λ l. known.loop-model.parts ++ map one l) (sym (let e : known.loop-model.model-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in e)) ∙ known.loop-model.invariant in
+  sym (table_done (lines known.loop-model.parts) known.loop-i.out known.loop-i.i (length rows) (grind only (known.loop-i-test.is, known.len-3.ensures.value)))
+    ∙ known.loop-i.invariant ∙ ap (λ p. table (lines p) (length rows)) parts ∙ side_by_side changed models rows
+
+pub impl-Chances-for-Voted-T-chances_all-returns {𝓁} : impl-Chances-for-Voted-T-chances_all-returns-goal {𝓁}
+impl-Chances-for-Voted-T-chances_all-returns generics known =
+  let it = known.args.self.now in
+  let g : List Float → List Float = specs.shares it.weights it.classes in
+  maps_done (generics.T-Transform.changed it.members) g known.loop-row.out known.loop-row.row-iterator known.transform_all-said.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-row.invariant known.transform_all-said.ensures.value
+
+pub impl-Predictor-for-Voted-T-predict_all-returns {𝓁} : impl-Predictor-for-Voted-T-predict_all-returns-goal {𝓁}
+impl-Predictor-for-Voted-T-predict_all-returns generics known =
+  let it = known.args.self.now in
+  let g : List Float → ℕ = λ row. specs.argmax (specs.shares it.weights it.classes row) in
+  maps_done (generics.T-Transform.changed it.members) g known.loop-row.out known.loop-row.row-iterator known.transform_all-said.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-row.invariant known.transform_all-said.ensures.value
+
+pub impl-Predictor-for-Averaged-T-predict_all-returns {𝓁} : impl-Predictor-for-Averaged-T-predict_all-returns-goal {𝓁}
+impl-Predictor-for-Averaged-T-predict_all-returns generics known =
+  let it = known.args.self.now in
+  let g : List Float → Float = λ row. specs.share it.weights 1 row 0 in
+  maps_done (generics.T-Transform.changed it.members) g known.loop-row.out known.loop-row.row-iterator known.transform_all-said.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-row.invariant known.transform_all-said.ensures.value
+

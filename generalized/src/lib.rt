@@ -1,0 +1,719 @@
+//! Lines whose heights aren't the means of the targets themselves: generalized linear models with a logarithm between them,
+//! for counts and for amounts, as scikit-learn's `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor`, and a line that
+//! doesn't mind outliers, as its `HuberRegressor`.
+//!
+//! All of them minimize a convex loss by Newton's method, starting from the fit of a sample if there are many rows. A step is
+//! halved until the loss doesn't rise. Second derivatives take the longest, so they are computed anew only if they don't serve
+//! well any more. Else they are changed to fit how the slope changed, as BFGS does. Each round looks at the rows anew, and the learning ends once the slope of the loss is flat there. So a model is returned
+//! only if its slope, computed from the rows and the model itself, is within the tolerance.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{copied, improved, inverse, is_flat, plus, plus_scaled, product, times, zeros};
+use batches::{BLOCK, all_added, all_products, block_count, exps, rows_part, sums_along, with_column, with_last};
+use linear::{Linear, constant, front, grown, penalized, sampled, sampled_items, scores, stride};
+use math::{F, dot, item, ln, part, sum};
+use model::{Estimator, Predictor, Weighted};
+use parallel::Job;
+use weighing::usable;
+
+/// How the targets of rows with the same mean scatter.
+#[derive(Clone, Copy)]
+pub enum Family {
+    /// Like counts: their variance is their mean. No target may be negative.
+    Poisson,
+    /// Like amounts and durations: their standard deviation is in proportion to their mean. All targets have to be above 0.
+    Gamma,
+    /// Their variance is in proportion to this power of their mean, which has to be between 1 and 2. This suits totals that
+    /// are often 0, like the claims of an insurance. No target may be negative.
+    Tweedie(F),
+}
+
+/// What is minimized.
+#[derive(Clone, Copy)]
+enum Loss {
+    Log(Family),
+    Huber(F),
+}
+
+/// How much the variance grows with the mean.
+fn power(family: Family) -> F
+    ensures { result ≡ specs.power family }
+{
+    match family {
+        Family::Poisson => F::new(1.0),
+        Family::Gamma => F::new(2.0),
+        Family::Tweedie(power) => power,
+    }
+}
+
+/// Whether a target may come from this family.
+fn is_possible(family: Family, target: F) -> bool
+    ensures { result ≡ specs.is_possible family target }
+{
+    match family {
+        Family::Poisson => F::new(0.0) <= target,
+        Family::Gamma => F::new(0.0) < target,
+        Family::Tweedie(power) => (F::new(0.0) <= target) & (F::new(1.0) < power) & (power < F::new(2.0)),
+    }
+}
+
+fn all_possible(family: Family, targets: &[F]) -> bool
+    ensures { result ≡ specs.all_possible family targets.now }
+{
+    for &target in targets {
+        if !is_possible(family, target) {
+            return false;
+        }
+    }
+    true
+}
+
+// ---- What each row adds
+
+/// A number added to each item.
+fn raised(xs: &[F], height: F) -> Vec<F>
+    ensures { result ≡ map (specs.raised_one height) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x + height);
+    }
+    out
+}
+
+/// The exponential of some times each height.
+fn powers(factor: F, heights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.powers factor heights.now }
+{
+    if factor == F::new(0.0) { constant(1.0, heights.len()) } else { exps(&grown(factor, heights)) }
+}
+
+/// The loss of a row, up to what doesn't depend on the height. `low` is `e` to the height times 1 less the power, and `high`
+/// that times 2 less the power.
+fn log_loss(family: Family, target: F, height: F, low: F, high: F) -> F
+    ensures { result ≡ specs.log_loss family target height low high }
+{
+    match family {
+        Family::Poisson => high - target * height,
+        Family::Gamma => target * low + height,
+        Family::Tweedie(power) => high / (F::new(2.0) - power) + target * low / (power - F::new(1.0)),
+    }
+}
+
+fn log_losses(family: Family, targets: &[F], heights: &[F], lows: &[F], highs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.log_losses family targets.now heights.now lows.now highs.now }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    let mut i = 0;
+    while i < heights.len() {
+        out.push(log_loss(family, item(targets, i), item(heights, i), item(lows, i), item(highs, i)));
+        i += 1;
+    }
+    out
+}
+
+/// How fast the loss of each row falls as its height rises.
+fn log_falls(targets: &[F], lows: &[F], highs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.log_falls targets.now lows.now highs.now }
+{
+    let mut out = Vec::with_capacity(lows.len());
+    let mut i = 0;
+    while i < lows.len() {
+        out.push(item(targets, i) * item(lows, i) - item(highs, i));
+        i += 1;
+    }
+    out
+}
+
+/// How fast that changes.
+fn log_bends(power: F, targets: &[F], lows: &[F], highs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.log_bends power targets.now lows.now highs.now }
+{
+    let (high, low) = (F::new(2.0) - power, power - F::new(1.0));
+    let mut out = Vec::with_capacity(lows.len());
+    let mut i = 0;
+    while i < lows.len() {
+        out.push(high * item(highs, i) + low * (item(targets, i) * item(lows, i)));
+        i += 1;
+    }
+    out
+}
+
+/// How many scales each target is above the line.
+fn distances(targets: &[F], heights: &[F], scale: F) -> Vec<F>
+    ensures { result ≡ specs.distances targets.now heights.now scale }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    let mut i = 0;
+    while i < heights.len() {
+        out.push((item(targets, i) - item(heights, i)) / scale);
+        i += 1;
+    }
+    out
+}
+
+/// The square of a distance within `edge` scales. From there on it goes on as a line.
+fn huber(edge: F, distance: F) -> F
+    ensures { result ≡ specs.huber edge distance }
+{
+    if distance.abs() <= edge { distance * distance } else { F::new(2.0) * edge * distance.abs() - edge * edge }
+}
+
+fn huber_losses(edge: F, scale: F, distances: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.huber_loss edge scale) distances.now }
+{
+    let mut out = Vec::with_capacity(distances.len());
+    for &distance in distances {
+        out.push(scale + huber(edge, distance) * scale);
+    }
+    out
+}
+
+/// A distance, but not beyond the edge.
+fn held(edge: F, distance: F) -> F
+    ensures { result ≡ specs.held edge distance }
+{
+    let low = F::new(0.0) - edge;
+    if edge < distance {
+        edge
+    } else if distance < low {
+        low
+    } else {
+        distance
+    }
+}
+
+fn huber_falls(edge: F, distances: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.huber_fall edge) distances.now }
+{
+    let mut out = Vec::with_capacity(distances.len());
+    for &distance in distances {
+        out.push(F::new(2.0) * held(edge, distance));
+    }
+    out
+}
+
+/// How fast the loss of each row falls as the scale rises.
+fn scale_falls(edge: F, distances: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.scale_fall edge) distances.now }
+{
+    let mut out = Vec::with_capacity(distances.len());
+    for &distance in distances {
+        out.push(held(edge, distance) * held(edge, distance) - F::new(1.0));
+    }
+    out
+}
+
+fn huber_bends(edge: F, scale: F, distances: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.huber_bend edge scale) distances.now }
+{
+    let mut out = Vec::with_capacity(distances.len());
+    for &distance in distances {
+        out.push(if distance.abs() <= edge { F::new(2.0) / scale } else { F::new(0.0) });
+    }
+    out
+}
+
+// ---- Sums over the rows
+
+/// What some rows add to the loss, and to how fast it falls along each weight.
+#[derive(Drop)]
+struct Look {
+    loss: F,
+    falls: Vec<F>,
+}
+
+fn log_look(family: Family, rows: &[Vec<F>], width: usize, targets: &[F], shares: &[F], heights: &[F]) -> Look
+    ensures { result ≡ specs.log_look family rows.now width targets.now shares.now heights.now }
+{
+    let power = power(family);
+    let lows = powers(F::new(1.0) - power, heights);
+    let highs = powers(F::new(2.0) - power, heights);
+    Look {
+        loss: dot(shares, &log_losses(family, targets, heights, &lows, &highs)),
+        falls: sums_along(rows, width, &times(shares, &log_falls(targets, &lows, &highs))),
+    }
+}
+
+/// The same for the loss of Huber, where the scale comes after the intercept. No scale of 0 or less is any good.
+fn huber_look(edge: F, scale: F, rows: &[Vec<F>], width: usize, shares: &[F], distances: &[F]) -> Look
+    ensures { result ≡ specs.huber_look edge scale rows.now width shares.now distances.now }
+{
+    Look {
+        loss: if F::new(0.0) < scale { dot(shares, &huber_losses(edge, scale, distances)) } else { F::new(f64::INFINITY) },
+        falls: with_last(sums_along(rows, width, &times(shares, &huber_falls(edge, distances))), dot(shares, &scale_falls(edge, distances))),
+    }
+}
+
+fn block_look(loss: Loss, rows: &[Vec<F>], width: usize, targets: &[F], shares: &[F], weights: &[F]) -> Look
+    ensures { result ≡ specs.block_look loss rows.now width targets.now shares.now weights.now }
+{
+    let heights = scores(rows, weights, width);
+    match loss {
+        Loss::Log(family) => log_look(family, rows, width, targets, shares, &heights),
+        Loss::Huber(edge) => {
+            let scale = item(weights, width.wrapping_add(1));
+            huber_look(edge, scale, rows, width, shares, &distances(targets, &heights, scale))
+        }
+    }
+}
+
+/// The second derivatives, on the diagonal and above it.
+fn log_products(family: Family, rows: &[Vec<F>], width: usize, targets: &[F], shares: &[F], heights: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.log_products family rows.now width targets.now shares.now heights.now }
+{
+    let power = power(family);
+    let lows = powers(F::new(1.0) - power, heights);
+    let highs = powers(F::new(2.0) - power, heights);
+    all_products(rows, width, &times(shares, &log_bends(power, targets, &lows, &highs)))
+}
+
+fn huber_products(edge: F, scale: F, rows: &[Vec<F>], width: usize, shares: &[F], distances: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.huber_products edge scale rows.now width shares.now distances.now }
+{
+    let bends = times(shares, &huber_bends(edge, scale, distances));
+    let turns = times(&bends, distances);
+    with_column(&all_products(rows, width, &bends), &with_last(sums_along(rows, width, &turns), dot(&turns, distances)))
+}
+
+fn block_products(loss: Loss, rows: &[Vec<F>], width: usize, targets: &[F], shares: &[F], weights: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.block_products loss rows.now width targets.now shares.now weights.now }
+{
+    let heights = scores(rows, weights, width);
+    match loss {
+        Loss::Log(family) => log_products(family, rows, width, targets, shares, &heights),
+        Loss::Huber(edge) => {
+            let scale = item(weights, width.wrapping_add(1));
+            huber_products(edge, scale, rows, width, shares, &distances(targets, &heights, scale))
+        }
+    }
+}
+
+/// What a fit is about, but for the rows.
+#[derive(Drop)]
+struct Work {
+    loss: Loss,
+    width: usize,
+    /// For each weight, how much its square costs, times 2.
+    penalties: Vec<F>,
+    /// For each weight, the largest slope there may be.
+    bounds: Vec<F>,
+    threads: usize,
+}
+
+/// The rows, and how much each counts.
+#[derive(Drop)]
+struct Looking<'a> {
+    work: &'a Work,
+    rows: &'a [Vec<F>],
+    targets: &'a [F],
+    shares: &'a [F],
+    weights: &'a [F],
+}
+
+impl Job for Looking<'_> {
+    type Out = Look;
+
+    ghost made = { λ it b. specs.look_at it.work.now it.rows.now it.targets.now it.shares.now it.weights.now b };
+
+    #[partial]
+    fn make(&self, b: usize) -> Look {
+        let start = b.wrapping_mul(BLOCK);
+        let end = start.wrapping_add(BLOCK);
+        let (targets, shares) = (part(self.targets, start, end), part(self.shares, start, end));
+        block_look(self.work.loss, rows_part(self.rows, start, end), self.work.width, targets, shares, self.weights)
+    }
+}
+
+#[derive(Drop)]
+struct Bending<'a> {
+    work: &'a Work,
+    rows: &'a [Vec<F>],
+    targets: &'a [F],
+    shares: &'a [F],
+    weights: &'a [F],
+}
+
+impl Job for Bending<'_> {
+    type Out = Vec<Vec<F>>;
+
+    ghost made = { λ it b. specs.products_at it.work.now it.rows.now it.targets.now it.shares.now it.weights.now b };
+
+    #[partial]
+    fn make(&self, b: usize) -> Vec<Vec<F>> {
+        let start = b.wrapping_mul(BLOCK);
+        let end = start.wrapping_add(BLOCK);
+        let (targets, shares) = (part(self.targets, start, end), part(self.shares, start, end));
+        block_products(self.work.loss, rows_part(self.rows, start, end), self.work.width, targets, shares, self.weights)
+    }
+}
+
+fn added(looks: Vec<Look>, size: usize) -> Look
+    ensures { result ≡ specs.add_looks (specs.no_look size) looks }
+{
+    let mut out = Look { loss: F::new(0.0), falls: zeros(size) };
+    for some in &looks {
+        out = Look { loss: out.loss + some.loss, falls: plus(&out.falls, &some.falls) };
+    }
+    out
+}
+
+/// The loss at some weights and how fast it falls along each of them, with the penalties.
+fn look(work: &Work, rows: &[Vec<F>], targets: &[F], shares: &[F], weights: &[F]) -> Look
+    ensures { result ≡ specs.look work.now rows.now targets.now shares.now weights.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let looking = Looking { work, rows, targets, shares, weights };
+    let all = added(parallel::run(&looking, block_count(rows.len()), work.threads), work.penalties.len());
+    Look {
+        loss: all.loss + F::new(0.5) * dot(&times(&work.penalties, weights), weights),
+        falls: penalized(&all.falls, &work.penalties, weights),
+    }
+}
+
+/// The inverse of the second derivatives at some weights. It turns slopes into the step of Newton's method.
+fn inverse_at(work: &Work, rows: &[Vec<F>], targets: &[F], shares: &[F], weights: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.inverse_at work.now rows.now targets.now shares.now weights.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let bending = Bending { work, rows, targets, shares, weights };
+    let all = all_added(parallel::run(&bending, block_count(rows.len()), work.threads), work.penalties.len());
+    inverse(&all, &work.penalties)
+}
+
+/// Whether a loss is no greater than another one, except for rounding.
+fn is_no_worse(loss: F, before: F) -> bool
+    ensures { result ≡ specs.is_no_worse loss before }
+{
+    loss <= before + before.abs() * F::new(1e-12)
+}
+
+/// Whether some slopes are at most about a third of others.
+fn is_much_flatter(falls: &[F], before: &[F]) -> bool
+    ensures { result ≡ specs.is_much_flatter falls.now before.now }
+{
+    dot(falls, falls) <= dot(before, before) * F::new(0.1)
+}
+
+/// Some weights, and about the inverse of the second derivatives there. It is empty if it isn't known.
+#[derive(Drop)]
+struct Place {
+    weights: Vec<F>,
+    inverse: Vec<Vec<F>>,
+}
+
+/// The inverse after a step along which the slope changed. Where the loss is convex, `is_right` holds, up to rounding.
+fn renewed(inverse: Vec<Vec<F>>, step: &[F], change: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.renewed inverse step.now change.now }
+{
+    let is_right = F::new(0.0) < dot(step, change);
+    let mut inverse = inverse;
+    if is_right {
+        improved(&mut inverse, step, change);
+    }
+    inverse
+}
+
+/// Goes on from some weights until the slope is flat, for at most `rounds` rounds.
+fn settle(work: &Work, rows: &[Vec<F>], targets: &[F], shares: &[F], start: Place, rounds: usize) -> Option<Place>
+    ensures { result ≡ specs.settled work.now rows.now targets.now shares.now start rounds }
+    ensures flat { (found : _) → result ≡ Some found → specs.Flat work.now rows.now targets.now shares.now found.weights }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Place { weights, inverse } = start;
+    let mut weights = weights;
+    let mut inverse = inverse;
+    let mut seen = look(work, rows, targets, shares, &weights);
+    let mut is_old = inverse.len() == 0;
+    let mut far = F::new(1.0);
+    let mut left = rounds;
+    while 0 < left {
+        if is_flat(&seen.falls, &work.bounds) {
+            return Some(Place { weights, inverse });
+        }
+        if is_old {
+            inverse = inverse_at(work, rows, targets, shares, &weights);
+        }
+        let step = grown(far, &product(&inverse, &seen.falls));
+        let next = plus(&weights, &step);
+        let there = look(work, rows, targets, shares, &next);
+        if is_no_worse(there.loss, seen.loss) {
+            is_old = !is_much_flatter(&there.falls, &seen.falls);
+            inverse = renewed(inverse, &step, &plus_scaled(&seen.falls, F::new(-1.0), &there.falls));
+            weights = next;
+            seen = there;
+            far = F::new(1.0);
+        } else {
+            is_old = false;
+            far = far * F::new(0.5);
+        }
+        left -= 1;
+    }
+    None
+}
+
+/// Some times each item of a matrix.
+fn all_grown(factor: F, rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.grown factor) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(grown(factor, row));
+    }
+    out
+}
+
+/// Where to start: at the fit of each `step`-th row, or at `first` if that has none.
+fn warm(work: &Work, rows: &[Vec<F>], targets: &[F], shares: &[F], step: usize, first: Vec<F>, rounds: usize) -> Place
+    ensures { result ≡ specs.warm work.now rows.now targets.now shares.now step first rounds }
+    total_if { 2 < this-call.lock_limit }
+{
+    let some = sampled_items(shares, step);
+    let start = Place { weights: copied(&first), inverse: Vec::new() };
+    match settle(work, &sampled(rows, step), &sampled_items(targets, step), &some, start, rounds) {
+        None => Place { weights: first, inverse: Vec::new() },
+        Some(near) => {
+            let inverse = all_grown(sum(&some) / sum(shares), &near.inverse);
+            Place { weights: near.weights, inverse }
+        }
+    }
+}
+
+// ---- The models
+
+/// `PoissonRegressor`, `GammaRegressor` or `TweedieRegressor`: a model whose logarithm is a line.
+///
+/// It minimizes half the mean deviance of the targets plus `alpha` times half the sum of the squared weights. The intercept
+/// has no penalty. There is no model if after `rounds` rounds some slope is still above the tolerance, if a target can't come
+/// from the family, or if there isn't one target for each row.
+#[derive(Clone, Copy)]
+pub struct LogRegressor {
+    pub family: Family,
+    pub alpha: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// Answers with `e` to the height of a line.
+#[derive(Drop)]
+pub struct LogLine {
+    pub line: Linear,
+}
+
+impl Predictor for LogLine {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. specs.curve it.line row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        exps(&self.line.predict_all(rows))
+    }
+}
+
+/// A number for each weight, and `last` for those that come after them.
+fn for_weights(x: F, width: usize, last: F, more: usize) -> Vec<F>
+    ensures { result ≡ specs.for_weights x width last more }
+{
+    let mut out = constant(x, width);
+    let mut i = 0;
+    while i < more {
+        out.push(last);
+        i += 1;
+    }
+    out
+}
+
+/// The mean, where each number counts as much as its share.
+fn mean_by(shares: &[F], xs: &[F]) -> F
+    ensures { result ≡ specs.mean_by shares.now xs.now }
+{
+    dot(shares, xs) / sum(shares)
+}
+
+/// How many threads to use. Little work isn't worth one.
+fn work_threads(threads: usize, size: usize) -> usize
+    ensures { result ≡ specs.work_threads threads size }
+{
+    let most = 1 + size / 2048;
+    if most < threads { most } else { threads }
+}
+
+fn line_of(weights: &[F], width: usize) -> Linear
+    ensures { result ≡ specs.line_of weights.now width }
+{
+    Linear { weights: front(weights, width), intercept: item(weights, width) }
+}
+
+impl LogRegressor {
+    fn work(&self, total: F, width: usize, rows: usize) -> Work
+        ensures { result ≡ specs.log_work self.now total width rows }
+    {
+        Work {
+            loss: Loss::Log(self.family),
+            width,
+            penalties: for_weights(self.alpha * total, width, 0.0, 1),
+            bounds: for_weights(self.tolerance * total, width, self.tolerance * total, 1),
+            threads: work_threads(self.threads, rows),
+        }
+    }
+
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize) -> Option<LogLine>
+        ensures { result ≡ specs.log_fit self.now rows.now targets.now shares.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if (targets.len() != rows.len()) | !all_possible(self.family, targets) {
+            return None;
+        }
+        let step = stride(rows.len(), width.wrapping_add(1));
+        let first = for_weights(0.0, width, ln(mean_by(shares, targets)), 1);
+        let start = if 1 < step {
+            warm(&self.work(sum(&sampled_items(shares, step)), width, 0), rows, targets, shares, step, first, self.rounds)
+        } else {
+            Place { weights: first, inverse: Vec::new() }
+        };
+        match settle(&self.work(sum(shares), width, rows.len()), rows, targets, shares, start, self.rounds) {
+            None => None,
+            Some(found) => Some(LogLine { line: line_of(&found.weights, width) }),
+        }
+    }
+}
+
+impl Estimator for LogRegressor {
+    type Item = F;
+    type Target = F;
+    type Model = LogLine;
+
+    ghost learned = { λ it rows targets width. specs.log_fit it rows targets (specs.constant specs.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<LogLine>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for LogRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (specs.usable weights (length targets)) (specs.log_fit it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<LogLine>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, weights, width)
+    }
+}
+
+/// `HuberRegressor`: a line for targets of which some are far off.
+///
+/// It learns the scale of the usual distances along with the line. A target within `edge` scales of the line counts by the
+/// square of its distance, and one further off only by the distance itself. `alpha` times the sum of the squared weights is
+/// added. The intercept has no penalty.
+///
+/// There is no model if after `rounds` rounds some slope is still above the tolerance, as when the line goes through so many
+/// targets that the best scale is 0, or if there isn't one target for each row.
+#[derive(Clone, Copy)]
+pub struct HuberRegressor {
+    pub edge: F,
+    pub alpha: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// Answers with a line's height.
+#[derive(Drop)]
+pub struct Steady {
+    pub line: Linear,
+    /// What the distances of the targets were measured by.
+    pub scale: F,
+}
+
+impl Predictor for Steady {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. specs.prediction it.line.weights it.line.intercept row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        self.line.predict_all(rows)
+    }
+}
+
+/// The standard deviation.
+fn spread_by(shares: &[F], xs: &[F], mean: F) -> F
+    ensures { result ≡ specs.spread_by shares.now xs.now mean }
+{
+    let gaps = raised(xs, F::new(0.0) - mean);
+    mean_by(shares, &times(&gaps, &gaps)).sqrt()
+}
+
+impl HuberRegressor {
+    fn work(&self, width: usize, rows: usize) -> Work
+        ensures { result ≡ specs.huber_work self.now width rows }
+    {
+        Work {
+            loss: Loss::Huber(self.edge),
+            width,
+            penalties: for_weights(F::new(2.0) * self.alpha, width, 0.0, 2),
+            bounds: for_weights(self.tolerance, width, self.tolerance, 2),
+            threads: work_threads(self.threads, rows),
+        }
+    }
+
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize) -> Option<Steady>
+        ensures { result ≡ specs.huber_fit self.now rows.now targets.now shares.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if targets.len() != rows.len() {
+            return None;
+        }
+        let step = stride(rows.len(), width.wrapping_add(1));
+        let mean = mean_by(shares, targets);
+        let first = with_last(for_weights(0.0, width, mean, 1), spread_by(shares, targets, mean));
+        let start = if 1 < step { warm(&self.work(width, 0), rows, targets, shares, step, first, self.rounds) } else { Place { weights: first, inverse: Vec::new() } };
+        match settle(&self.work(width, rows.len()), rows, targets, shares, start, self.rounds) {
+            None => None,
+            Some(found) => Some(Steady { line: line_of(&found.weights, width), scale: item(&found.weights, width.wrapping_add(1)) }),
+        }
+    }
+}
+
+impl Estimator for HuberRegressor {
+    type Item = F;
+    type Target = F;
+    type Model = Steady;
+
+    ghost learned = { λ it rows targets width. specs.huber_fit it rows targets (specs.constant specs.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<Steady>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for HuberRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (specs.usable weights (length targets)) (specs.huber_fit it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<Steady>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, weights, width)
+    }
+}

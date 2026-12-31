@@ -1,0 +1,72 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.math.specs.Tables use Filled, over, table
+use Rattle.near_filling.crate.given as given
+use Rattle.near_filling.specs as specs
+from RattleGenerated.Prelude use [], length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from std.List use map
+
+abbrev pub add_gaps {𝓁} : given.add_gaps-given {𝓁, _}
+add_gaps = record {
+  short = λ now. Filled (specs.gap_added now.x now.col.now now.marks.now now.args.sums.old) now.sums.old now.args.sums.old now.i × (now.size ≡ length now.args.sums.old);
+  short-measure = λ now. now.size - now.i;
+  long = λ now. Filled (specs.gap_added now.x now.col.now now.marks.now now.args.sums.old) now.sums.old now.args.sums.old now.i × (now.size ≡ length now.args.sums.old);
+  long-measure = λ now. now.size - now.i;
+}
+
+abbrev pub reaches {𝓁} : given.reaches-given {𝓁, _}
+reaches = record {
+  loop-j = λ now. let width = length now.cols.now in
+    (specs.sums_from now.cols.now now.marks.now now.row.now now.j (width - now.j) now.sums
+      ≡ specs.sums_from now.cols.now now.marks.now now.row.now 0 width (specs.zeros now.size))
+    × (specs.seen_from now.marks.now now.row.now now.j (width - now.j) now.seen
+      ≡ specs.seen_from now.marks.now now.row.now 0 width (specs.zeros now.size));
+  loop-j-measure = λ now. length now.cols - now.j;
+  loop-i = λ now. let one = specs.reach_at now.width now.sums now.seen in now.out ++ over one now.i (now.size - now.i) ≡ table one now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
+
+abbrev pub donors {𝓁} : given.donors-given {𝓁, _}
+donors = record {
+  loop-reach = λ now.
+    (now.i + length now.reach-iterator ≡ length now.reaches.now)
+    × (specs.donors_from now.k now.marks.now now.best now.i now.reach-iterator ≡ specs.donors_from now.k now.marks.now [] 0 now.reaches.now);
+}
+
+abbrev pub mixed {𝓁} : given.mixed-given {𝓁, _}
+mixed = record {
+  loop-reach = λ now.
+    (now.shares ++ map (specs.share_of now.by_distance now.least) now.reach-iterator ≡ map (specs.share_of now.by_distance now.least) now.best.now)
+    × (now.values ++ map (specs.value_at now.col.now) now.reach-iterator ≡ map (specs.value_at now.col.now) now.best.now);
+}
+
+abbrev pub has_hole {𝓁} : given.has_hole-given {𝓁, _}
+has_hole = record {
+  loop-j = λ now. specs.has_hole now.row.now now.j (now.width - now.j) ≡ specs.has_hole now.row.now 0 now.width;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub impl-FilledByNearest-change {𝓁} : given.impl-FilledByNearest-change-given {𝓁, _}
+impl-FilledByNearest-change = record {
+  loop-j = λ now. let one = specs.filled_at now.self.now now.reaches now.row.now in
+    now.out ++ over one now.j (length now.self.now.cols - now.j) ≡ table one (length now.self.now.cols);
+  loop-j-measure = λ now. length now.self.cols - now.j;
+}
+
+abbrev pub impl-Rowwise-for-Filling-answer_all {𝓁} : given.impl-Rowwise-for-Filling-answer_all-given {𝓁, _}
+impl-Rowwise-for-Filling-answer_all = record { loop-row = λ now. now.out ++ map (specs.filled now.self.now.by.now) now.row-iterator ≡ map (specs.filled now.self.now.by.now) now.rows.now }
+
+abbrev pub plugged {𝓁} : given.plugged-given {𝓁, _}
+plugged = record { loop-x = λ now. now.out ++ map specs.plug now.x-iterator ≡ map specs.plug now.col.now }
+
+abbrev pub marked {𝓁} : given.marked-given {𝓁, _}
+marked = record { loop-x = λ now. now.out ++ map specs.mark now.x-iterator ≡ map specs.mark now.col.now }
+
+abbrev pub impl-Transformer-for-FillByNearest-fit {𝓁} : given.impl-Transformer-for-FillByNearest-fit-given {𝓁, _}
+impl-Transformer-for-FillByNearest-fit = record {
+  loop-col = λ now. let all = specs.columns now.rows.now now.width in
+    (now.cols ++ map (map specs.plug) now.col-iterator ≡ map (map specs.plug) all)
+    × (now.marks ++ map (map specs.mark) now.col-iterator ≡ map (map specs.mark) all)
+    × (now.means ++ map specs.mean_of now.col-iterator ≡ map specs.mean_of all);
+}

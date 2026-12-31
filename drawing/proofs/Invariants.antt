@@ -1,0 +1,72 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+use Rattle.drawing.crate.given as given
+use Rattle.drawing.specs as specs
+from Rattle.math.specs use item
+use Rattle.splits.specs as of_splits
+use Rattle.tuning.specs as of_tuning
+from RattleGenerated.Prelude use length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ℕ
+from native.List use drop
+from std.List use map
+
+abbrev pub draws {𝓁} : given.draws-given {𝓁, _}
+draws = record {
+  loop-i = λ now.
+    let rest = of_splits.again (specs.draw now.range) (now.count - now.i) now.random.old in
+    let all = specs.draws now.range now.count now.args.random.old in
+    (now.out ++ rest.0 ≡ all.0) × (rest.1 ≡ all.1);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub whole_draws {𝓁} : given.whole_draws-given {𝓁, _}
+whole_draws = record {
+  loop-i = λ now.
+    let rest = of_splits.again (specs.whole_draw now.low now.high) (now.count - now.i) now.random.old in
+    let all = specs.whole_draws now.low now.high now.count now.args.random.old in
+    (now.out ++ rest.0 ≡ all.0) × (rest.1 ≡ all.1);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub first {𝓁} : given.first-given {𝓁, _}
+first = record {
+  loop-i = λ now. (now.i ≤ length now.xs.now) × (now.out ++ specs.first (now.count - now.i) (drop now.i now.xs.now) ≡ specs.first now.count now.xs.now);
+  loop-i-measure = λ now. length now.xs - now.i;
+}
+
+abbrev pub rank {𝓁} : given.rank-given {𝓁, _}
+rank = record {
+  loop-i = λ now.
+    (now.before ≤ now.i) × (now.before + specs.rank_from now.is_loss now.own now.at now.i (drop now.i now.means.now) ≡ specs.rank now.is_loss now.means.now now.at);
+  loop-i-measure = λ now. length now.means - now.i;
+}
+
+abbrev pub kept {𝓁} : given.kept-given {𝓁, _}
+kept = record {
+  loop-i = λ now.
+    now.out ++ specs.kept_from now.is_loss now.round.now.means (specs.share_of now.args.factor (length now.round.now.places)) now.i (drop now.i now.round.now.places) ≡ specs.kept now.is_loss now.args.factor now.round.now;
+  loop-i-measure = λ now. length now.round.places - now.i;
+}
+
+abbrev pub means_at {𝓁} : (generics : _) → given.means_at-given {𝓁, _} generics
+means_at generics = record {
+  loop-place = λ now.
+    let mean = specs.mean_at
+      (of_tuning.mean_of generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth now.score.now) now.rows.now now.targets.now now.width
+        now.folds.now now.count) now.candidates.now in
+    now.out ++ map mean now.place-iterator ≡ map mean now.places.now;
+}
+
+abbrev pub winner {𝓁} : given.winner-given {𝓁, _}
+winner = record { loop-round = λ now. specs.winner_after now.is_loss now.best now.round-iterator ≡ specs.winner now.is_loss now.rounds.now }
+
+abbrev pub halving_search {𝓁} : (generics : _) → given.halving_search-given {𝓁, _} generics
+halving_search generics = record {
+  loop-left = λ now.
+    let means = specs.means_on generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth now.score.now) now.rows.now now.targets.now
+      now.width now.folds.now now.count now.candidates.now now.order.now in
+    let is_loss = generics.S-Score.is_less_better now.score.now in
+    now.rounds ++ specs.rounds_from means is_loss (length now.order.now) now.factor now.left now.size now.places
+      ≡ specs.rounds means is_loss (length now.candidates.now) (length now.order.now) now.plan;
+  loop-left-measure = λ now. now.left;
+}

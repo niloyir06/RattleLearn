@@ -5,7 +5,10 @@
 
 #![dialect(Rust)]
 
+mod choosing;
+mod features;
 mod files;
+mod vectors;
 
 use boosting::{Boosted, Held, Judge, ManyBoosted, ManyJudge};
 use flat::Flat;
@@ -20,6 +23,7 @@ use estimators::{
 };
 use mixed::{Beside, Full, Numbers, Piece, Text};
 use model::{Accuracy, Clusterer, Estimator, Grouper, MeanSquaredError, Pipeline, Predictor, R2, Score, Transform, Transformer, Weighted, WeightedClusterer};
+use gaps::Gaps;
 use preparing::{Fill, Filler, MaxAbs, Norm, Normalize, OneHot, Ordinal, Polynomial, Robust, Threshold};
 use random::Random;
 use density::Density;
@@ -496,6 +500,7 @@ where
             let transformer = Rescale { low: F::new(-1.0), high: F::new(2.0) };
             study(&Pipeline { transformer, estimator }, score, show_one, data, targets)
         }
+        "gaps" => study(&Pipeline { transformer: Gaps, estimator }, score, show_one, data, targets),
         "median-standard" => {
             let rest = Pipeline { transformer: Standardize, estimator };
             study(&Pipeline { transformer: Fill { filler: Filler::Median }, estimator: rest }, score, show_one, data, targets)
@@ -1012,6 +1017,48 @@ fn answer(line: &str) -> String {
                 format!("{} {} {}", show_all(&grown.numbers(&points, threads)), show(grown.base), show_trees(&grown.trees))
             }
         }
+        // What a forest says of its own rows, by the trees that didn't get them, and a score of that.
+        "left-out" => {
+            let (family, kind) = (words.text().to_string(), words.text().to_string());
+            let (plan, extra) = if family == "forest" {
+                (forest_plan(&mut words), None)
+            } else {
+                let plan = extra_plan(&mut words);
+                (forest::Plan { trees: 0, depth: 0, least: 1, tries: 1, bins: 2, seed: plan.seed, bootstrap: true }, Some(plan))
+            };
+            let (classes, width, threads) = (words.count(), words.count(), words.count());
+            let rows = words.matrix();
+            let ones = vec![F::new(1.0); rows.len()];
+            if kind == "classes" {
+                let labels = words.counts();
+                let grown = match extra {
+                    None => forest::fit_classes(&rows, &labels, &ones, width, classes, plan, threads),
+                    Some(plan) => extra_trees::fit_classes(&rows, &labels, &ones, width, classes, plan, threads),
+                };
+                let shares = left_out::shares(&grown, &rows, plan.seed, threads);
+                let answers = left_out::classes(&grown, &rows, plan.seed, threads);
+                let (truth, known) = left_out::known(&labels, &answers);
+                let show_one = |(one, class): (&Option<Vec<F>>, &Option<usize>)| match (one, class) {
+                    (Some(shares), Some(class)) => format!("some {} {}", class, show_all(shares)),
+                    _ => "none".to_string(),
+                };
+                let shown = shares.iter().zip(&answers).map(show_one).collect::<Vec<String>>().join(" ");
+                format!("{} {}", show(Accuracy.score(&truth, &known)), shown)
+            } else {
+                let targets = words.floats();
+                let grown = match extra {
+                    None => forest::fit_numbers(&rows, &targets, &ones, width, plan, threads),
+                    Some(plan) => extra_trees::fit_numbers(&rows, &targets, &ones, width, plan, threads),
+                };
+                let answers = left_out::numbers(&grown, &rows, plan.seed, threads);
+                let (truth, known) = left_out::known(&targets, &answers);
+                let show_one = |one: &Option<F>| match one {
+                    Some(x) => format!("some {}", show(*x)),
+                    None => "none".to_string(),
+                };
+                format!("{} {}", show(R2.score(&truth, &known)), answers.iter().map(show_one).collect::<Vec<String>>().join(" "))
+            }
+        }
         name @ ("boosting" | "boosting-weighted") => {
             let kind = words.text().to_string();
             let plan = boosting_plan(&mut words);
@@ -1456,6 +1503,7 @@ fn answer(line: &str) -> String {
                 "median" => prepared(&Fill { filler: Filler::Median }, width, &rows, &points),
                 "most_common" => prepared(&Fill { filler: Filler::MostCommon }, width, &rows, &points),
                 "constant" => prepared(&Fill { filler: Filler::Constant(numbers[0]) }, width, &rows, &points),
+                "gaps" => prepared(&Gaps, width, &rows, &points),
                 "robust" => prepared(&Robust, width, &rows, &points),
                 "max_abs" => prepared(&MaxAbs, width, &rows, &points),
                 "l1" => prepared(&Normalize { norm: Norm::Sizes }, width, &rows, &points),
@@ -1468,7 +1516,7 @@ fn answer(line: &str) -> String {
                     let transformer = Polynomial { degree: settings[0], crosses_only: settings[1] == 1, bias: settings[2] == 1 };
                     prepared(&transformer, width, &rows, &points)
                 }
-                name => format!("unknown {}", name),
+                name => choosing::answer(name, &mut words).unwrap_or_else(|| format!("unknown {}", name)),
             }
         }
         // The words that get a column, and the counts of the other texts.
@@ -2021,7 +2069,8 @@ fn answer(line: &str) -> String {
             out.push(show_counts(&model.predict_all(&rows)));
             out.join(" ")
         }
-        name => format!("unknown {}", name),
+        name if name.starts_with("vector-") => vectors::answer(name, &mut words),
+        name => choosing::answer(name, &mut words).unwrap_or_else(|| features::answer(name, &mut words)),
     }
 }
 

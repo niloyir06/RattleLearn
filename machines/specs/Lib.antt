@@ -1,0 +1,218 @@
+-- Support vector machines, from the solutions of the problems behind them.
+
+pub mod Rounds
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line, plus, product, zeros
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.kernels.specs use fronts, line_with, own
+from Rattle.kernels.types use Kernel
+from Rattle.linear.specs use front, lowered, minus_one
+from Rattle.machines.types use Machine, Plan, SVC, SVR, SupportCurve, Voters
+from Rattle.math.specs use argmax, count, item, one, zero
+from Rattle.math.specs.Tables use over, table
+from Rattle.neighbors.specs use items_at, label_at
+from Rattle.supports.specs use counts, load, problem, solve
+from Rattle.supports.types use Solved
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, leb
+from native.List use length, set
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+
+-- ---- What is learned
+
+abbrev pub decisions_at : Machine → (point : List Float) → List Float
+decisions_at it point = plus (product it.coefs (line_with it.kernel it.supports it.owns point (own point))) it.bases
+
+abbrev pub decisions : Machine → (row : List Float) → List Float
+decisions it row = decisions_at it (front row it.width)
+
+abbrev pub rows_at : List (List Float) → (places : List ℕ) → List (List Float)
+rows_at rows places = map (λ place. line place rows) places
+
+abbrev pub is_used : (place : ℕ) → List Solved → Bool
+is_used place [] = false
+is_used place (one ∷ found) = cond (counts (item place one.betas)) true (is_used place found)
+
+abbrev pub used_from : List Solved → (place count : ℕ) → List ℕ
+used_from found place none = []
+used_from found place (suc rest) = cond (is_used place found) (place ∷ used_from found (place + 1) rest) (used_from found (place + 1) rest)
+
+abbrev pub used : List Solved → (size : ℕ) → List ℕ
+used found size = used_from found 0 size
+
+abbrev pub assembled : Kernel → (width : ℕ) → (rows : List (List Float)) → (owns : List Float) → List Solved → (size : ℕ) → Machine
+assembled kernel width rows owns found size = record {
+  kernel = kernel;
+  width = width;
+  supports = rows_at rows (used found size);
+  owns = items_at owns (used found size);
+  coefs = map (λ one. items_at one.betas (used found size)) found;
+  bases = map (λ one. one.base) found;
+}
+
+-- ---- Two classes
+
+abbrev pub is_member : (a b label : ℕ) → Bool
+is_member a b label = eqb label a || eqb label b
+
+abbrev pub members_from : (a b : ℕ) → List ℕ → (i count : ℕ) → List ℕ
+members_from a b labels i none = []
+members_from a b labels i (suc rest) =
+  cond (is_member a b (label_at i labels)) (i ∷ members_from a b labels (i + 1) rest) (members_from a b labels (i + 1) rest)
+
+abbrev pub members : (a b : ℕ) → List ℕ → List ℕ
+members a b labels = members_from a b labels 0 (length labels)
+
+abbrev pub sided : List ℕ → (class : ℕ) → (own other : Float) → (places : List ℕ) → List Float
+sided labels class own other places = map (λ place. cond (eqb (label_at place labels) class) own other) places
+
+abbrev pub spread_from : (places : List ℕ) → (xs out : List Float) → (k count : ℕ) → List Float
+spread_from places xs out k none = out
+spread_from places xs out k (suc rest) = spread_from places xs (set out (label_at k places) (item k xs)) (k + 1) rest
+
+abbrev pub spread : (places : List ℕ) → List Float → (size : ℕ) → List Float
+spread places xs size = spread_from places xs (zeros size) 0 (length places)
+
+abbrev pub put_back : (places : List ℕ) → (size : ℕ) → Option Solved → Option Solved
+put_back places size nothing = nothing
+put_back places size (some solved) = some (record { betas = spread places solved.betas size; base = solved.base })
+
+abbrev pub fit_members : Plan → (rows : List (List Float)) → (owns : List Float) → (labels : List ℕ) → (caps : List Float) → (b : ℕ) → (places : List ℕ) → Option Solved
+fit_members plan rows owns labels caps b places =
+  put_back places (length labels)
+    (solve
+      (problem plan.kernel (record { now = rows_at rows places }) (record { now = items_at owns places }) (sided labels b one (inf true) places)
+        (sided labels b (inf false) minus_one places) (record { now = items_at caps places }) plan.tolerance)
+      plan.rounds)
+
+abbrev pub fit_pair : Plan → (rows : List (List Float)) → (owns : List Float) → (labels : List ℕ) → (caps : List Float) → (a b : ℕ) → Option Solved
+fit_pair plan rows owns labels caps a b = fit_members plan rows owns labels caps b (members a b labels)
+
+abbrev pub fit_pair_at : Plan → (rows : List (List Float)) → (owns : List Float) → (labels : List ℕ) → (caps : List Float) → ℕ × ℕ → Option Solved
+fit_pair_at plan rows owns labels caps pair = fit_pair plan rows owns labels caps pair.0 pair.1
+
+abbrev pub pairs_with : (classes a : ℕ) → List (ℕ × ℕ)
+pairs_with classes a = over (λ b. (a, b)) (a + 1) (classes - (a + 1))
+
+abbrev pub pairs_from : (classes a count : ℕ) → List (ℕ × ℕ)
+pairs_from classes a none = []
+pairs_from classes a (suc rest) = pairs_with classes a ++ pairs_from classes (a + 1) rest
+
+abbrev pub pairs : (classes : ℕ) → List (ℕ × ℕ)
+pairs classes = pairs_from classes 0 classes
+
+abbrev pub pair_at : ℕ → List (ℕ × ℕ) → ℕ × ℕ
+pair_at _ [] = (0, 0)
+pair_at none (pair ∷ _) = pair
+pair_at (suc p) (_ ∷ pairs) = pair_at p pairs
+
+abbrev pub joined : Option Solved → Option (List Solved) → Option (List Solved)
+joined nothing _ = nothing
+joined (some _) nothing = nothing
+joined (some solved) (some rest) = some (solved ∷ rest)
+
+abbrev pub all_there : List (Option Solved) → Option (List Solved)
+all_there [] = some []
+all_there (one ∷ found) = joined one (all_there found)
+
+abbrev pub after : List Solved → Option (List Solved) → Option (List Solved)
+after done nothing = nothing
+after done (some rest) = some (done ++ rest)
+
+abbrev pub assemble : Kernel → (width : ℕ) → (rows : List (List Float)) → (owns : List Float) → (size : ℕ) → Option (List Solved) → Option Machine
+assemble kernel width rows owns size nothing = nothing
+assemble kernel width rows owns size (some found) = some (assembled kernel width rows owns found size)
+
+abbrev pub fit_full : Plan → (rows : List (List Float)) → (labels : List ℕ) → (width : ℕ) → (caps : List Float) → List (ℕ × ℕ) → Option Machine
+fit_full plan rows labels width caps pairs =
+  assemble plan.kernel width rows (map own rows) (length labels)
+    (all_there (table (λ p. fit_pair_at plan rows (map own rows) labels caps (pair_at p pairs)) (length pairs)))
+
+abbrev pub fit_classes : Plan → (rows : List (List Float)) → (labels : List ℕ) → (width : ℕ) → (caps : List Float) → List (ℕ × ℕ) → Option Machine
+fit_classes plan rows labels width caps pairs = fit_full plan (fronts width rows) labels width caps pairs
+
+-- ---- Numbers
+
+abbrev pub alone : Option Solved → Option (List Solved)
+alone nothing = nothing
+alone (some solved) = some [ solved ]
+
+abbrev pub fit_wide : Plan → (rows : List (List Float)) → (targets : List Float) → (width : ℕ) → (epsilon : Float) → (caps : List Float) → Option Machine
+fit_wide plan rows targets width epsilon caps =
+  assemble plan.kernel width rows (map own rows) (length rows)
+    (alone
+      (solve
+        (problem plan.kernel (record { now = rows }) (record { now = map own rows }) (lowered targets epsilon) (lowered targets (sub binary64 zero epsilon))
+          (record { now = caps }) plan.tolerance)
+        plan.rounds))
+
+abbrev pub fit_numbers : Plan → (rows : List (List Float)) → (targets : List Float) → (width : ℕ) → (epsilon : Float) → (caps : List Float) → Option Machine
+fit_numbers plan rows targets width epsilon caps =
+  cond (lt (load targets) (inf false)) (fit_wide plan (fronts width rows) targets width epsilon caps) nothing
+
+-- ---- Votes
+
+abbrev pub add_at : List Float → ℕ → Float → List Float
+add_at xs i x = set xs i (add binary64 (item i xs) x)
+
+abbrev pub winner : Float → ℕ × ℕ → ℕ
+winner decision pair = cond (lt decision zero) pair.0 pair.1
+
+abbrev pub votes_from : (decisions : List Float) → List (ℕ × ℕ) → (out : List Float) → (p count : ℕ) → List Float
+votes_from decisions pairs out p none = out
+votes_from decisions pairs out p (suc rest) = votes_from decisions pairs (add_at out (winner (item p decisions) (pair_at p pairs)) one) (p + 1) rest
+
+abbrev pub votes : (decisions : List Float) → List (ℕ × ℕ) → (classes : ℕ) → List Float
+votes decisions pairs classes = votes_from decisions pairs (zeros classes) 0 (length pairs)
+
+abbrev pub leanings_from : (decisions : List Float) → List (ℕ × ℕ) → (out : List Float) → (p count : ℕ) → List Float
+leanings_from decisions pairs out p none = out
+leanings_from decisions pairs out p (suc rest) =
+  leanings_from decisions pairs (add_at (add_at out (pair_at p pairs).0 (sub binary64 zero (item p decisions))) (pair_at p pairs).1 (item p decisions)) (p + 1) rest
+
+abbrev pub leanings : (decisions : List Float) → List (ℕ × ℕ) → (classes : ℕ) → List Float
+leanings decisions pairs classes = leanings_from decisions pairs (zeros classes) 0 (length pairs)
+
+abbrev pub height_at : (votes leanings : List Float) → ℕ → Float
+height_at votes leanings i =
+  add binary64 (item i votes) (div binary64 (item i leanings) (mul binary64 (count 3) (add binary64 (abs (item i leanings)) one)))
+
+abbrev pub heights : (votes leanings : List Float) → List Float
+heights votes leanings = table (height_at votes leanings) (length votes)
+
+-- ---- The estimators
+
+abbrev pub class_heights : Voters → (row : List Float) → List Float
+class_heights it row =
+  heights (votes (decisions it.machine row) it.pairs it.classes) (leanings (decisions it.machine row) it.pairs it.classes)
+
+abbrev pub class_of : Voters → (row : List Float) → ℕ
+class_of it row = argmax (votes (decisions it.machine row) it.pairs it.classes)
+
+abbrev pub in_voters : (classes threads : ℕ) → Option Machine → Option Voters
+in_voters classes threads nothing = nothing
+in_voters classes threads (some machine) = some (record { machine = machine; classes = classes; pairs = pairs classes; threads = threads })
+
+abbrev pub at_least_two : ℕ → ℕ
+at_least_two classes = cond (leb classes 2) 2 classes
+
+abbrev pub voters : SVC → (caps : List Float) → List (List Float) → List ℕ → ℕ → Option Voters
+voters it caps rows labels width =
+  in_voters (at_least_two it.classes) it.threads
+    (fit_classes (record { kernel = it.kernel; rounds = it.rounds; tolerance = it.tolerance; megabytes = it.megabytes }) rows labels width caps (pairs (at_least_two it.classes)))
+
+abbrev pub curve_at : Machine → (row : List Float) → Float
+curve_at it row = item 0 (decisions it row)
+
+abbrev pub in_curve : (threads : ℕ) → Option Machine → Option SupportCurve
+in_curve threads nothing = nothing
+in_curve threads (some machine) = some (record { machine = machine; threads = threads })
+
+abbrev pub curve : SVR → (caps : List Float) → List (List Float) → (targets : List Float) → ℕ → Option SupportCurve
+curve it caps rows targets width =
+  in_curve it.threads (fit_numbers (record { kernel = it.kernel; rounds = it.rounds; tolerance = it.tolerance; megabytes = it.megabytes }) rows targets width it.epsilon caps)

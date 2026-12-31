@@ -1,0 +1,51 @@
+-- A number for each class, whatever kind of numbers a model has.
+
+from Prim.Native.Nat use ℕ
+use Rattle.boosting.specs as of_boosting
+use Rattle.machines.specs as of_machines
+use Rattle.margins.specs as of_margins
+use Rattle.spot_lines.specs as of_spot_lines
+from Rattle.estimators.specs use heights
+from Rattle.estimators.types use Booster, Many, Side, Two
+from Rattle.linear.specs use prediction
+from Rattle.linear.types use Linear
+from Rattle.machines.types use Voters
+from Rattle.margins.types use Margins
+from Rattle.math.specs use item, zero
+from Rattle.spots.types use Spot
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+pub from Rattle.chances.specs use forest_chances, grown_chances, likeliest_chances
+pub from Rattle.teams.specs use shares
+
+abbrev pub faced : Float → List Float
+faced height = [ sub binary64 zero height, height ]
+
+abbrev pub told : List Float → List Float
+told heights =
+  cond (eqb (length heights) 1) (faced (item 0 heights))
+    (cond (eqb (length heights) 2) [ sub binary64 (item 0 heights) (item 1 heights), sub binary64 (item 1 heights) (item 0 heights) ] heights)
+
+abbrev pub voters_signals : Voters → List Float → List Float
+voters_signals it row = cond (eqb it.classes 2) (told (of_machines.decisions it.machine row)) (of_machines.class_heights it row)
+
+abbrev pub margins_signals : Margins → List Float → List Float
+margins_signals it row = told (of_margins.heights it.lines row)
+
+abbrev pub side_signals : Side → List Float → List Float
+side_signals it row = faced (prediction it.line.weights it.line.intercept row)
+
+abbrev pub highest_signals : List Linear → List Float → List Float
+highest_signals lines row = told (heights lines row)
+
+abbrev pub spot_signals : List Linear → List Spot → List Float
+spot_signals lines row = told (of_spot_lines.heights lines row)
+
+abbrev pub boosted_signals : Booster → List Float → List Float
+boosted_signals (Two model) row = faced (of_boosting.answer model row)
+boosted_signals (Many model) row = told (of_boosting.many_answers model row)

@@ -1,0 +1,1088 @@
+//! Rows as a mixture of normal distributions, each with its own center, size and directions, as scikit-learn's
+//! `GaussianMixture` learns them.
+//!
+//! It starts from the clusters of k-means. Then each round finds how likely it is that a row comes from each part, and takes
+//! new means and covariances with these chances as weights. No round makes the rows less likely, up to rounding. The learning
+//! ends once a round changes the mean log likelihood of a row by less than the tolerance.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { from native.List use take };
+
+use algebra::{add_combination, add_scaled, add_square_gaps, add_to, clear_row, columns, copied, line, plus, product, times, zeros};
+use batches::{BLOCK, Block, blocks, exps, full_products, moved, no_block, plus_lines};
+use chances::Chances;
+use cluster::labels;
+use kmeans::Plan;
+use math::{F, argmax, count, dot, exp, four_dots, four_exps, fused, item, ln, mean, sum};
+use model::Predictor;
+use neighbors::label_at;
+use parallel::{Job, Rowwise};
+use random::Random;
+use softmax::{log_sum, softmax};
+
+/// What the covariances of the parts may be.
+#[derive(Clone, Copy)]
+pub enum Shape {
+    /// Any.
+    Full,
+    /// Only variances, as if the columns had nothing to do with each other within a part.
+    Diagonal,
+}
+
+/// One of the normal distributions.
+#[derive(Drop)]
+pub struct Part {
+    /// About which part of the rows comes from it.
+    pub share: F,
+    pub center: Vec<F>,
+    /// For `Full`, each line of the covariance up to the diagonal. For `Diagonal`, one line with the variances.
+    pub covariance: Vec<Vec<F>>,
+    /// What makes the distances from the center those of a standard normal distribution: for `Full`, the lines of a matrix
+    /// with zeros above the diagonal, and for `Diagonal`, one line with a factor for each column.
+    pub whitening: Vec<Vec<F>>,
+    /// The logarithm of the density at the center, times the share.
+    pub height: F,
+}
+
+// ---- Blocks of rows
+
+/// `moved` for each column, by the item of the center.
+fn gaps(cols: &[Vec<F>], center: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.gaps cols.now center.now }
+{
+    let mut out = Vec::with_capacity(cols.len());
+    let mut j = 0;
+    while j < cols.len() {
+        out.push(moved(line(cols, j), item(center, j)));
+        j += 1;
+    }
+    out
+}
+
+/// The first items of a line.
+fn first(xs: &[F], size: usize) -> &[F]
+    ensures { result.now ≡ take size xs.now }
+{
+    if size < xs.len() { &xs[..size] } else { xs }
+}
+
+/// The squares of a combination of columns.
+fn add_squares(sums: Vec<F>, factors: &[F], cols: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.add_squares cols.now size sums factors.now }
+{
+    let mut sums = sums;
+    let mut one = zeros(size);
+    add_combination(&mut one, factors, cols);
+    add_square_gaps(&mut sums, &zeros(size), &one);
+    sums
+}
+
+/// The squared distances from the center, in the measure of the part.
+fn full_reaches(whitening: &[Vec<F>], gaps: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.full_reaches gaps.now size 0 (specs.zeros size) whitening.now }
+{
+    let mut sums = zeros(size);
+    let mut i = 0;
+    for factors in whitening {
+        // What comes after the diagonal is 0.
+        sums = add_squares(sums, first(factors, i + 1), gaps, size);
+        i += 1;
+    }
+    sums
+}
+
+/// Adds the squares of a column's multiple.
+fn add_square(sums: Vec<F>, factor: F, col: &[F], size: usize) -> Vec<F>
+    ensures { result ≡ specs.add_square size sums factor col.now }
+{
+    let mut sums = sums;
+    let mut one = zeros(size);
+    add_scaled(&mut one, factor, col);
+    add_square_gaps(&mut sums, &zeros(size), &one);
+    sums
+}
+
+/// `full_reaches` for a diagonal covariance.
+fn diagonal_reaches(factors: &[F], gaps: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.diagonal_reaches factors.now size 0 (specs.zeros size) gaps.now }
+{
+    let mut sums = zeros(size);
+    let mut j = 0;
+    for col in gaps {
+        sums = add_square(sums, item(factors, j), col, size);
+        j += 1;
+    }
+    sums
+}
+
+/// The logarithm of the density at some squared distances.
+fn log_densities(height: F, reaches: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.log_density height) reaches.now }
+{
+    let mut out = Vec::with_capacity(reaches.len());
+    for &reach in reaches {
+        out.push(height - F::new(0.5) * reach);
+    }
+    out
+}
+
+/// The logarithm of the density of a part at each row of a block, times its share.
+fn part_logs(shape: Shape, part: &Part, block: &Block) -> Vec<F>
+    ensures { result ≡ specs.part_logs shape block.now part.now }
+{
+    let gaps = gaps(&block.cols, &part.center);
+    let reaches = match shape {
+        Shape::Full => full_reaches(&part.whitening, &gaps, block.size),
+        Shape::Diagonal => diagonal_reaches(line(&part.whitening, 0), &gaps, block.size),
+    };
+    log_densities(part.height, &reaches)
+}
+
+fn all_logs(shape: Shape, parts: &[Part], block: &Block) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.part_logs shape block.now) parts.now }
+{
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        out.push(part_logs(shape, part, block));
+    }
+    out
+}
+
+/// The greater one of two columns at each place.
+fn greater(tops: &[F], xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.greater tops.now xs.now }
+{
+    let mut out = Vec::with_capacity(tops.len());
+    let mut i = 0;
+    while i < tops.len() {
+        let (top, x) = (item(tops, i), item(xs, i));
+        out.push(if top < x { x } else { top });
+        i += 1;
+    }
+    out
+}
+
+/// The greatest one of some columns at each place.
+fn tops(cols: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.tops (specs.lowest size) cols.now }
+{
+    let mut out = lowest(size);
+    for col in cols {
+        out = greater(&out, col);
+    }
+    out
+}
+
+/// `size` times the least number.
+fn lowest(size: usize) -> Vec<F>
+    ensures { result ≡ specs.lowest size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(F::new(f64::NEG_INFINITY));
+        i += 1;
+    }
+    out
+}
+
+/// How far a column is from another one.
+fn below(xs: &[F], tops: &[F]) -> Vec<F>
+    ensures { result ≡ specs.below tops.now xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(item(xs, i) - item(tops, i));
+        i += 1;
+    }
+    out
+}
+
+fn all_exps(logs: &[Vec<F>], tops: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.exps_below tops.now) logs.now }
+{
+    let mut out = Vec::with_capacity(logs.len());
+    for xs in logs {
+        out.push(exps(&below(xs, tops)));
+    }
+    out
+}
+
+/// The sum of some columns.
+fn summed(cols: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.add_all (specs.zeros size) cols.now }
+{
+    let mut out = zeros(size);
+    for col in cols {
+        add_to(&mut out, col);
+    }
+    out
+}
+
+/// The logarithm of a sum of exponentials, all of which were divided by that of `top`.
+fn row_log(top: F, all: F) -> F
+    ensures { result ≡ specs.log_of top all }
+{
+    top + ln(all)
+}
+
+/// The logarithm of each row's density.
+fn row_logs(tops: &[F], all: &[F]) -> Vec<F>
+    ensures { result ≡ specs.row_logs tops.now all.now }
+{
+    let mut out = Vec::with_capacity(tops.len());
+    let mut i = 0;
+    while i < tops.len() {
+        out.push(row_log(item(tops, i), item(all, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The chance that each row comes from a part.
+fn shares(exps: &[F], all: &[F]) -> Vec<F>
+    ensures { result ≡ specs.shares all.now exps.now }
+{
+    let mut out = Vec::with_capacity(exps.len());
+    let mut i = 0;
+    while i < exps.len() {
+        out.push(item(exps, i) / item(all, i));
+        i += 1;
+    }
+    out
+}
+
+// ---- Sums for the next parts
+
+/// What some rows, each counted by its chance, say about a part: how many they are, how far they are from its center, and
+/// the products of these distances.
+#[derive(Drop)]
+struct Sums {
+    size: F,
+    shift: Vec<F>,
+    products: Vec<Vec<F>>,
+}
+
+/// The squares of the distances in each column.
+fn diagonal_products(gaps: &[Vec<F>], shares: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.square_sum shares.now) gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    for gap in gaps {
+        out.push(dot(&times(shares, gap), gap));
+    }
+    out
+}
+
+fn sums_of(shape: Shape, block: &Block, center: &[F], shares: &[F]) -> Sums
+    ensures { result ≡ specs.sums_of shape block.now center.now shares.now }
+{
+    let gaps = gaps(&block.cols, center);
+    let products = match shape {
+        Shape::Full => full_products(&gaps, shares),
+        Shape::Diagonal => {
+            let mut out = Vec::with_capacity(1);
+            out.push(diagonal_products(&gaps, shares));
+            out
+        }
+    };
+    Sums { size: sum(shares), shift: product(&gaps, shares), products }
+}
+
+/// What a round learns from a block.
+#[derive(Drop)]
+struct Round {
+    /// The sum of the logarithms of the rows' densities.
+    measure: F,
+    sums: Vec<Sums>,
+}
+
+/// The sums for each part, by the chances.
+fn all_sums(shape: Shape, block: &Block, parts: &[Part], exps: &[Vec<F>], all: &[F]) -> Vec<Sums>
+    ensures { result ≡ specs.all_sums shape block.now exps.now all.now 0 parts.now }
+{
+    let mut out = Vec::with_capacity(parts.len());
+    let mut k = 0;
+    for part in parts {
+        out.push(sums_of(shape, block, &part.center, &shares(line(exps, k), all)));
+        k += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Rounds<'a> {
+    shape: Shape,
+    blocks: &'a [Block],
+    parts: &'a [Part],
+}
+
+fn round(shape: Shape, block: &Block, parts: &[Part]) -> Round
+    ensures { result ≡ specs.round shape parts.now block.now }
+{
+    let logs = all_logs(shape, parts, block);
+    let tops = tops(&logs, block.size);
+    let exps = all_exps(&logs, &tops);
+    let all = summed(&exps, block.size);
+    Round { measure: sum(&row_logs(&tops, &all)), sums: all_sums(shape, block, parts, &exps, &all) }
+}
+
+impl Job for Rounds<'_> {
+    type Out = Round;
+
+    ghost made = { λ it b. specs.round it.shape it.parts.now (specs.block_at b it.blocks.now) };
+
+    #[partial]
+    fn make(&self, b: usize) -> Round {
+        if b < self.blocks.len() { round(self.shape, &self.blocks[b], self.parts) } else { round(self.shape, &no_block(), self.parts) }
+    }
+}
+
+/// 1 for each row of a block whose label is `k`, and 0 for the others. `start` is the place of its first row.
+fn marks(labels: &[usize], start: usize, size: usize, k: usize) -> Vec<F>
+    ensures { result ≡ specs.marks labels.now start size k }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(if label_at(labels, start.wrapping_add(i)) == k { F::new(1.0) } else { F::new(0.0) });
+        i += 1;
+    }
+    out
+}
+
+/// The sums for the first parts, where each row belongs to the cluster of its label.
+fn first_sums(shape: Shape, block: &Block, centers: &[Vec<F>], labels: &[usize], start: usize) -> Vec<Sums>
+    ensures { result ≡ specs.first_sums shape block.now labels.now start 0 centers.now }
+{
+    let mut out = Vec::with_capacity(centers.len());
+    let mut k = 0;
+    for center in centers {
+        out.push(sums_of(shape, block, center, &marks(labels, start, block.size, k)));
+        k += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Start<'a> {
+    shape: Shape,
+    blocks: &'a [Block],
+    centers: &'a [Vec<F>],
+    labels: &'a [usize],
+}
+
+impl Job for Start<'_> {
+    type Out = Round;
+
+    ghost made = { λ it b. specs.start it.shape it.centers.now it.labels.now it.blocks.now b };
+
+    #[partial]
+    fn make(&self, b: usize) -> Round {
+        let start = b.wrapping_mul(BLOCK);
+        let sums = if b < self.blocks.len() {
+            first_sums(self.shape, &self.blocks[b], self.centers, self.labels, start)
+        } else {
+            first_sums(self.shape, &no_block(), self.centers, self.labels, start)
+        };
+        Round { measure: F::new(0.0), sums }
+    }
+}
+
+/// No rows yet.
+fn no_sums(shape: Shape, width: usize) -> Sums
+    ensures { result ≡ specs.no_sums shape width }
+{
+    let mut products = Vec::new();
+    match shape {
+        Shape::Full => {
+            let mut i = 0;
+            while i < width {
+                products.push(zeros(i + 1));
+                i += 1;
+            }
+        }
+        Shape::Diagonal => products.push(zeros(width)),
+    }
+    Sums { size: F::new(0.0), shift: zeros(width), products }
+}
+
+/// The sums of a block for a part.
+fn plus_round(all: Sums, sums: &[Sums], k: usize) -> Sums
+    ensures { result ≡ specs.plus_round k all sums.now }
+{
+    if k < sums.len() {
+        let some = &sums[k];
+        return Sums { size: all.size + some.size, shift: plus(&all.shift, &some.shift), products: plus_lines(&all.products, &some.products) };
+    }
+    all
+}
+
+/// The sums of all blocks for a part.
+fn gathered(rounds: &[Round], shape: Shape, width: usize, k: usize) -> Sums
+    ensures { result ≡ specs.gathered k (specs.no_sums shape width) rounds.now }
+{
+    let mut all = no_sums(shape, width);
+    for round in rounds {
+        all = plus_round(all, &round.sums, k);
+    }
+    all
+}
+
+// ---- The next parts
+
+/// What a matrix with the unit matrix after it becomes if the multiples of each line are taken from those below it, until
+/// nothing is left under the diagonal. This is Cholesky's decomposition, except for the roots.
+fn lowered(rows: Vec<Vec<F>>) -> Vec<Vec<F>>
+    ensures { result ≡ specs.lowered_from 0 (length rows) rows }
+{
+    let height = rows.len();
+    let mut rows = rows;
+    let mut k = 0;
+    while k < height {
+        rows = cleared_below(&rows, k);
+        k += 1;
+    }
+    rows
+}
+
+/// Clears column `k` below line `k`.
+fn cleared_below(rows: &[Vec<F>], k: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.cleared_below k rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(cleared_line(line(rows, i), line(rows, k), k, k < i));
+        i += 1;
+    }
+    out
+}
+
+fn cleared_line(row: &[F], pivot: &[F], k: usize, is_below: bool) -> Vec<F>
+    ensures { result ≡ specs.cleared_line row.now pivot.now k is_below }
+{
+    let mut out = copied(row);
+    if is_below {
+        clear_row(&mut out, pivot, false, k);
+    }
+    out
+}
+
+/// One line of the covariance: as many items as the products have there.
+fn covariance_line(products: &[F], shift: &[F], size: F, ridge: F, i: usize) -> Vec<F>
+    ensures { result ≡ specs.covariance_line products.now shift.now size ridge i }
+{
+    let mut out = Vec::with_capacity(products.len());
+    let mut j = 0;
+    while j < products.len() {
+        let some = item(products, j) / size - item(shift, i) * item(shift, j);
+        out.push(if i == j { some + ridge } else { some });
+        j += 1;
+    }
+    out
+}
+
+fn full_covariance(products: &[Vec<F>], shift: &[F], size: F, ridge: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.full_covariance products.now shift.now size ridge }
+{
+    let mut out = Vec::with_capacity(products.len());
+    let mut i = 0;
+    while i < products.len() {
+        out.push(covariance_line(line(products, i), shift, size, ridge, i));
+        i += 1;
+    }
+    out
+}
+
+fn variances(products: &[F], shift: &[F], size: F, ridge: F) -> Vec<F>
+    ensures { result ≡ specs.variances products.now shift.now size ridge }
+{
+    let mut out = Vec::with_capacity(products.len());
+    let mut j = 0;
+    while j < products.len() {
+        out.push(item(products, j) / size - item(shift, j) * item(shift, j) + ridge);
+        j += 1;
+    }
+    out
+}
+
+/// A line of a symmetric matrix, of which there are the lines up to the diagonal, and that of the unit matrix after it.
+fn widened_line(lower: &[Vec<F>], i: usize) -> Vec<F>
+    ensures { result ≡ specs.widened_line lower.now i }
+{
+    let size = lower.len();
+    let mut out = Vec::new();
+    let mut j = 0;
+    'left: while j < size {
+        out.push(if i < j { item(line(lower, j), i) } else { item(line(lower, i), j) });
+        j += 1;
+    }
+    let mut j = 0;
+    'unit: while j < size {
+        out.push(if i == j { F::new(1.0) } else { F::new(0.0) });
+        j += 1;
+    }
+    out
+}
+
+fn widened(lower: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.widened lower.now }
+{
+    let mut out = Vec::with_capacity(lower.len());
+    let mut i = 0;
+    while i < lower.len() {
+        out.push(widened_line(lower, i));
+        i += 1;
+    }
+    out
+}
+
+/// The items on the diagonal.
+fn diagonal(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.diagonal rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(item(line(rows, i), i));
+        i += 1;
+    }
+    out
+}
+
+/// One over the root of each number.
+fn root_shares(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.root_share xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(F::new(1.0) / x.sqrt());
+    }
+    out
+}
+
+/// The first `size` items of the right half of a line, each times a factor.
+fn whitening_line(row: &[F], width: usize, factor: F, size: usize) -> Vec<F>
+    ensures { result ≡ specs.whitening_line row.now width factor size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut j = 0;
+    while j < size {
+        out.push(item(row, width.wrapping_add(j)) * factor);
+        j += 1;
+    }
+    out
+}
+
+fn full_whitening(rows: &[Vec<F>], factors: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.full_whitening rows.now factors.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        out.push(whitening_line(line(rows, i), rows.len(), item(factors, i), rows.len()));
+        i += 1;
+    }
+    out
+}
+
+/// The logarithms of some numbers.
+fn lns(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.ln xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(ln(x));
+    }
+    out
+}
+
+/// Whether all numbers are above 0. A NaN isn't.
+fn all_positive(xs: &[F]) -> bool
+    ensures { result ≡ specs.all_positive xs.now }
+{
+    for &x in xs {
+        if !(F::new(0.0) < x) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Each number over another one.
+fn over_size(xs: &[F], size: F) -> Vec<F>
+    ensures { result ≡ map (specs.over_size size) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x / size);
+    }
+    out
+}
+
+/// What the variances along the axes of a part say: its whitening, and the logarithm of its density at the center without
+/// its share.
+struct Turned {
+    whitening: Vec<Vec<F>>,
+    pivots: Vec<F>,
+}
+
+fn turned(shape: Shape, covariance: &[Vec<F>]) -> Turned
+    ensures { result ≡ specs.turned shape covariance.now }
+{
+    match shape {
+        Shape::Full => {
+            let rows = lowered(widened(covariance));
+            let pivots = diagonal(&rows);
+            let whitening = full_whitening(&rows, &root_shares(&pivots));
+            Turned { whitening, pivots }
+        }
+        Shape::Diagonal => {
+            let pivots = copied(line(covariance, 0));
+            let mut whitening = Vec::with_capacity(1);
+            whitening.push(root_shares(&pivots));
+            Turned { whitening, pivots }
+        }
+    }
+}
+
+/// The logarithm of the density at the center. ln(2 pi) = 1.8378770664093453.
+fn height(share: F, pivots: &[F]) -> F
+    ensures { result ≡ specs.height share pivots.now }
+{
+    ln(share) - F::new(0.5) * (count(pivots.len()) * F::new(1.8378770664093453) + sum(&lns(pivots)))
+}
+
+/// The part that fits some sums, whose rows were counted from `center`. It is `None` if its covariance isn't positive.
+fn renewed(shape: Shape, sums: &Sums, center: &[F], ridge: F, rows: F) -> Option<Part>
+    ensures { result ≡ specs.renewed shape ridge rows sums.now center.now }
+{
+    // As in scikit-learn, no part is quite empty.
+    let size = sums.size + F::new(2.220446049250313e-15);
+    let shift = over_size(&sums.shift, size);
+    let covariance = match shape {
+        Shape::Full => full_covariance(&sums.products, &shift, size, ridge),
+        Shape::Diagonal => {
+            let mut out = Vec::with_capacity(1);
+            out.push(variances(line(&sums.products, 0), &shift, size, ridge));
+            out
+        }
+    };
+    let Turned { whitening, pivots } = turned(shape, &covariance);
+    if !all_positive(&pivots) {
+        return None;
+    }
+    let share = size / rows;
+    let height = height(share, &pivots);
+    Some(Part { share, center: plus(center, &shift), covariance, whitening, height })
+}
+
+/// The next part for each center, if all of them can be.
+fn all_renewed(shape: Shape, rounds: &[Round], centers: &[Vec<F>], ridge: F, rows: F, width: usize) -> Option<Vec<Part>>
+    ensures { result ≡ specs.all_renewed shape rounds.now ridge rows width 0 centers.now }
+{
+    let mut out = Vec::with_capacity(centers.len());
+    let mut k = 0;
+    for center in centers {
+        match renewed(shape, &gathered(rounds, shape, width, k), center, ridge, rows) {
+            None => return None,
+            Some(part) => out.push(part),
+        }
+        k += 1;
+    }
+    Some(out)
+}
+
+fn centers_of(parts: &[Part]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.center_of parts.now }
+{
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        out.push(copied(&part.center));
+    }
+    out
+}
+
+fn measures(rounds: &[Round]) -> Vec<F>
+    ensures { result ≡ map specs.measure_of rounds.now }
+{
+    let mut out = Vec::with_capacity(rounds.len());
+    for round in rounds {
+        out.push(round.measure);
+    }
+    out
+}
+
+/// What all runs share.
+#[derive(Drop)]
+struct Work {
+    blocks: Vec<Block>,
+    rows: usize,
+    width: usize,
+    shape: Shape,
+    ridge: F,
+    tolerance: F,
+    threads: usize,
+}
+
+/// A mixture that a run ended with, and the mean log likelihood of a row just before its last round.
+#[derive(Drop)]
+struct Settled {
+    measure: F,
+    parts: Vec<Part>,
+}
+
+/// Runs rounds until one changes the mean log likelihood by less than the tolerance. If none of the first `rounds` ones
+/// does, there is no answer.
+fn settle(work: &Work, start: Vec<Part>, rounds: usize) -> Option<Settled>
+    ensures { result ≡ specs.settle work.now rounds (specs.inf true) start }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut parts = start;
+    let mut before = F::new(f64::NEG_INFINITY);
+    let mut left = rounds;
+    while 0 < left {
+        let some = parallel::run(&Rounds { shape: work.shape, blocks: &work.blocks, parts: &parts }, work.blocks.len(), work.threads);
+        let measure = sum(&measures(&some)) / count(work.rows);
+        let next = all_renewed(work.shape, &some, &centers_of(&parts), work.ridge, count(work.rows), work.width)?;
+        if (measure - before).abs() < work.tolerance {
+            return Some(Settled { measure, parts: next });
+        }
+        parts = next;
+        before = measure;
+        left -= 1;
+    }
+    None
+}
+
+/// How to learn a mixture: `GaussianMixture`.
+#[derive(Clone, Copy)]
+pub struct GaussianMixture {
+    /// How many normal distributions there are.
+    pub parts: usize,
+    pub shape: Shape,
+    /// The most rounds of one run. A run that isn't done by then doesn't count.
+    pub rounds: usize,
+    /// A run is done once a round changes the mean log likelihood of a row by less than this.
+    pub tolerance: F,
+    /// How many runs there are, each from other clusters. 0 is like 1.
+    pub starts: usize,
+    /// What is added to the variances, so that no part can shrink to a point.
+    pub ridge: F,
+    pub seed: u32,
+    pub threads: usize,
+}
+
+/// The mixture that has been learned.
+#[derive(Drop)]
+pub struct Mixture {
+    pub parts: Vec<Part>,
+    pub shape: Shape,
+    pub width: usize,
+    /// The mean log likelihood of a row before the last round.
+    pub measure: F,
+    pub threads: usize,
+}
+
+/// How many samples k-means tries for each of its first centers: 2 and the whole part of the logarithm.
+fn tries(parts: usize) -> usize
+    ensures { result ≡ specs.tries parts }
+{
+    if parts < 3 {
+        2
+    } else if parts < 8 {
+        3
+    } else if parts < 21 {
+        4
+    } else if parts < 55 {
+        5
+    } else if parts < 149 {
+        6
+    } else {
+        7
+    }
+}
+
+/// One run: k-means, and then the rounds.
+fn attempt(work: &Work, rows: &[Vec<F>], plan: &Plan, limit: F, rounds: usize, random: &mut Random) -> Option<Settled>
+    ensures value { result ≡ (specs.attempt work.now rows.now plan.now limit rounds random.old).0 }
+    ensures rest { random.new ≡ (specs.attempt work.now rows.now plan.now limit rounds random.old).1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let centers = kmeans::run(rows, &[], work.width, plan, limit, random, work.threads);
+    let labels = labels(&centers, rows, work.threads);
+    let first = Start { shape: work.shape, blocks: &work.blocks, centers: &centers, labels: &labels };
+    let some = parallel::run(&first, work.blocks.len(), work.threads);
+    let start = all_renewed(work.shape, &some, &centers, work.ridge, count(work.rows), work.width)?;
+    settle(work, start, rounds)
+}
+
+/// The one under which the rows are more likely.
+fn better(best: Option<Settled>, next: Option<Settled>) -> Option<Settled>
+    ensures { result ≡ specs.better best next }
+{
+    match (best, next) {
+        (None, next) => next,
+        (Some(best), None) => Some(best),
+        (Some(best), Some(next)) => if best.measure < next.measure { Some(next) } else { Some(best) },
+    }
+}
+
+/// How many threads to use. Few rows aren't worth one.
+fn work_threads(threads: usize, rows: usize) -> usize
+    ensures { result ≡ specs.work_threads threads rows }
+{
+    let most = 1 + rows / 4096;
+    if most < threads { most } else { threads }
+}
+
+/// The best of `count` runs.
+fn attempts(work: &Work, rows: &[Vec<F>], plan: &Plan, limit: F, rounds: usize, count: usize, random: Random) -> Option<Settled>
+    ensures { result ≡ specs.attempts work.now rows.now plan.now limit rounds count specs.nothing random }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut random = random;
+    let mut best = None;
+    let mut left = count;
+    while 0 < left {
+        let next = attempt(work, rows, plan, limit, rounds, &mut random);
+        best = better(best, next);
+        left -= 1;
+    }
+    best
+}
+
+impl GaussianMixture {
+    /// The best mixture of all runs. It is `None` if there are fewer rows than parts, if there is nothing to learn from, or if
+    /// no run came to an end.
+    pub fn fit(&self, rows: &[Vec<F>], width: usize) -> Option<Mixture>
+        ensures { result ≡ specs.fit self.now rows.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if self.parts == 0 || width == 0 || rows.len() < self.parts {
+            return None;
+        }
+        let work = Work {
+            blocks: blocks(rows, width, (rows.len() - 1) / BLOCK + 1),
+            rows: rows.len(),
+            width,
+            shape: self.shape,
+            ridge: self.ridge,
+            tolerance: self.tolerance,
+            threads: work_threads(self.threads, rows.len()),
+        };
+        let plan = Plan { clusters: self.parts, rounds: 300, tolerance: F::new(0.0001), tries: tries(self.parts), starts: 1, seed: self.seed };
+        let limit = kmeans::limit_of(rows, width, plan.tolerance);
+        let count = if self.starts == 0 { 1 } else { self.starts };
+        match attempts(&work, rows, &plan, limit, self.rounds, count, Random::new(self.seed)) {
+            None => None,
+            Some(settled) => {
+                let Settled { measure, parts } = settled;
+                Some(Mixture { parts, shape: self.shape, width, measure, threads: self.threads })
+            }
+        }
+    }
+}
+
+// ---- New rows
+
+/// How far a row is from a center.
+fn row_gaps(row: &[F], center: &[F]) -> Vec<F>
+    ensures { result ≡ specs.row_gaps row.now center.now }
+{
+    let mut out = Vec::with_capacity(center.len());
+    let mut j = 0;
+    while j < center.len() {
+        out.push(item(row, j) - item(center, j));
+        j += 1;
+    }
+    out
+}
+
+fn square_length(xs: &[F]) -> F
+    ensures { result ≡ specs.square_length xs.now }
+{
+    dot(xs, xs)
+}
+
+/// The sum of the squares of the products of some lines with a vector. It takes four lines at a time.
+fn reach_of(lines: &[Vec<F>], gaps: &[F]) -> F
+    ensures { result ≡ specs.reach_from gaps.now specs.zero lines.now }
+{
+    let mut total: F = F::new(0.0);
+    let mut i = 0;
+    'fours: while 4 <= lines.len() - i {
+        let (a, b, c, d) = four_dots(&lines[i], &lines[i + 1], &lines[i + 2], &lines[i + 3], gaps);
+        total = fused(d, d, fused(c, c, fused(b, b, fused(a, a, total))));
+        i += 4;
+    }
+    'ones: while i < lines.len() {
+        let a = dot(&lines[i], gaps);
+        total = fused(a, a, total);
+        i += 1;
+    }
+    total
+}
+
+/// The logarithm of the density of a part at a row, times its share.
+fn row_part(shape: Shape, part: &Part, row: &[F]) -> F
+    ensures { result ≡ specs.row_part shape row.now part.now }
+{
+    let gaps = row_gaps(row, &part.center);
+    let reach = match shape {
+        Shape::Full => reach_of(&part.whitening, &gaps),
+        Shape::Diagonal => square_length(&times(line(&part.whitening, 0), &gaps)),
+    };
+    part.height - F::new(0.5) * reach
+}
+
+impl Mixture {
+    /// The logarithm of the density of each part at a row, times its share.
+    pub fn logs(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.logs self.now row.now }
+    {
+        let mut out = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            out.push(row_part(self.shape, part, row));
+        }
+        out
+    }
+
+    /// The logarithm of the density at each row: `score_samples`.
+    pub fn log_likelihoods(&self, rows: &[Vec<F>]) -> Vec<F>
+        ensures { result ≡ map (specs.log_likelihood self.now) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Likelihoods { by: self }, rows, self.threads)
+    }
+
+    /// The mean of `log_likelihoods`: `score`.
+    pub fn score(&self, rows: &[Vec<F>]) -> F
+        ensures { result ≡ specs.score self.now rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        mean(&self.log_likelihoods(rows))
+    }
+
+    /// How many numbers the mixture has that could be chosen freely.
+    fn freedom(&self) -> F
+        ensures { result ≡ specs.freedom self.now }
+    {
+        let (parts, width) = (count(self.parts.len()), count(self.width));
+        let each = match self.shape {
+            Shape::Full => width * (width + F::new(1.0)) * F::new(0.5),
+            Shape::Diagonal => width,
+        };
+        parts * each + parts * width + parts - F::new(1.0)
+    }
+
+    /// How badly the mixture fits these rows, where each free number costs the logarithm of their count: `bic`. Less is better.
+    pub fn bic(&self, rows: &[Vec<F>]) -> F
+        ensures { result ≡ specs.bic self.now rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let size = count(rows.len());
+        self.freedom() * ln(size) - F::new(2.0) * self.score(rows) * size
+    }
+
+    /// `bic`, but where each free number costs 2: `aic`.
+    pub fn aic(&self, rows: &[Vec<F>]) -> F
+        ensures { result ≡ specs.aic self.now rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        F::new(2.0) * self.freedom() - F::new(2.0) * self.score(rows) * count(rows.len())
+    }
+}
+
+#[derive(Drop)]
+struct Likelihoods<'a> {
+    by: &'a Mixture,
+}
+
+impl Rowwise for Likelihoods<'_> {
+    type Out = F;
+
+    ghost answered = { λ it row. specs.log_likelihood it.by.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(log_sum(&self.by.logs(row)));
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Shares<'a> {
+    by: &'a Mixture,
+}
+
+impl Rowwise for Shares<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.chances it.by.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(softmax(&self.by.logs(row)));
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Likeliest<'a> {
+    by: &'a Mixture,
+}
+
+impl Rowwise for Likeliest<'_> {
+    type Out = usize;
+
+    ghost answered = { λ it row. specs.likeliest it.by.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(argmax(&self.by.logs(row)));
+        }
+        out
+    }
+}
+
+/// The chance that a row comes from each part.
+impl Chances for Mixture {
+    type Item = F;
+
+    ghost chances = { λ it row. specs.chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Shares { by: self }, rows, self.threads)
+    }
+}
+
+/// The part that a row comes from most likely.
+impl Predictor for Mixture {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.likeliest it row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Likeliest { by: self }, rows, self.threads)
+    }
+}

@@ -1,0 +1,77 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.choosing.crate.needs use class_sizes-loop-k-preserved-goal, class_sums-loop-x-preserved-goal, spread_within-loop-x-preserved-goal
+use Rattle.choosing.specs as specs
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs use count, item
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use table_push
+from Rattle.metrics.specs use tally
+from Rattle.neighbors.specs use label_at
+from RattleGenerated.Prelude use [], cond, false, inl, inr, length, refl, true, ℕ, ◌+◌, ◌∷◌, ◌≡◌
+from RattleIeee.Arithmetic use add, sub
+from RattleIeee.Float use Float, binary64
+from native.Bool use ltb
+from native.List use get_elem?, set
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub class_sizes-loop-k-preserved {𝓁} : class_sizes-loop-k-preserved-goal {𝓁}
+class_sizes-loop-k-preserved known =
+  table_push (λ k. count (tally k known.args.labels.now)) known.loop-k.out known.borrow-push.new known.loop-k.k known.k.result known.args.classes known.count.result
+    known.loop-k-test.is known.k.is known.push.ensures.value (known.count.ensures.value ∙ ap count known.tally.ensures.value) known.loop-k.invariant
+
+pub class_sums-loop-x-preserved {𝓁} : class_sums-loop-x-preserved-goal {𝓁}
+class_sums-loop-x-preserved known =
+  let labels : List ℕ = known.args.labels.now in
+  let sums : List Float = known.loop-x.sums in
+  let i : ℕ = known.loop-x.i in
+  let x : Float = known.in-Some.field-0.now in
+  let far : Float = sub binary64 x known.args.start in
+  let label : known.label_at-label.result ≡ label_at i labels = known.label_at-label.ensures.value in
+  let rest : known.loop-x.x-iterator ≡ x ∷ known.borrow-next.new = grind_qf in
+  let next : known.if-label-len.sums ≡ specs.added (label_at i labels) far sums = elim known.if-label-len.branch [
+      inl way ↦
+        let inside : ltb (label_at i labels) (length sums) ≡ true = grind only (way.if-label-len.is, known.len.ensures.value, label) in
+        let before : way.deref_mut.result.old ≡ sums = way.deref_mut.ensures.before in
+        let old : way.element-value.value ≡ item (label_at i labels) sums =
+          item_found sums known.label_at-label.result (sym (ap (λ l. get_elem? l known.label_at-label.result) way.deref.ensures.value) ∙ way.element-value.is) ∙ ap (λ n. item n sums) label in
+        way.sums-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+          ∙ (λ k. set (before k) (label k) (add binary64 (old k) far))
+          ∙ sym (ap (λ test. cond test (set sums (label_at i labels) (add binary64 (item (label_at i labels) sums) far)) sums) inside)
+    | inr way ↦
+        let outside : ltb (label_at i labels) (length sums) ≡ false = grind only (way.if-label-len.is, known.len.ensures.value, label) in
+        way.sums-is ∙ sym (ap (λ test. cond test (set sums (label_at i labels) (add binary64 (item (label_at i labels) sums) far)) sums) outside)
+    ] in
+  (grind only (known.i.is, rest, known.loop-x.invariant.0),
+   (λ k. specs.class_sums known.args.start labels (known.i.is k) (next k) known.borrow-next.new)
+     ∙ sym (ap (specs.class_sums known.args.start labels i sums) rest) ∙ known.loop-x.invariant.1)
+
+pub spread_within-loop-x-preserved {𝓁} : spread_within-loop-x-preserved-goal {𝓁}
+spread_within-loop-x-preserved known =
+  let labels : List ℕ = known.args.labels.now in
+  let means : List Float = known.args.means.now in
+  let i : ℕ = known.loop-x.i in
+  let x : Float = known.in-Some.field-0.now in
+  let far : Float = sub binary64 x known.args.start in
+  let total : Float = known.loop-x.total in
+  let label : known.label_at-label.result ≡ label_at i labels = known.label_at-label.ensures.value in
+  let rest : known.loop-x.x-iterator ≡ x ∷ known.borrow-next.new = grind_qf in
+  let more : Float = add binary64 total (specs.square (sub binary64 far (item (label_at i labels) means))) in
+  let next : known.if-label-len.total ≡ specs.gap_within means (label_at i labels) far total = elim known.if-label-len.branch [
+      inl way ↦
+        let inside : ltb (label_at i labels) (length means) ≡ true = grind only (way.if-label-len.is, known.len.ensures.value, label) in
+        let old : way.element-means.value ≡ item (label_at i labels) means =
+          item_found means known.label_at-label.result way.element-means.is ∙ ap (λ n. item n means) label in
+        way.total-is ∙ way.total.is ∙ ap (λ gap. add binary64 total (specs.square gap)) (way.gap.is ∙ ap (sub binary64 far) old)
+          ∙ sym (ap (λ test. cond test more total) inside)
+    | inr way ↦
+        let outside : ltb (label_at i labels) (length means) ≡ false = grind only (way.if-label-len.is, known.len.ensures.value, label) in
+        way.total-is ∙ sym (ap (λ test. cond test more total) outside)
+    ] in
+  (grind only (known.i.is, rest, known.loop-x.invariant.0),
+   (λ k. specs.spread_within known.args.start labels means (known.i.is k) (next k) known.borrow-next.new)
+     ∙ sym (ap (specs.spread_within known.args.start labels means i total) rest) ∙ known.loop-x.invariant.1)

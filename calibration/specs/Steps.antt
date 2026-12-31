@@ -1,0 +1,58 @@
+-- The end of a loop that changes what another change made of some rows.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.calibration.specs use front, is_logistic_optimal, item, sigmoid_from
+from Rattle.model.specs use map_twice
+from Rattle.math.specs.Tables use over
+from Rattle.teams.specs use after, all_there, mapped
+from Rattle.teams.specs.Steps use after_twice
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64
+from std.Bool use cond, false, true
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub maps_done : {A B C : Type 0} (f : A → B) (g : B → C) (out : List C) (left ys : List B) (xs : List A) → left ≡ [] → out ++ map g left ≡ map g ys →
+  ys ≡ map f xs → out ≡ map (λ x. g (f x)) xs
+maps_done f g out left ys xs ended so_far is =
+  sym (append-nil out) ∙ ap (λ l. out ++ map g l) (sym ended) ∙ so_far ∙ ap (map g) is ∙ map_twice f g xs
+
+-- What `linear::fit_logistic` promises about an answer, or about none, gives the best curve.
+pub curve_found : (rows : List (List Float)) (goals scales : List Float) (tolerance reach intercept : Float) (weights found : List Float) →
+  weights ≡ front found 1 → intercept ≡ item 1 found → is_logistic_optimal rows goals 1 scales tolerance weights intercept ≡ true →
+  some (record { slope = div binary64 (item 0 weights) reach; intercept = intercept }) ≡ sigmoid_from rows goals scales tolerance reach found
+curve_found rows goals scales tolerance reach intercept weights found weights_is intercept_is best =
+  (λ i. some (record { slope = div binary64 (item 0 (weights_is i)) reach; intercept = intercept_is i }))
+    ∙ sym (ap (λ b. cond b (some (record { slope = div binary64 (item 0 (front found 1)) reach; intercept = item 1 found })) none)
+        (sym (λ i. is_logistic_optimal rows goals 1 scales tolerance (weights_is i) (intercept_is i)) ∙ best))
+
+pub curve_missing : (rows : List (List Float)) (goals scales : List Float) (tolerance reach : Float) (found : List Float) →
+  is_logistic_optimal rows goals 1 scales tolerance (front found 1) (item 1 found) ≡ false → none ≡ sigmoid_from rows goals scales tolerance reach found
+curve_missing rows goals scales tolerance reach found bad =
+  sym (ap (λ b. cond b (some (record { slope = div binary64 (item 0 (front found 1)) reach; intercept = item 1 found })) none) bad)
+
+unfold_over : {A : Type 0} (one : ℕ → Option A) (i n : ℕ) → i < n → over one i (n - i) ≡ one i ∷ over one (i + 1) (n - (i + 1))
+unfold_over one i n more = go (n - i) (n - (i + 1)) (omega only (more))
+  where
+    go : (left rest : ℕ) → left ≡ suc rest → over one i left ≡ one i ∷ over one (i + 1) rest
+    go left rest is = ap (over one i) is
+
+-- One more fold.
+pub one_more : {A : Type 0} (one : ℕ → Option A) (i next n : ℕ) (done : List A) (x : A) (all : Option (List A)) → i < n → next ≡ i + 1 → one i ≡ some x →
+  after done (all_there (over one i (n - i))) ≡ all → after (done ++ [ x ]) (all_there (over one next (n - next))) ≡ all
+one_more one i next n done x all more step found so_far =
+  ap (λ k. after (done ++ [ x ]) (all_there (over one k (n - k)))) step
+    ∙ sym (after_twice done [ x ] (all_there (over one (i + 1) (n - (i + 1)))))
+    ∙ sym (ap (λ first. after done (all_there (first ∷ over one (i + 1) (n - (i + 1))))) found)
+    ∙ sym (ap (λ l. after done (all_there l)) (unfold_over one i n more)) ∙ so_far
+
+pub one_missing : {A : Type 0} (one : ℕ → Option A) (i n : ℕ) (done : List A) (all : Option (List A)) → i < n → one i ≡ none →
+  after done (all_there (over one i (n - i))) ≡ all → none ≡ all
+one_missing one i n done all more missing so_far =
+  sym (ap (λ first. after done (all_there (first ∷ over one (i + 1) (n - (i + 1))))) missing)
+    ∙ sym (ap (λ l. after done (all_there l)) (unfold_over one i n more)) ∙ so_far
+
+pub mapped_twice : {A B C : Type 0} (f : A → B) (g : B → C) (x : Option A) → mapped g (mapped f x) ≡ mapped (λ c. g (f c)) x
+mapped_twice f g none = refl
+mapped_twice f g (some x) = refl

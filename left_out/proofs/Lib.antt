@@ -1,0 +1,167 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.algebra.specs use add_to
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.flat.specs use values_at
+from Rattle.flat.types use Flat
+from Rattle.forest.specs use copies, drawn_counts, seeded
+from Rattle.forest.specs.Lemmas use get_or_at, get_or_past
+from Rattle.left_out.crate.needs use
+    average-loop-tree-preserved-goal, impl-Job-for-Sending-make-returns-goal, impl-Job-for-Sending-make-returns-then-len-i-goal,
+    known-loop-i-preserved-goal, known-returns-goal, landings-loop-end-preserved-goal, leaf_at-returns-goal
+use Rattle.left_out.specs as specs
+from RattleGenerated.Prelude use None, Option, Some, cond, eqb, false, inl, inr, length, true, ◌%◌, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use drop, drop_of_length-le, get_elem?, get_elem?-eq-none, get_or
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub landings-loop-end-preserved {𝓁} : landings-loop-end-preserved-goal {𝓁}
+landings-loop-end-preserved known =
+  let counts : List ℕ = known.args.counts.now in
+  let place : ℕ = known.loop-end.place in
+  let end : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let next : known.loop-end.end-iterator ≡ end ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let often_is : known.if-place-len.often ≡ get_or counts place 0 = elim known.if-place-len.branch [
+      inl way ↦ way.often-is ∙ sym (get_or_at counts place way.element-counts.value 0 way.element-counts.is)
+    | inr way ↦ way.often-is ∙ sym (get_or_past counts place 0 (grind only (way.if-place-len.is, known.len-2.ensures.value)))
+    ] in
+  let kind : (t : _) (x : Option ℕ) → ((t ≡ true) × (x ≡ Some end)) ⊎ ((t ≡ false) × (x ≡ None)) → x ≡ cond t (Some end) None =
+    λ t x way. elim way [ inl go ↦ go.1 ∙ ap (λ t. cond t (Some end) None) (sym go.0) | inr go ↦ go.1 ∙ ap (λ t. cond t (Some end) None) (sym go.0) ] in
+  let value_is : known.if-often-eq0.value ≡ cond (eqb (get_or counts place 0) 0) (Some end) None =
+    kind (eqb (get_or counts place 0) 0) known.if-often-eq0.value (elim known.if-often-eq0.branch [
+        inl way ↦ inl ((let e : eqb (get_or counts place 0) 0 ≡ true = grind only (way.if-often-eq0.is, often_is) in e), way.value-is)
+      | inr way ↦ inr ((let e : eqb (get_or counts place 0) 0 ≡ false = grind only (way.if-often-eq0.is, often_is) in e), way.value-is)
+      ]) in
+  (omega only (known.place.is, ap length next, known.loop-end.invariant.0),
+   (λ k. (known.push.ensures.value ∙ ap (λ x. known.loop-end.out ++ [ x ]) value_is) k ++ specs.landed counts (known.place.is k) rest)
+     ∙ append_assoc known.loop-end.out [ cond (eqb (get_or counts place 0) 0) (Some end) None ] (specs.landed counts (place + 1) rest)
+     ∙ ap (λ l. known.loop-end.out ++ specs.landed counts place l) (sym next) ∙ known.loop-end.invariant.1)
+
+pub impl-Job-for-Sending-make-returns-then-len-i {𝓁} : impl-Job-for-Sending-make-returns-then-len-i-goal {𝓁}
+impl-Job-for-Sending-make-returns-then-len-i known =
+  let trees : List Flat = known.args.self.now.forest.now.trees in
+  let is : known.deref-trees.result.now ≡ trees = grind_qf only (known.deref-trees.ensures.value) in
+  let past : length trees ≤ known.args.i = grind only (known.if-len-i.is, known.len.ensures.value, ap length is) in
+  known.new.ensures.value ∙ ap (specs.sent known.args.self.now.rows.now known.args.self.now.seed known.args.i) (sym (get_elem?-eq-none trees past))
+
+pub impl-Job-for-Sending-make-returns {𝓁} : impl-Job-for-Sending-make-returns-goal {𝓁}
+impl-Job-for-Sending-make-returns known =
+  let rows : List (List Float) = known.args.self.now.rows.now in
+  let seed : ℕ = known.args.self.now.seed in
+  let i : ℕ = known.args.i in
+  let is : known.deref-trees.result.now ≡ known.args.self.now.forest.now.trees = grind_qf only (known.deref-trees.ensures.value) in
+  let counts_are : known.deref.result.now ≡ specs.counts_of (length rows) seed i =
+    grind_qf only (known.deref.ensures.value) ∙ known.drawn_counts-counts.ensures.value
+      ∙ (λ k. drawn_counts (known.len-2.ensures.value k) (known.len-2.ensures.value k) (seeded (known.tree_key.ensures.value k % 4294967296)) (copies 0 (known.len-2.ensures.value k))) in
+  known.landings.ensures.value ∙ ap (specs.landings known.element-trees.value rows) counts_are
+    ∙ ap (specs.sent rows seed i) (sym known.element-trees.is ∙ ap (λ l. get_elem? l i) is)
+
+pub leaf_at-returns {𝓁} : leaf_at-returns-goal {𝓁}
+leaf_at-returns known = elim known.if-place-len.branch [
+    inl way ↦ way.value-is ∙ sym (get_or_at known.args.spots.now known.args.place way.element-spots.value None way.element-spots.is)
+  | inr way ↦ way.value-is ∙ sym (get_or_past known.args.spots.now known.args.place None (grind only (way.if-place-len.is, known.len.ensures.value)))
+  ]
+
+-- Without spots, no tree has a say.
+told_past : (trees : List Flat) (place : ℕ) (sums : List Float) (seen : ℕ) → specs.told trees [] place sums seen ≡ (sums, seen)
+told_past [] place sums seen = refl
+told_past (tree ∷ trees) place sums seen = refl
+
+pub average-loop-tree-preserved {𝓁} : average-loop-tree-preserved-goal {𝓁}
+average-loop-tree-preserved known =
+  let spots : List (List (Option ℕ)) = known.args.spots.now in
+  let place : ℕ = known.args.place in
+  let i : ℕ = known.loop-tree.i in
+  let sums : List Float = known.loop-tree.sums in
+  let seen : ℕ = known.loop-tree.seen in
+  let tree : Flat = known.in-Some.field-0.now in
+  let rest : List Flat = known.borrow-next.new in
+  let next : known.loop-tree.tree-iterator ≡ tree ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let so_far = known.loop-tree.invariant in
+  let small : known.if-i-len.seen ≤ suc seen = elim known.if-i-len.branch [
+      inl way ↦ elim way.after-match-leaf_at.branch [
+          inl go ↦ omega only (way.seen-is, go.seen-is, go.seen.is)
+        | inr go ↦ omega only (way.seen-is, go.seen-is)
+        ]
+    | inr way ↦ omega only way.seen-is
+    ] in
+  let before : specs.told (tree ∷ rest) (drop i spots) place sums seen ≡ specs.told known.args.trees.now spots place (specs.zeros known.args.slots) 0 =
+    ap (λ l. specs.told l (drop i spots) place sums seen) (sym next) ∙ so_far.2 in
+  let step : specs.told rest (drop known.i.result spots) place known.if-i-len.sums known.if-i-len.seen ≡ specs.told (tree ∷ rest) (drop i spots) place sums seen =
+    elim known.if-i-len.branch [
+        inl way ↦
+          let spot : List (Option ℕ) = way.element-spots.value in
+          let leaf_is : way.leaf_at.result ≡ specs.leaf_at spot place =
+            way.leaf_at.ensures.value ∙ ap (λ l. specs.leaf_at l place) (grind_qf only (way.deref.ensures.value)) in
+          let both : (known.if-i-len.sums, known.if-i-len.seen) ≡ specs.heard tree (specs.leaf_at spot place) sums seen =
+            elim way.after-match-leaf_at.branch [
+                inl go ↦
+                  let new : go.borrow-deref_mut.new ≡ add_to sums (values_at tree go.in-Some-leaf_at.field-0) =
+                    grind_qf only (go.deref_mut.ensures) ∙ go.add_to.ensures.value
+                      ∙ (λ k. add_to ((let e : go.deref_mut.result.old ≡ sums = grind_qf only (go.deref_mut.ensures) in e) k) (go.values_at.ensures.value k)) in
+                  (λ k. ((way.sums-is ∙ go.sums-is ∙ new) k, (way.seen-is ∙ go.seen-is ∙ go.seen.is) k))
+                    ∙ ap (λ leaf. specs.heard tree leaf sums seen) (sym go.in-Some-leaf_at.is ∙ leaf_is)
+              | inr go ↦
+                  (λ k. ((way.sums-is ∙ go.sums-is) k, (way.seen-is ∙ go.seen-is) k))
+                    ∙ ap (λ leaf. specs.heard tree leaf sums seen) (sym go.in-None.is ∙ leaf_is)
+              ] in
+          (λ k. specs.told rest (drop (known.i.is k) spots) place (both k).0 (both k).1)
+            ∙ ap (λ l. specs.told (tree ∷ rest) l place sums seen) (sym (drop_next spots i way.element-spots.is))
+      | inr way ↦
+          let past : length spots ≤ i = grind only (way.if-i-len.is, known.len.ensures.value) in
+          let none_here : drop i spots ≡ [] = drop_of_length-le spots past in
+          let none_next : drop known.i.result spots ≡ [] = drop_of_length-le spots (omega only (past, known.i.is)) in
+          (λ k. specs.told rest (none_next k) place (way.sums-is k) (way.seen-is k)) ∙ told_past rest place sums seen
+            ∙ ap (λ l. specs.told (tree ∷ rest) l place sums seen) (sym none_here)
+      ] in
+  (omega only (known.i.is, ap length next, so_far.0), omega only (known.i.is, small, so_far.1), step ∙ before)
+
+known_none {ℓ} : {T : Type ℓ} (truth : List T) → specs.known truth [] ≡ ([], [])
+known_none [] = refl
+known_none (x ∷ xs) = refl
+
+pub known-loop-i-preserved {𝓁} : known-loop-i-preserved-goal {𝓁}
+known-loop-i-preserved g known =
+  let truth = known.args.truth.now in
+  let guesses = known.args.guesses.now in
+  let i : ℕ = known.loop-i.i in
+  let real = known.element-truth.value in
+  let later = specs.known (drop (i + 1) truth) (drop (i + 1) guesses) in
+  let here : specs.known (drop i truth) (drop i guesses) ≡ specs.known_step real known.element-guesses.value later =
+    λ k. specs.known (drop_next truth i known.element-truth.is k) (drop_next guesses i known.element-guesses.is k) in
+  let step : (known.after-match-guesses.kept ++ (specs.known (drop known.i.result truth) (drop known.i.result guesses)).0,
+              known.after-match-guesses.known ++ (specs.known (drop known.i.result truth) (drop known.i.result guesses)).1)
+      ≡ (known.loop-i.kept ++ (specs.known_step real known.element-guesses.value later).0, known.loop-i.known ++ (specs.known_step real known.element-guesses.value later).1) =
+    (λ k. (known.after-match-guesses.kept ++ (specs.known (drop (known.i.is k) truth) (drop (known.i.is k) guesses)).0,
+           known.after-match-guesses.known ++ (specs.known (drop (known.i.is k) truth) (drop (known.i.is k) guesses)).1))
+      ∙ elim known.after-match-guesses.branch [
+          inl way ↦
+            (λ k. (((way.kept-is ∙ way.push.ensures.value) k) ++ later.0, ((way.known-is ∙ way.push-in-Some.ensures.value) k) ++ later.1))
+              ∙ (λ k. (append_assoc known.loop-i.kept [ real ] later.0 k, append_assoc known.loop-i.known [ way.in-Some.field-0 ] later.1 k))
+              ∙ (λ k. (known.loop-i.kept ++ (specs.known_step real (sym way.in-Some.is k) later).0, known.loop-i.known ++ (specs.known_step real (sym way.in-Some.is k) later).1))
+        | inr way ↦
+            (λ k. (way.kept-is k ++ later.0, way.known-is k ++ later.1))
+              ∙ (λ k. (known.loop-i.kept ++ (specs.known_step real (sym way.in-None.is k) later).0, known.loop-i.known ++ (specs.known_step real (sym way.in-None.is k) later).1))
+        ] in
+  step ∙ (λ k. (known.loop-i.kept ++ (sym here k).0, known.loop-i.known ++ (sym here k).1)) ∙ known.loop-i.invariant
+
+pub known-returns {𝓁} : known-returns-goal {𝓁}
+known-returns g known =
+  let truth = known.args.truth.now in
+  let guesses = known.args.guesses.now in
+  let i : ℕ = known.loop-i.i in
+  let done : specs.known (drop i truth) (drop i guesses) ≡ ([], []) = elim known.not-then-i-len.branch [
+      inl way ↦ ap (λ l. specs.known l (drop i guesses)) (drop_of_length-le truth (let e : length truth ≤ i = grind only (way.if-i-len.is, known.len.ensures.value) in e))
+    | inr way ↦ ap (specs.known (drop i truth)) (drop_of_length-le guesses (let e : length guesses ≤ i = grind only (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value) in e))
+        ∙ known_none (drop i truth)
+    ] in
+  (λ k. (sym (append-nil known.loop-i.kept) k, sym (append-nil known.loop-i.known) k))
+    ∙ (λ k. (known.loop-i.kept ++ (sym done k).0, known.loop-i.known ++ (sym done k).1)) ∙ known.loop-i.invariant

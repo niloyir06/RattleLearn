@@ -1,0 +1,717 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.supports.crate.needs use
+    eight-loop-i-preserved-goal, eight-returns-goal, riser-returns-then-len-size-goal, faller-returns-then-len-len-goal, has_over-returns-goal,
+    risers-loop-i-preserved-goal, riser-loop-size-init-goal, riser-loop-size-preserved-goal, fallers-loop-i-preserved-goal,
+    faller-loop-size-init-goal, faller-loop-size-preserved-goal, riser-returns-goal, faller-returns-goal, eight_gaps-returns-goal,
+    eight_gains-returns-goal, make_room-returns-clause-length-goal, fill-returns-clause-length-goal, make_room-returns-clause-holds-goal,
+    make_room-returns-clause-other-goal, up_edges-loop-i-preserved-goal, down_edges-loop-i-preserved-goal, gaps-loop-i-preserved-goal,
+    no_lines-loop-i-preserved-goal, fill-returns-clause-holds-goal, fill-returns-clause-there-goal, fill-returns-clause-other-goal,
+    paired-loop-k-preserved-goal, leap-returns-goal, leap-returns-clause-ready-goal, leaps-loop-go-preserved-goal, leaps-returns-goal, march-loop-lap-preserved-goal, march-returns-goal, march-returns-clause-ready-goal,
+    climb-loop-round-preserved-goal, climb-returns-goal, scores-loop-i-preserved-goal, free_gaps-loop-i-preserved-goal, solve-loop-go-init-goal,
+    solve-returns-then-is_solved-goal, solve-returns-then-is_solved-clause-optimal-goal, solve-loop-go-preserved-goal
+use Rattle.supports.specs as specs
+from Rattle.supports.specs use best_from
+from Rattle.algebra.specs use add_scaled, zeros
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.math.specs use item, zero
+from Rattle.math.specs.Lanes use clean_add, clean_mul, clean_sub, on_lanes, splat_is
+from Rattle.math.specs.Reading use item_found, lane_next, lanes_done
+from Rattle.math.specs.Tables use length-over, over, table_push
+from Rattle.supports.specs.Lanes use clean_div, eight_on, less_over, none_over, picked
+from Rattle.supports.specs.Holding use
+    Kept, after_step, below, climb_first, climb_on, climb_second, first_after, free_no, free_yes, not_below, scores_next, full_line, kept_line, kept_put,
+    line_other, line_put, step_long, line_blank, resumed_long, solve_found, solve_on, solved_right
+from Rattle.supports.specs.Jumping use after_lap, free_exist, land_long, leaps_end, leaps_on, leaps_rest, leapt_yes, march_on, pairs_exist, row_found, rows_no, rows_yes
+from Rattle.core.specs.Numbers.Simd use any
+from RattleGenerated.Prelude use List, cond, ltb, Some, [], false, true, inl, inr, length, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, canonicalize, inf
+from native.List use replicate, length-append, length-set, set
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub up_edges-loop-i-preserved {𝓁} : up_edges-loop-i-preserved-goal {𝓁}
+up_edges-loop-i-preserved known =
+  let problem = known.args.problem.now in
+  let betas : List Float = known.args.betas.now in
+  let i = known.loop-i.i in
+  let inside : i < length betas = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (specs.up_edge_at problem betas) known.loop-i.out known.borrow-push.new i known.i.result (length betas) _ inside known.i.is known.push.ensures.value
+    (known.up_edge.ensures.value ∙ (λ k. specs.up_edge ((known.item.ensures.value ∙ ap (item i) known.deref.ensures.value) k)
+      ((known.item-2.ensures.value ∙ ap (item i) known.deref-2.ensures.value) k) (known.item-3.ensures.value k) (item_found betas i known.element-betas.is k)))
+    known.loop-i.invariant
+
+pub down_edges-loop-i-preserved {𝓁} : down_edges-loop-i-preserved-goal {𝓁}
+down_edges-loop-i-preserved known =
+  let problem = known.args.problem.now in
+  let betas : List Float = known.args.betas.now in
+  let i = known.loop-i.i in
+  let inside : i < length betas = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (specs.down_edge_at problem betas) known.loop-i.out known.borrow-push.new i known.i.result (length betas) _ inside known.i.is known.push.ensures.value
+    (known.down_edge.ensures.value ∙ (λ k. specs.down_edge ((known.item.ensures.value ∙ ap (item i) known.deref.ensures.value) k)
+      ((known.item-2.ensures.value ∙ ap (item i) known.deref-2.ensures.value) k) (known.item-3.ensures.value k) (item_found betas i known.element-betas.is k)))
+    known.loop-i.invariant
+
+pub gaps-loop-i-preserved {𝓁} : gaps-loop-i-preserved-goal {𝓁}
+gaps-loop-i-preserved known =
+  let edges : List Float = known.args.edges.now in
+  let i = known.loop-i.i in
+  let inside : i < length edges = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (specs.gap_at edges known.args.heights.now) known.loop-i.out known.borrow-push.new i known.i.result (length edges) _ inside known.i.is known.push.ensures.value
+    (λ k. sub binary64 (item_found edges i known.element-edges.is k) (known.item.ensures.value k)) known.loop-i.invariant
+
+pub eight-loop-i-preserved {𝓁} : eight-loop-i-preserved-goal {𝓁}
+eight-loop-i-preserved known =
+  (lane_next (λ i. item (known.args.at + i) known.args.xs.now) known.loop-i.out _ known.loop-i.i known.i.result known.plain-out.result known.loop-i.invariant.0
+     (omega only (known.loop-i.invariant.1, known.loop-i-test.is))
+     (known.plain-out.ensures.value ∙ item_found known.args.xs.now (known.args.at + known.loop-i.i) known.element-xs.is) known.i.is,
+   known.loop-i.invariant.1)
+
+pub eight-returns {𝓁} : eight-returns-goal {𝓁}
+eight-returns known =
+  ap specs.plain_items known.from_array.ensures.value
+    ∙ lanes_done known.args.xs.now known.loop-i.out _ known.args.at known.loop-i.i 8 known.loop-i.invariant.0 known.loop-i.invariant.1 known.loop-i-test.is
+
+pub riser-returns-then-len-size {𝓁} : riser-returns-then-len-size-goal {𝓁}
+riser-returns-then-len-size known =
+  ap (λ best. best.1) (known.risers.ensures.value omega)
+    ∙ (λ k. (best_from (specs.gap_at known.args.ups.now known.args.heights.now) (known.new.ensures.value k) (known.len-size.ensures.value k) 0 (let e : known.len-size.result - 0 ≡ known.len-size.result = omega in (e ∙ known.len-size.ensures.value) k)).1)
+
+pub faller-returns-then-len-len {𝓁} : faller-returns-then-len-len-goal {𝓁}
+faller-returns-then-len-len known =
+  ap (λ best. best.1) (known.fallers.ensures.value omega)
+    ∙ (λ k. (best_from (specs.gain_at known.args.limit known.args.top known.args.own known.args.line.now known.args.peaks.now known.args.downs.now known.args.heights.now) (known.new.ensures.value k) (known.len-size.ensures.value k) 0 (let e : known.len-size.result - 0 ≡ known.len-size.result = omega in (e ∙ known.len-size.ensures.value) k)).1)
+
+pub eight_gaps-returns {𝓁} : eight_gaps-returns-goal {𝓁}
+eight_gaps-returns known =
+  let edges = known.args.edges.now in
+  let heights = known.args.heights.now in
+  on_lanes (sub binary64) clean_sub (λ i. item i edges) (λ i. item i heights) known.args.at 8 known.eight.result known.eight-2.result known.sub.result
+    known.eight.ensures.value known.eight-2.ensures.value known.sub.ensures.value
+
+pub has_over-returns {𝓁} : has_over-returns-goal {𝓁}
+has_over-returns known f at next_is worse t inside =
+  let most_is : specs.plain_items known.splat.result ≡ over (λ _. known.args.most) at 8 =
+    ap specs.plain_items known.splat.ensures.value ∙ splat_is known.plain.result at 8 ∙ ap (λ x. over (λ _. x) at 8) known.plain.ensures.value in
+  let tests = known.simd_lt.ensures.value ∙ less_over (λ _. known.args.most) f at 8 known.splat.result known.args.next most_is next_is in
+  none_over (λ i. lt known.args.most (f i)) at 8 t inside (ap any (sym tests) ∙ sym known.any.ensures.value ∙ worse)
+
+pub risers-loop-i-preserved {𝓁} : risers-loop-i-preserved-goal {𝓁}
+risers-loop-i-preserved known ordered =
+  let f : (ℕ → Float) = specs.gap_at known.args.ups.now known.args.heights.now in
+  let i = known.loop-i.i in
+  let was = known.loop-i.invariant ordered in
+  let inside : i < known.args.to = known.loop-i-test.is in
+  let read : known.gap.result ≡ f i = known.gap.is ∙ (λ k. sub binary64 (known.item.ensures.value k) (known.item-2.ensures.value k)) in
+  (omega only (known.i.is, inside),
+   first_after f known.loop-i.best known.loop-i.at i known.i.result known.args.to known.gap.result known.if-best-gap.best known.if-best-gap.at inside known.i.is read
+       (elim known.if-best-gap.branch [
+           inl way ↦ inl (way.if-best-gap.is, way.best-is, way.at-is)
+         | inr way ↦ inr (way.if-best-gap.is, way.best-is, way.at-is)
+         ])
+     ∙ was.1)
+
+pub riser-loop-size-init {𝓁} : riser-loop-size-init-goal {𝓁}
+riser-loop-size-init known =
+  let f : (ℕ → Float) = specs.gap_at known.args.ups.now known.args.heights.now in
+  (omega, λ k. (best_from f (known.new.ensures.value k) (known.len-size.ensures.value k) 0 (let e : known.len-size.result - 0 ≡ known.len-size.result = omega in (e ∙ known.len-size.ensures.value) k)).1)
+
+pub riser-loop-size-preserved {𝓁} : riser-loop-size-preserved-goal {𝓁}
+riser-loop-size-preserved known =
+  let f : (ℕ → Float) = specs.gap_at known.args.ups.now known.args.heights.now in
+  let best : Float × ℕ = known.loop-size.best in
+  let i = known.loop-size.i in
+  let size = known.len-size.result in
+  let was = known.loop-size.invariant in
+  let room : 8 ≤ size - i = known.loop-size-test.is in
+  (omega only (known.i.is, room),
+   ap (λ best. best.1) (eight_on f best (known.if-has_over.best-field-0, known.if-has_over.best-field-1) i known.i.result size known.i.is room
+       (elim known.if-has_over.branch [
+           inl way ↦ inl ((λ k. (way.best-field-0-is k, way.best-field-1-is k)) ∙ way.risers-best.ensures.value omega ∙ ap (best_from f best.0 best.1 i) (let e : i + 8 - i ≡ 8 = omega in e))
+         | inr way ↦ inr ((λ k. (way.best-field-0-is k, way.best-field-1-is k)), known.has_over.ensures.value f i known.eight_gaps.ensures.value way.if-has_over.is)
+         ]))
+     ∙ was.1)
+
+pub fallers-loop-i-preserved {𝓁} : fallers-loop-i-preserved-goal {𝓁}
+fallers-loop-i-preserved known ordered =
+  let f : (ℕ → Float) = specs.gain_at known.args.limit known.args.top known.args.own known.args.line.now known.args.peaks.now known.args.downs.now known.args.heights.now in
+  let i = known.loop-i.i in
+  let was = known.loop-i.invariant ordered in
+  let inside : i < known.args.to = known.loop-i-test.is in
+  let read : known.promise-gain.result ≡ f i = 
+    known.promise-gain.ensures.value
+      ∙ (λ k. specs.promise known.args.limit
+          ((known.gap.is ∙ (λ k. sub binary64 known.args.top (sub binary64 (known.item.ensures.value k) (known.item-2.ensures.value k)))) k)
+          ((known.curve.ensures.value ∙ (λ k. specs.curve (known.item-3.ensures.value k) known.args.own (known.item-4.ensures.value k))) k)) in
+  (omega only (known.i.is, inside),
+   first_after f known.loop-i.best known.loop-i.at i known.i.result known.args.to known.promise-gain.result known.if-best-gain.best known.if-best-gain.at inside known.i.is read
+       (elim known.if-best-gain.branch [
+           inl way ↦ inl (way.if-best-gain.is, way.best-is, way.at-is)
+         | inr way ↦ inr (way.if-best-gain.is, way.best-is, way.at-is)
+         ])
+     ∙ was.1)
+
+pub faller-loop-size-init {𝓁} : faller-loop-size-init-goal {𝓁}
+faller-loop-size-init known =
+  let f : (ℕ → Float) = specs.gain_at known.args.limit known.args.top known.args.own known.args.line.now known.args.peaks.now known.args.downs.now known.args.heights.now in
+  (omega, λ k. (best_from f (known.new.ensures.value k) (known.len-size.ensures.value k) 0 (let e : known.len-size.result - 0 ≡ known.len-size.result = omega in (e ∙ known.len-size.ensures.value) k)).1)
+
+pub faller-loop-size-preserved {𝓁} : faller-loop-size-preserved-goal {𝓁}
+faller-loop-size-preserved known =
+  let f : (ℕ → Float) = specs.gain_at known.args.limit known.args.top known.args.own known.args.line.now known.args.peaks.now known.args.downs.now known.args.heights.now in
+  let best : Float × ℕ = known.loop-size.best in
+  let i = known.loop-size.i in
+  let size = known.len-size.result in
+  let was = known.loop-size.invariant in
+  let room : 8 ≤ size - i = known.loop-size-test.is in
+  (omega only (known.i.is, room),
+   ap (λ best. best.1) (eight_on f best (known.if-has_over.best-field-0, known.if-has_over.best-field-1) i known.i.result size known.i.is room
+       (elim known.if-has_over.branch [
+           inl way ↦ inl ((λ k. (way.best-field-0-is k, way.best-field-1-is k)) ∙ way.fallers-best.ensures.value omega ∙ ap (best_from f best.0 best.1 i) (let e : i + 8 - i ≡ 8 = omega in e))
+         | inr way ↦ inr ((λ k. (way.best-field-0-is k, way.best-field-1-is k)), known.has_over.ensures.value f i known.eight_gains.ensures.value way.if-has_over.is)
+         ]))
+     ∙ was.1)
+
+pub riser-returns {𝓁} : riser-returns-goal {𝓁}
+riser-returns known = ap (λ best. best.1) (known.risers-2.ensures.value known.loop-size.invariant.0) ∙ known.loop-size.invariant.1
+
+pub faller-returns {𝓁} : faller-returns-goal {𝓁}
+faller-returns known = ap (λ best. best.1) (known.fallers-2.ensures.value known.loop-size.invariant.0) ∙ known.loop-size.invariant.1
+
+pub eight_gains-returns {𝓁} : eight_gains-returns-goal {𝓁}
+eight_gains-returns known =
+  let at = known.args.at in
+  let same : (w : Float) (ws : List Float) → ws ≡ replicate 8 w → specs.plain_items ws ≡ over (λ _. canonicalize w) at 8 = λ w ws is. ap specs.plain_items is ∙ splat_is w at 8 in
+  let own_line : (ℕ → Float) = λ i. item i known.args.line.now in
+  let gap : (ℕ → Float) = λ i. sub binary64 known.args.top (specs.gap_at known.args.downs.now known.args.heights.now i) in
+  let bend : (ℕ → Float) = λ i. sub binary64 (add binary64 known.args.own (item i known.args.peaks.now)) (add binary64 (own_line i) (own_line i)) in
+  let curve : (ℕ → Float) = λ i. specs.curve (own_line i) known.args.own (item i known.args.peaks.now) in
+  let top_is : specs.plain_items known.splat.result ≡ over (λ _. known.args.top) at 8 =
+    same known.plain.result known.splat.result known.splat.ensures.value ∙ ap (λ x. over (λ _. x) at 8) known.plain.ensures.value in
+  let own_is : specs.plain_items known.splat-2.result ≡ over (λ _. known.args.own) at 8 =
+    same known.plain-2.result known.splat-2.result known.splat-2.ensures.value ∙ ap (λ x. over (λ _. x) at 8) known.plain-2.ensures.value in
+  let limit_is : specs.plain_items known.splat-5.result ≡ over (λ _. known.args.limit) at 8 =
+    same known.plain-3.result known.splat-5.result known.splat-5.ensures.value ∙ ap (λ x. over (λ _. x) at 8) known.plain-3.ensures.value in
+  let gap_is : specs.plain_items known.sub-gap.result ≡ over gap at 8 =
+    on_lanes (sub binary64) clean_sub (λ _. known.args.top) (specs.gap_at known.args.downs.now known.args.heights.now) at 8 known.splat.result known.eight_gaps.result known.sub-gap.result
+      top_is known.eight_gaps.ensures.value known.sub-gap.ensures.value in
+  let peaked = on_lanes (add binary64) clean_add (λ _. known.args.own) (λ i. item i known.args.peaks.now) at 8 known.splat-2.result known.eight.result known.add.result
+      own_is known.eight.ensures.value known.add.ensures.value in
+  let twice = on_lanes (add binary64) clean_add own_line own_line at 8 known.eight-both.result known.eight-both.result known.add-2.result
+      known.eight-both.ensures.value known.eight-both.ensures.value known.add-2.ensures.value in
+  let bend_is : specs.plain_items known.sub-bend.result ≡ over bend at 8 =
+    on_lanes (sub binary64) clean_sub (λ i. add binary64 known.args.own (item i known.args.peaks.now)) (λ i. add binary64 (own_line i) (own_line i)) at 8
+      known.add.result known.add-2.result known.sub-bend.result peaked twice known.sub-bend.ensures.value in
+  let zero_is = same _ known.splat-3.result known.splat-3.ensures.value in
+  let bends = known.simd_lt.ensures.value ∙ less_over (λ _. zero) bend at 8 known.splat-3.result known.sub-bend.result zero_is bend_is in
+  let curve_is : specs.plain_items known.select-curve.result ≡ over curve at 8 =
+    picked (λ i. lt zero (bend i)) bend (λ _. of_bits binary64 4427486594234968593) at 8 _ known.sub-bend.result known.splat-4.result known.select-curve.result
+      bends bend_is (same _ known.splat-4.result known.splat-4.ensures.value) known.select-curve.ensures.value in
+  let square = on_lanes (mul binary64) clean_mul gap gap at 8 known.sub-gap.result known.sub-gap.result known.mul.result gap_is gap_is known.mul.ensures.value in
+  let gain = on_lanes (div binary64) clean_div (λ i. mul binary64 (gap i) (gap i)) curve at 8 known.mul.result known.select-curve.result known.div.result
+      square curve_is known.div.ensures.value in
+  picked (λ i. lt known.args.limit (gap i)) (λ i. div binary64 (mul binary64 (gap i) (gap i)) (curve i)) (λ _. inf true) at 8 _ known.div.result known.splat-6.result
+    known.select.result (known.simd_lt-2.ensures.value ∙ less_over (λ _. known.args.limit) gap at 8 known.splat-5.result known.sub-gap.result limit_is gap_is) gain
+    (same _ known.splat-6.result known.splat-6.ensures.value) known.select.ensures.value
+
+pub no_lines-loop-i-preserved {𝓁} : no_lines-loop-i-preserved-goal {𝓁}
+no_lines-loop-i-preserved known =
+  let new_is : known.borrow-push.new ≡ known.loop-i.kept ++ [ [] ] = known.push.ensures.value ∙ ap (λ x. known.loop-i.kept ++ [ x ]) known.new.ensures.value in
+  let was = known.loop-i.invariant in
+  (λ r. ap (specs.line r) new_is ∙ line_blank known.loop-i.kept was.0 r,
+   ap length new_is ∙ length-append known.loop-i.kept [ [] ] ∙ omega only (was.1, known.i.is),
+   omega only (known.i.is, known.loop-i-test.is))
+
+pub make_room-returns-clause-holds {𝓁} : make_room-returns-clause-holds-goal {𝓁}
+make_room-returns-clause-holds known problem was =
+  let kept = known.args.lines.old.kept in
+  let old = known.if-most-count.old in
+  elim known.after-if-old-keep.branch [
+      inl way ↦
+        (let new_is : known.args.lines.new.kept ≡ set kept old [] = 
+           ap (λ lines. lines.kept) known.end-lines ∙ way.lines-kept-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+             ∙ (λ k. set (way.deref_mut.ensures.before k) old (way.new-deref_mut.ensures.value k)) in
+         subst (Kept problem) (sym new_is) (kept_put problem kept old [] (omega only (way.if-old-len.is, way.len.ensures.value)) (inl refl) was))
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) known.end-lines ∙ way.lines-kept-is in subst (Kept problem) (sym same) was)
+    ]
+
+pub make_room-returns-clause-other {𝓁} : make_room-returns-clause-other-goal {𝓁}
+make_room-returns-clause-other known =
+  let kept = known.args.lines.old.kept in
+  let old = known.if-most-count.old in
+  elim known.after-if-old-keep.branch [
+      inl way ↦
+        (let new_is : known.args.lines.new.kept ≡ set kept old [] = 
+           ap (λ lines. lines.kept) known.end-lines ∙ way.lines-kept-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+             ∙ (λ k. set (way.deref_mut.ensures.before k) old (way.new-deref_mut.ensures.value k)) in
+         ap (specs.line known.args.keep) new_is ∙ line_other kept old known.args.keep [] (λ same. way.if-old-keep.is (sym same)))
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) known.end-lines ∙ way.lines-kept-is in ap (specs.line known.args.keep) same)
+    ]
+
+pub make_room-returns-clause-length {𝓁} : make_room-returns-clause-length-goal {𝓁}
+make_room-returns-clause-length known =
+  let kept = known.args.lines.old.kept in
+  let old = known.if-most-count.old in
+  elim known.after-if-old-keep.branch [
+      inl way ↦
+        (let new_is : known.args.lines.new.kept ≡ set kept old [] = 
+           ap (λ lines. lines.kept) known.end-lines ∙ way.lines-kept-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+             ∙ (λ k. set (way.deref_mut.ensures.before k) old (way.new-deref_mut.ensures.value k)) in
+         ap length new_is ∙ length-set kept old [])
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) known.end-lines ∙ way.lines-kept-is in ap length same)
+    ]
+
+pub fill-returns-clause-holds {𝓁} : fill-returns-clause-holds-goal {𝓁}
+fill-returns-clause-holds known was =
+  let problem = known.args.problem.now in
+  let kept = known.args.lines.old.kept in
+  let i = known.args.i in
+  let keep = known.args.keep in
+  elim known.after-if-i-len.branch [
+      inl way ↦
+        (let room = way.borrow-make_room.new.kept in
+         let line_is : way.row_line-deref_mut.result ≡ specs.row_line problem i = way.row_line-deref_mut.ensures.value in
+         let long : length room ≡ length kept = way.make_room.ensures.length in
+         let new_is : known.args.lines.new.kept ≡ set room i (specs.row_line problem i) = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) ∙ sym way.deref_mut-then-len-eq0.ensures.after
+           ∙ way.end-value ∙ (λ k. set (way.deref_mut-then-len-eq0.ensures.before k) i (line_is k)) in
+         subst (Kept problem) (sym new_is) (kept_put problem room i (specs.row_line problem i) (omega only (long, way.if-i-len-2.is, known.len-2.ensures.value)) (inr refl) (way.make_room.ensures.holds problem was)))
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) in subst (Kept problem) (sym same) was)
+    ]
+
+pub fill-returns-clause-there {𝓁} : fill-returns-clause-there-goal {𝓁}
+fill-returns-clause-there known was inside =
+  let problem = known.args.problem.now in
+  let kept = known.args.lines.old.kept in
+  let i = known.args.i in
+  let keep = known.args.keep in
+  elim known.after-if-i-len.branch [
+      inl way ↦
+        (let room = way.borrow-make_room.new.kept in
+         let line_is : way.row_line-deref_mut.result ≡ specs.row_line problem i = way.row_line-deref_mut.ensures.value in
+         let long : length room ≡ length kept = way.make_room.ensures.length in
+         let new_is : known.args.lines.new.kept ≡ set room i (specs.row_line problem i) = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) ∙ sym way.deref_mut-then-len-eq0.ensures.after
+           ∙ way.end-value ∙ (λ k. set (way.deref_mut-then-len-eq0.ensures.before k) i (line_is k)) in
+         ap (specs.line i) new_is ∙ line_put room i (specs.row_line problem i) (omega only (long, way.if-i-len-2.is, known.len-2.ensures.value)))
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) in ap (specs.line i) same ∙ full_line problem kept i was (λ none.
+        elim way.not-then-i-len.branch [
+            inl past ↦ absurd (omega only (past.if-i-len-2.is, known.len-2.ensures.value, inside))
+          | inr there ↦
+              (let value_is : there.element-value.value ≡ specs.line i kept =
+                 line_found there.deref.result.now i there.element-value.is ∙ ap (specs.line i) there.deref.ensures.value in
+               absurd (there.if-len-eq0.is (there.len-then-i-len.ensures.value ∙ ap length value_is ∙ none)))
+          ]))
+    ]
+
+pub fill-returns-clause-other {𝓁} : fill-returns-clause-other-goal {𝓁}
+fill-returns-clause-other known was there =
+  let problem = known.args.problem.now in
+  let kept = known.args.lines.old.kept in
+  let i = known.args.i in
+  let keep = known.args.keep in
+  elim known.after-if-i-len.branch [
+      inl way ↦
+        (let room = way.borrow-make_room.new.kept in
+         let line_is : way.row_line-deref_mut.result ≡ specs.row_line problem i = way.row_line-deref_mut.ensures.value in
+         let long : length room ≡ length kept = way.make_room.ensures.length in
+         let new_is : known.args.lines.new.kept ≡ set room i (specs.row_line problem i) = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) ∙ sym way.deref_mut-then-len-eq0.ensures.after
+           ∙ way.end-value ∙ (λ k. set (way.deref_mut-then-len-eq0.ensures.before k) i (line_is k)) in
+         ap (specs.line keep) new_is ∙ kept_line problem room i keep (omega only (long, way.if-i-len-2.is, known.len-2.ensures.value)) (way.make_room.ensures.other ∙ there))
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) in ap (specs.line keep) same ∙ there)
+    ]
+
+pub fill-returns-clause-length {𝓁} : fill-returns-clause-length-goal {𝓁}
+fill-returns-clause-length known =
+  let problem = known.args.problem.now in
+  let kept = known.args.lines.old.kept in
+  let i = known.args.i in
+  let keep = known.args.keep in
+  elim known.after-if-i-len.branch [
+      inl way ↦
+        (let room = way.borrow-make_room.new.kept in
+         let line_is : way.row_line-deref_mut.result ≡ specs.row_line problem i = way.row_line-deref_mut.ensures.value in
+         let long : length room ≡ length kept = way.make_room.ensures.length in
+         let new_is : known.args.lines.new.kept ≡ set room i (specs.row_line problem i) = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) ∙ sym way.deref_mut-then-len-eq0.ensures.after
+           ∙ way.end-value ∙ (λ k. set (way.deref_mut-then-len-eq0.ensures.before k) i (line_is k)) in
+         ap length new_is ∙ length-set room i _ ∙ long)
+    | inr way ↦ (let same : known.args.lines.new.kept ≡ kept = ap (λ lines. lines.kept) (known.end-lines ∙ way.lines-is) in ap length same)
+    ]
+
+pub climb-loop-round-preserved {𝓁} : climb-loop-round-preserved-goal {𝓁}
+climb-loop-round-preserved known ready =
+  let problem = known.args.problem.now in
+  let walk = known.loop-round.walk in
+  let i = known.riser-i.result in
+  let j = known.faller-j.result in
+  let was = known.loop-round.invariant ready in
+  let i_is : i ≡ specs.riser walk.ups walk.heights =
+    known.riser-i.ensures.value ∙ (λ k. specs.riser (known.deref.ensures.value k) (known.deref-2.ensures.value k)) in
+  let i_in : i < length walk.ups = omega only (known.if-len-i.is, known.len.ensures.value) in
+  let j_in : j < length walk.downs = omega only (known.if-len-j.is, known.len-2.ensures.value) in
+  let stepped : known.borrow-step.new ≡ specs.step problem walk i j known.line-2.result.now known.line-3.result.now = known.step.ensures.value in
+  let long = step_long problem walk i j known.line-2.result.now known.line-3.result.now in
+  let holds = known.fill.ensures.holds was.0.0 in
+  let count_is : length known.borrow-fill-2.new.kept ≡ length known.loop-round.lines.kept = known.fill-2.ensures.length ∙ known.fill.ensures.length in
+  let first : specs.line i known.borrow-fill.new.kept ≡ specs.row_line problem i = known.fill.ensures.there was.0.0 (omega only (i_in, was.0.2)) in
+  let up_is : known.line-2.result.now ≡ specs.row_line problem i =
+    known.line-2.ensures.value ∙ ap (specs.line i) known.deref-10.ensures.value ∙ known.fill-2.ensures.other holds first in
+  let down_is : known.line-3.result.now ≡ specs.row_line problem j =
+    known.line-3.ensures.value ∙ ap (specs.line j) known.deref-11.ensures.value
+      ∙ known.fill-2.ensures.there holds (omega only (j_in, was.0.3, known.fill.ensures.length)) in
+  let j_from : j ≡ specs.faller_for problem walk i = known.faller-j.ensures.value ∙ (λ k. specs.faller problem.limit
+      ((known.top.is ∙ (λ k. sub binary64 ((known.item.ensures.value ∙ ap (item i) known.deref-3.ensures.value) k) ((known.item-2.ensures.value ∙ ap (item i) known.deref-4.ensures.value) k))) k)
+      ((known.item-3.ensures.value ∙ ap (item i) known.deref-5.ensures.value) k)
+      ((known.line.ensures.value ∙ ap (specs.line i) known.deref-6.ensures.value ∙ first) k)
+      (known.deref-7.ensures.value k) (known.deref-8.ensures.value k) (known.deref-9.ensures.value k)) in
+  let j_is : j ≡ specs.faller_for problem walk (specs.riser walk.ups walk.heights) = j_from ∙ ap (specs.faller_for problem walk) i_is in
+  let next_is : known.borrow-step.new ≡ after_step problem walk =
+    stepped ∙ (λ k. specs.step problem walk (i_is k) (j_is k) ((up_is ∙ ap (specs.row_line problem) i_is) k) ((down_is ∙ ap (specs.row_line problem) j_is) k)) in
+  ((known.fill-2.ensures.holds holds,
+    ap (λ walk. length walk.betas) stepped ∙ long.0 ∙ was.0.1 ∙ sym count_is,
+    ap (λ walk. length walk.ups) stepped ∙ long.1 ∙ was.0.2 ∙ sym count_is,
+    ap (λ walk. length walk.downs) stepped ∙ long.2 ∙ was.0.3 ∙ sym count_is),
+   ap (specs.climbed problem (known.args.rounds - known.round.result)) next_is
+     ∙ sym (climb_on problem (known.args.rounds - known.loop-round.round) (known.args.rounds - known.round.result) walk
+              (omega only (known.round.is, known.loop-round-test.is))
+              (ap (λ i. ltb i (length walk.ups)) (sym i_is) ∙ below i (length walk.ups) i_in)
+              (ap (λ j. ltb j (length walk.downs)) (sym j_is) ∙ below j (length walk.downs) j_in))
+     ∙ was.1)
+
+pub climb-returns {𝓁} : climb-returns-goal {𝓁}
+climb-returns known ready =
+  let problem = known.args.problem.now in
+  let walk = known.loop-round.walk in
+  let was = known.loop-round.invariant ready in
+  let left = known.args.rounds - known.loop-round.round in
+  let next = known.args.rounds - (known.loop-round.round + 1) in
+  let stops : specs.climbed problem left walk ≡ (walk, known.after-loop-round.over) = elim known.after-loop-round.branch [
+      inl way ↦
+        (let i_is : way.riser-i.result ≡ specs.riser walk.ups walk.heights =
+           way.riser-i.ensures.value ∙ (λ k. specs.riser (way.deref.ensures.value k) (way.deref-2.ensures.value k)) in
+         climb_first problem left next walk (omega only (way.loop-round-test.is))
+             (ap (λ i. ltb i (length walk.ups)) (sym i_is) ∙ not_below way.riser-i.result (length walk.ups) (omega only (way.if-len-i.is, way.len.ensures.value)))
+           ∙ ap (λ over. (walk, over)) (sym way.over-is))
+    | inr rest ↦ elim rest [
+          inl way ↦
+            (let i = way.riser-i.result in
+             let i_is : i ≡ specs.riser walk.ups walk.heights =
+               way.riser-i.ensures.value ∙ (λ k. specs.riser (way.deref.ensures.value k) (way.deref-2.ensures.value k)) in
+             let i_in : i < length walk.ups = omega only (way.if-len-i.is, way.len.ensures.value) in
+             let first : specs.line i way.borrow-fill.new.kept ≡ specs.row_line problem i = way.fill.ensures.there was.0.0 (omega only (i_in, was.0.2)) in
+             let j_from : way.faller-j.result ≡ specs.faller_for problem walk i =
+               way.faller-j.ensures.value ∙ (λ k. specs.faller problem.limit
+                 ((way.top.is ∙ (λ k. sub binary64 ((way.item.ensures.value ∙ ap (item i) way.deref-3.ensures.value) k) ((way.item-2.ensures.value ∙ ap (item i) way.deref-4.ensures.value) k))) k)
+                 ((way.item-3.ensures.value ∙ ap (item i) way.deref-5.ensures.value) k)
+                 ((way.line.ensures.value ∙ ap (specs.line i) way.deref-6.ensures.value ∙ first) k)
+                 (way.deref-7.ensures.value k) (way.deref-8.ensures.value k) (way.deref-9.ensures.value k)) in
+             climb_second problem left next walk (omega only (way.loop-round-test.is))
+                 (ap (λ i. ltb i (length walk.ups)) (sym i_is) ∙ below i (length walk.ups) i_in)
+                 (ap (λ j. ltb j (length walk.downs)) (sym (j_from ∙ ap (specs.faller_for problem walk) i_is))
+                   ∙ not_below way.faller-j.result (length walk.downs) (omega only (way.if-len-j.is, way.len-2.ensures.value)))
+               ∙ ap (λ over. (walk, over)) (sym way.over-is))
+        | inr way ↦
+            ap (λ n. specs.climbed problem n walk) (let none : left ≡ 0 = omega only (way.loop-round-test.is) in none)
+              ∙ ap (λ over. (walk, over)) (sym way.over-is)
+        ]
+    ] in
+  ap (λ walk. (walk, known.after-loop-round.over)) known.end-walk ∙ sym stops ∙ was.1
+
+pub scores-loop-i-preserved {𝓁} : scores-loop-i-preserved-goal {𝓁}
+scores-loop-i-preserved known =
+  let problem = known.args.problem.now in
+  let betas : List Float = known.args.betas.now in
+  let i = known.loop-i.i in
+  let sums = known.loop-i.sums in
+  let was = known.loop-i.invariant in
+  let inside : i < length betas = omega only (known.loop-i-test.is, known.len-2.ensures.value) in
+  let beta_is : known.element-betas.value ≡ item i betas = item_found betas i known.element-betas.is in
+  elim known.if-counts.branch [
+      inl way ↦
+        (let new_is : way.borrow-deref_mut.new ≡ add_scaled sums known.element-betas.value way.line.result.now =
+           sym way.deref_mut.ensures.after ∙ way.add_scaled.ensures.value ∙ ap (λ sums. add_scaled sums known.element-betas.value way.line.result.now) way.deref_mut.ensures.before in
+         (ap (λ lines. length lines.kept) way.lines-is ∙ way.fill.ensures.length ∙ was.0,
+          λ held. subst (specs.Holds problem) (sym way.lines-is) (way.fill.ensures.holds (was.1 held)),
+          λ held long.
+            let line_is : way.line.result.now ≡ specs.row_line problem i =
+              way.line.ensures.value ∙ ap (specs.line i) way.deref.ensures.value ∙ way.fill.ensures.there (was.1 held) (omega only (inside, long, was.0)) in
+            scores_next problem betas sums known.if-counts.sums i known.i.result (length betas) inside known.i.is
+                (way.sums-is ∙ new_is ∙ (λ k. add_scaled sums (beta_is k) (line_is k))
+                  ∙ sym (ap (λ test. cond test (add_scaled sums (item i betas) (specs.row_line problem i)) sums)
+                      (ap specs.counts (sym beta_is) ∙ sym known.counts.ensures.value ∙ way.if-counts.is)))
+              ∙ was.2 held long))
+    | inr way ↦
+        (ap (λ lines. length lines.kept) way.lines-is ∙ was.0,
+         λ held. subst (specs.Holds problem) (sym way.lines-is) (was.1 held),
+         λ held long.
+           scores_next problem betas sums known.if-counts.sums i known.i.result (length betas) inside known.i.is
+               (way.sums-is
+                 ∙ sym (ap (λ test. cond test (add_scaled sums (item i betas) (specs.row_line problem i)) sums)
+                     (ap specs.counts (sym beta_is) ∙ sym known.counts.ensures.value ∙ way.if-counts.is)))
+             ∙ was.2 held long)
+    ]
+
+pub free_gaps-loop-i-preserved {𝓁} : free_gaps-loop-i-preserved-goal {𝓁}
+free_gaps-loop-i-preserved known =
+  let problem = known.args.problem.now in
+  let walk = known.args.walk.now in
+  let i = known.loop-i.i in
+  let inside : i < length walk.betas = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  elim known.if-is_free.branch [
+      inl way ↦
+        free_yes problem walk known.loop-i.out known.if-is_free.out _ i known.i.result (length walk.betas) inside known.i.is (sym known.is_free.ensures.value ∙ way.if-is_free.is)
+            (way.out-is ∙ way.push.ensures.value)
+            (λ k. sub binary64 ((way.item.ensures.value ∙ ap (item i) way.deref.ensures.value) k) ((way.item-then-is_free.ensures.value ∙ ap (item i) way.deref-then-is_free.ensures.value) k))
+          ∙ known.loop-i.invariant
+    | inr way ↦
+        ap (λ out. out ++ specs.free_from problem walk known.i.result (length walk.betas - known.i.result)) way.out-is
+          ∙ free_no problem walk known.loop-i.out i known.i.result (length walk.betas) inside known.i.is (sym known.is_free.ensures.value ∙ way.if-is_free.is)
+          ∙ known.loop-i.invariant
+    ]
+
+pub paired-loop-k-preserved {𝓁} : paired-loop-k-preserved-goal {𝓁}
+paired-loop-k-preserved known =
+  let rows : List ℕ = known.args.rows.now in
+  let moves : List Float = known.args.moves.now in
+  let i = known.loop-k.k in
+  let inside : i < length rows = grind_qf only (known.loop-k-test.is, known.len-2.ensures.value) in
+  table_push (λ k. (specs.row_at k rows, item k moves)) known.loop-k.out known.borrow-push.new i known.k.result (length rows) _ inside known.k.is known.push.ensures.value
+    (λ k. (row_found rows i known.element-rows.is k, known.item.ensures.value k)) known.loop-k.invariant
+
+pub leap-returns {𝓁} : leap-returns-goal {𝓁}
+leap-returns known ready under =
+  let problem = known.args.problem.now in
+  let walk = known.args.walk.old in
+  let rows : List ℕ = known.args.rows.now in
+  let ways : List Float = known.moves-ways.result in
+  let jump : List (ℕ × Float) = known.paired-jump.result in
+  let far = known.reach-far.result in
+  let ways_are : ways ≡ specs.moves (specs.reduced (specs.system problem walk rows)) =
+    known.moves-ways.ensures.value ∙ ap specs.moves (known.deref.ensures.value ∙ known.reduced.ensures.value ∙ ap specs.reduced (known.system.ensures.value ready.0 under)) in
+  let jump_is : jump ≡ specs.paired rows ways = known.paired-jump.ensures.value ∙ ap (specs.paired rows) known.deref-2.ensures.value in
+  let far_is : far ≡ specs.reach problem walk.betas jump =
+    known.reach-far.ensures.value ∙ (λ k. specs.reach problem (known.deref-3.ensures.value k) (known.deref-4.ensures.value k)) in
+  let all : specs.AllUnder (length known.borrow-system.new.kept) known.deref-5.result.now =
+    subst (specs.AllUnder (length known.borrow-system.new.kept)) (sym (known.deref-5.ensures.value ∙ jump_is))
+      (pairs_exist (length known.borrow-system.new.kept) rows ways (subst (λ n. specs.Under n rows) (sym known.system.ensures.length) under)) in
+  let shifted : known.borrow-shift.new ≡ specs.shifted_by problem walk.heights jump far =
+    known.shift.ensures.value (known.system.ensures.holds ready.0) all ∙ ap (λ jump. specs.shifted_by problem walk.heights jump far) known.deref-5.ensures.value in
+  let landed : known.args.walk.new ≡ specs.landed problem (specs.raised walk (specs.shifted_by problem walk.heights jump far)) jump far =
+    known.land.ensures.value ∙ (λ k. specs.landed problem (specs.raised walk (shifted k)) (known.deref-6.ensures.value k) far) in
+  let finite : lt (specs.load ways) (inf false) ≡ true =
+    (λ k. lt (sym (known.load.ensures.value ∙ ap specs.load known.deref-else-not-new-far.ensures.value) k) (sym known.new-else-not-new-far.ensures.value k)) ∙ known.if-not-load-new.is in
+  (λ k. (landed k, specs.le (known.new-2.ensures.value k) far))
+    ∙ sym (leapt_yes problem walk rows ways jump far ways_are jump_is far_is (ap (λ x. lt x far) (sym known.new.ensures.value) ∙ known.if-not-new-far.is) finite)
+
+pub leap-returns-clause-ready {𝓁} : leap-returns-clause-ready-goal {𝓁}
+leap-returns-clause-ready known ready =
+  let count_is : length known.args.lines.old.kept ≡ length known.args.lines.new.kept = sym (known.shift.ensures.length ∙ known.system.ensures.length) in
+  let long = land_long known.args.problem.now (specs.raised known.args.walk.old known.borrow-shift.new) known.deref-6.result.now known.reach-far.result in
+  (known.shift.ensures.holds (known.system.ensures.holds ready.0),
+   ap (λ walk. length walk.betas) known.land.ensures.value ∙ long.0 ∙ ready.1 ∙ count_is,
+   ap (λ walk. length walk.ups) known.land.ensures.value ∙ long.1 ∙ ready.2 ∙ count_is,
+   ap (λ walk. length walk.downs) known.land.ensures.value ∙ long.2 ∙ ready.3 ∙ count_is)
+
+pub leaps-loop-go-preserved {𝓁} : leaps-loop-go-preserved-goal {𝓁}
+leaps-loop-go-preserved known ready =
+  let problem = known.args.problem.now in
+  let walk = known.loop-go.walk in
+  let was = known.loop-go.invariant ready in
+  let rows_are : known.free_rows-rows.result ≡ specs.free_rows problem walk = known.free_rows-rows.ensures.value in
+  let under : specs.Under (length known.loop-go.lines.kept) known.deref-2.result.now =
+    subst (specs.Under (length known.loop-go.lines.kept)) (sym (known.deref-2.ensures.value ∙ rows_are))
+      (subst (λ n. specs.Under n (specs.free_rows problem walk)) was.0.1 (free_exist problem walk)) in
+  let worth : specs.is_worth problem (specs.free_rows problem walk) known.loop-go.left ≡ true =
+    ap (λ rows. specs.is_worth problem rows known.loop-go.left) (sym (known.deref.ensures.value ∙ rows_are)) ∙ sym known.is_worth.ensures.value ∙ known.if-not-is_worth.is in
+  let price_is : known.price.result ≡ specs.price problem (length (specs.free_rows problem walk)) =
+    known.price.ensures.value ∙ ap (specs.price problem) (known.len.ensures.value ∙ ap length rows_are) in
+  (known.leap.ensures.ready was.0,
+   (λ k. specs.leaps_from problem (10 - known.go.is k) known.borrow-leap.new ((known.left.is ∙ ap (sub binary64 known.loop-go.left) price_is) k))
+     ∙ sym (leaps_on problem (10 - known.loop-go.go) (10 - (known.loop-go.go + 1)) walk known.borrow-leap.new known.loop-go.left known.leap.result
+              (omega only (known.loop-go-test.is)) worth (known.leap.ensures.value was.0 under ∙ ap (specs.leapt problem walk) (known.deref-2.ensures.value ∙ rows_are))
+            ∙ ap (λ over. cond over known.borrow-leap.new (leaps_rest problem (10 - (known.loop-go.go + 1)) walk known.borrow-leap.new known.loop-go.left)) known.if-leap.is)
+     ∙ was.1)
+
+pub leaps-returns {𝓁} : leaps-returns-goal {𝓁}
+leaps-returns known ready =
+  let problem = known.args.problem.now in
+  let walk = known.loop-go.walk in
+  let was = known.loop-go.invariant ready in
+  let goes = 10 - known.loop-go.go in
+  let rest = 10 - (known.loop-go.go + 1) in
+  known.end-walk
+    ∙ elim known.after-loop-go.branch [
+        inl way ↦
+          (let rows_are : way.free_rows-rows.result ≡ specs.free_rows problem walk = way.free_rows-rows.ensures.value in
+           way.walk-is ∙ sym (leaps_end problem goes walk known.loop-go.left
+             (ap (λ rows. specs.is_worth problem rows known.loop-go.left) (sym (way.deref.ensures.value ∙ rows_are)) ∙ sym way.is_worth.ensures.value ∙ way.if-not-is_worth.is)))
+      | inr more ↦ elim more [
+            inl way ↦
+              (let rows_are : way.free_rows-rows.result ≡ specs.free_rows problem walk = way.free_rows-rows.ensures.value in
+               let under : specs.Under (length known.loop-go.lines.kept) way.deref-2.result.now =
+                 subst (specs.Under (length known.loop-go.lines.kept)) (sym (way.deref-2.ensures.value ∙ rows_are))
+                   (subst (λ n. specs.Under n (specs.free_rows problem walk)) was.0.1 (free_exist problem walk)) in
+               way.walk-is
+                 ∙ sym (leaps_on problem goes rest walk way.borrow-leap.new known.loop-go.left way.leap.result (omega only (way.loop-go-test.is))
+                          (ap (λ rows. specs.is_worth problem rows known.loop-go.left) (sym (way.deref.ensures.value ∙ rows_are)) ∙ sym way.is_worth.ensures.value ∙ way.if-not-is_worth.is)
+                          (way.leap.ensures.value was.0 under ∙ ap (specs.leapt problem walk) (way.deref-2.ensures.value ∙ rows_are))
+                        ∙ ap (λ over. cond over way.borrow-leap.new (leaps_rest problem (10 - (known.loop-go.go + 1)) walk way.borrow-leap.new known.loop-go.left)) way.if-leap.is))
+          | inr way ↦ way.walk-is ∙ ap (λ n. specs.leaps_from problem n walk known.loop-go.left) (let none : 0 ≡ goes = omega only (way.loop-go-test.is) in none)
+          ]
+      ]
+    ∙ was.1
+
+pub march-loop-lap-preserved {𝓁} : march-loop-lap-preserved-goal {𝓁}
+march-loop-lap-preserved known =
+  let problem = known.args.problem.now in
+  let walk = known.loop-lap.walk in
+  let next = known.borrow-climb.new in
+  let was = known.loop-lap.invariant in
+  let laps = known.args.laps - known.loop-lap.lap in
+  let rest = known.args.laps - (known.loop-lap.lap + 1) in
+  let waited = known.loop-lap.waited in
+  let inside : known.loop-lap.lap < known.args.laps = known.loop-lap-test.is in
+  let room_is : known.room-room.result ≡ specs.room problem (waited + 1) = known.room-room.ensures.value ∙ ap (specs.room problem) known.waited.is in
+  let worth_is : known.is_worth.result ≡ specs.is_worth problem (specs.free_rows problem next) (specs.room problem (waited + 1)) =
+    known.is_worth.ensures.value ∙ (λ k. specs.is_worth problem ((known.deref.ensures.value ∙ known.free_rows.ensures.value) k) (room_is k)) in
+  let lapped : specs.Ready problem known.args.walk.old known.args.lines.old →
+      after_lap problem rest waited next ≡ specs.march problem known.args.laps 0 known.args.walk.old =
+    λ ready.
+      sym (march_on problem laps rest waited walk next known.climb.result (omega only (inside)) (known.climb.ensures.value (was.2 ready).0)
+          ∙ ap (λ over. cond over next (after_lap problem rest waited next)) known.if-climb.is)
+        ∙ (was.2 ready).1 in
+  elim known.if-is_worth.branch [
+      inl way ↦
+        (omega only (way.waited-is),
+         omega only (known.lap.is, inside),
+         λ ready.
+           (subst (λ walk. specs.Ready problem walk known.if-is_worth.lines) (sym way.walk-is)
+              (subst (specs.Ready problem way.borrow-leaps-then-is_worth.new) (sym way.lines-is) (way.leaps.ensures.ready (known.climb.ensures.ready (was.2 ready).0))),
+            (λ k. specs.march problem (known.args.laps - known.lap.is k) (way.waited-is k)
+                ((way.walk-is ∙ way.leaps.ensures.value (known.climb.ensures.ready (was.2 ready).0) ∙ ap (specs.leaps problem next) room_is) k))
+              ∙ sym (ap (λ test. cond test (specs.march problem rest 0 (specs.leaps problem next (specs.room problem (waited + 1)))) (specs.march problem rest (waited + 1) next))
+                  (sym worth_is ∙ way.if-is_worth.is))
+              ∙ lapped ready))
+    | inr way ↦
+        (omega only (way.waited-is, known.waited.is, known.lap.is, was.0),
+         omega only (known.lap.is, inside),
+         λ ready.
+           (subst (λ walk. specs.Ready problem walk known.if-is_worth.lines) (sym way.walk-is)
+              (subst (specs.Ready problem next) (sym way.lines-is) (known.climb.ensures.ready (was.2 ready).0)),
+            (λ k. specs.march problem (known.args.laps - known.lap.is k) ((way.waited-is ∙ known.waited.is) k) (way.walk-is k))
+              ∙ sym (ap (λ test. cond test (specs.march problem rest 0 (specs.leaps problem next (specs.room problem (waited + 1)))) (specs.march problem rest (waited + 1) next))
+                  (sym worth_is ∙ way.if-is_worth.is))
+              ∙ lapped ready))
+    ]
+
+pub march-returns {𝓁} : march-returns-goal {𝓁}
+march-returns known ready =
+  let problem = known.args.problem.now in
+  let walk = known.loop-lap.walk in
+  let was = known.loop-lap.invariant.2 ready in
+  let laps = known.args.laps - known.loop-lap.lap in
+  let rest = known.args.laps - (known.loop-lap.lap + 1) in
+  let waited = known.loop-lap.waited in
+  known.end-walk
+    ∙ elim known.after-loop-lap.branch [
+        inl way ↦
+          way.walk-is
+            ∙ sym (march_on problem laps rest waited walk way.borrow-climb.new way.climb.result (omega only (way.loop-lap-test.is)) (way.climb.ensures.value was.0)
+                ∙ ap (λ over. cond over way.borrow-climb.new (after_lap problem rest waited way.borrow-climb.new)) way.if-climb.is)
+      | inr way ↦ way.walk-is ∙ ap (λ n. specs.march problem n waited walk) (let none : 0 ≡ laps = omega only (way.loop-lap-test.is) in none)
+      ]
+    ∙ was.1
+
+pub march-returns-clause-ready {𝓁} : march-returns-clause-ready-goal {𝓁}
+march-returns-clause-ready known ready =
+  let problem = known.args.problem.now in
+  let was = known.loop-lap.invariant.2 ready in
+  subst (λ walk. specs.Ready problem walk known.args.lines.new) (sym known.end-walk)
+    (subst (specs.Ready problem known.after-loop-lap.walk) (sym known.end-lines)
+      (elim known.after-loop-lap.branch [
+          inl way ↦
+            subst (λ walk. specs.Ready problem walk known.after-loop-lap.lines) (sym way.walk-is)
+              (subst (specs.Ready problem way.borrow-climb.new) (sym way.lines-is) (way.climb.ensures.ready was.0))
+        | inr way ↦
+            subst (λ walk. specs.Ready problem walk known.after-loop-lap.lines) (sym way.walk-is) (subst (specs.Ready problem known.loop-lap.walk) (sym way.lines-is) was.0)
+        ]))
+
+pub solve-loop-go-init {𝓁} : solve-loop-go-init-goal {𝓁}
+solve-loop-go-init known =
+  let problem = known.args.problem.now in
+  let size = known.len-size.result in
+  let walk_is : known.resumed-walk.result ≡ specs.resumed problem (zeros size) (zeros size) =
+    known.resumed-walk.ensures.value ∙ (λ k. specs.resumed problem (known.zeros.ensures.value k) (known.zeros-2.ensures.value k)) in
+  let long : length (zeros size) ≡ size = length-over (λ _. zero) 0 size in
+  let edges = resumed_long problem (zeros size) (zeros size) size long in
+  let count_is : size ≡ length known.no_lines-lines.result.kept = sym known.no_lines-lines.ensures.length in
+  ((known.no_lines-lines.ensures.value problem, ap (λ walk. length walk.betas) walk_is ∙ long ∙ count_is, ap (λ walk. length walk.ups) walk_is ∙ edges.0 ∙ count_is,
+    ap (λ walk. length walk.downs) walk_is ∙ edges.1 ∙ count_is),
+   ap (specs.solve_from problem known.args.rounds 5) (walk_is ∙ (λ k. specs.resumed problem (zeros (known.len-size.ensures.value k)) (zeros (known.len-size.ensures.value k)))))
+
+pub solve-returns-then-is_solved {𝓁} : solve-returns-then-is_solved-goal {𝓁}
+solve-returns-then-is_solved known =
+  let problem = known.args.problem.now in
+  let rounds = known.args.rounds in
+  let was = known.loop-go.invariant in
+  let walk = known.loop-go.walk in
+  let climbed = known.borrow-search.new in
+  let next = known.resumed-walk-2.result in
+  let climbed_is : climbed ≡ specs.search problem rounds walk = known.search.ensures.value was.0 in
+  let ready = known.search.ensures.ready was.0 in
+  let betas_are : known.deref.result.now ≡ climbed.betas = known.deref.ensures.value in
+  let heights_are : known.scores-heights.result ≡ specs.scores problem climbed.betas =
+    known.scores-heights.ensures.value ready.0 (ap length betas_are ∙ ready.1) ∙ ap (specs.scores problem) betas_are in
+  let next_is : next ≡ specs.renewed problem climbed.betas = known.resumed-walk-2.ensures.value ∙ ap (specs.resumed problem climbed.betas) heights_are in
+  let next_from : next ≡ specs.renewed problem (specs.search problem rounds walk).betas = next_is ∙ ap (λ walk. specs.renewed problem walk.betas) climbed_is in
+  sym (solve_found problem rounds (5 - known.loop-go.go) (5 - (known.loop-go.go + 1)) walk next known.base-base.result (omega only (known.loop-go-test.is)) next_from
+         known.base-base.ensures.value (sym known.is_solved.ensures.value ∙ known.if-is_solved.is))
+    ∙ was.1
+
+pub solve-returns-then-is_solved-clause-optimal {𝓁} : solve-returns-then-is_solved-clause-optimal-goal {𝓁}
+solve-returns-then-is_solved-clause-optimal known solved same =
+  let problem = known.args.problem.now in
+  let rounds = known.args.rounds in
+  let was = known.loop-go.invariant in
+  let walk = known.loop-go.walk in
+  let climbed = known.borrow-search.new in
+  let next = known.resumed-walk-2.result in
+  let climbed_is : climbed ≡ specs.search problem rounds walk = known.search.ensures.value was.0 in
+  let ready = known.search.ensures.ready was.0 in
+  let betas_are : known.deref.result.now ≡ climbed.betas = known.deref.ensures.value in
+  let heights_are : known.scores-heights.result ≡ specs.scores problem climbed.betas =
+    known.scores-heights.ensures.value ready.0 (ap length betas_are ∙ ready.1) ∙ ap (specs.scores problem) betas_are in
+  let next_is : next ≡ specs.renewed problem climbed.betas = known.resumed-walk-2.ensures.value ∙ ap (specs.resumed problem climbed.betas) heights_are in
+  let next_from : next ≡ specs.renewed problem (specs.search problem rounds walk).betas = next_is ∙ ap (λ walk. specs.renewed problem walk.betas) climbed_is in
+  solved_right problem climbed.betas next known.base-base.result solved next_is (sym known.is_solved.ensures.value ∙ known.if-is_solved.is) same
+
+pub solve-loop-go-preserved {𝓁} : solve-loop-go-preserved-goal {𝓁}
+solve-loop-go-preserved known =
+  let problem = known.args.problem.now in
+  let rounds = known.args.rounds in
+  let was = known.loop-go.invariant in
+  let walk = known.loop-go.walk in
+  let climbed = known.borrow-search.new in
+  let next = known.resumed-walk-2.result in
+  let climbed_is : climbed ≡ specs.search problem rounds walk = known.search.ensures.value was.0 in
+  let ready = known.search.ensures.ready was.0 in
+  let betas_are : known.deref.result.now ≡ climbed.betas = known.deref.ensures.value in
+  let heights_are : known.scores-heights.result ≡ specs.scores problem climbed.betas =
+    known.scores-heights.ensures.value ready.0 (ap length betas_are ∙ ready.1) ∙ ap (specs.scores problem) betas_are in
+  let next_is : next ≡ specs.renewed problem climbed.betas = known.resumed-walk-2.ensures.value ∙ ap (specs.resumed problem climbed.betas) heights_are in
+  let next_from : next ≡ specs.renewed problem (specs.search problem rounds walk).betas = next_is ∙ ap (λ walk. specs.renewed problem walk.betas) climbed_is in
+  let lines_long : length known.borrow-search-2.new.kept ≡ length known.borrow-scores.new.kept = sym known.scores-heights.ensures.length in
+  let edges = resumed_long problem climbed.betas (specs.scores problem climbed.betas) (length known.borrow-search-2.new.kept) ready.1 in
+  ((known.scores-heights.ensures.holds ready.0,
+    ap (λ walk. length walk.betas) next_is ∙ ready.1 ∙ lines_long,
+    ap (λ walk. length walk.ups) next_is ∙ edges.0 ∙ lines_long,
+    ap (λ walk. length walk.downs) next_is ∙ edges.1 ∙ lines_long),
+   ap (λ n. specs.solve_from problem rounds (5 - n) next) known.go.is
+     ∙ sym (solve_on problem rounds (5 - known.loop-go.go) (5 - (known.loop-go.go + 1)) walk next known.base-base.result (omega only (known.loop-go-test.is)) next_from
+              known.base-base.ensures.value (sym known.is_solved.ensures.value ∙ known.if-is_solved.is))
+     ∙ was.1)

@@ -1,0 +1,89 @@
+//! Times scores and curves, splits, and models made of others.
+
+use super::{Words, show, timed};
+use calibration::{CalibratedClassifier, Method};
+use curves::{AveragePrecision, MacroAreaUnder, TopK};
+use chances::{ChanceScore, Chances};
+use isotonic::IsotonicRegression;
+use measures::{Average, CohenKappa, Cost, Matthews, NumberScore, Rate, RateScore};
+use drawing::Halving;
+use estimators::{DecisionTree, GaussianNB, KNeighborsClassifier, Ridge};
+use model::{Estimator, MeanSquaredError, Score};
+use splits::Times;
+use teams::{And, Bagged, SaysChance, SaysChances, Stacking, Voting};
+use math::F;
+
+/// Whether there is such a request.
+pub fn time(name: &str, words: &mut Words, times: &mut Vec<u128>, out: &mut Vec<String>) -> bool {
+    match name {
+        "measures" => {
+            let (classes, truth, guess) = (words.count(), words.counts(), words.counts());
+            let (numbers, others) = (words.floats(), words.floats());
+            let rate = RateScore { classes, rate: Rate::Fbeta(F::new(1.0)), average: Average::Weighted };
+            show(out, &[timed(times, || rate.score(&truth, &guess))]);
+            show(out, &[timed(times, || Matthews { classes }.score(&truth, &guess))]);
+            show(out, &[timed(times, || CohenKappa { classes, cost: Cost::Quadratic }.score(&truth, &guess))]);
+            for one in [NumberScore::MedianAbsoluteError, NumberScore::MeanAbsolutePercentageError, NumberScore::Pinball(F::new(0.9))] {
+                show(out, &[timed(times, || one.score(&numbers, &others))]);
+            }
+        }
+        "curves" => {
+            let (truth, scores) = (words.counts(), words.floats());
+            let (classes, labels, chances) = (words.count(), words.counts(), words.matrix());
+            let roc = timed(times, || curves::roc_curve(&truth, &scores, true));
+            let line = timed(times, || curves::precision_recall_curve(&truth, &scores));
+            let bins = timed(times, || curves::calibration_curve(&truth, &scores, 10, false));
+            show(out, &[roc[roc.len() / 2].true_rate, line[line.len() / 2].precision, bins[0].share]);
+            show(out, &[timed(times, || curves::average_precision_score(&truth, &scores))]);
+            show(out, &[timed(times, || MacroAreaUnder { classes }.score(&labels, &chances))]);
+            show(out, &[timed(times, || TopK { k: 2 }.score(&labels, &chances))]);
+        }
+        // A vote, bagged trees, and a stack on top of two models.
+        "teams" => {
+            let (width, rows, labels) = (words.count(), words.matrix(), words.counts());
+            let bayes = GaussianNB { classes: 2, smoothing: F::new(1e-9) };
+            let near = KNeighborsClassifier { classes: 2, k: 5, by_distance: false, threads: 1 };
+            let adviser = And { first: SaysChances { estimator: bayes, classes: 2 }, second: SaysChances { estimator: near, classes: 2 } };
+            let voting = Voting { adviser, classes: 2, weights: Vec::new() };
+            show(out, &timed(times, || voting.fit(&rows, &labels, width).unwrap().chances_all(&rows))[0]);
+            let plan = tree::Plan { depth: 6, least: 1, split: 2, tries: width, alpha: F::new(0.0), seed: 0 };
+            let member = SaysChances { estimator: DecisionTree { classes: 2, plan }, classes: 2 };
+            let bagged = Voting { adviser: Bagged { member, count: 10, size: 0, repeats: true, seed: 0 }, classes: 2, weights: Vec::new() };
+            show(out, &timed(times, || bagged.fit(&rows, &labels, width).unwrap().chances_all(&rows))[0]);
+            let adviser = And { first: SaysChance { estimator: bayes, class: 1 }, second: SaysChance { estimator: near, class: 1 } };
+            let stacked = Stacking { adviser, last: bayes, count: 5 };
+            show(out, &timed(times, || stacked.fit(&rows, &labels, width).unwrap().chances_all(&rows))[0]);
+        }
+        // Scores on splits by time, and a search by halves.
+        "searches" => {
+            let (width, rows, targets) = (words.count(), words.matrix(), words.floats());
+            let ridge = |alpha: f64| Ridge { alpha: F::new(alpha), tolerance: F::new(1e-6), threads: 1 };
+            let scores = timed(times, || {
+                let splits = splits::time_series_splits(rows.len(), Times { count: 5, test: 0, gap: 0, most: 0 }).unwrap();
+                splits::cross_val_score(&ridge(1.0), &MeanSquaredError, &rows, &targets, width, &splits)
+            });
+            show(out, &[scores[0].unwrap()]);
+            let all: Vec<Ridge> = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0, 1e4].iter().map(|&alpha| ridge(alpha)).collect();
+            let halved = timed(times, || {
+                let order = random::Random::new(0).order(rows.len());
+                let folds = selection::folds(rows.len(), 5);
+                drawing::halving_search(&all, &MeanSquaredError, &rows, &targets, width, &folds, 5, &order, Halving { least: rows.len() / 9, factor: 3 })
+            });
+            show(out, &[halved.rounds[0].means[0]]);
+        }
+        "corrected" => {
+            let (width, rows, labels, targets) = (words.count(), words.matrix(), words.counts(), words.floats());
+            let firsts: Vec<F> = rows.iter().map(|row| row[0]).collect();
+            let ones = linear::constant(F::new(1.0), targets.len());
+            let isotonic = IsotonicRegression { falls: false, goes_on: true };
+            show(out, &timed(times, || isotonic.fit_curve(&firsts, &targets, &ones).unwrap().heights(&firsts))[..2]);
+            let estimator = GaussianNB { classes: 2, smoothing: F::new(1e-9) };
+            for method in [Method::Sigmoid, Method::Isotonic] {
+                let it = CalibratedClassifier { estimator, method, classes: 2, count: 5 };
+                show(out, &timed(times, || it.fit(&rows, &labels, width).unwrap().chances_all(&rows))[0]);
+            }
+        }
+        _ => return false,
+    }
+    true
+}

@@ -1,0 +1,819 @@
+//! Changes the shape of columns: to ranks, to a few bins, or to about a normal distribution.
+//!
+//! Each of these is a `Transformer`, so in a `Pipeline` it learns only from the rows that the model may see. A missing value
+//! is a NaN. It has no part in what is learned, and stays one. A row that is too short counts as if it had zeros at its end.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float, binary64 };
+ghost { from std.List use map };
+
+use algebra::columns;
+use binning::{is_rising, quick_bin, slow_bin};
+use math::{F, count, dot, exp, four_exps, item, ln, maximum, mean, sum, variance};
+use model::{Transform, Transformer};
+use parallel::{Job, Rowwise};
+use preparing::{ordered, present, sizes};
+use preprocessing::is_constant;
+
+/// What the quantile near the middle is, over `CENTER_BOTTOM`. From the highest power down.
+const CENTER_TOP: [f64; 8] = [
+    2509.0809287301227,
+    33430.57558358813,
+    67265.7709270087,
+    45921.95393154987,
+    13731.69376550946,
+    1971.5909503065513,
+    133.14166789178438,
+    3.3871328727963665,
+];
+const CENTER_BOTTOM: [f64; 8] = [
+    5226.495278852854,
+    28729.085735721943,
+    39307.89580009271,
+    21213.794301586597,
+    5394.196021424751,
+    687.1870074920579,
+    42.31333070160091,
+    1.0,
+];
+/// The same far from the middle. From the highest power down.
+const TAIL_TOP: [f64; 8] = [
+    0.0007745450142783414,
+    0.022723844989269184,
+    0.2417807251774506,
+    1.2704582524523684,
+    3.6478483247632045,
+    5.769497221460691,
+    4.630337846156546,
+    1.4234371107496835,
+];
+const TAIL_BOTTOM: [f64; 8] = [
+    1.0507500716444169e-09,
+    0.0005475938084995345,
+    0.015198666563616457,
+    0.14810397642748008,
+    0.6897673349851,
+    1.6763848301838038,
+    2.053191626637759,
+    1.0,
+];
+/// `(exp(z) - 1) / z` as a power series. From the highest power down.
+const GROWTH: [f64; 9] = [
+    2.7557319223985893e-06,
+    2.48015873015873e-05,
+    0.0001984126984126984,
+    0.001388888888888889,
+    0.008333333333333333,
+    0.041666666666666664,
+    0.16666666666666666,
+    0.5,
+    1.0,
+];
+/// The derivative of the same times `z`, less it, over `z`. From the highest power down.
+const BEND: [f64; 10] = [
+    2.505210838544172e-07,
+    2.48015873015873e-06,
+    2.2045855379188714e-05,
+    0.00017361111111111112,
+    0.0011904761904761906,
+    0.006944444444444444,
+    0.03333333333333333,
+    0.125,
+    0.3333333333333333,
+    0.5,
+];
+
+// ---- Ranks
+
+/// The value of a polynomial, given by its factors from the highest power down.
+pub fn polynomial(factors: &[f64], x: F) -> F
+    ensures { result ≡ specs.polynomial x specs.zero factors.now }
+{
+    let mut out = F::new(0.0);
+    for &factor in factors {
+        out = out * x + F::new(factor);
+    }
+    out
+}
+
+/// The number that a normal variable is below with this chance.
+///
+/// This is Wichura's algorithm AS 241, whose error is about 1e-16 of the result. A chance below 1e-7 counts as 1e-7, and one
+/// within 1e-7 of 1 likewise. So the result is from -5.2 to 5.2.
+pub fn normal_quantile(chance: F) -> F
+    ensures { result ≡ specs.normal_quantile chance }
+{
+    let low = F::new(1e-7);
+    let high = F::new(0.9999999);
+    let chance = if chance < low { low } else if high < chance { high } else { chance };
+    let far = chance - F::new(0.5);
+    if far.abs() <= F::new(0.425) {
+        let x = F::new(0.180625) - far * far;
+        return far * (polynomial(&CENTER_TOP, x) / polynomial(&CENTER_BOTTOM, x));
+    }
+    let rest = if far < F::new(0.0) { chance } else { F::new(1.0) - chance };
+    let x = (F::new(0.0) - ln(rest)).sqrt() - F::new(1.6);
+    let size = polynomial(&TAIL_TOP, x) / polynomial(&TAIL_BOTTOM, x);
+    if far < F::new(0.0) { F::new(0.0) - size } else { size }
+}
+
+/// Which share of a column is below each of some values that rise. If the same value makes up some of the column, that share
+/// goes from `lows` to `highs` there.
+#[derive(Drop)]
+pub struct RankCurve {
+    pub values: Vec<F>,
+    pub lows: Vec<F>,
+    pub highs: Vec<F>,
+}
+
+/// Goes on to a value with a share. If the value isn't above the last one, this only moves that one's share up.
+fn with_knot(curve: RankCurve, value: F, share: F) -> RankCurve
+    ensures { result ≡ specs.with_knot curve value share }
+{
+    let RankCurve { mut values, mut lows, mut highs } = curve;
+    let size = values.len();
+    if size == 0 || item(&values, size - 1) < value {
+        values.push(value);
+        lows.push(share);
+        highs.push(share);
+    } else if size <= highs.len() {
+        highs[size - 1] = share;
+    }
+    RankCurve { values, lows, highs }
+}
+
+/// The value that `k` of `parts` equal parts of the ordered numbers are up to. Between two of them, it moves on evenly.
+pub fn portion(xs: &[F], k: usize, parts: usize) -> F
+    ensures { result ≡ specs.portion xs.now k parts }
+{
+    if parts == 0 {
+        return F::new(0.0);
+    }
+    let last = xs.len().saturating_sub(1);
+    let place = (last / parts).wrapping_mul(k).wrapping_add((last % parts).wrapping_mul(k) / parts);
+    let left = (last % parts).wrapping_mul(k) % parts;
+    let (low, high) = (item(xs, place), item(xs, place.wrapping_add(1)));
+    let part = count(left) / count(parts);
+    if left == 0 {
+        low
+    } else if part < F::new(0.5) {
+        low + (high - low) * part
+    } else {
+        high - (high - low) * (F::new(1.0) - part)
+    }
+}
+
+/// The curve through `size` quantiles of a column, the first of which is its least number and the last its greatest.
+pub fn curve_of(xs: &[F], size: usize) -> RankCurve
+    ensures { result ≡ specs.curve_of xs.now size }
+{
+    let parts = if size < 2 { 1 } else { size - 1 };
+    let mut curve = RankCurve { values: Vec::new(), lows: Vec::new(), highs: Vec::new() };
+    let mut k = 0;
+    while k < size {
+        curve = with_knot(curve, portion(xs, k, parts), count(k) / count(parts));
+        k += 1;
+    }
+    curve
+}
+
+/// The share of a column below a value, or halfway through those that are equal to it. It is 0 up to the first value of the
+/// curve, and 1 from the last one on.
+fn share_below(curve: &RankCurve, quick: bool, x: F) -> F
+    ensures { quick ≡ specs.is_rising curve.now.values → result ≡ specs.share_below curve.now x }
+{
+    if x.is_nan() {
+        return F::new(f64::NAN);
+    }
+    let i = if quick { quick_bin(&curve.values, x) } else { slow_bin(&curve.values, x) };
+    let size = curve.values.len();
+    if i == 0 {
+        return F::new(0.0);
+    }
+    if size <= i {
+        return F::new(1.0);
+    }
+    let value = item(&curve.values, i);
+    if x == value {
+        if size <= i + 1 {
+            return F::new(1.0);
+        }
+        return (item(&curve.lows, i) + item(&curve.highs, i)) * F::new(0.5);
+    }
+    // The halves of two numbers are never infinitely far apart.
+    let half = F::new(0.5);
+    let start = item(&curve.values, i - 1) * half;
+    let part = (x * half - start) / (value * half - start);
+    let from = item(&curve.highs, i - 1);
+    from + part * (item(&curve.lows, i) - from)
+}
+
+/// `QuantileTransformer`: puts the share of its column that is below a number in its place, so all columns are spread evenly
+/// from 0 to 1. With `normal` it puts the number there that a normal variable is below with this chance.
+///
+/// It goes by `count` quantiles of all rows, or by as many as there are rows if these are fewer.
+#[derive(Clone, Copy)]
+pub struct Quantiles {
+    pub count: usize,
+    pub normal: bool,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+pub struct Ranked {
+    pub curves: Vec<RankCurve>,
+    pub normal: bool,
+    pub threads: usize,
+}
+
+/// The work of making the curves, a column at a time.
+#[derive(Drop)]
+struct Curving<'a> {
+    cols: &'a [Vec<F>],
+    size: usize,
+}
+
+impl Job for Curving<'_> {
+    type Out = RankCurve;
+
+    ghost made = { λ it j. specs.curve_of (specs.ordered (specs.line j it.cols.now)) it.size };
+
+    #[partial]
+    fn make(&self, j: usize) -> RankCurve {
+        curve_of(&ordered(algebra::line(self.cols, j)), self.size)
+    }
+}
+
+/// Whether the values of each curve rise.
+fn all_rising(curves: &[RankCurve]) -> Vec<bool>
+    ensures { result ≡ map specs.curve_rises curves.now }
+{
+    let mut out = Vec::with_capacity(curves.len());
+    for curve in curves {
+        out.push(is_rising(&curve.values));
+    }
+    out
+}
+
+impl Ranked {
+    /// What becomes of a row. `quick` says of each curve whether its values rise.
+    fn change(&self, quick: &[bool], row: &[F]) -> Vec<F>
+        ensures { quick.now ≡ map specs.curve_rises self.now.curves → result ≡ specs.ranked self.now.normal self.now.curves row.now }
+    {
+        let mut out = Vec::with_capacity(self.curves.len());
+        let mut j = 0;
+        while j < self.curves.len() {
+            let share = share_below(&self.curves[j], if j < quick.len() { quick[j] } else { false }, item(row, j));
+            out.push(if self.normal { normal_quantile(share) } else { share });
+            j += 1;
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Ranking<'a> {
+    by: &'a Ranked,
+}
+
+impl Rowwise for Ranking<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.ranked it.by.now.normal it.by.now.curves row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let quick = all_rising(&self.by.curves);
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.by.change(&quick, row));
+        }
+        out
+    }
+}
+
+impl Transform for Ranked {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it row. specs.ranked it.normal it.curves row };
+    ghost new_width = { λ it _. length it.curves };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Ranking { by: self }, rows, self.threads)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.curves.len()
+    }
+}
+
+impl Transformer for Quantiles {
+    type Input = F;
+    type Output = F;
+    type Fitted = Ranked;
+
+    ghost prepared = {
+        λ it rows width. record { curves = specs.curves rows width (specs.sized it.count (length rows)); normal = it.normal; threads = it.threads }
+    };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Ranked
+        total_if { 2 < this-call.lock_limit }
+    {
+        let cols = columns(rows, width);
+        let size = if rows.len() < self.count { rows.len() } else { self.count };
+        let curves = parallel::run(&Curving { cols: &cols, size: if size == 0 { 1 } else { size } }, width, self.threads);
+        Ranked { curves, normal: self.normal, threads: self.threads }
+    }
+}
+
+// ---- A few bins
+
+/// The value that `k` of `parts` equal shares of the ordered numbers are below. If a number is on the edge of the share, it is
+/// halfway between that number and the next one.
+pub fn border(xs: &[F], k: usize, parts: usize) -> F
+    ensures { result ≡ specs.border xs.now k parts }
+{
+    if parts == 0 {
+        return F::new(0.0);
+    }
+    let size = xs.len();
+    let place = (size / parts).wrapping_mul(k).wrapping_add((size % parts).wrapping_mul(k) / parts);
+    let left = (size % parts).wrapping_mul(k) % parts;
+    if left == 0 { (item(xs, place.saturating_sub(1)) + item(xs, place)) * F::new(0.5) } else { item(xs, place) }
+}
+
+/// The border below bin `k`.
+fn next_border(xs: &[F], parts: usize, by_count: bool, low: F, step: F, k: usize) -> F
+    ensures { result ≡ specs.next_border xs.now parts by_count low step k }
+{
+    if by_count { border(xs, k, parts) } else { low + count(k) * step }
+}
+
+/// The borders between the bins of a column. There are fewer than asked for if some are the same.
+///
+/// If the bins are equally wide, their borders are the same distance apart. Otherwise about as many numbers are in each.
+pub fn borders(xs: &[F], parts: usize, by_count: bool) -> Vec<F>
+    ensures { result ≡ specs.borders xs.now parts by_count }
+{
+    let mut out = Vec::new();
+    let low = item(xs, 0);
+    let high = item(xs, xs.len().saturating_sub(1));
+    let step = (high - low) / count(parts);
+    let mut last = low;
+    let mut k = 1;
+    while k < parts {
+        let next = next_border(xs, parts, by_count, low, step, k);
+        if last < next && next < high {
+            out.push(next);
+            last = next;
+        }
+        k += 1;
+    }
+    out
+}
+
+/// How many of the borders a number is at or above.
+pub fn bin(borders: &[F], x: F) -> usize
+    ensures { result ≡ specs.bin x borders.now }
+{
+    let mut below = 0;
+    for &border in borders {
+        below += (border <= x) as usize;
+    }
+    below
+}
+
+/// `KBinsDiscretizer`: puts the place of its bin in the place of a number, or with `marks`, a column of zeros and ones for each
+/// bin. The bins of a column are equally wide, or with `by_count`, they have about equally many numbers.
+#[derive(Clone, Copy)]
+pub struct Bins {
+    pub count: usize,
+    pub by_count: bool,
+    pub marks: bool,
+}
+
+#[derive(Drop)]
+pub struct Binning {
+    pub borders: Vec<Vec<F>>,
+    pub marks: bool,
+}
+
+/// Adds a 1 for the place `at`, and a 0 for each other one up to `last`.
+fn add_marks(out: &mut Vec<F>, at: usize, last: usize)
+    ensures { out.new ≡ out.old ++ specs.marks at last }
+{
+    let mut i = 0;
+    while i < last {
+        out.push(if i == at { F::new(1.0) } else { F::new(0.0) });
+        i += 1;
+    }
+    out.push(if last == at { F::new(1.0) } else { F::new(0.0) });
+}
+
+impl Binning {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.binned self.now.marks 0 self.now.borders row.now }
+    {
+        let mut out = Vec::with_capacity(self.borders.len());
+        let mut j = 0;
+        for borders in &self.borders {
+            let x = item(row, j);
+            if self.marks {
+                // No place is past the last one.
+                add_marks(&mut out, if x.is_nan() { usize::MAX } else { bin(borders, x) }, borders.len());
+            } else {
+                out.push(if x.is_nan() { F::new(f64::NAN) } else { count(bin(borders, x)) });
+            }
+            j += 1;
+        }
+        out
+    }
+}
+
+impl Transform for Binning {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it row. specs.binned it.marks 0 it.borders row };
+    ghost new_width = { λ it _. length (specs.binned it.marks 0 it.borders []) };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.change(&[]).len()
+    }
+}
+
+impl Transformer for Bins {
+    type Input = F;
+    type Output = F;
+    type Fitted = Binning;
+
+    ghost prepared = { λ it rows width. record { borders = specs.all_borders rows width it.count it.by_count; marks = it.marks } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Binning {
+        let mut all = Vec::with_capacity(width);
+        for col in &columns(rows, width) {
+            all.push(borders(&ordered(col), self.count, self.by_count));
+        }
+        Binning { borders: all, marks: self.marks }
+    }
+}
+
+// ---- About a normal distribution
+
+/// `ln(1 + x)` for a number from 0 on, as exact as `ln` even if it is tiny.
+pub fn log_above(x: F) -> F
+    ensures { result ≡ specs.log_above x }
+{
+    let one = F::new(1.0);
+    let all = one + x;
+    let part = all - one;
+    if part == x {
+        ln(all)
+    } else if part == F::new(0.0) {
+        x
+    } else {
+        ln(all) * (x / part)
+    }
+}
+
+/// `(exp(z) - 1) / power` for `z = power * log`, where `grown` is `exp(z)`. It is `log` if the power is 0.
+pub fn raised(power: F, log: F, grown: F) -> F
+    ensures { result ≡ specs.raised power log grown }
+{
+    let z = power * log;
+    if z.abs() < F::new(0.1) { log * polynomial(&GROWTH, z) } else { (grown - F::new(1.0)) / power }
+}
+
+/// How fast `raised` grows with the power.
+fn slope_of(power: F, log: F, grown: F) -> F
+    ensures { result ≡ specs.slope_of power log grown }
+{
+    let z = power * log;
+    if z.abs() < F::new(0.1) { log * log * polynomial(&BEND, z) } else { (log * grown - (grown - F::new(1.0)) / power) / power }
+}
+
+/// The exponential of each number times a factor.
+fn grown_all(factor: F, xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.grown_all factor xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    'fours: while 4 <= xs.len() - i {
+        let (a, b, c, d) = four_exps(factor * xs[i], factor * xs[i + 1], factor * xs[i + 2], factor * xs[i + 3]);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < xs.len() {
+        out.push(exp(factor * item(xs, i)));
+        i += 1;
+    }
+    out
+}
+
+/// Yeo and Johnson's change of a number. A power of 1 changes nothing, a lower one draws large numbers together.
+pub fn reshaped(power: F, x: F) -> F
+    ensures { result ≡ specs.reshaped power x }
+{
+    let zero = F::new(0.0);
+    if x < zero {
+        let (log, other) = (log_above(zero - x), F::new(2.0) - power);
+        zero - raised(other, log, exp(other * log))
+    } else {
+        let log = log_above(x);
+        raised(power, log, exp(power * log))
+    }
+}
+
+/// The logarithms of the sizes plus 1, of the numbers from 0 on, or if `below` of the others.
+fn logs(xs: &[F], below: bool) -> Vec<F>
+    ensures { result ≡ specs.logs below xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        if if below { x < F::new(0.0) } else { !(x < F::new(0.0)) } {
+            out.push(log_above(x.abs()));
+        }
+    }
+    out
+}
+
+/// Each number less their mean.
+fn centered(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.centered xs.now }
+{
+    let middle = mean(xs);
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x - middle);
+    }
+    out
+}
+
+/// What `made` gives for each logarithm, times a sign.
+fn add_raised(out: &mut Vec<F>, power: F, logs: &[F], grown: &[F], is_below: bool)
+    ensures { out.new ≡ out.old ++ specs.all_raised is_below power logs.now 0 grown.now }
+{
+    let mut i = 0;
+    for &one in grown {
+        let size = raised(power, item(logs, i), one);
+        out.push(if is_below { F::new(0.0) - size } else { size });
+        i += 1;
+    }
+}
+
+/// `slope_of` for each logarithm.
+fn add_slopes(out: &mut Vec<F>, power: F, logs: &[F], grown: &[F])
+    ensures { out.new ≡ out.old ++ specs.all_slopes power logs.now 0 grown.now }
+{
+    let mut i = 0;
+    for &one in grown {
+        out.push(slope_of(power, item(logs, i), one));
+        i += 1;
+    }
+}
+
+/// How fast the logarithm of the likelihood grows with the power, if the changed numbers are taken for normal ones. `ups` and
+/// `downs` are the logarithms of the numbers from 0 on, and of those below.
+fn lean(ups: &[F], downs: &[F], power: F) -> F
+    ensures { result ≡ specs.lean ups.now downs.now power }
+{
+    let other = F::new(2.0) - power;
+    let (high, low) = (grown_all(power, ups), grown_all(other, downs));
+    let mut changed = Vec::with_capacity(ups.len().saturating_add(downs.len()));
+    add_raised(&mut changed, power, ups, &high, false);
+    add_raised(&mut changed, other, downs, &low, true);
+    let mut slopes = Vec::with_capacity(changed.len());
+    add_slopes(&mut slopes, power, ups, &high);
+    add_slopes(&mut slopes, other, downs, &low);
+    let (far, bends) = (centered(&changed), centered(&slopes));
+    (sum(ups) - sum(downs)) - count(changed.len()) * (dot(&far, &bends) / dot(&far, &far))
+}
+
+/// The next power to try: where a line through the last two slopes is 0, or halfway if that isn't between the bounds.
+fn next_power(low: F, high: F, at: F, slope: F, before: F, last: F) -> F
+    ensures { result ≡ specs.next_power low high at slope before last }
+{
+    let next = at - slope * ((at - before) / (slope - last));
+    if low < next && next < high { next } else { low + (high - low) * F::new(0.5) }
+}
+
+/// The power to try after `at`. The first one goes just a step in the right direction.
+fn power_after(is_first: bool, low: F, high: F, at: F, slope: F, before: F, last: F) -> F
+    ensures { result ≡ specs.power_after is_first low high at slope before last }
+{
+    if !is_first {
+        next_power(low, high, at, slope, before, last)
+    } else if F::new(0.0) < slope {
+        at + F::new(1.0)
+    } else {
+        at - F::new(1.0)
+    }
+}
+
+/// How often a power is improved, at most.
+const ROUNDS: usize = 100;
+
+/// Goes from one power to a better one, until the likelihood is as good as flat there. Since it has only one top, the slopes
+/// that were seen say on which side of each power it is.
+fn settled(ups: &[F], downs: &[F], low: F, high: F) -> F
+    ensures { result ≡ specs.settled ups.now downs.now low high }
+{
+    let limit = (sum(ups) + sum(downs)) * F::new(1e-11);
+    let (mut low, mut high) = (low, high);
+    let (mut before, mut last) = (F::new(0.0), F::new(0.0));
+    let mut at = F::new(1.0);
+    let mut left = ROUNDS;
+    while 0 < left {
+        left -= 1;
+        let slope = lean(ups, downs, at);
+        if slope.abs() <= limit {
+            return at;
+        }
+        if F::new(0.0) < slope {
+            low = at;
+        } else {
+            high = at;
+        }
+        let next = power_after(left == ROUNDS - 1, low, high, at, slope, before, last);
+        before = at;
+        last = slope;
+        at = next;
+    }
+    at
+}
+
+/// The power that makes the numbers most likely to be normal ones, among those that can't overflow.
+///
+/// It is 1 for numbers that are all the same. The slope of the likelihood is computed anew for the power, and is at most 1e-11
+/// of the sum of the logarithms there. It isn't if 100 rounds weren't enough, or if the best power is at a bound.
+pub fn best_power(xs: &[F]) -> F
+    ensures { result ≡ specs.best_power xs.now }
+{
+    if is_constant(variance(xs), mean(xs), count(xs.len())) {
+        return F::new(1.0);
+    }
+    let bound = F::new(336.0) / log_above(F::new(20.0) * maximum(&sizes(xs)));
+    power_within(&logs(xs, false), &logs(xs, true), bound)
+}
+
+/// The best power whose changed numbers have logarithms that are at most about 336.
+fn power_within(ups: &[F], downs: &[F], bound: F) -> F
+    ensures { result ≡ specs.power_within ups.now downs.now bound }
+{
+    let two = F::new(2.0);
+    let low = if downs.len() == 0 { F::new(0.0) - bound } else { two - bound };
+    let high = if ups.len() == 0 { two + bound } else { bound };
+    settled(ups, downs, low, high)
+}
+
+/// How a column is changed: the power, and then the mean and the scale of the changed numbers.
+#[derive(Clone, Copy)]
+pub struct PowerShape {
+    pub power: F,
+    pub middle: F,
+    pub scale: F,
+}
+
+/// `PowerTransformer` by Yeo and Johnson: changes each column so that it is as close to a normal distribution as a power makes
+/// it. With `scales` the result has a mean of 0 and a variance of 1.
+#[derive(Clone, Copy)]
+pub struct Power {
+    pub scales: bool,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+pub struct Powered {
+    pub shapes: Vec<PowerShape>,
+    pub threads: usize,
+}
+
+/// `reshaped` for each number.
+fn all_reshaped(power: F, xs: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.reshaped power) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(reshaped(power, x));
+    }
+    out
+}
+
+/// How a column is to be changed.
+pub fn shape_of(col: &[F], scales: bool) -> PowerShape
+    ensures { result ≡ specs.shape_of col.now scales }
+{
+    let xs = present(col);
+    let power = best_power(&xs);
+    if !scales || xs.len() == 0 {
+        return PowerShape { power, middle: F::new(0.0), scale: F::new(1.0) };
+    }
+    shape_by(power, &all_reshaped(power, &xs))
+}
+
+/// The shape that gives these changed numbers a mean of 0 and a variance of 1.
+fn shape_by(power: F, changed: &[F]) -> PowerShape
+    ensures { result ≡ specs.shape_by power changed.now }
+{
+    let (middle, spread) = (mean(changed), variance(changed));
+    let scale = if is_constant(spread, middle, count(changed.len())) { F::new(1.0) } else { spread.sqrt() };
+    PowerShape { power, middle, scale }
+}
+
+#[derive(Drop)]
+struct Shaping<'a> {
+    cols: &'a [Vec<F>],
+    scales: bool,
+}
+
+impl Job for Shaping<'_> {
+    type Out = PowerShape;
+
+    ghost made = { λ it j. specs.shape_of (specs.line j it.cols.now) it.scales };
+
+    #[partial]
+    fn make(&self, j: usize) -> PowerShape {
+        shape_of(algebra::line(self.cols, j), self.scales)
+    }
+}
+
+impl Powered {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.powered 0 self.now.shapes row.now }
+    {
+        let mut out = Vec::with_capacity(self.shapes.len());
+        let mut j = 0;
+        for shape in &self.shapes {
+            let x = item(row, j);
+            out.push(if x.is_nan() { F::new(f64::NAN) } else { (reshaped(shape.power, x) - shape.middle) / shape.scale });
+            j += 1;
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Powering<'a> {
+    by: &'a Powered,
+}
+
+impl Rowwise for Powering<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.powered 0 it.by.now.shapes row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.by.change(row));
+        }
+        out
+    }
+}
+
+impl Transform for Powered {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it row. specs.powered 0 it.shapes row };
+    ghost new_width = { λ it _. length it.shapes };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Powering { by: self }, rows, self.threads)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.shapes.len()
+    }
+}
+
+impl Transformer for Power {
+    type Input = F;
+    type Output = F;
+    type Fitted = Powered;
+
+    ghost prepared = { λ it rows width. record { shapes = specs.shapes rows width it.scales; threads = it.threads } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Powered
+        total_if { 2 < this-call.lock_limit }
+    {
+        let cols = columns(rows, width);
+        Powered { shapes: parallel::run(&Shaping { cols: &cols, scales: self.scales }, width, self.threads), threads: self.threads }
+    }
+}

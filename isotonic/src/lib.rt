@@ -1,0 +1,274 @@
+//! A curve that only goes up, as close to some points as such a curve can be. This is `sklearn.isotonic.IsotonicRegression`.
+//!
+//! The points are gone through from left to right. Wherever one isn't higher than what came before, the two are put together, at the
+//! height of their mean, until the steps rise again. This is called pooling adjacent violators. `specs/Rising.antt` proves that the steps
+//! do rise.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.linear.specs as of_linear };
+
+use algebra::times;
+use binning::{is_rising, key_of, levels, of_key, quick_bin, slow_bin, sorted_keys};
+use kinds::places;
+use linear::constant;
+use math::{F, item};
+use model::{Estimator, Predictor, Weighted};
+use tree::tidied;
+use weighing::usable;
+
+/// A flat piece of the curve, from the point `low` to the point `high`.
+#[derive(Clone, Copy)]
+pub struct Level {
+    pub low: F,
+    pub high: F,
+    pub value: F,
+    /// What its points weigh together.
+    pub weight: F,
+}
+
+/// Two neighbouring pieces as one.
+fn merged(left: Level, right: Level) -> Level
+    ensures { result ≡ specs.merged left right }
+{
+    let weight = left.weight + right.weight;
+    Level { low: left.low, high: right.high, value: (left.weight * left.value + right.weight * right.value) / weight, weight }
+}
+
+/// Puts a piece behind the others. For as long as the last one isn't lower, it is merged with that.
+fn put_behind(levels: &mut Vec<Level>, level: Level)
+    ensures { levels.new ≡ specs.put_behind (length levels.old) levels.old level }
+{
+    let mut now = level;
+    while 0 < levels.len() {
+        let last = level_at(levels, levels.len() - 1);
+        if last.value < now.value {
+            break;
+        }
+        levels.pop();
+        now = merged(last, now);
+    }
+    levels.push(now);
+}
+
+/// The key of each number, by which it can be put into order.
+fn keys_of(xs: &[F]) -> Vec<usize>
+    ensures { result ≡ map specs.key_of xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(key_of(x) as usize);
+    }
+    out
+}
+
+/// Adds each number to the total of its label. One whose label isn't below `count` is ignored.
+///
+/// `weighing::totals` goes through all numbers for each label, which takes too long if nearly every number has a label of its own.
+fn totals(labels: &[usize], numbers: &[F], count: usize) -> Vec<F>
+    ensures { result ≡ specs.totals labels.now numbers.now count }
+{
+    let mut out = constant(F::new(0.0), count);
+    let mut i = 0;
+    while (i < labels.len()) & (i < numbers.len()) {
+        let (label, number) = (labels[i], numbers[i]);
+        let total = item(&out, label) + number;
+        if label < out.len() {
+            out[label] = total;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The pieces of the rising curve through these points, from left to right. Points at the same place count as one, at their mean height. A
+/// place without any weight is left out.
+pub fn pooled(xs: &[F], ys: &[F], weights: &[F]) -> Vec<Level>
+    ensures { result ≡ specs.pooled xs.now ys.now weights.now }
+{
+    let xs = tidied(xs);
+    let keys = levels(&sorted_keys(&xs));
+    let own = places(&keys_of(&xs));
+    let heavy = totals(&own, weights, keys.len());
+    let sums = totals(&own, &times(weights, ys), keys.len());
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < keys.len() {
+        let x = of_key(keys[k]);
+        let weight = item(&heavy, k);
+        if F::new(0.0) < weight {
+            put_behind(&mut out, Level { low: x, high: x, value: item(&sums, k) / weight, weight });
+        }
+        k += 1;
+    }
+    out
+}
+
+/// What `IsotonicRegression` learns: a curve of flat pieces, with straight lines between them.
+#[derive(Drop)]
+pub struct Curve {
+    pub levels: Vec<Level>,
+    /// Whether the curve goes on at the height of its ends, or there is no answer beyond them, which is a NaN.
+    pub goes_on: bool,
+}
+
+fn level_at(levels: &[Level], i: usize) -> Level
+    ensures { result ≡ specs.level_at i levels.now }
+{
+    if i < levels.len() { levels[i] } else { Level { low: 0.0, high: 0.0, value: 0.0, weight: 0.0 } }
+}
+
+/// How high the straight line from one piece to the next is at a place between them.
+fn between(left: Level, right: Level, x: F) -> F
+    ensures { result ≡ specs.between left right x }
+{
+    left.value + (x - left.high) * ((right.value - left.value) / (right.low - left.high))
+}
+
+/// The height at `x`, if `i` pieces start before it.
+fn height_after(levels: &[Level], goes_on: bool, i: usize, x: F) -> F
+    ensures { result ≡ specs.height_after levels.now goes_on i x }
+{
+    if x.is_nan() | (levels.len() == 0) {
+        return F::new(f64::NAN);
+    }
+    let next = level_at(levels, i);
+    if i == 0 {
+        return if goes_on | (next.low <= x) { next.value } else { F::new(f64::NAN) };
+    }
+    let last = level_at(levels, i - 1);
+    if x <= last.high {
+        return last.value;
+    }
+    if levels.len() <= i {
+        return if goes_on { last.value } else { F::new(f64::NAN) };
+    }
+    if next.low <= x { next.value } else { between(last, next, x) }
+}
+
+fn starts(levels: &[Level]) -> Vec<F>
+    ensures { result ≡ specs.starts levels.now }
+{
+    let mut out = Vec::with_capacity(levels.len());
+    for level in levels {
+        out.push(level.low);
+    }
+    out
+}
+
+impl Curve {
+    /// The height at each of these places.
+    pub fn heights(&self, xs: &[F]) -> Vec<F>
+        ensures { result ≡ map (specs.height self.now) xs.now }
+    {
+        let starts = starts(&self.levels);
+        let is_quick = is_rising(&starts);
+        let mut out = Vec::with_capacity(xs.len());
+        for &x in xs {
+            let i = if is_quick { quick_bin(&starts, x) } else { slow_bin(&starts, x) };
+            out.push(height_after(&self.levels, self.goes_on, i, x));
+        }
+        out
+    }
+}
+
+fn negated(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.negated xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(F::new(0.0) - x);
+    }
+    out
+}
+
+/// The same pieces, upside down.
+fn upside_down(levels: &[Level]) -> Vec<Level>
+    ensures { result ≡ map specs.upside_down levels.now }
+{
+    let mut out = Vec::with_capacity(levels.len());
+    for &level in levels {
+        out.push(Level { value: F::new(0.0) - level.value, ..level });
+    }
+    out
+}
+
+fn are_finite(xs: &[F]) -> bool
+    ensures { result ≡ specs.are_finite xs.now }
+{
+    for &x in xs {
+        if !((F::new(f64::NEG_INFINITY) < x) & (x < F::new(f64::INFINITY))) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `IsotonicRegression`. It learns from the first column alone, and there has to be a finite number and a finite target in each row, or else
+/// there is no model.
+#[derive(Clone, Copy)]
+pub struct IsotonicRegression {
+    /// Whether the curve goes down instead of up.
+    pub falls: bool,
+    /// What to answer beyond the first and the last point: the height there, as with `out_of_bounds="clip"`, or a NaN.
+    pub goes_on: bool,
+}
+
+impl IsotonicRegression {
+    /// The curve through points at `xs`.
+    pub fn fit_curve(&self, xs: &[F], ys: &[F], weights: &[F]) -> Option<Curve>
+        ensures { result ≡ specs.curve self.now xs.now ys.now weights.now }
+    {
+        if !usable(weights, ys.len()) | (xs.len() != ys.len()) {
+            return None;
+        }
+        if !are_finite(xs) | !are_finite(ys) {
+            return None;
+        }
+        let levels = if self.falls { upside_down(&pooled(xs, &negated(ys), weights)) } else { pooled(xs, ys, weights) };
+        Some(Curve { levels, goes_on: self.goes_on })
+    }
+}
+
+/// The first number of each row.
+fn firsts(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map (specs.item 0) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(item(row, 0));
+    }
+    out
+}
+
+impl Predictor for Curve {
+    type Item = F;
+    type Answer = F;
+    ghost answer = { λ it row. specs.height it (specs.item 0 row) };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        self.heights(&firsts(rows))
+    }
+}
+
+impl Estimator for IsotonicRegression {
+    type Item = F;
+    type Target = F;
+    type Model = Curve;
+    ghost learned = { λ it rows targets _. specs.curve it (map (specs.item 0) rows) targets (of_linear.constant specs.one (length targets)) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<Curve> {
+        self.fit_curve(&firsts(rows), targets, &constant(F::new(1.0), targets.len()))
+    }
+}
+
+impl Weighted for IsotonicRegression {
+    ghost learned_weighted = { λ it rows targets weights _. specs.curve it (map (specs.item 0) rows) targets weights };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<Curve> {
+        self.fit_curve(&firsts(rows), targets, weights)
+    }
+}

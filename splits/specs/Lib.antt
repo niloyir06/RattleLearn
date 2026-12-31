@@ -1,0 +1,241 @@
+-- How rows are split, and what is learned and scored on a split.
+
+pub mod Steps
+pub mod Unseen
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use line, plus, times
+from Rattle.kinds.specs use pairs, places, sizes, sorted
+from Rattle.linear.specs use lines
+from Rattle.math.specs use dot, item, one
+from Rattle.math.specs use count as count_of
+from Rattle.math.specs.Tables use over, table
+from Rattle.neighbors.specs use label_at
+from Rattle.selection.specs use firsts, picked, placed, scored, shuffled_folds, shuffled_stratified_folds
+from Rattle.selection.specs use order as random_order
+from Rattle.splits.types use Split, Times
+from Rattle.tuning.specs use mean_score
+use Rattle.chances.specs as of_chances
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub from native.List use set
+
+abbrev pub range : (start end : ℕ) → List ℕ
+range start end = over (λ i. i) start (end - start)
+
+abbrev pub split_on : (folds : List ℕ) → (fold : ℕ) → Split
+split_on folds fold = record {
+  train = picked fold false folds (range 0 (length folds));
+  test = picked fold true folds (range 0 (length folds));
+}
+
+abbrev pub from_folds : (folds : List ℕ) → (count : ℕ) → List Split
+from_folds folds count = table (split_on folds) count
+
+-- ---- Rows in the order of time
+
+abbrev pub start_of : (size count test split : ℕ) → ℕ
+start_of size count test split = size - (count - split) * test
+
+abbrev pub time_split : (size test : ℕ) → Times → ℕ → Split
+time_split size test times split = record {
+  train = range (cond (eqb times.most 0) 0 (start_of size times.count test split - times.gap - times.most)) (start_of size times.count test split - times.gap);
+  test = range (start_of size times.count test split) (start_of size times.count test (split + 1));
+}
+
+abbrev pub test_size : (size : ℕ) → Times → ℕ
+test_size size times = cond (eqb times.test 0) (size / (times.count + 1)) times.test
+
+abbrev pub time_splits_by : (size test : ℕ) → Times → Option (List Split)
+time_splits_by size test times =
+  cond (eqb times.count 0 || eqb test 0 || leb (start_of size times.count test 0) times.gap) none (some (table (time_split size test times) times.count))
+
+abbrev pub time_series_splits : (size : ℕ) → Times → Option (List Split)
+time_series_splits size times = time_splits_by size (test_size size times) times
+
+-- ---- Rows that belong together
+
+abbrev pub zeros : ℕ → List ℕ
+zeros count = table (λ _. 0) count
+
+-- The least number so far stood at `at`. The next one stands at `i`.
+abbrev pub lightest_from : (loads : List ℕ) → (at i : ℕ) → List ℕ → ℕ
+lightest_from loads at i [] = at
+lightest_from loads at i (load ∷ rest) = lightest_from loads (cond (ltb load (label_at at loads)) i at) (i + 1) rest
+
+abbrev pub lightest : List ℕ → ℕ
+lightest loads = lightest_from loads 0 0 loads
+
+abbrev pub capped : ℕ → ℕ
+capped n = cond (ltb n 18446744073709551616) n 18446744073709551615
+
+abbrev pub given_to : (fold : ℕ) → (loads : List ℕ) → (size : ℕ) → List ℕ
+given_to fold loads size = set loads fold (capped (label_at fold loads + size))
+
+-- The groups that are left are numbers made of the size and then the group.
+abbrev pub handed_out : (loads folds : List ℕ) → List ℕ → List ℕ
+handed_out loads folds [] = folds
+handed_out loads folds (pair ∷ rest) =
+  handed_out (given_to (lightest loads) loads (pair / 18446744073709551616)) (set folds (pair % 18446744073709551616) (lightest loads)) rest
+
+-- The first `left` items, from the last of them to the first.
+abbrev pub backward : (xs : List ℕ) → (left : ℕ) → List ℕ
+backward xs zero = []
+backward xs (suc left) = label_at left xs ∷ backward xs left
+
+abbrev pub turned : List ℕ → List ℕ
+turned xs = backward xs (length xs)
+
+abbrev pub shared_out : (sizes : List ℕ) → (count : ℕ) → List ℕ
+shared_out sizes count = handed_out (zeros count) (zeros (length sizes)) (turned (sorted (pairs sizes (range 0 (length sizes)))))
+
+abbrev pub fold_of : (folds : List ℕ) → (group : ℕ) → ℕ
+fold_of folds group = label_at group folds
+
+abbrev pub group_folds : (groups : List ℕ) → (count : ℕ) → List ℕ
+group_folds groups count = map (fold_of (shared_out (sizes groups) count)) (places groups)
+
+-- ---- Rows that belong together, with all classes in each fold
+
+abbrev pub raised_if : (is_there : Bool) → Float → Float
+raised_if is_there x = cond is_there (add binary64 x one) x
+
+abbrev pub raised : (row : List Float) → (at : ℕ) → List Float
+raised row at = table (λ i. raised_if (eqb i at) (item i row)) (length row)
+
+-- Each row is counted in the line of its group, at its class.
+abbrev pub tallied : (lines : List (List Float)) → (groups labels : List ℕ) → List (List Float)
+tallied lines [] labels = lines
+tallied lines (group ∷ groups) [] = lines
+tallied lines (group ∷ groups) (label ∷ labels) = tallied (set lines group (raised (line group lines) label)) groups labels
+
+abbrev pub tallies : (groups labels : List ℕ) → (count classes : ℕ) → List (List Float)
+tallies groups labels count classes = tallied (lines count classes) groups labels
+
+abbrev pub rarity : (size : ℕ) → Float
+rarity size = div binary64 one (mul binary64 (count_of size) (count_of size))
+
+abbrev pub overlap : (aims : List Float) → (held : List Float) → Float
+overlap aims held = dot held aims
+
+-- Whether the fold `i` is a better one than the fold `at`.
+abbrev pub is_cheaper : (costs : List Float) → (loads : List ℕ) → (i : ℕ) → (cost : Float) → (at : ℕ) → Bool
+is_cheaper costs loads i cost at = lt cost (item at costs) || (eq cost (item at costs) && ltb (label_at i loads) (label_at at loads))
+
+abbrev pub cheapest_from : (costs : List Float) → (loads : List ℕ) → (at i : ℕ) → List Float → ℕ
+cheapest_from costs loads at i [] = at
+cheapest_from costs loads at i (cost ∷ rest) = cheapest_from costs loads (cond (is_cheaper costs loads i cost at) i at) (i + 1) rest
+
+abbrev pub cheapest : (costs : List Float) → (loads : List ℕ) → ℕ
+cheapest costs loads = cheapest_from costs loads 0 0 costs
+
+abbrev pub fold_for : (held : List (List Float)) → (loads : List ℕ) → (own rarities : List Float) → ℕ
+fold_for held loads own rarities = cheapest (map (overlap (times own rarities)) held) loads
+
+-- `held` is how many rows of each class the folds have.
+abbrev pub dealt : (rows : List (List Float)) → (rarities : List Float) → (held : List (List Float)) → (loads folds : List ℕ) → List ℕ → List ℕ
+dealt rows rarities held loads folds [] = folds
+dealt rows rarities held loads folds (pair ∷ rest) =
+  let own = line (pair % 18446744073709551616) rows in
+  let fold = fold_for held loads own rarities in
+  dealt rows rarities (set held fold (plus (line fold held) own)) (given_to fold loads (pair / 18446744073709551616))
+    (set folds (pair % 18446744073709551616) fold) rest
+
+abbrev pub dealt_out : (sizes : List ℕ) → (rows : List (List Float)) → (rarities : List Float) → (count : ℕ) → List ℕ
+dealt_out sizes rows rarities count =
+  dealt rows rarities (lines count (length rarities)) (zeros count) (zeros (length sizes)) (turned (sorted (pairs sizes (range 0 (length sizes)))))
+
+abbrev pub stratified_group_folds : (labels groups : List ℕ) → (count : ℕ) → List ℕ
+stratified_group_folds labels groups count =
+  let rarities = map rarity (sizes labels) in
+  let rows = tallies (places groups) (places labels) (length (sizes groups)) (length rarities) in
+  map (fold_of (dealt_out (sizes groups) rows rarities count)) (places groups)
+
+-- ---- One split at random
+
+abbrev pub of_class : (labels : List ℕ) → (class : ℕ) → (rows : List ℕ) → List ℕ
+of_class labels class [] = []
+of_class labels class (row ∷ rows) = cond (eqb (label_at row labels) class) [ row ] [] ++ of_class labels class rows
+
+abbrev pub by_class : (labels rows classes : List ℕ) → List ℕ
+by_class labels rows [] = []
+by_class labels rows (class ∷ classes) = of_class labels class rows ++ by_class labels rows classes
+
+-- Each mark adds `held` to the sum, and gets a 0 whenever that reaches `size`.
+abbrev pub spread_from : (size held sum left : ℕ) → List ℕ
+spread_from size held sum zero = []
+spread_from size held sum (suc left) =
+  cond (leb (size - sum) held) (0 ∷ spread_from size held (held - (size - sum)) left) (1 ∷ spread_from size held (sum + held) left)
+
+abbrev pub spread : (size held : ℕ) → List ℕ
+spread size held = spread_from size held (size / 2) size
+
+abbrev pub no_more : (held size : ℕ) → ℕ
+no_more held size = cond (ltb size held) size held
+
+abbrev pub stratified_held_out : (labels : List ℕ) → (held : ℕ) → List ℕ → List ℕ × List ℕ
+stratified_held_out labels held words =
+  (placed (by_class labels (random_order (length labels) words).0 (firsts [] labels)) (spread (length labels) (no_more held (length labels))),
+   (random_order (length labels) words).1)
+
+-- ---- Several rounds of folds
+
+-- What `draw` gives again and again, and what is left of the random words.
+abbrev pub again : {A : Type 0} → (draw : List ℕ → A × List ℕ) → (times : ℕ) → List ℕ → List A × List ℕ
+again draw zero words = ([], words)
+again draw (suc times) words = ((draw words).0 ∷ (again draw times (draw words).1).0, (again draw times (draw words).1).1)
+
+abbrev pub repeated_folds : (size count repeats : ℕ) → List ℕ → List (List ℕ) × List ℕ
+repeated_folds size count repeats words = again (shuffled_folds size count) repeats words
+
+abbrev pub repeated_stratified_folds : (labels : List ℕ) → (count repeats : ℕ) → List ℕ → List (List ℕ) × List ℕ
+repeated_stratified_folds labels count repeats words = again (shuffled_stratified_folds labels count) repeats words
+
+abbrev pub from_rounds : (rounds : List (List ℕ)) → (count : ℕ) → List Split
+from_rounds [] count = []
+from_rounds (folds ∷ rounds) count = from_folds folds count ++ from_rounds rounds count
+
+-- ---- To learn and to test
+
+abbrev pub if_any : {A : Type 0} → Option A → List A
+if_any none = []
+if_any (some x) = [ x ]
+
+abbrev pub gathered : {A : Type 0} → (items : List A) → (places : List ℕ) → List A
+gathered items [] = []
+gathered items (place ∷ places) = if_any (get_elem? items place) ++ gathered items places
+
+abbrev pub taught : {Item Target M : Type 0} → (learned : List (List Item) → List Target → ℕ → Option M) →
+  List (List Item) → List Target → ℕ → Split → Option M
+taught learned rows targets width split = learned (gathered rows split.train) (gathered targets split.train) width
+
+abbrev pub split_score : {Item Target M : Type 0} → (learned : List (List Item) → List Target → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → ℕ → Split → Option Float
+split_score learned answer worth rows targets width split =
+  scored answer worth (gathered rows split.test) (gathered targets split.test) (taught learned rows targets width split)
+
+abbrev pub mean_of : {E Item Target M : Type 0} → (learned : E → List (List Item) → List Target → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → ℕ → List Split → E → Float
+mean_of learned answer worth rows targets width splits candidate =
+  mean_score (map (split_score (learned candidate) answer worth rows targets width) splits)
+
+abbrev pub split_chance_score : {Item M : Type 0} → (learned : List (List Item) → List ℕ → ℕ → Option M) →
+  (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → Float) →
+  List (List Item) → List ℕ → ℕ → Split → Option Float
+split_chance_score learned chances worth rows labels width split =
+  of_chances.scored chances worth (gathered rows split.test) (gathered labels split.test) (taught learned rows labels width split)
+
+abbrev pub chance_mean_of : {E Item M : Type 0} → (learned : E → List (List Item) → List ℕ → ℕ → Option M) →
+  (chances : M → List Item → List Float) → (worth : List ℕ → List (List Float) → Float) →
+  List (List Item) → List ℕ → ℕ → List Split → E → Float
+chance_mean_of learned chances worth rows labels width splits candidate =
+  mean_score (map (split_chance_score (learned candidate) chances worth rows labels width) splits)

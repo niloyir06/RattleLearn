@@ -1,0 +1,235 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.calibration.crate.needs use
+    best_sigmoid-returns-goal, fit_curve-returns-goal, fit_folds-loop-fold-preserved-goal, fit_folds-returns-in-None-2-goal, fit_weighted_folds-loop-fold-preserved-goal, fit_weighted_folds-returns-in-None-2-goal, impl-Chances-for-Calibrated-M-chances_all-returns-goal,
+    fit_sigmoid-returns-goal, fit_sigmoid-returns-then-usable-len-goal, impl-Predictor-for-Calibrated-M-predict_all-returns-goal, impl-Transform-for-Corrected-transform_all-returns-goal
+use Rattle.calibration.specs as specs
+from Rattle.calibration.types use Calibrated, Corrected, Fitted
+from Rattle.calibration.specs.Steps use curve_found, curve_missing, mapped_twice, maps_done, one_missing, one_more
+from Rattle.chances.specs use chance_of
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs.Tables use over
+from Rattle.model.specs use map_twice
+use Rattle.isotonic.specs as of_isotonic
+use Rattle.teams.specs as of_teams
+from Rattle.teams.types use All, ChancesOf
+from RattleGenerated.Prelude use false, inl, inr, length, true, ◌-◌, ◌≡◌, ℕ
+from RattleIeee.Arithmetic use div
+from RattleIeee.Float use Float, binary64
+from std.Bool use cond
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub impl-Transform-for-Corrected-transform_all-returns {𝓁} : impl-Transform-for-Corrected-transform_all-returns-goal {𝓁}
+impl-Transform-for-Corrected-transform_all-returns known =
+  let it = known.args.self.now in
+  let rows = known.args.rows.now in
+  let g : Float → List Float = λ x. x ∷ [] in
+  maps_done (λ row. specs.on_curve it.curve (chance_of it.class row)) g known.loop-chance.out known.loop-chance.chance-iterator known.chances-chances.result rows
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-chance.invariant
+    (known.chances-chances.ensures.value ∙ ap (map (specs.on_curve it.curve)) (known.deref.ensures.value ∙ known.chances_of.ensures.value)
+      ∙ map_twice (chance_of it.class) (specs.on_curve it.curve) rows)
+
+pub impl-Chances-for-Calibrated-M-chances_all-returns {𝓁} : impl-Chances-for-Calibrated-M-chances_all-returns-goal {𝓁}
+impl-Chances-for-Calibrated-M-chances_all-returns generics known =
+  let it = known.args.self.now in
+  let rows = known.args.rows.now in
+  let said = generics.M-Signals.signals it.model in
+  let all = of_teams.all_say specs.corrected it.curves.models in
+  maps_done (λ row. all (said row)) specs.settled known.loop-row.out known.loop-row.row-iterator known.transform_all-made.result rows
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-row.invariant
+    (known.transform_all-made.ensures.value ∙ ap (map all) (known.deref.ensures.value ∙ known.signals_all.ensures.value) ∙ map_twice said all rows)
+
+pub impl-Predictor-for-Calibrated-M-predict_all-returns {𝓁} : impl-Predictor-for-Calibrated-M-predict_all-returns-goal {𝓁}
+impl-Predictor-for-Calibrated-M-predict_all-returns generics known =
+  let it = known.args.self.now in
+  maps_done (λ row. specs.corrected_chances it.curves (generics.M-Signals.signals it.model row)) specs.argmax known.loop-row.out known.loop-row.row-iterator
+    known.chances_all-chances.result known.args.rows.now
+    (grind_qf only (known.next.ensures.value, known.in-None.is)) known.loop-row.invariant known.chances_all-chances.ensures.value
+
+pub best_sigmoid-returns {𝓁} : best_sigmoid-returns-goal {𝓁}
+best_sigmoid-returns known =
+  let rows = known.args.rows.now in
+  let goals = known.args.goals.now in
+  let scales = known.args.scales.now in
+  let tolerance = known.args.tolerance in
+  let reach = known.args.reach in
+  let found : List Float = specs.logistic_fit rows goals 1 scales 200 tolerance in
+  elim known.match-fit_logistic.branch [
+      inl way ↦ way.value-is ∙ curve_missing rows goals scales tolerance reach found (known.fit_logistic.ensures.refused way.in-None.is)
+    | inr way ↦
+      let good = known.fit_logistic.ensures.fitted way.in-Some.field-0 way.in-Some.is in
+      way.value-is ∙ (λ i. some (record { slope = div binary64 ((way.item.ensures.value ∙ ap (specs.item 0) way.deref.ensures.value) i) reach; intercept = way.in-Some.field-0.intercept }))
+        ∙ curve_found rows goals scales tolerance reach way.in-Some.field-0.intercept way.in-Some.field-0.weights found good.0 good.1 good.2
+    ]
+
+pub fit_sigmoid-returns-then-usable-len {𝓁} : fit_sigmoid-returns-then-usable-len-goal {𝓁}
+fit_sigmoid-returns-then-usable-len known =
+  let scores = known.args.scores.now in
+  let truth = known.args.truth.now in
+  let weights = known.args.weights.now in
+  let no : specs.is_usable scores truth weights ≡ false = grind only (known.if-usable-len.is, known.usable.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value) in
+  sym (ap (λ b. cond b (specs.sigmoid_of scores truth weights) none) no)
+
+pub fit_sigmoid-returns {𝓁} : fit_sigmoid-returns-goal {𝓁}
+fit_sigmoid-returns known =
+  let scores = known.args.scores.now in
+  let truth = known.args.truth.now in
+  let weights = known.args.weights.now in
+  let yes : specs.is_usable scores truth weights ≡ true = grind only (known.if-usable-len.is, known.usable.ensures.value, known.len.ensures.value, known.len-2.ensures.value, known.len-3.ensures.value) in
+  let ones = known.indicators-ones.ensures.value in
+  let far = known.reach-reach.ensures.value in
+  let rows = known.deref-2.ensures.value ∙ known.alone.ensures.value ∙ ap (λ r. map (specs.alone r) scores) far in
+  let sides_are = known.sides-ups.ensures.value ∙ ap (λ l. specs.sides l weights) (known.deref.ensures.value ∙ ones) in
+  let goals = known.deref-4.ensures.value ∙ known.goals.ensures.value
+    ∙ (λ i. map (specs.goal (sides_are i).0 (sides_are i).1) ((known.deref-3.ensures.value ∙ ones) i)) in
+  let scales = known.deref-5.ensures.value ∙ known.grown.ensures.value ∙ ap (λ s. specs.grown s weights) known.count.ensures.value in
+  (known.best_sigmoid.ensures.value
+    ∙ (λ i. specs.sigmoid_by (rows i) (goals i) (scales i) (known.new.ensures.value i) (far i))) ∙ sym (ap (λ b. cond b (specs.sigmoid_of scores truth weights) none) yes)
+
+pub fit_curve-returns {𝓁} : fit_curve-returns-goal {𝓁}
+fit_curve-returns known = elim known.match-method.branch [
+      inl way ↦ elim way.match-fit_sigmoid.branch [
+        inl none_there ↦ way.value-is ∙ none_there.value-is
+          ∙ sym (ap (specs.mapped Fitted.Sigmoid) (sym way.fit_sigmoid.ensures.value ∙ none_there.in-None.is)) ∙ sym (ap (λ m. specs.fit_curve m known.args.scores.now known.args.truth.now known.args.weights.now) way.in-Sigmoid.is)
+      | inr there ↦ way.value-is ∙ there.value-is
+          ∙ sym (ap (specs.mapped Fitted.Sigmoid) (sym way.fit_sigmoid.ensures.value ∙ there.in-Some.is)) ∙ sym (ap (λ m. specs.fit_curve m known.args.scores.now known.args.truth.now known.args.weights.now) way.in-Sigmoid.is)
+      ]
+    | inr way ↦
+      let ones = way.deref.ensures.value ∙ way.indicators.ensures.value in
+      let is = way.fit_curve.ensures.value ∙ ap (λ l. of_isotonic.curve (record { falls = false; goes_on = true }) known.args.scores.now l known.args.weights.now) ones in
+      elim way.match-fit_curve.branch [
+        inl none_there ↦ way.value-is ∙ none_there.value-is
+          ∙ sym (ap (specs.mapped Fitted.Isotonic) (sym is ∙ none_there.in-None-fit_curve.is)) ∙ sym (ap (λ m. specs.fit_curve m known.args.scores.now known.args.truth.now known.args.weights.now) way.in-Isotonic.is)
+      | inr there ↦ way.value-is ∙ there.value-is
+          ∙ sym (ap (specs.mapped Fitted.Isotonic) (sym is ∙ there.in-Some-fit_curve.is)) ∙ sym (ap (λ m. specs.fit_curve m known.args.scores.now known.args.truth.now known.args.weights.now) way.in-Isotonic.is)
+      ]
+    ]
+
+pub fit_folds-returns-in-None-2 {𝓁} : fit_folds-returns-in-None-2-goal {𝓁}
+fit_folds-returns-in-None-2 generics known =
+  let it = known.args.it.now in
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let folds = known.args.folds.now in
+  let fold = known.loop-fold.fold in
+  let learned = generics.E-Estimator.learned it.estimator in
+  let chances = generics.E-Model-Signals.signals in
+  let wrap : Calibrated generics.E-Model.Value → ChancesOf (Calibrated generics.E-Model.Value) = λ m. record { model = m; classes = it.classes } in
+  let made : generics.E-Model.Value → All Corrected → ChancesOf (Calibrated generics.E-Model.Value) = λ model curves. wrap (record { model = model; curves = curves }) in
+  let one = specs.fit_fold made learned chances it.method it.classes rows labels known.args.width folds in
+  let model = known.in-Some.field-0 in
+  let fitted : learned (specs.picked fold false folds rows) (specs.picked fold false folds labels) known.args.width ≡ some model =
+    sym (known.fit.ensures.value ∙ (λ i. learned ((known.deref.ensures.value ∙ known.picked_rows.ensures.value) i) ((known.deref-2.ensures.value ∙ known.picked.ensures.value) i) known.args.width))
+      ∙ known.in-Some.is in
+  let own_rows = specs.picked fold true folds rows in
+  let own_labels = specs.picked fold true folds labels in
+  let own_weights = specs.evenly own_labels in
+  let there = known.calibrated.ensures.value
+    ∙ (λ i. specs.mapped (λ curves. record { model = model; curves = curves })
+        (specs.fit_curves it.method it.classes (map (chances model) ((known.deref-in-Some.ensures.value ∙ known.picked_rows-in-Some.ensures.value) i))
+          ((known.deref-in-Some-2.ensures.value ∙ known.picked-in-Some.ensures.value) i)
+          (specs.evenly ((known.deref-in-Some-2.ensures.value ∙ known.picked-in-Some.ensures.value) i)))) in
+  let is = ap (specs.with_curves made chances it.method it.classes own_rows own_labels own_weights) fitted
+    ∙ sym (mapped_twice (λ curves. record { model = model; curves = curves }) wrap (specs.fit_curves it.method it.classes (map (chances model) own_rows) own_labels own_weights))
+    ∙ ap (specs.mapped wrap) (sym there ∙ known.in-None-calibrated.is) in
+  one_missing one fold it.count known.loop-fold.models _ known.loop-fold-test.is is known.loop-fold.invariant
+
+pub fit_folds-loop-fold-preserved {𝓁} : fit_folds-loop-fold-preserved-goal {𝓁}
+fit_folds-loop-fold-preserved generics known =
+  let it = known.args.it.now in
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let folds = known.args.folds.now in
+  let fold = known.loop-fold.fold in
+  let learned = generics.E-Estimator.learned it.estimator in
+  let chances = generics.E-Model-Signals.signals in
+  let wrap : Calibrated generics.E-Model.Value → ChancesOf (Calibrated generics.E-Model.Value) = λ m. record { model = m; classes = it.classes } in
+  let made : generics.E-Model.Value → All Corrected → ChancesOf (Calibrated generics.E-Model.Value) = λ model curves. wrap (record { model = model; curves = curves }) in
+  let one = specs.fit_fold made learned chances it.method it.classes rows labels known.args.width folds in
+  let model = known.in-Some.field-0 in
+  let fitted : learned (specs.picked fold false folds rows) (specs.picked fold false folds labels) known.args.width ≡ some model =
+    sym (known.fit.ensures.value ∙ (λ i. learned ((known.deref.ensures.value ∙ known.picked_rows.ensures.value) i) ((known.deref-2.ensures.value ∙ known.picked.ensures.value) i) known.args.width))
+      ∙ known.in-Some.is in
+  let own_rows = specs.picked fold true folds rows in
+  let own_labels = specs.picked fold true folds labels in
+  let own_weights = specs.evenly own_labels in
+  let there = known.calibrated.ensures.value
+    ∙ (λ i. specs.mapped (λ curves. record { model = model; curves = curves })
+        (specs.fit_curves it.method it.classes (map (chances model) ((known.deref-in-Some.ensures.value ∙ known.picked_rows-in-Some.ensures.value) i))
+          ((known.deref-in-Some-2.ensures.value ∙ known.picked-in-Some.ensures.value) i)
+          (specs.evenly ((known.deref-in-Some-2.ensures.value ∙ known.picked-in-Some.ensures.value) i)))) in
+  let is = ap (specs.with_curves made chances it.method it.classes own_rows own_labels own_weights) fitted
+    ∙ sym (mapped_twice (λ curves. record { model = model; curves = curves }) wrap (specs.fit_curves it.method it.classes (map (chances model) own_rows) own_labels own_weights))
+    ∙ ap (specs.mapped wrap) (sym there ∙ known.in-Some-calibrated.is) in
+  ap (λ l. of_teams.after l (of_teams.all_there (over one known.fold.result (it.count - known.fold.result)))) known.push.ensures.value
+    ∙ one_more one fold known.fold.result it.count known.loop-fold.models (wrap known.in-Some-calibrated.field-0) _ known.loop-fold-test.is known.fold.is is known.loop-fold.invariant
+
+pub fit_weighted_folds-returns-in-None-2 {𝓁} : fit_weighted_folds-returns-in-None-2-goal {𝓁}
+fit_weighted_folds-returns-in-None-2 generics known =
+  let it = known.args.it.now in
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let weights = known.args.weights.now in
+  let folds = known.args.folds.now in
+  let fold = known.loop-fold.fold in
+  let learned = generics.E-Weighted.learned_weighted it.estimator in
+  let chances = generics.E-Model-Signals.signals in
+  let wrap : Calibrated generics.E-Model.Value → ChancesOf (Calibrated generics.E-Model.Value) = λ m. record { model = m; classes = it.classes } in
+  let made : generics.E-Model.Value → All Corrected → ChancesOf (Calibrated generics.E-Model.Value) = λ model curves. wrap (record { model = model; curves = curves }) in
+  let one = specs.fit_weighted_fold made learned chances it.method it.classes rows labels weights known.args.width folds in
+  let model = known.in-Some.field-0 in
+  let fitted : learned (specs.picked fold false folds rows) (specs.picked fold false folds labels) (specs.picked fold false folds weights) known.args.width ≡ some model =
+    sym (known.fit_weighted.ensures.value
+      ∙ (λ i. learned ((known.deref.ensures.value ∙ known.picked_rows.ensures.value) i) ((known.deref-2.ensures.value ∙ known.picked.ensures.value) i)
+          ((known.deref-3.ensures.value ∙ known.picked-own.ensures.value) i) known.args.width))
+      ∙ known.in-Some.is in
+  let own_rows = specs.picked fold true folds rows in
+  let own_labels = specs.picked fold true folds labels in
+  let own_weights = specs.picked fold true folds weights in
+  let there = known.calibrated_weighted.ensures.value
+    ∙ (λ i. specs.mapped (λ curves. record { model = model; curves = curves })
+        (specs.fit_curves it.method it.classes (map (chances model) ((known.deref-in-Some.ensures.value ∙ known.picked_rows-in-Some.ensures.value) i))
+          ((known.deref-in-Some-2.ensures.value ∙ known.picked-in-Some.ensures.value) i)
+          ((known.deref-in-Some-3.ensures.value ∙ known.picked-in-Some-2.ensures.value) i))) in
+  let is = ap (specs.with_curves made chances it.method it.classes own_rows own_labels own_weights) fitted
+    ∙ sym (mapped_twice (λ curves. record { model = model; curves = curves }) wrap (specs.fit_curves it.method it.classes (map (chances model) own_rows) own_labels own_weights))
+    ∙ ap (specs.mapped wrap) (sym there ∙ known.in-None-calibrated_weighted.is) in
+  one_missing one fold it.count known.loop-fold.models _ known.loop-fold-test.is is known.loop-fold.invariant
+
+pub fit_weighted_folds-loop-fold-preserved {𝓁} : fit_weighted_folds-loop-fold-preserved-goal {𝓁}
+fit_weighted_folds-loop-fold-preserved generics known =
+  let it = known.args.it.now in
+  let rows = known.args.rows.now in
+  let labels = known.args.labels.now in
+  let weights = known.args.weights.now in
+  let folds = known.args.folds.now in
+  let fold = known.loop-fold.fold in
+  let learned = generics.E-Weighted.learned_weighted it.estimator in
+  let chances = generics.E-Model-Signals.signals in
+  let wrap : Calibrated generics.E-Model.Value → ChancesOf (Calibrated generics.E-Model.Value) = λ m. record { model = m; classes = it.classes } in
+  let made : generics.E-Model.Value → All Corrected → ChancesOf (Calibrated generics.E-Model.Value) = λ model curves. wrap (record { model = model; curves = curves }) in
+  let one = specs.fit_weighted_fold made learned chances it.method it.classes rows labels weights known.args.width folds in
+  let model = known.in-Some.field-0 in
+  let fitted : learned (specs.picked fold false folds rows) (specs.picked fold false folds labels) (specs.picked fold false folds weights) known.args.width ≡ some model =
+    sym (known.fit_weighted.ensures.value
+      ∙ (λ i. learned ((known.deref.ensures.value ∙ known.picked_rows.ensures.value) i) ((known.deref-2.ensures.value ∙ known.picked.ensures.value) i)
+          ((known.deref-3.ensures.value ∙ known.picked-own.ensures.value) i) known.args.width))
+      ∙ known.in-Some.is in
+  let own_rows = specs.picked fold true folds rows in
+  let own_labels = specs.picked fold true folds labels in
+  let own_weights = specs.picked fold true folds weights in
+  let there = known.calibrated_weighted.ensures.value
+    ∙ (λ i. specs.mapped (λ curves. record { model = model; curves = curves })
+        (specs.fit_curves it.method it.classes (map (chances model) ((known.deref-in-Some.ensures.value ∙ known.picked_rows-in-Some.ensures.value) i))
+          ((known.deref-in-Some-2.ensures.value ∙ known.picked-in-Some.ensures.value) i)
+          ((known.deref-in-Some-3.ensures.value ∙ known.picked-in-Some-2.ensures.value) i))) in
+  let is = ap (specs.with_curves made chances it.method it.classes own_rows own_labels own_weights) fitted
+    ∙ sym (mapped_twice (λ curves. record { model = model; curves = curves }) wrap (specs.fit_curves it.method it.classes (map (chances model) own_rows) own_labels own_weights))
+    ∙ ap (specs.mapped wrap) (sym there ∙ known.in-Some-calibrated_weighted.is) in
+  ap (λ l. of_teams.after l (of_teams.all_there (over one known.fold.result (it.count - known.fold.result)))) known.push.ensures.value
+    ∙ one_more one fold known.fold.result it.count known.loop-fold.models (wrap known.in-Some-calibrated_weighted.field-0) _ known.loop-fold-test.is known.fold.is is known.loop-fold.invariant

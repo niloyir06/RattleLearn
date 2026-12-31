@@ -1,0 +1,615 @@
+//! More ways to split rows, for data where the folds of `selection` would give a wrong picture.
+//!
+//! Rows of one patient or one customer belong on the same side: `group_folds` keeps them together. What happened later must not help to
+//! foretell what happened earlier: `time_series_splits` only learns from the past. That isn't a list of folds, since a row can
+//! be on neither side, so here a `Split` lists the rows of both. `from_folds` makes splits of any folds.
+//!
+//! `specs/Unseen.antt` proves that no split made here has a row on both sides, and that what the rows on the test side hold can't change
+//! the model that is tested on them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? as item_at };
+ghost { from std.List use map };
+ghost { use Rattle.tuning.specs as of_tuning };
+
+use algebra::{line, plus, times};
+use chances::{ChanceScore, Chances};
+use kinds::{ordered_pairs, places, sizes};
+use linear::lines;
+use math::{F, dot, item};
+use model::{Estimator, Predictor, Score};
+use neighbors::label_at;
+use random::Random;
+use selection::{classes_of, picked, placed, shuffled_folds, shuffled_stratified_folds};
+use tuning::{Found, best_of, mean_score};
+
+/// The rows to learn from and the rows to test on, by their numbers.
+#[derive(Drop)]
+pub struct Split {
+    pub train: Vec<usize>,
+    pub test: Vec<usize>,
+}
+
+/// The numbers from `start` to before `end`.
+pub fn range(start: usize, end: usize) -> Vec<usize>
+    ensures { result ≡ specs.range start end }
+{
+    let mut out = Vec::with_capacity(end.saturating_sub(start));
+    let mut i = start;
+    while i < end {
+        out.push(i);
+        i += 1;
+    }
+    out
+}
+
+/// A split for each of the first `count` folds: the rows of the fold are the ones to test on, and all others the ones to learn from.
+pub fn from_folds(folds: &[usize], count: usize) -> Vec<Split>
+    ensures { result ≡ specs.from_folds folds.now count }
+{
+    let rows = range(0, folds.len());
+    let mut out = Vec::with_capacity(count);
+    let mut fold = 0;
+    while fold < count {
+        out.push(Split { train: picked(&rows, folds, fold, false), test: picked(&rows, folds, fold, true) });
+        fold += 1;
+    }
+    out
+}
+
+// ---- Rows in the order of time
+
+/// How to split rows that are in the order of time.
+#[derive(Clone, Copy)]
+pub struct Times {
+    /// How many splits.
+    pub count: usize,
+    /// How many rows to test on in each. 0 stands for as many as there are if the rows are cut into `count + 1` equal parts.
+    pub test: usize,
+    /// How many rows right before the test rows to leave out, for when it takes a while until the outcome is known.
+    pub gap: usize,
+    /// How many rows to learn from at most: the latest ones. 0 stands for all.
+    pub most: usize,
+}
+
+/// Where the test rows of a split start. Those of the last split end with the last row.
+fn start_of(size: usize, count: usize, test: usize, split: usize) -> usize
+    ensures { result ≡ specs.start_of size count test split }
+{
+    size.saturating_sub(count.saturating_sub(split).saturating_mul(test))
+}
+
+/// Splits where a model learns from the first rows and is tested on some that follow, each time on later ones. This is `TimeSeriesSplit`.
+///
+/// It is `None` if there are too few rows for that, or if there would be no test rows.
+pub fn time_series_splits(size: usize, times: Times) -> Option<Vec<Split>>
+    ensures { result ≡ specs.time_series_splits size times }
+{
+    let test = if times.test == 0 { size / times.count.saturating_add(1) } else { times.test };
+    if (times.count == 0) | (test == 0) | (start_of(size, times.count, test, 0) <= times.gap) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(times.count);
+    let mut split = 0;
+    while split < times.count {
+        let start = start_of(size, times.count, test, split);
+        let end = start_of(size, times.count, test, split + 1);
+        let last = start.saturating_sub(times.gap);
+        let first = if times.most == 0 { 0 } else { last.saturating_sub(times.most) };
+        out.push(Split { train: range(first, last), test: range(start, end) });
+        split += 1;
+    }
+    Some(out)
+}
+
+// ---- Rows that belong together
+
+fn zeros(count: usize) -> Vec<usize>
+    ensures { result ≡ specs.zeros count }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(0);
+        i += 1;
+    }
+    out
+}
+
+/// Where the least number is, and the first of them if there are several.
+fn lightest(loads: &[usize]) -> usize
+    ensures { result ≡ specs.lightest loads.now }
+{
+    let mut at = 0;
+    let mut i = 0;
+    for &load in loads {
+        if load < label_at(loads, at) {
+            at = i;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// Writes a number at a place. Past the end there is none.
+fn put(xs: &mut [usize], at: usize, x: usize)
+    ensures { xs.new ≡ specs.set xs.old at x }
+{
+    if at < xs.len() {
+        xs[at] = x;
+    }
+}
+
+/// The items of a list from the last to the first.
+fn turned(xs: &[u128]) -> Vec<u128>
+    ensures { result ≡ specs.turned xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = xs.len();
+    while 0 < i {
+        i -= 1;
+        out.push(xs[i]);
+    }
+    out
+}
+
+/// 2⁶⁴.
+const WORD: u128 = 18446744073709551616;
+
+/// The fold of each group, if the groups have these sizes. The largest group comes first, and each goes to the fold that has the fewest rows
+/// so far.
+fn shared_out(sizes: &[usize], count: usize) -> Vec<usize>
+    ensures { result ≡ specs.shared_out sizes.now count }
+{
+    let order = turned(&ordered_pairs(sizes, &range(0, sizes.len())));
+    let mut loads = zeros(count);
+    let mut folds = zeros(sizes.len());
+    for &pair in &order {
+        let group = (pair % WORD) as usize;
+        let size = (pair / WORD) as usize;
+        let fold = lightest(&loads);
+        let load = label_at(&loads, fold);
+        put(&mut loads, fold, load.saturating_add(size));
+        put(&mut folds, group, fold);
+    }
+    folds
+}
+
+/// Folds of about the same size that never part a group. The rows of a group are those with the same number in `groups`. This is
+/// `GroupKFold`.
+///
+/// If there are fewer groups than folds, some folds are empty.
+pub fn group_folds(groups: &[usize], count: usize) -> Vec<usize>
+    ensures { result ≡ specs.group_folds groups.now count }
+{
+    let folds = shared_out(&sizes(groups), count);
+    let own = places(groups);
+    let mut out = Vec::with_capacity(own.len());
+    for &group in &own {
+        out.push(label_at(&folds, group));
+    }
+    out
+}
+
+// ---- Rows that belong together, with all classes in each fold
+
+/// The same row, with 1 more at a place.
+fn raised(row: &[F], at: usize) -> Vec<F>
+    ensures { result ≡ specs.raised row.now at }
+{
+    let mut out = Vec::with_capacity(row.len());
+    let mut i = 0;
+    while i < row.len() {
+        out.push(if i == at { item(row, i) + F::new(1.0) } else { item(row, i) });
+        i += 1;
+    }
+    out
+}
+
+/// Writes a row at a place. Past the end there is none.
+fn put_row(rows: &mut Vec<Vec<F>>, at: usize, row: Vec<F>)
+    ensures { rows.new ≡ specs.set rows.old at row }
+{
+    if at < rows.len() {
+        rows[at] = row;
+    }
+}
+
+/// For each group, how many of its rows are of each class.
+fn tallies(groups: &[usize], labels: &[usize], count: usize, classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.tallies groups.now labels.now count classes }
+{
+    let mut out = lines(count, classes);
+    let mut i = 0;
+    while (i < groups.len()) & (i < labels.len()) {
+        let (group, label) = (groups[i], labels[i]);
+        let row = raised(line(&out, group), label);
+        put_row(&mut out, group, row);
+        i += 1;
+    }
+    out
+}
+
+/// How much an overlap in each class matters, if the classes have these sizes: the square of 1 / size.
+fn rarities(sizes: &[usize]) -> Vec<F>
+    ensures { result ≡ map specs.rarity sizes.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        out.push(F::new(1.0) / (math::count(size) * math::count(size)));
+    }
+    out
+}
+
+/// How much each fold has of the classes that a group has.
+fn overlaps(held: &[Vec<F>], aims: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.overlap aims.now) held.now }
+{
+    let mut out = Vec::with_capacity(held.len());
+    for row in held {
+        out.push(dot(row, aims));
+    }
+    out
+}
+
+/// Where the least cost is. Among folds with the same cost, it is the one with the lesser load, and then the first.
+fn cheapest(costs: &[F], loads: &[usize]) -> usize
+    ensures { result ≡ specs.cheapest costs.now loads.now }
+{
+    let mut at = 0;
+    let mut i = 0;
+    for &cost in costs {
+        let best = item(costs, at);
+        if (cost < best) | ((cost == best) & (label_at(loads, i) < label_at(loads, at))) {
+            at = i;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// The fold of each group, if the groups have these sizes and `rows` of each class. The largest group comes first.
+fn dealt_out(sizes: &[usize], rows: &[Vec<F>], rarities: &[F], count: usize) -> Vec<usize>
+    ensures { result ≡ specs.dealt_out sizes.now rows.now rarities.now count }
+{
+    let order = turned(&ordered_pairs(sizes, &range(0, sizes.len())));
+    let mut held = lines(count, rarities.len());
+    let mut loads = zeros(count);
+    let mut folds = zeros(sizes.len());
+    for &pair in &order {
+        let group = (pair % WORD) as usize;
+        let size = (pair / WORD) as usize;
+        let own = line(rows, group);
+        let fold = cheapest(&overlaps(&held, &times(own, rarities)), &loads);
+        let sum = plus(line(&held, fold), own);
+        put_row(&mut held, fold, sum);
+        let load = label_at(&loads, fold);
+        put(&mut loads, fold, load.saturating_add(size));
+        put(&mut folds, group, fold);
+    }
+    folds
+}
+
+/// Folds that never part a group, and that each have about the same share of every class. This is `StratifiedGroupKFold`.
+///
+/// Going from the largest group to the smallest, each goes to the fold that has the least of the classes that the group has, where a class
+/// matters more the fewer rows it has. That keeps the squares of the shares, and so the differences between the folds, as small as a choice
+/// for one group after the other can.
+pub fn stratified_group_folds(labels: &[usize], groups: &[usize], count: usize) -> Vec<usize>
+    ensures { result ≡ specs.stratified_group_folds labels.now groups.now count }
+{
+    let own = places(groups);
+    let group_sizes = sizes(groups);
+    let rarities = rarities(&sizes(labels));
+    let rows = tallies(&own, &places(labels), group_sizes.len(), rarities.len());
+    let folds = dealt_out(&group_sizes, &rows, &rarities, count);
+    let mut out = Vec::with_capacity(own.len());
+    for &group in &own {
+        out.push(label_at(&folds, group));
+    }
+    out
+}
+
+// ---- One split at random
+
+/// Adds the rows of a class, in the order of `rows`.
+fn add_of_class(out: &mut Vec<usize>, rows: &[usize], labels: &[usize], class: usize)
+    ensures { out.new ≡ out.old ++ specs.of_class labels.now class rows.now }
+{
+    for &row in rows {
+        if label_at(labels, row) == class {
+            out.push(row);
+        }
+    }
+}
+
+/// `size` marks, of which `held` are a 0, evenly spread, and all others a 1.
+fn spread(size: usize, held: usize) -> Vec<usize>
+    ensures { result ≡ specs.spread size held }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut sum = size / 2;
+    let mut i = 0;
+    while i < size {
+        let missing = size.saturating_sub(sum);
+        if missing <= held {
+            sum = held - missing;
+            out.push(0);
+        } else {
+            sum += held;
+            out.push(1);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Puts `held` rows into fold 0, chosen at random, and all others into fold 1, such that both have about the same share of every class. This is
+/// `train_test_split` with `stratify`, but it doesn't hold out the same rows as that for a seed.
+///
+/// The number of rows held out of a class is never off by one or more from its exact share. If `held` is more than there are, all rows are held.
+pub fn stratified_held_out(labels: &[usize], held: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.stratified_held_out labels.now held random.old).0 }
+    ensures rest { random.new ≡ (specs.stratified_held_out labels.now held random.old).1 }
+{
+    let size = labels.len();
+    let mixed = random.order(size);
+    let classes = classes_of(labels);
+    let mut order = Vec::with_capacity(size);
+    for &class in &classes {
+        add_of_class(&mut order, &mixed, labels, class);
+    }
+    placed(&order, &spread(size, if size < held { size } else { held }))
+}
+
+// ---- Several rounds of folds
+
+/// `shuffled_folds` again and again, each time with the next random numbers. This is `RepeatedKFold`, and a `Random` of the same
+/// seed gives the same folds.
+pub fn repeated_folds(size: usize, count: usize, repeats: usize, random: &mut Random) -> Vec<Vec<usize>>
+    ensures value { result ≡ (specs.repeated_folds size count repeats random.old).0 }
+    ensures rest { random.new ≡ (specs.repeated_folds size count repeats random.old).1 }
+{
+    let mut out = Vec::with_capacity(repeats);
+    let mut i = 0;
+    while i < repeats {
+        out.push(shuffled_folds(size, count, random));
+        i += 1;
+    }
+    out
+}
+
+/// The same with `shuffled_stratified_folds`. This is `RepeatedStratifiedKFold`.
+pub fn repeated_stratified_folds(labels: &[usize], count: usize, repeats: usize, random: &mut Random) -> Vec<Vec<usize>>
+    ensures value { result ≡ (specs.repeated_stratified_folds labels.now count repeats random.old).0 }
+    ensures rest { random.new ≡ (specs.repeated_stratified_folds labels.now count repeats random.old).1 }
+{
+    let mut out = Vec::with_capacity(repeats);
+    let mut i = 0;
+    while i < repeats {
+        out.push(shuffled_stratified_folds(labels, count, random));
+        i += 1;
+    }
+    out
+}
+
+/// The splits of several rounds of folds, one round after the other.
+pub fn from_rounds(rounds: &[Vec<usize>], count: usize) -> Vec<Split>
+    ensures { result ≡ specs.from_rounds rounds.now count }
+{
+    let mut out = Vec::new();
+    for folds in rounds {
+        let mut some = from_folds(folds, count);
+        out.append(&mut some);
+    }
+    out
+}
+
+// ---- To learn and to test
+
+/// The items at these places. A place past the end has none.
+pub fn gathered<T: Copy>(items: &[T], places: &[usize]) -> Vec<T>
+    ensures { result ≡ specs.gathered items.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        if place < items.len() {
+            out.push(items[place]);
+        }
+    }
+    out
+}
+
+/// A copy of a row.
+fn copied<T: Copy>(row: &[T]) -> Vec<T>
+    ensures { result ≡ row.now }
+{
+    let mut out = Vec::with_capacity(row.len());
+    for &item in row {
+        out.push(item);
+    }
+    out
+}
+
+/// The same for rows.
+pub fn gathered_rows<T: Copy>(rows: &[Vec<T>], places: &[usize]) -> Vec<Vec<T>>
+    ensures { result ≡ specs.gathered rows.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        if place < rows.len() {
+            out.push(copied(&rows[place]));
+        }
+    }
+    out
+}
+
+/// The model that learns from the rows on one side of a split.
+///
+/// What the other rows hold can't change it, as `unseen` in `specs/Unseen.antt` proves.
+pub fn fit_on<E: Estimator>(estimator: &E, rows: &[Vec<E::Item>], targets: &[E::Target], width: usize, split: &Split) -> Option<E::Model>
+    ensures { result ≡ specs.taught (E-Estimator.learned estimator.now) rows.now targets.now width split.now }
+{
+    estimator.fit(&gathered_rows(rows, &split.train), &gathered(targets, &split.train), width)
+}
+
+/// The score on the test rows of the model that learns from the others, or `None` if that finds no good model.
+pub fn score_split<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    split: &Split,
+) -> Option<F>
+    ensures {
+        result
+          ≡ specs.split_score (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now width split.now
+    }
+{
+    match fit_on(estimator, rows, targets, width, split) {
+        None => None,
+        Some(model) => {
+            let guess = model.predict_all(&gathered_rows(rows, &split.test));
+            Some(score.score(&gathered(targets, &split.test), &guess))
+        }
+    }
+}
+
+/// The score on each split.
+pub fn cross_val_score<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+) -> Vec<Option<F>>
+    ensures {
+        result
+          ≡ map
+              (specs.split_score (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width)
+              splits.now
+    }
+{
+    let mut out = Vec::with_capacity(splits.len());
+    for split in splits {
+        out.push(score_split(estimator, score, rows, targets, width, split));
+    }
+    out
+}
+
+/// Scores each candidate on all splits, and lets the best one learn from all rows. This is `GridSearchCV` with such splits as `cv`.
+pub fn grid_search<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+) -> Found<E::Model>
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width splits.now)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+{
+    let mut means = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        means.push(mean_score(&cross_val_score(candidate, score, rows, targets, width, splits)));
+    }
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `score_split` with a score of chances.
+pub fn score_split_by_chances<E: Estimator<Target = usize>, S: ChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    split: &Split,
+) -> Option<F>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ specs.split_chance_score (E-Estimator.learned estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now)
+              rows.now labels.now width split.now
+    }
+{
+    match fit_on(estimator, rows, labels, width, split) {
+        None => None,
+        Some(model) => {
+            let chances = model.chances_all(&gathered_rows(rows, &split.test));
+            Some(score.score(&gathered(labels, &split.test), &chances))
+        }
+    }
+}
+
+/// `cross_val_score` with a score of chances.
+pub fn cross_val_score_by_chances<E: Estimator<Target = usize>, S: ChanceScore>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    splits: &[Split],
+) -> Vec<Option<F>>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures {
+        result
+          ≡ map
+              (specs.split_chance_score (E-Estimator.learned estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now) rows.now labels.now width)
+              splits.now
+    }
+{
+    let mut out = Vec::with_capacity(splits.len());
+    for split in splits {
+        out.push(score_split_by_chances(estimator, score, rows, labels, width, split));
+    }
+    out
+}
+
+/// `grid_search` with a score of chances.
+pub fn grid_search_by_chances<E: Estimator<Target = usize>, S: ChanceScore>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    splits: &[Split],
+) -> Found<E::Model>
+where
+    E::Model: Chances<Item = E::Item>,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.chance_mean_of E-Estimator.learned E-Model-Chances.chances (S-ChanceScore.worth score.now) rows.now labels.now width splits.now)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-ChanceScore.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now labels.now width
+    }
+{
+    let mut means = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        means.push(mean_score(&cross_val_score_by_chances(candidate, score, rows, labels, width, splits)));
+    }
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, labels, width) } else { None };
+    Found { best, means, model }
+}

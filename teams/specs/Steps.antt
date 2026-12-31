@@ -1,0 +1,50 @@
+-- Steps of the loops, and that tables side by side are what is said about each row.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.algebra.specs use line
+from Rattle.math.specs.Tables use over, over_shift, table
+from Rattle.teams.specs use after, all_say, all_there, joined_lines
+from RattleIeee.Float use Float
+from Rattle.model.specs use map_twice
+from native.List use length
+from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub after_nothing : {A : Type 0} (rest : Option (List A)) → after [] rest ≡ rest
+after_nothing none = refl
+after_nothing (some rest) = refl
+
+pub after_twice : {A : Type 0} (one two : List A) (rest : Option (List A)) → after one (after two rest) ≡ after (one ++ two) rest
+after_twice one two none = refl
+after_twice one two (some rest) = ap some (sym (append_assoc one two rest))
+
+-- The end of a loop that changes what another change made of some rows.
+pub maps_done : {A B C : Type 0} (f : A → B) (g : B → C) (out : List C) (left ys : List B) (xs : List A) → left ≡ [] → out ++ map g left ≡ map g ys →
+  ys ≡ map f xs → out ≡ map (λ x. g (f x)) xs
+maps_done f g out left ys xs ended so_far is =
+  sym (append-nil out) ∙ ap (λ l. out ++ map g l) (sym ended) ∙ so_far ∙ ap (map g) is ∙ map_twice f g xs
+
+lines_shift : {M Item : Type 0} (changed : M → List Item → List Float) (row : List Item) (rows : List (List Item)) (i : ℕ) (models : List M) →
+  joined_lines (suc i) (map (λ model. map (changed model) (row ∷ rows)) models) ≡ joined_lines i (map (λ model. map (changed model) rows) models)
+lines_shift changed row rows i [] = refl
+lines_shift changed row rows i (model ∷ models) = ap (λ rest. line i (map (changed model) rows) ++ rest) (lines_shift changed row rows i models)
+
+lines_first : {M Item : Type 0} (changed : M → List Item → List Float) (row : List Item) (rows : List (List Item)) (models : List M) →
+  joined_lines 0 (map (λ model. map (changed model) (row ∷ rows)) models) ≡ all_say changed models row
+lines_first changed row rows [] = refl
+lines_first changed row rows (model ∷ models) = ap (λ rest. changed model row ++ rest) (lines_first changed row rows models)
+
+table_same : {A : Type 0} (f g : ℕ → A) → ((i : ℕ) → f i ≡ g i) → (i count : ℕ) → over f i count ≡ over g i count
+table_same f g same i zero = refl
+table_same f g same i (suc count) = λ k. same i k ∷ table_same f g same (i + 1) count k
+
+pub side_by_side : {M Item : Type 0} (changed : M → List Item → List Float) (models : List M) (rows : List (List Item)) →
+  table (λ i. joined_lines i (map (λ model. map (changed model) rows) models)) (length rows) ≡ map (all_say changed models) rows
+side_by_side changed models [] = refl
+side_by_side changed models (row ∷ rows) =
+  let lines : ℕ → List Float = λ i. joined_lines i (map (λ model. map (changed model) (row ∷ rows)) models) in
+  (λ k. lines_first changed row rows models k ∷ over_shift lines 0 (length rows) k)
+    ∙ ap (λ rest. all_say changed models row ∷ rest)
+        (table_same (λ i. lines (suc i)) (λ i. joined_lines i (map (λ model. map (changed model) rows) models)) (λ i. lines_shift changed row rows i models) 0 (length rows)
+          ∙ side_by_side changed models rows)

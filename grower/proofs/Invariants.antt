@@ -3,12 +3,12 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from Rattle.grower.crate.given use
-    add_up-given, best_cut-given, best_split-given, copied-given, all_sums-given, two_sums-given, unpaired-given, bin_sums-given, first_split-given, grow-size-type, grow_one-size-type, grow_one-closure-1-FnOnce-call_once-size-type, grow_one-closure-2-FnOnce-call_once-size-type, one_cut-given, part-given, take_all-given, take_away-given, nones-given, room-given, is_empty-given, is_pure-given, leaf-given, mask_over-given, move_over-given, side-given, squares-given, totals-given, weigh-given
+    add_up-given, best_cut-given, best_split-given, copied-given, all_sums-given, cells_of-given, total-given, two_sums-given, unpaired-given, bin_sums-given, known_split-given, grow-size-type, grow_one-size-type, grow_one-closure-1-FnOnce-call_once-size-type, grow_one-closure-2-FnOnce-call_once-size-type, one_cut-given, part-given, take_all-given, take_away-given, nones-given, room-given, is_empty-given, is_pure-given, leaf-given, mask_over-given, move_over-given, side-given, squares-given, totals-given, weigh-given
 use Rattle.grower.specs as specs
 use Rattle.grower.types as types
 from Rattle.grower.types use Sample
 from Rattle.math.specs.Tables use Filled, every, every_from, over, table
-from RattleGenerated.Prelude use List, cond, drop, false, length, true, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, take, List, cond, drop, false, length, true, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
 from RattleIeee.Float use Float
 from native.List use get_or, replicate, set
 from std.List use [], map
@@ -137,10 +137,23 @@ Gathered codes samples out rest =
   (length out ≡ 256)
   × ((bin : ℕ) → bin < 256 → specs.gathered (specs.cell_at bin out) codes 0 bin rest ≡ specs.gathered specs.NONE codes 0 bin samples)
 
+-- The same for sums that are laid out as lanes.
+abbrev pub Laid : (codes : List ℕ) (samples : List Sample) (lanes : List (List ℕ)) (rest : List Sample) → Type 0
+Laid codes samples lanes rest = (cells : List types.Cell) × (lanes ≡ map specs.lanes_of cells) × Gathered codes samples cells rest
+
+abbrev pub cells_of {𝓁} : cells_of-given {𝓁, _}
+cells_of = record {
+  loop-i = λ now. Filled (λ i. specs.of_lanes (get_or now.sums.now i [])) now.out (replicate 256 specs.NONE) now.i;
+  loop-i-measure = λ now. 256 - now.i;
+}
+
 abbrev pub two_sums {𝓁} : two_sums-given {𝓁, _}
 two_sums = record {
-  loop-sample = λ now. Gathered now.one.now now.samples.now now.a now.sample-iterator × Gathered now.two.now now.samples.now now.b now.sample-iterator;
+  loop-sample = λ now. Laid now.one.now now.samples.now now.a now.sample-iterator × Laid now.two.now now.samples.now now.b now.sample-iterator;
 }
+
+abbrev pub total {𝓁} : total-given {𝓁, _}
+total = record { loop-sample = λ now. specs.total_from now.sum 0 now.sample-iterator ≡ specs.total_from specs.NONE 0 now.samples.now }
 
 abbrev pub all_sums {𝓁} : all_sums-given {𝓁, _}
 all_sums = record {
@@ -177,20 +190,25 @@ one_cut = record {
   loop-bin-measure = λ now. 256 - now.bin;
 }
 
-abbrev pub first_split {𝓁} : first_split-given {𝓁, _}
-first_split = record {
-  loop-j = λ now.
-    (now.j ≤ length now.sums.now)
-    × (specs.first_from now.limits.now now.all now.j (drop now.j now.sums.now) now.best ≡ specs.first_from now.limits.now now.all 0 now.sums.now specs.no_cut);
-  loop-j-measure = λ now. length now.sums - now.j;
+abbrev pub known_split {𝓁} : known_split-given {𝓁, _}
+known_split = record {
+  loop-i = λ now.
+    (now.i ≤ now.count) × (length now.order ≡ now.count) × (now.count ≡ length now.sums.now) × specs.Within now.count now.order
+    × (specs.search now.limits.now (specs.known_cut now.limits.now now.all now.sums.now) now.base (now.count - now.i) now.i now.order now.best
+        ≡ specs.known_split now.limits.now now.all now.sums.now now.key);
+  loop-i-measure = λ now. now.count - now.i;
 }
+
+-- One side of a cut: its samples so far stand at the start of a list that is long enough for all.
+abbrev pub Half : (codes : List ℕ) (bin : ℕ) (low : Bool) (samples out : List Sample) (count : ℕ) (rest : List Sample) → Type 0
+Half codes bin low samples out count rest =
+  (length out ≡ length samples) × (take count out ++ specs.side codes bin low rest ≡ specs.side codes bin low samples)
 
 abbrev pub part {𝓁} : part-given {𝓁, _}
 part = record {
   loop-sample = λ now.
-    (now.low ++ specs.side now.codes.now now.bin true now.sample-iterator ≡ specs.side now.codes.now now.bin true now.samples.now)
-    × (now.high ++ specs.side now.codes.now now.bin false now.sample-iterator ≡ specs.side now.codes.now now.bin false now.samples.now)
-    × (now.sum ≡ specs.total_from specs.NONE 0 now.low);
+    Half now.codes.now now.bin true now.samples.now now.low now.a now.sample-iterator × Half now.codes.now now.bin false now.samples.now now.high now.b now.sample-iterator
+    × (now.a + now.b + length now.sample-iterator ≡ length now.samples.now);
 }
 
 abbrev pub grow_one-size {𝓁} : grow_one-size-type {𝓁}

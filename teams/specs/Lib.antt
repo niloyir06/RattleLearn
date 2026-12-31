@@ -1,0 +1,179 @@
+-- What models that are made of others learn, and what they answer.
+
+pub mod Steps
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from Rattle.algebra.specs use line
+from Rattle.drawing.specs use picks, whole_draws
+from Rattle.math.specs use one
+use Rattle.math.specs as of_math
+from Rattle.math.specs.Tables use table
+from Rattle.random.specs use seeded
+from Rattle.selection.specs use picked
+from Rattle.splits.specs use again, capped, gathered
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub from Rattle.math.specs use argmax, item
+
+abbrev pub nought : Float
+nought = of_math.zero
+
+abbrev pub mapped : {A B : Type 0} → (A → B) → Option A → Option B
+mapped f none = none
+mapped f (some x) = some (f x)
+
+abbrev pub paired : {A B C : Type 0} → (A → B → C) → Option A → Option B → Option C
+paired f none _ = none
+paired f (some x) none = none
+paired f (some x) (some y) = some (f x y)
+
+-- `before` and then the list, if there is one.
+abbrev pub after : {A : Type 0} → (before : List A) → Option (List A) → Option (List A)
+after before none = none
+after before (some rest) = some (before ++ rest)
+
+-- All items, or nothing if one is missing.
+abbrev pub all_there : {A : Type 0} → List (Option A) → Option (List A)
+all_there [] = some []
+all_there (none ∷ rest) = none
+all_there (some x ∷ rest) = after [ x ] (all_there rest)
+
+abbrev pub marked : (classes class : ℕ) → List Float
+marked classes class = table (λ other. cond (eqb other class) one nought) classes
+
+abbrev pub exactly : (count : ℕ) → List Float → List Float
+exactly count xs = table (λ i. item i xs) count
+
+-- ---- Several
+
+abbrev pub joined_lines : (i : ℕ) → (parts : List (List (List Float))) → List Float
+joined_lines i [] = []
+joined_lines i (part ∷ parts) = line i part ++ joined_lines i parts
+
+abbrev pub all_say : {M Item : Type 0} → (changed : M → List Item → List Float) → List M → List Item → List Float
+all_say changed [] row = []
+all_say changed (model ∷ models) row = changed model row ++ all_say changed models row
+
+abbrev pub all_widths : {M : Type 0} → (new_width : M → ℕ → ℕ) → (width total : ℕ) → List M → ℕ
+all_widths new_width width total [] = total
+all_widths new_width width total (model ∷ models) = all_widths new_width width ((total + new_width model width) % 2 ^ 64) models
+
+abbrev pub sample : (rows size : ℕ) → (repeats : Bool) → List ℕ → List ℕ × List ℕ
+sample rows size true words = whole_draws 0 (rows - 1) size words
+sample rows size false words = picks rows size words
+
+abbrev pub or_all : (rows size : ℕ) → ℕ
+or_all rows size = cond (eqb size 0) rows size
+
+abbrev pub samples : (rows count size : ℕ) → (repeats : Bool) → (seed : ℕ) → List (List ℕ)
+samples rows count size repeats seed = (again (sample rows (or_all rows size) repeats) count (seeded seed)).0
+
+abbrev pub taught_on : {Item Target M : Type 0} → (taught : List (List Item) → List Target → ℕ → Option M) →
+  List (List Item) → List Target → ℕ → (places : List ℕ) → Option M
+taught_on taught rows targets width places = taught (gathered rows places) (gathered targets places) width
+
+-- ---- Votes and means
+
+abbrev pub said : (row : List Float) → (classes class k : ℕ) → Float
+said row classes class k = item (capped (capped (k * classes) + class)) row
+
+abbrev pub weight : (weights : List Float) → (k : ℕ) → Float
+weight [] k = one
+weight (x ∷ xs) k = item k (x ∷ xs)
+
+-- The mean, if the members before `k` add up to `total` and their weights to `whole`.
+abbrev pub share_from : (weights : List Float) → (classes : ℕ) → (row : List Float) → (class k : ℕ) → (total whole : Float) → (left : ℕ) → Float
+share_from weights classes row class k total whole zero = div binary64 total whole
+share_from weights classes row class k total whole (suc left) =
+  share_from weights classes row class (k + 1) (add binary64 total (mul binary64 (weight weights k) (said row classes class k)))
+    (add binary64 whole (weight weights k)) left
+
+abbrev pub members_in : (classes : ℕ) → (row : List Float) → ℕ
+members_in classes row = cond (eqb classes 0) 0 (length row / classes)
+
+abbrev pub share : (weights : List Float) → (classes : ℕ) → (row : List Float) → (class : ℕ) → Float
+share weights classes row class = share_from weights classes row class 0 nought nought (members_in classes row)
+
+abbrev pub shares : (weights : List Float) → (classes : ℕ) → (row : List Float) → List Float
+shares weights classes row = table (share weights classes row) classes
+
+-- ---- Stacking
+
+-- The advice about the rows of a fold, and then that about the others.
+abbrev pub before_others : {Target : Type 0} → (advice : List (List Float)) → (truth : List Target) →
+  Option (List (List Float) × List Target) → Option (List (List Float) × List Target)
+before_others advice truth none = none
+before_others advice truth (some rest) = some (advice ++ rest.0, truth ++ rest.1)
+
+-- Advice about the rows of the fold `fold` by a model that learned from the rows of all others.
+abbrev pub about_fold : {Item Target M : Type 0} → (changed : M → List Item → List Float) → List (List Item) → List Target → (folds : List ℕ) → (fold : ℕ) →
+  Option M → Option (List (List Float) × List Target) → Option (List (List Float) × List Target)
+about_fold changed rows targets folds fold none rest = none
+about_fold changed rows targets folds fold (some model) rest =
+  before_others (map (changed model) (picked fold true folds rows)) (picked fold true folds targets) rest
+
+-- The same for each of the `left` folds from `fold` on.
+abbrev pub unseen_from : {Item Target M : Type 0} → (taught : List (List Item) → List Target → ℕ → Option M) → (changed : M → List Item → List Float) →
+  List (List Item) → List Target → ℕ → (folds : List ℕ) → (fold left : ℕ) → Option (List (List Float) × List Target)
+unseen_from taught changed rows targets width folds fold zero = some ([], [])
+unseen_from taught changed rows targets width folds fold (suc left) =
+  about_fold changed rows targets folds fold (taught (picked fold false folds rows) (picked fold false folds targets) width)
+    (unseen_from taught changed rows targets width folds (fold + 1) left)
+
+abbrev pub last_learned : {Target T M P : Type 0} → (made : T → M → P) → (new_width : T → ℕ → ℕ) →
+  (learned : List (List Float) → List Target → ℕ → Option M) → (width : ℕ) → Option (List (List Float) × List Target) → Option T → Option P
+last_learned made new_width learned width none _ = none
+last_learned made new_width learned width (some advice) none = none
+last_learned made new_width learned width (some advice) (some transform) = mapped (made transform) (learned advice.0 advice.1 (new_width transform width))
+
+abbrev pub stacked : {Item Target T M P : Type 0} → (made : T → M → P) → (taught : List (List Item) → List Target → ℕ → Option T) →
+  (changed : T → List Item → List Float) → (new_width : T → ℕ → ℕ) → (learned : List (List Float) → List Target → ℕ → Option M) →
+  List (List Item) → List Target → ℕ → (folds : List ℕ) → (count : ℕ) → Option P
+stacked made taught changed new_width learned rows targets width folds count =
+  last_learned made new_width learned width (unseen_from taught changed rows targets width folds 0 count) (taught rows targets width)
+
+-- ---- Rows that count more than others
+
+-- The advice about some rows, their targets and their weights.
+abbrev pub Weighed : (Target : Type 0) → Type 0
+Weighed Target = List (List Float) × (List Target × List Float)
+
+abbrev pub before_weighted : {Target : Type 0} → (advice : List (List Float)) → (truth : List Target) → (heavy : List Float) →
+  Option (Weighed Target) → Option (Weighed Target)
+before_weighted advice truth heavy none = none
+before_weighted advice truth heavy (some rest) = some (advice ++ rest.0, (truth ++ rest.1.0, heavy ++ rest.1.1))
+
+abbrev pub about_weighted : {Item Target M : Type 0} → (changed : M → List Item → List Float) → List (List Item) → List Target → (weights : List Float) →
+  (folds : List ℕ) → (fold : ℕ) → Option M → Option (Weighed Target) → Option (Weighed Target)
+about_weighted changed rows targets weights folds fold none rest = none
+about_weighted changed rows targets weights folds fold (some model) rest =
+  before_weighted (map (changed model) (picked fold true folds rows)) (picked fold true folds targets) (picked fold true folds weights) rest
+
+-- As `unseen_from`, where each model learns from the weights of the rows that it gets.
+abbrev pub weighted_from : {Item Target M : Type 0} → (taught : List (List Item) → List Target → List Float → ℕ → Option M) →
+  (changed : M → List Item → List Float) → List (List Item) → List Target → (weights : List Float) → ℕ → (folds : List ℕ) → (fold left : ℕ) →
+  Option (Weighed Target)
+weighted_from taught changed rows targets weights width folds fold zero = some ([], ([], []))
+weighted_from taught changed rows targets weights width folds fold (suc left) =
+  about_weighted changed rows targets weights folds fold
+    (taught (picked fold false folds rows) (picked fold false folds targets) (picked fold false folds weights) width)
+    (weighted_from taught changed rows targets weights width folds (fold + 1) left)
+
+abbrev pub last_weighted : {Target T M P : Type 0} → (made : T → M → P) → (new_width : T → ℕ → ℕ) →
+  (learned : List (List Float) → List Target → List Float → ℕ → Option M) → (width : ℕ) → Option (Weighed Target) → Option T → Option P
+last_weighted made new_width learned width none _ = none
+last_weighted made new_width learned width (some advice) none = none
+last_weighted made new_width learned width (some advice) (some transform) =
+  mapped (made transform) (learned advice.0 advice.1.0 advice.1.1 (new_width transform width))
+
+abbrev pub stacked_weighted : {Item Target T M P : Type 0} → (made : T → M → P) → (taught : List (List Item) → List Target → List Float → ℕ → Option T) →
+  (changed : T → List Item → List Float) → (new_width : T → ℕ → ℕ) → (learned : List (List Float) → List Target → List Float → ℕ → Option M) →
+  List (List Item) → List Target → (weights : List Float) → ℕ → (folds : List ℕ) → (count : ℕ) → Option P
+stacked_weighted made taught changed new_width learned rows targets weights width folds count =
+  last_weighted made new_width learned width (weighted_from taught changed rows targets weights width folds 0 count) (taught rows targets weights width)

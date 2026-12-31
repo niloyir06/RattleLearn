@@ -1,0 +1,45 @@
+-- Whatever the learning returns, the slope is flat there.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use add_scaled, plus, product
+from Rattle.generalized.specs use Flat, grown, half, inverse_at, is_flat, is_much_flatter, is_no_worse, look, minus_one, renewed, settle, settled
+from Rattle.generalized.types use Look, Place, Work
+from Rattle.math.specs use one
+from RattleGenerated.Prelude use Bool, List, Option, Some, cond, false, refl, true, ◌≡◌
+from RattleIeee.Arithmetic use mul
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use not
+from std.Path use ap, subst, sym, ◌∙◌
+
+some_same : {a b : Place} → Some a ≡ Some b → a ≡ b
+some_same is = grind
+
+-- What a round does, by whether the slope is flat and whether the loss is no worse.
+either : {P : List Float → Type 0} {here found : Place} {next old : Option Place} (is_done is_better : Bool) →
+  (next ≡ Some found → P found.weights) → (old ≡ Some found → P found.weights) → (is_done ≡ true → P here.weights) →
+  cond is_done (Some here) (cond is_better next old) ≡ Some found → P found.weights
+either {P = P} true is_better on back here is = subst (λ place. P place.weights) (some_same is) (here refl)
+either false true on back here is = on is
+either false false on back here is = back is
+
+mod _ (work : Work) (rows : List (List Float)) (targets shares : List Float) where
+  flat_from : (left : ℕ) (weights : List Float) (seen : Look) (inverse : List (List Float)) (is_old : Bool) (far : Float) (found : Place) →
+    seen ≡ look work rows targets shares weights → settle work rows targets shares left weights seen inverse is_old far ≡ Some found →
+    Flat work rows targets shares found.weights
+  flat_from none weights seen inverse is_old far found same is = grind
+  flat_from (suc left) weights seen inverse is_old far found same is =
+    let some_inverse : List (List Float) = cond is_old (inverse_at work rows targets shares weights) inverse in
+    let step : List Float = grown far (product some_inverse seen.falls) in
+    let next : List Float = plus weights step in
+    let there : Look = look work rows targets shares next in
+    either {P = Flat work rows targets shares} (is_flat seen.falls work.bounds) (is_no_worse there.loss seen.loss)
+      (flat_from left next there (renewed some_inverse step (add_scaled seen.falls minus_one there.falls)) (not (is_much_flatter there.falls seen.falls)) one found refl)
+      (flat_from left weights seen some_inverse false (mul binary64 far half) found same)
+      (λ done. sym (ap (λ l. is_flat l.falls work.bounds) same) ∙ done) is
+
+  pub flat_at : (start : Place) (rounds : ℕ) (found : Place) → settled work rows targets shares start rounds ≡ Some found →
+    Flat work rows targets shares found.weights
+  flat_at start rounds found is =
+    flat_from rounds start.weights (look work rows targets shares start.weights) start.inverse (eqb (length start.inverse) 0) one found refl is

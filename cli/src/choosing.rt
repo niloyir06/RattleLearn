@@ -1,0 +1,486 @@
+//! Scores, curves, splits, searches and models made of others.
+
+use super::{Words, show, show_all, show_counts};
+use calibration::{CalibratedClassifier, Method, SigmoidCurve, fit_sigmoid};
+use chances::{ChanceScore, Chances};
+use curves::{AveragePrecision, Brier, MacroAreaUnder, Point, TopK};
+use isotonic::IsotonicRegression;
+use math::F;
+use measures::{Average, CohenKappa, Cost, Matthews, NumberScore, Rate, RateScore};
+use drawing::{Halving, Range};
+use estimators::{GaussianNB, KNeighborsClassifier, KNeighborsRegressor, Logistic, Ridge, Standardize};
+use model::{Accuracy, Estimator, MeanSquaredError, Pipeline, Predictor, Score, Weighted};
+use random::Random;
+use saving::{Saved, pack, unpack};
+use splits::{Split, Times};
+use teams::{And, Averaging, Bagged, SaysChance, SaysChances, SaysClass, SaysNumber, Several, Stacking, Voting};
+use tuning::Found;
+
+fn average(words: &mut Words) -> Average {
+    match words.text() {
+        "macro" => Average::Macro,
+        "weighted" => Average::Weighted,
+        "micro" => Average::Micro,
+        _ => Average::Only(words.count()),
+    }
+}
+
+fn rate(words: &mut Words) -> Rate {
+    match words.text() {
+        "precision" => Rate::Precision,
+        "recall" => Rate::Recall,
+        "jaccard" => Rate::Jaccard,
+        _ => Rate::Fbeta(words.float()),
+    }
+}
+
+fn show_points(points: &[Point]) -> String {
+    points.iter().map(|one| show_all(&[one.threshold, one.precision, one.recall])).collect::<Vec<String>>().join(" ")
+}
+
+fn show_point(point: Option<Point>) -> String {
+    match point {
+        None => "none".to_string(),
+        Some(one) => show_points(&[one]),
+    }
+}
+
+fn show_splits(splits: &[Split]) -> String {
+    splits.iter().map(|one| format!("{} : {}", show_counts(&one.train), show_counts(&one.test))).collect::<Vec<String>>().join(" | ")
+}
+
+/// Splits as they come from a request.
+fn read_splits(words: &mut Words) -> Vec<Split> {
+    (0..words.count()).map(|_| Split { train: words.counts(), test: words.counts() }).collect()
+}
+
+fn show_found<M>(found: &Found<M>, answers: impl Fn(&M) -> String) -> String {
+    let model = match &found.model {
+        None => "none".to_string(),
+        Some(model) => answers(model),
+    };
+    format!("{} {} {}", found.best, show_all(&found.means), model)
+}
+
+fn line(c: f64) -> Pipeline<Standardize, Logistic> {
+    Pipeline { transformer: Standardize, estimator: Logistic { c: F::new(c), rounds: 100, tolerance: F::new(1e-11) } }
+}
+
+fn bayes(classes: usize) -> GaussianNB {
+    GaussianNB { classes, smoothing: F::new(1e-9) }
+}
+
+fn close_ones(classes: usize, k: usize) -> KNeighborsClassifier {
+    KNeighborsClassifier { classes, k, by_distance: false, threads: 1 }
+}
+
+fn ridge(alpha: f64) -> Ridge {
+    Ridge { alpha: F::new(alpha), tolerance: F::new(1e-10), threads: 1 }
+}
+
+/// The class and the chances that a model has for each of these rows.
+fn told<E: Estimator<Item = F, Target = usize>>(estimator: &E, rows: &[Vec<F>], labels: &[usize], width: usize, points: &[Vec<F>]) -> String
+where
+    E::Model: Chances<Item = F>,
+{
+    match estimator.fit(rows, labels, width) {
+        None => "none".to_string(),
+        Some(model) => format!("{} | {}", show_counts(&model.predict_all(points)), show_all(&model.chances_all(points).concat())),
+    }
+}
+
+fn foretold<E: Estimator<Item = F, Target = F>>(estimator: &E, rows: &[Vec<F>], targets: &[F], width: usize, points: &[Vec<F>]) -> String {
+    match estimator.fit(rows, targets, width) {
+        None => "none".to_string(),
+        Some(model) => show_all(&model.predict_all(points)),
+    }
+}
+
+/// What a model answers, what it answers after it was saved and loaded, whether it then has the same bytes, and how often cut bytes, damaged
+/// bytes, and the bytes of another kind of model were taken for one.
+pub fn kept<M: Saved>(model: Option<M>, answers: impl Fn(&M) -> String) -> String {
+    let Some(model) = model else {
+        return "none".to_string();
+    };
+    let bytes = pack(&model);
+    let loaded: M = unpack(&bytes).unwrap();
+    let step = bytes.len() / 300 + 1;
+    let cut = (0..bytes.len()).step_by(step).chain(bytes.len() - 9..bytes.len()).filter(|&end| unpack::<M>(&bytes[..end]).is_some()).count();
+    let damaged = (0..bytes.len()).step_by(step).chain(0..24).filter(|&at| {
+        let mut others = bytes.clone();
+        others[at] ^= 1 << (at % 8);
+        unpack::<M>(&others).is_some()
+    }).count();
+    let wrong = unpack::<usize>(&bytes).is_some() as usize + unpack::<M>(&pack(&7usize)).is_some() as usize;
+    format!("{} | {} | {} {} {} {}", answers(&model), answers(&loaded), (pack(&loaded) == bytes) as usize, cut, damaged, wrong)
+}
+
+fn kept_classes<E: Estimator<Item = F, Target = usize>>(estimator: &E, rows: &[Vec<F>], labels: &[usize], width: usize, points: &[Vec<F>]) -> String
+where
+    E::Model: Chances<Item = F> + Saved,
+{
+    kept(estimator.fit(rows, labels, width), |model| {
+        format!("{} {}", show_counts(&model.predict_all(points)), show_all(&model.chances_all(points).concat()))
+    })
+}
+
+/// The class and the chances that a model has for each of these rows, after it learned from rows with weights.
+fn told_by_weight<E: Weighted<Item = F, Target = usize>>(
+    estimator: &E,
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    points: &[Vec<F>],
+) -> String
+where
+    E::Model: Chances<Item = F>,
+{
+    match estimator.fit_weighted(rows, labels, weights, width) {
+        None => "none".to_string(),
+        Some(model) => format!("{} | {}", show_counts(&model.predict_all(points)), show_all(&model.chances_all(points).concat())),
+    }
+}
+
+fn foretold_by_weight<E: Weighted<Item = F, Target = F>>(
+    estimator: &E,
+    rows: &[Vec<F>],
+    targets: &[F],
+    weights: &[F],
+    width: usize,
+    points: &[Vec<F>],
+) -> String {
+    match estimator.fit_weighted(rows, targets, weights, width) {
+        None => "none".to_string(),
+        Some(model) => show_all(&model.predict_all(points)),
+    }
+}
+
+fn method(words: &mut Words) -> Method {
+    if words.text() == "sigmoid" { Method::Sigmoid } else { Method::Isotonic }
+}
+
+/// The answer to a request, or `None` if it isn't one of these.
+pub fn answer(name: &str, words: &mut Words) -> Option<String> {
+    Some(match name {
+        "rate_score" => {
+            let (rate, average, classes) = (rate(words), average(words), words.count());
+            let (truth, guess) = (words.counts(), words.counts());
+            let one = match rate {
+                Rate::Precision => measures::precision_score(&truth, &guess, classes, average),
+                Rate::Recall => measures::recall_score(&truth, &guess, classes, average),
+                Rate::Fbeta(beta) => measures::fbeta_score(&truth, &guess, classes, beta, average),
+                Rate::Jaccard => measures::jaccard_score(&truth, &guess, classes, average),
+            };
+            show_all(&[one, RateScore { classes, rate, average }.score(&truth, &guess)])
+        }
+        "agreement_scores" => {
+            let (classes, truth, guess) = (words.count(), words.counts(), words.counts());
+            let kappa = |cost| CohenKappa { classes, cost }.score(&truth, &guess);
+            let kappas = [kappa(Cost::Same), kappa(Cost::Linear), kappa(Cost::Quadratic)];
+            format!("{} {} {}", show(Matthews { classes }.score(&truth, &guess)), show_all(&kappas), show_counts(&measures::tallies(&truth, classes)))
+        }
+        "number_scores" => {
+            let (share, truth, guess) = (words.float(), words.floats(), words.floats());
+            let all = [
+                NumberScore::MedianAbsoluteError,
+                NumberScore::RootMeanSquaredError,
+                NumberScore::MeanAbsolutePercentageError,
+                NumberScore::MeanSquaredLogError,
+                NumberScore::MaxError,
+                NumberScore::Pinball(share),
+                NumberScore::ExplainedVariance,
+            ];
+            let scores: Vec<F> = all.iter().map(|one| one.score(&truth, &guess)).collect();
+            show_all(&scores)
+        }
+        "roc_curve" => {
+            let (drops, truth, scores) = (words.count() == 1, words.counts(), words.floats());
+            let points = curves::roc_curve(&truth, &scores, drops);
+            points.iter().map(|one| show_all(&[one.threshold, one.false_rate, one.true_rate])).collect::<Vec<String>>().join(" ")
+        }
+        "precision_recall_curve" => show_points(&curves::precision_recall_curve(&words.counts(), &words.floats())),
+        "average_precision" => show(curves::average_precision_score(&words.counts(), &words.floats())),
+        "thresholds" => {
+            let (wanted, truth, scores) = (words.float(), words.counts(), words.floats());
+            let best = curves::best_threshold(&truth, &scores, wanted);
+            let answers = match best {
+                None => Vec::new(),
+                Some(point) => curves::at_least(&scores, point.threshold),
+            };
+            let precise = curves::threshold_for_precision(&truth, &scores, wanted);
+            let full = curves::threshold_for_recall(&truth, &scores, wanted);
+            [show_point(best), show_point(precise), show_point(full), show_counts(&answers)].join(" | ")
+        }
+        "calibration_curve" => {
+            let (by_count, bins, truth, chances) = (words.count() == 1, words.count(), words.counts(), words.floats());
+            let all = curves::calibration_curve(&truth, &chances, bins, by_count);
+            all.iter().map(|one| show_all(&[one.size, one.chance, one.share])).collect::<Vec<String>>().join(" ")
+        }
+        "chance_scores" => {
+            let (classes, k, truth, chances) = (words.count(), words.count(), words.counts(), words.matrix());
+            let ones = chances::chances_of(&chances, 1);
+            show_all(&[
+                AveragePrecision.score(&truth, &chances),
+                MacroAreaUnder { classes }.score(&truth, &chances),
+                Brier.score(&truth, &chances),
+                TopK { k }.score(&truth, &chances),
+                curves::brier_score_loss(&truth, &ones),
+            ])
+        }
+        "time_splits" => {
+            let (size, count, test, gap, most) = (words.count(), words.count(), words.count(), words.count(), words.count());
+            splits::time_series_splits(size, Times { count, test, gap, most }).map_or("none".to_string(), |all| show_splits(&all))
+        }
+        "group_folds" => {
+            let (count, groups) = (words.count(), words.counts());
+            show_counts(&splits::group_folds(&groups, count))
+        }
+        "stratified_group_folds" => {
+            let (count, labels, groups) = (words.count(), words.counts(), words.counts());
+            show_counts(&splits::stratified_group_folds(&labels, &groups, count))
+        }
+        "fold_splits" => {
+            let (count, folds) = (words.count(), words.counts());
+            show_splits(&splits::from_folds(&folds, count))
+        }
+        "stratified_held_out" => {
+            let mut random = Random::new(words.count() as u32);
+            let (held, labels) = (words.count(), words.counts());
+            let sides = splits::stratified_held_out(&labels, held, &mut random);
+            format!("{} {}", show_counts(&sides), random.next())
+        }
+        "repeated_folds" => {
+            let mut random = Random::new(words.count() as u32);
+            let (count, repeats, size) = (words.count(), words.count(), words.count());
+            let rounds = splits::repeated_folds(size, count, repeats, &mut random);
+            format!("{} | {}", show_splits(&splits::from_rounds(&rounds, count)), random.next())
+        }
+        "repeated_strata" => {
+            let mut random = Random::new(words.count() as u32);
+            let (count, repeats, labels) = (words.count(), words.count(), words.counts());
+            let rounds = splits::repeated_stratified_folds(&labels, count, repeats, &mut random);
+            format!("{} | {}", rounds.iter().map(|one| show_counts(one)).collect::<Vec<String>>().join(" "), random.next())
+        }
+        "gathered" => show_all(&splits::gathered(&words.floats(), &words.counts())),
+        "draws" => {
+            let mut random = Random::new(words.count() as u32);
+            let (name, count) = (words.text(), words.count());
+            let numbers = match name {
+                "even" => show_all(&drawing::draws(Range::Even(words.float(), words.float()), count, &mut random)),
+                "log" => show_all(&drawing::draws(Range::Log(words.float(), words.float()), count, &mut random)),
+                "whole" => show_counts(&drawing::whole_draws(words.count(), words.count(), count, &mut random)),
+                _ => show_counts(&drawing::picks(words.count(), count, &mut random)),
+            };
+            format!("{} {}", numbers, random.next())
+        }
+        // Searches over the strength of ridge regression that don't test each on all rows.
+        "random_search" | "halving_search" => {
+            let mut random = Random::new(words.count() as u32);
+            let (first, second) = (words.count(), words.count());
+            let (width, strengths, rows, targets) = (words.count(), words.floats(), words.matrix(), words.floats());
+            let (count, folds) = (words.count(), words.counts());
+            let all: Vec<Ridge> = strengths.iter().map(|&alpha| Ridge { alpha, tolerance: F::new(1e-9), threads: 1 }).collect();
+            if name == "random_search" {
+                let drawn = drawing::random_search(&all, first, &MeanSquaredError, &rows, &targets, width, &folds, count, &mut random);
+                return Some(format!("{} | {}", show_counts(&drawn.places), show_found(&drawn.found, |model| show_all(&model.predict_all(&rows)))));
+            }
+            let plan = Halving { least: first, factor: second };
+            let halved = drawing::halving_search(&all, &MeanSquaredError, &rows, &targets, width, &folds, count, &words.counts(), plan);
+            let mut out = vec![format!("{} {}", halved.best, halved.model.is_some())];
+            for round in &halved.rounds {
+                out.push(format!("{} : {} : {}", round.size, show_counts(&round.places), show_all(&round.means)));
+            }
+            out.join(" | ")
+        }
+        // A search over the strength of ridge regression, on splits.
+        "search_splits" => {
+            let (width, strengths, rows, targets) = (words.count(), words.floats(), words.matrix(), words.floats());
+            let splits = read_splits(words);
+            let all: Vec<Ridge> = strengths.iter().map(|&alpha| Ridge { alpha, tolerance: F::new(1e-9), threads: 1 }).collect();
+            let found = splits::grid_search(&all, &MeanSquaredError, &rows, &targets, width, &splits);
+            show_found(&found, |model| show_all(&model.predict_all(&rows)))
+        }
+        "score_chances" => {
+            let (width, rows, labels) = (words.count(), words.matrix(), words.counts());
+            let splits = read_splits(words);
+            let bayes = GaussianNB { classes: 2, smoothing: F::new(1e-9) };
+            let scores = splits::cross_val_score_by_chances(&bayes, &Brier, &rows, &labels, width, &splits);
+            let found = splits::grid_search_by_chances(&[bayes], &Brier, &rows, &labels, width, &splits);
+            let plain = splits::cross_val_score(&bayes, &Accuracy, &rows, &labels, width, &splits);
+            let shown = |all: &[Option<F>]| all.iter().map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ");
+            format!("{} {} {} {}", shown(&scores), show_all(&found.means), found.model.is_some(), shown(&plain))
+        }
+        // Votes, bagged models and stacked models of classes.
+        "team" => {
+            let (kind, classes, width) = (words.text(), words.count(), words.count());
+            let (rows, labels, points, weights) = (words.matrix(), words.counts(), words.matrix(), words.floats());
+            let (first, second, third) = (line(0.5), bayes(classes), close_ones(classes, 5));
+            match kind {
+                "hard" => {
+                    let others = And { first: SaysClass { estimator: second, classes }, second: SaysClass { estimator: third, classes } };
+                    let adviser = And { first: SaysClass { estimator: first, classes }, second: others };
+                    told(&Voting { adviser, classes, weights }, &rows, &labels, width, &points)
+                }
+                "soft" => {
+                    let others = And { first: SaysChances { estimator: second, classes }, second: SaysChances { estimator: third, classes } };
+                    let adviser = And { first: SaysChances { estimator: first, classes }, second: others };
+                    told(&Voting { adviser, classes, weights }, &rows, &labels, width, &points)
+                }
+                "several" => {
+                    let members = [3, 5, 9].iter().map(|&k| SaysChances { estimator: close_ones(classes, k), classes }).collect();
+                    told(&Voting { adviser: Several { members }, classes, weights }, &rows, &labels, width, &points)
+                }
+                "bagged" => {
+                    let member = SaysChances { estimator: second, classes };
+                    let adviser = Bagged { member, count: words.count(), size: words.count(), repeats: words.count() == 1, seed: words.count() as u32 };
+                    told(&Voting { adviser, classes, weights }, &rows, &labels, width, &points)
+                }
+                "stacked" => {
+                    let count = words.count();
+                    let adviser = And { first: SaysChance { estimator: second, class: 1 }, second: SaysChance { estimator: third, class: 1 } };
+                    let last = Logistic { c: F::new(1.0), rounds: 100, tolerance: F::new(1e-11) };
+                    told(&Stacking { adviser, last, count }, &rows, &labels, width, &points)
+                }
+                // Here the last one learns from the chances of every class.
+                _ => {
+                    let count = words.count();
+                    let adviser = And { first: SaysChances { estimator: second, classes }, second: SaysChances { estimator: third, classes } };
+                    told(&Stacking { adviser, last: bayes(classes), count }, &rows, &labels, width, &points)
+                }
+            }
+        }
+        // The same for models of numbers.
+        "number_team" => {
+            let (kind, width) = (words.text(), words.count());
+            let (rows, targets, points, weights) = (words.matrix(), words.floats(), words.matrix(), words.floats());
+            let near = SaysNumber { estimator: KNeighborsRegressor { k: 5, by_distance: false, threads: 1 } };
+            let adviser = And { first: SaysNumber { estimator: ridge(1.0) }, second: near };
+            match kind {
+                "mean" => foretold(&Averaging { adviser, weights }, &rows, &targets, width, &points),
+                "bagged" => {
+                    let member = SaysNumber { estimator: ridge(1.0) };
+                    let adviser = Bagged { member, count: words.count(), size: words.count(), repeats: words.count() == 1, seed: words.count() as u32 };
+                    foretold(&Averaging { adviser, weights }, &rows, &targets, width, &points)
+                }
+                _ => foretold(&Stacking { adviser, last: ridge(0.1), count: words.count() }, &rows, &targets, width, &points),
+            }
+        }
+        "samples" => {
+            let (rows, count, size, repeats, seed) = (words.count(), words.count(), words.count(), words.count() == 1, words.count() as u32);
+            teams::samples(rows, count, size, repeats, seed).iter().map(|one| show_counts(one)).collect::<Vec<String>>().join(" | ")
+        }
+        "isotonic" => {
+            let it = IsotonicRegression { falls: words.count() == 1, goes_on: words.count() == 1 };
+            let (xs, ys, weights, points) = (words.floats(), words.floats(), words.floats(), words.floats());
+            match it.fit_curve(&xs, &ys, &weights) {
+                None => "none".to_string(),
+                Some(curve) => {
+                    let levels = curve.levels.iter().map(|one| show_all(&[one.low, one.high, one.value, one.weight])).collect::<Vec<String>>().join(" ");
+                    format!("{} | {}", show_all(&curve.heights(&points)), levels)
+                }
+            }
+        }
+        "sigmoid_curve" => {
+            let (scores, truth, weights) = (words.floats(), words.counts(), words.floats());
+            match fit_sigmoid(&scores, &truth, &weights) {
+                None => "none".to_string(),
+                Some(SigmoidCurve { slope, intercept }) => show_all(&[slope, intercept]),
+            }
+        }
+        // The chances of a classifier, corrected on folds, or on rows of their own.
+        "calibrated" | "frozen" => {
+            let (kind, method, classes, count, width) = (words.text(), method(words), words.count(), words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            if name == "frozen" {
+                let (others, answers) = (words.matrix(), words.counts());
+                let made = bayes(classes).fit(&rows, &labels, width).and_then(|model| calibration::calibrated(model, method, classes, &others, &answers));
+                return Some(match made {
+                    None => "none".to_string(),
+                    Some(model) => format!("{} | {}", show_counts(&model.predict_all(&points)), show_all(&model.chances_all(&points).concat())),
+                });
+            }
+            match kind {
+                "near" => told(&CalibratedClassifier { estimator: close_ones(classes, 7), method, classes, count }, &rows, &labels, width, &points),
+                _ => told(&CalibratedClassifier { estimator: bayes(classes), method, classes, count }, &rows, &labels, width, &points),
+            }
+        }
+        "kept_classes" => {
+            let (kind, classes, width) = (words.text(), words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            let (first, second, third) = (line(0.5), bayes(classes), close_ones(classes, 5));
+            match kind {
+                "pair" => {
+                    let adviser = And { first: SaysClass { estimator: first, classes }, second: SaysChances { estimator: third, classes } };
+                    kept_classes(&Voting { adviser, classes, weights: vec![F::new(1.0), F::new(0.3)] }, &rows, &labels, width, &points)
+                }
+                "list" => {
+                    let members = [3, 5, 9].iter().map(|&k| SaysChances { estimator: close_ones(classes, k), classes }).collect();
+                    kept_classes(&Voting { adviser: Several { members }, classes, weights: Vec::new() }, &rows, &labels, width, &points)
+                }
+                "stacked" => {
+                    let adviser = And { first: SaysChance { estimator: second, class: 1 }, second: SaysChance { estimator: third, class: 1 } };
+                    kept_classes(&Stacking { adviser, last: bayes(classes), count: 3 }, &rows, &labels, width, &points)
+                }
+                _ => {
+                    let method = if kind == "sigmoid" { Method::Sigmoid } else { Method::Isotonic };
+                    kept_classes(&CalibratedClassifier { estimator: second, method, classes, count: 3 }, &rows, &labels, width, &points)
+                }
+            }
+        }
+        "kept_numbers" => {
+            let (width, rows, targets, points) = (words.count(), words.matrix(), words.floats(), words.matrix());
+            let near = SaysNumber { estimator: KNeighborsRegressor { k: 5, by_distance: false, threads: 1 } };
+            let adviser = And { first: SaysNumber { estimator: ridge(1.0) }, second: near };
+            let averaging = Averaging { adviser, weights: vec![F::new(0.7), F::new(0.1)] };
+            kept(averaging.fit(&rows, &targets, width), |model| show_all(&model.predict_all(&points)))
+        }
+        "kept_curves" => {
+            let (goes_on, xs, ys, truth, points) = (words.count() == 1, words.floats(), words.floats(), words.counts(), words.floats());
+            let ones = vec![F::new(1.0); xs.len()];
+            let curve = IsotonicRegression { falls: false, goes_on }.fit_curve(&xs, &ys, &ones);
+            let sigmoid = fit_sigmoid(&xs, &truth, &ones);
+            let first = kept(curve, |model| show_all(&model.heights(&points)));
+            format!("{first}#{}", kept(sigmoid, |model| show_all(&[model.slope, model.intercept])))
+        }
+        // Models made of others, that learn from rows with weights.
+        "weighted_team" => {
+            let (kind, classes, width) = (words.text(), words.count(), words.count());
+            let (rows, labels, weights, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let first = Logistic { c: F::new(0.5), rounds: 100, tolerance: F::new(1e-11) };
+            let second = bayes(classes);
+            match kind {
+                "hard" => {
+                    let adviser = And { first: SaysClass { estimator: first, classes }, second: SaysClass { estimator: second, classes } };
+                    told_by_weight(&Voting { adviser, classes, weights: vec![F::new(1.0), F::new(2.0)] }, &rows, &labels, &weights, width, &points)
+                }
+                "soft" => {
+                    let adviser = And { first: SaysChances { estimator: first, classes }, second: SaysChances { estimator: second, classes } };
+                    told_by_weight(&Voting { adviser, classes, weights: vec![F::new(1.0), F::new(2.0)] }, &rows, &labels, &weights, width, &points)
+                }
+                "stacked" => {
+                    let adviser = And { first: SaysChance { estimator: first, class: 1 }, second: SaysChance { estimator: second, class: 1 } };
+                    let last = Logistic { c: F::new(1.0), rounds: 100, tolerance: F::new(1e-11) };
+                    told_by_weight(&Stacking { adviser, last, count: 4 }, &rows, &labels, &weights, width, &points)
+                }
+                _ => {
+                    let method = if kind == "sigmoid" { Method::Sigmoid } else { Method::Isotonic };
+                    told_by_weight(&CalibratedClassifier { estimator: second, method, classes, count: 4 }, &rows, &labels, &weights, width, &points)
+                }
+            }
+        }
+        "weighted_number_team" => {
+            let (kind, width) = (words.text(), words.count());
+            let (rows, targets, weights, points) = (words.matrix(), words.floats(), words.floats(), words.matrix());
+            let members = [0.1, 1.0, 30.0].iter().map(|&alpha| SaysNumber { estimator: ridge(alpha) }).collect();
+            let adviser = Several { members };
+            if kind == "mean" {
+                let averaging = Averaging { adviser, weights: vec![F::new(1.0), F::new(2.0), F::new(0.5)] };
+                foretold_by_weight(&averaging, &rows, &targets, &weights, width, &points)
+            } else {
+                foretold_by_weight(&Stacking { adviser, last: ridge(0.1), count: 5 }, &rows, &targets, &weights, width, &points)
+            }
+        }
+        _ => return None,
+    })
+}

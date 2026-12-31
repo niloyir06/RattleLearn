@@ -1,0 +1,273 @@
+-- What a linear support vector machine is here, and how it is found.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use add_scaled, combination, equations, is_flat, moments, penalized, product, solution, times, zeros
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.linear.specs use constant, front, logistic_penalties, lowered, minus_one, prediction, predictions, with_ones
+from Rattle.linear.types use Linear
+from Rattle.margins.types use LinearSVC, LinearSVR, Margins, Place, Problem, Tube
+from Rattle.math.specs use argmax, count, dot, item, mean, one, sum, two, zero
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use refl, ◌≡◌
+
+-- ---- One place
+
+abbrev pub is_in : (low high x : Float) → Bool
+is_in low high x = le low x && le x high
+
+-- How far a score is from its band, upwards.
+abbrev pub off : (low high x : Float) → Float
+off low high x = cond (is_in low high x) zero (cond (lt x low) (sub binary64 low x) (sub binary64 high x))
+
+abbrev pub left_of : (lows highs scales points : List Float) → ℕ → Float
+left_of lows highs scales points i = mul binary64 (item i scales) (off (item i lows) (item i highs) (item i points))
+
+abbrev pub lefts : (lows highs scales points : List Float) → List Float
+lefts lows highs scales points = table (left_of lows highs scales points) (length points)
+
+abbrev pub lefts_at : Problem → (points : List Float) → List Float
+lefts_at problem points = lefts problem.lows problem.highs problem.scales.now points
+
+abbrev pub bend_of : Problem → (points : List Float) → ℕ → Float
+bend_of problem points i = cond (is_in (item i problem.lows) (item i problem.highs) (item i points)) zero (item i problem.scales.now)
+
+abbrev pub bends : Problem → (points : List Float) → List Float
+bends problem points = table (bend_of problem points) (length points)
+
+abbrev pub load_from : Float → List Float → Float
+load_from total [] = total
+load_from total (x ∷ xs) = load_from (add binary64 total (abs x)) xs
+
+abbrev pub load : List Float → Float
+load xs = load_from zero xs
+
+abbrev pub bound_of : Problem → (load : Float) → (weights : List Float) → ℕ → Float
+bound_of problem load weights j =
+  add binary64
+    (mul binary64 problem.tolerance
+      (add binary64 (mul binary64 (item j problem.reach.now) load) (mul binary64 (item j problem.penalties) (abs (item j weights)))))
+    (mul binary64 problem.grain (item j problem.reach.now))
+
+abbrev pub bounds : Problem → (load : Float) → (weights : List Float) → List Float
+bounds problem load weights = table (bound_of problem load weights) (length problem.penalties)
+
+abbrev pub slopes : Problem → (left weights : List Float) → List Float
+slopes problem left weights = penalized (combination left problem.rows.now (length problem.penalties)) problem.penalties weights
+
+abbrev pub is_sound : List Float → Bool
+is_sound bounds = lt (sum bounds) (inf false)
+
+abbrev pub place_by : (weights points slopes bounds : List Float) → Place
+place_by weights points slopes bounds = record {
+  weights = weights;
+  points = points;
+  slopes = slopes;
+  flat = cond (is_sound bounds) (is_flat slopes bounds) false;
+  ended = cond (is_sound bounds) (cond (is_sound bounds) (is_flat slopes bounds) false) true;
+}
+
+abbrev pub place_with : Problem → (weights points left : List Float) → Place
+place_with problem weights points left = place_by weights points (slopes problem left weights) (bounds problem (load left) weights)
+
+abbrev pub place : Problem → List Float → Place
+place problem weights =
+  place_with problem weights (product problem.rows.now weights) (lefts_at problem (product problem.rows.now weights))
+
+-- ---- One step
+
+abbrev pub still_at : Problem → (points weights step along : List Float) → Float
+still_at problem points weights step along =
+  sub binary64 (dot along (lefts_at problem points)) (dot (times problem.penalties weights) step)
+
+abbrev pub pull_at : Problem → (points step along : List Float) → Float
+pull_at problem points step along =
+  add binary64 (dot (times (bends problem points) along) along) (dot (times problem.penalties step) step)
+
+abbrev pub along_at : Problem → Place → (step along : List Float) → (far : Float) → Float × Float
+along_at problem at step along far =
+  (still_at problem (add_scaled at.points far along) (add_scaled at.weights far step) step along,
+   pull_at problem (add_scaled at.points far along) step along)
+
+abbrev pub between : (low high next : Float) → Float
+between low high next = cond (lt low next && lt next high) next (div binary64 (add binary64 low high) two)
+
+abbrev pub closer_to : (low high next : Float) → Float × Float × Float
+closer_to low high next = (low, high, between low high next)
+
+abbrev pub closer : (low high far still pull : Float) → Float × Float × Float
+closer low high far still pull =
+  cond (lt zero still) (closer_to far high (add binary64 far (div binary64 still pull))) (closer_to low far (add binary64 far (div binary64 still pull)))
+
+abbrev pub is_small : (first still : Float) → Bool
+is_small first still = le (mul binary64 (count 1000) (abs still)) first
+
+mod _ (slope_at : Float → Float × Float) (first : Float) where
+  abbrev pub search_from : (tries : ℕ) → Float × Float × Float → Float
+  search_from none ends = ends.2
+  search_from (suc tries) ends =
+    cond (is_small first (slope_at ends.2).0) ends.2
+      (search_from tries (closer ends.0 ends.1 ends.2 (slope_at ends.2).0 (slope_at ends.2).1))
+
+abbrev pub search : Problem → Place → (step along : List Float) → Float
+search problem at step along = search_from (along_at problem at step along) (dot at.slopes step) 40 (zero, inf false, one)
+
+abbrev pub step_from : Problem → Place → List Float
+step_from problem at =
+  solution
+    (equations (moments (bends problem at.points) problem.rows.now (length problem.penalties)) problem.props at.slopes)
+
+abbrev pub stepped_by : Problem → Place → (step : List Float) → List Float
+stepped_by problem at step = add_scaled at.weights (search problem at step (product problem.rows.now step)) step
+
+abbrev pub stepped : Problem → Place → List Float
+stepped problem at = stepped_by problem at (step_from problem at)
+
+-- ---- The fit
+
+abbrev pub climb : Problem → (rounds : ℕ) → Place → Place
+climb problem none at = at
+climb problem (suc rounds) at = cond at.ended at (climb problem rounds (place problem (stepped problem at)))
+
+abbrev pub answer : Place → Option (List Float)
+answer at = cond at.flat (some at.weights) nothing
+
+abbrev pub fit : Problem → (rounds : ℕ) → Option (List Float)
+fit problem rounds = answer (climb problem rounds (place problem (constant zero (length problem.penalties))))
+
+-- Whether the slope at some weights is next to nothing. This doesn't depend on how they were found.
+abbrev pub is_optimal : Problem → List Float → Bool
+is_optimal problem weights = (place problem weights).flat
+
+abbrev pub raised : (tops row : List Float) → List Float
+raised tops row = table (λ j. greatest (abs (item j row)) (item j tops)) (length tops)
+
+abbrev pub raised_all : List Float → List (List Float) → List Float
+raised_all tops [] = tops
+raised_all tops (row ∷ rows) = raised_all (raised tops row) rows
+
+abbrev pub reach : List (List Float) → ℕ → List Float
+reach rows width = raised_all (zeros width ++ [ zero ]) rows
+
+abbrev pub problem :
+  RefValue (List (List Float)) → RefValue (List Float) → (width : ℕ) → (lows highs : List Float) → RefValue (List Float) → (tolerance : Float) → Problem
+problem rows reach width lows highs scales tolerance = record {
+  rows = rows;
+  reach = reach;
+  lows = lows;
+  highs = highs;
+  scales = scales;
+  penalties = logistic_penalties width;
+  props = constant one width ++ [ div binary64 (sum scales.now) (count 1073741824) ];
+  tolerance = tolerance;
+  grain = div binary64 (load (lefts lows highs scales.now (constant zero (length lows)))) (count 1125899906842624);
+}
+
+abbrev pub line_of : ℕ → (height : Float) → List Float → Linear
+line_of width height weights = record { weights = front weights width; intercept = add binary64 (item width weights) height }
+
+abbrev pub line_from : ℕ → (height : Float) → Option (List Float) → Option Linear
+line_from width height nothing = nothing
+line_from width height (some weights) = some (line_of width height weights)
+
+abbrev pub told : (class : ℕ) → (own other : Float) → List ℕ → List Float
+told class own other labels = map (λ label. cond (eqb label class) own other) labels
+
+abbrev pub against :
+  RefValue (List (List Float)) → RefValue (List Float) → List ℕ → (width : ℕ) → RefValue (List Float) → (rounds : ℕ) → (tolerance : Float) → (class : ℕ) →
+  Option Linear
+against rows reach labels width scales rounds tolerance class =
+  line_from width zero
+    (fit (problem rows reach width (told class one (inf true) labels) (told class (inf false) minus_one labels) scales tolerance) rounds)
+
+-- `line`, and then all of `rest`.
+abbrev pub joined : Option Linear → Option (List Linear) → Option (List Linear)
+joined nothing rest = nothing
+joined (some line) nothing = nothing
+joined (some line) (some rest) = some (line ∷ rest)
+
+abbrev pub all_there : List (Option Linear) → Option (List Linear)
+all_there [] = some []
+all_there (one ∷ found) = joined one (all_there found)
+
+-- What a loop has found so far, and then the rest.
+abbrev pub after : List Linear → Option (List Linear) → Option (List Linear)
+after lines nothing = nothing
+after lines (some rest) = some (lines ++ rest)
+
+abbrev pub lines_for : (classes : ℕ) → (ℕ → Option Linear) → Option (List Linear)
+lines_for classes line = cond (leb classes 2) (all_there [ line 1 ]) (all_there (table line classes))
+
+abbrev pub fit_wide :
+  (wide : List (List Float)) → List ℕ → (width classes : ℕ) → RefValue (List Float) → (rounds : ℕ) → (tolerance : Float) → Option (List Linear)
+fit_wide wide labels width classes scales rounds tolerance =
+  lines_for classes (against (record { now = wide }) (record { now = reach wide width }) labels width scales rounds tolerance)
+
+abbrev pub fit_classes :
+  List (List Float) → List ℕ → (width classes : ℕ) → RefValue (List Float) → (rounds : ℕ) → (tolerance : Float) → Option (List Linear)
+fit_classes rows labels width classes scales rounds tolerance = fit_wide (with_ones rows width) labels width classes scales rounds tolerance
+
+abbrev pub fit_around :
+  (wide : List (List Float)) → (targets : List Float) → (width : ℕ) → (epsilon height : Float) → RefValue (List Float) → (rounds : ℕ) → (tolerance : Float) →
+  Option Linear
+fit_around wide targets width epsilon height scales rounds tolerance =
+  cond (lt (abs height) (inf false))
+    (line_from width height
+      (fit
+        (problem (record { now = wide }) (record { now = reach wide width }) width (lowered targets (add binary64 height epsilon))
+          (lowered targets (sub binary64 height epsilon)) scales tolerance)
+        rounds))
+    nothing
+
+abbrev pub fit_numbers :
+  List (List Float) → (targets : List Float) → (width : ℕ) → (epsilon : Float) → RefValue (List Float) → (rounds : ℕ) → (tolerance : Float) → Option Linear
+fit_numbers rows targets width epsilon scales rounds tolerance =
+  fit_around (with_ones rows width) targets width epsilon (mean targets) scales rounds tolerance
+
+-- ---- The estimators
+
+abbrev pub twice : Float → Float
+twice c = add binary64 c c
+
+abbrev pub heights : List Linear → List Float → List Float
+heights lines row = map (λ line. prediction line.weights line.intercept row) lines
+
+abbrev pub side : Float → ℕ
+side height = cond (lt zero height) 1 0
+
+abbrev pub class_of : List Float → ℕ
+class_of heights = cond (eqb (length heights) 1) (side (item 0 heights)) (argmax heights)
+
+-- With one line, its predictions tell the classes.
+pub one_line : (lines : List Linear) (line : Linear) → length lines ≡ 1 → get_elem? lines 0 ≡ some line → (rows : List (List Float)) →
+  map side (predictions line.weights line.intercept rows) ≡ map (λ row. class_of (heights lines row)) rows
+one_line [] line one found rows = absurd omega
+one_line (first ∷ second ∷ rest) line one found rows = absurd omega
+one_line (first ∷ []) line one found [] = refl
+one_line (first ∷ []) line one found (row ∷ rows) =
+  let same : line ≡ first = grind_qf only (found) in
+  (λ k. side (prediction (same k).weights (same k).intercept row) ∷ one_line (first ∷ []) line one found rows k)
+
+abbrev pub with_threads : ℕ → Option (List Linear) → Option Margins
+with_threads threads nothing = nothing
+with_threads threads (some lines) = some (record { lines = lines; threads = threads })
+
+abbrev pub margins : LinearSVC → RefValue (List Float) → List (List Float) → List ℕ → ℕ → Option Margins
+margins it scales rows labels width =
+  with_threads it.threads (fit_classes rows labels width it.classes scales it.rounds it.tolerance)
+
+abbrev pub in_tube : Option Linear → Option Tube
+in_tube nothing = nothing
+in_tube (some line) = some (record { line = line })
+
+abbrev pub tube : LinearSVR → RefValue (List Float) → List (List Float) → (targets : List Float) → ℕ → Option Tube
+tube it scales rows targets width = in_tube (fit_numbers rows targets width it.epsilon scales it.rounds it.tolerance)

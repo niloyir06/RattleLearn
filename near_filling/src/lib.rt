@@ -1,0 +1,282 @@
+//! Fills in missing values by what the nearest rows have there, as scikit-learn's `KNNImputer` does.
+//!
+//! How far two rows are apart goes by the columns that both have. If these are fewer, the squared distance is scaled up as if
+//! the others were just as far apart. A missing value is a NaN, and a row that is too short counts as if it had zeros at its
+//! end.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{add_to, columns, line, zeros};
+use math::{F, count, item, weighed_mean};
+use model::{Transform, Transformer};
+use neighbors::{limit, place};
+use parallel::Rowwise;
+use preparing::{Filler, fill_of};
+
+// ---- How far the rows are
+
+/// Adds the squares of the distances of a number from those of a column, where these aren't missing.
+fn add_gaps(sums: &mut [F], x: F, col: &[F], marks: &[F])
+    ensures { sums.new ≡ specs.gaps_added x col.now marks.now sums.old }
+{
+    let size = sums.len();
+    let mut i = 0;
+    if (col.len() < size) | (marks.len() < size) {
+        'short: while i < size {
+            let gap = x - item(col, i);
+            sums[i] = sums[i] + item(marks, i) * (gap * gap);
+            i += 1;
+        }
+        return;
+    }
+    'long: while i < size {
+        let gap = x - col[i];
+        sums[i] = sums[i] + marks[i] * (gap * gap);
+        i += 1;
+    }
+}
+
+/// `add_gaps`, unless the number is missing.
+fn with_gaps(sums: Vec<F>, x: F, col: &[F], marks: &[F]) -> Vec<F>
+    ensures { result ≡ specs.with_gaps x col.now marks.now sums }
+{
+    let mut sums = sums;
+    if !x.is_nan() {
+        add_gaps(&mut sums, x, col, marks);
+    }
+    sums
+}
+
+/// Counts a column for the rows that have it, unless the number is missing.
+fn with_marks(seen: Vec<F>, x: F, marks: &[F]) -> Vec<F>
+    ensures { result ≡ specs.with_marks x marks.now seen }
+{
+    let mut seen = seen;
+    if !x.is_nan() {
+        add_to(&mut seen, marks);
+    }
+    seen
+}
+
+/// The squared distance of a row from each that was learned. It is a NaN if they have no column in common.
+pub fn reaches(cols: &[Vec<F>], marks: &[Vec<F>], size: usize, row: &[F]) -> Vec<F>
+    ensures { result ≡ specs.reaches cols.now marks.now size row.now }
+{
+    let (mut sums, mut seen) = (zeros(size), zeros(size));
+    let mut j = 0;
+    while j < cols.len() {
+        let x = item(row, j);
+        sums = with_gaps(sums, x, line(cols, j), line(marks, j));
+        seen = with_marks(seen, x, line(marks, j));
+        j += 1;
+    }
+    let width = count(cols.len());
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(item(&sums, i) * width / item(&seen, i));
+        i += 1;
+    }
+    out
+}
+
+// ---- What the nearest rows say
+
+/// Puts a distance among the `k` least ones if it is one of them.
+fn taken(best: Vec<(F, usize)>, k: usize, reach: F, at: usize) -> Vec<(F, usize)>
+    ensures { result ≡ specs.taken k reach at best }
+{
+    let mut best = best;
+    if reach < limit(&best, k) {
+        place(&mut best, reach, at);
+        best.truncate(k);
+    }
+    best
+}
+
+/// The distances and the places of the `k` nearest rows that have a value, the nearest first. Of equally near ones it takes
+/// the first.
+pub fn donors(reaches: &[F], marks: &[F], k: usize) -> Vec<(F, usize)>
+    ensures { result ≡ specs.donors_from k marks.now [] 0 reaches.now }
+{
+    let mut best = Vec::new();
+    let mut i = 0;
+    for &reach in reaches {
+        if F::new(0.0) < item(marks, i) {
+            best = taken(best, k, reach, i);
+        }
+        i += 1;
+    }
+    best
+}
+
+/// How much a row counts: one over its distance, but if some are the same as the row, only these count.
+fn trust(by_distance: bool, least: F, reach: F) -> F
+    ensures { result ≡ specs.trust by_distance least reach }
+{
+    if !by_distance {
+        F::new(1.0)
+    } else if least == F::new(0.0) {
+        if reach == F::new(0.0) { F::new(1.0) } else { F::new(0.0) }
+    } else {
+        F::new(1.0) / reach.sqrt()
+    }
+}
+
+/// The mean of what the donors have in a column, or something else if there are none.
+fn mixed(best: &[(F, usize)], col: &[F], by_distance: bool, otherwise: F) -> F
+    ensures { result ≡ specs.mixed best.now col.now by_distance otherwise }
+{
+    if best.len() == 0 {
+        return otherwise;
+    }
+    let least = best[0].0;
+    let (mut shares, mut values) = (Vec::with_capacity(best.len()), Vec::with_capacity(best.len()));
+    for &(reach, at) in best {
+        shares.push(trust(by_distance, least, reach));
+        values.push(item(col, at));
+    }
+    weighed_mean(&shares, &values)
+}
+
+/// `KNNImputer`: puts the mean of what the `k` nearest rows have there in the place of each NaN.
+///
+/// With `by_distance`, nearer rows count more. If no row can help, it is the mean of the column, and 0 if that is all missing.
+#[derive(Clone, Copy)]
+pub struct FillByNearest {
+    pub k: usize,
+    pub by_distance: bool,
+    pub threads: usize,
+}
+
+/// The rows that were learned, column by column with a 0 for each hole, and where they have none.
+#[derive(Drop)]
+pub struct FilledByNearest {
+    pub cols: Vec<Vec<F>>,
+    pub marks: Vec<Vec<F>>,
+    pub means: Vec<F>,
+    pub size: usize,
+    pub by: FillByNearest,
+}
+
+/// Whether a row lacks one of the first `width` items.
+fn has_hole(row: &[F], width: usize) -> bool
+    ensures { result ≡ specs.has_hole row.now 0 width }
+{
+    let mut j = 0;
+    while j < width {
+        if item(row, j).is_nan() {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
+/// What stands at a place of the filled row.
+fn filled_item(by: &FilledByNearest, reaches: &[F], x: F, j: usize) -> F
+    ensures { result ≡ specs.filled_item by.now reaches.now x j }
+{
+    if !x.is_nan() {
+        return x;
+    }
+    mixed(&donors(reaches, line(&by.marks, j), by.by.k), line(&by.cols, j), by.by.by_distance, item(&by.means, j))
+}
+
+impl FilledByNearest {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.filled self.now row.now }
+    {
+        // Most rows need no search.
+        let reaches = if has_hole(row, self.cols.len()) { reaches(&self.cols, &self.marks, self.size, row) } else { Vec::new() };
+        let mut out = Vec::with_capacity(self.cols.len());
+        let mut j = 0;
+        while j < self.cols.len() {
+            out.push(filled_item(self, &reaches, item(row, j), j));
+            j += 1;
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Filling<'a> {
+    by: &'a FilledByNearest,
+}
+
+impl Rowwise for Filling<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.filled it.by.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.by.change(row));
+        }
+        out
+    }
+}
+
+impl Transform for FilledByNearest {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it row. specs.filled it row };
+    ghost new_width = { λ it _. length it.cols };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Filling { by: self }, rows, self.by.threads)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.cols.len()
+    }
+}
+
+/// A column with a 0 for each hole.
+fn plugged(col: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.plug col.now }
+{
+    let mut out = Vec::with_capacity(col.len());
+    for &x in col {
+        out.push(if x.is_nan() { F::new(0.0) } else { x });
+    }
+    out
+}
+
+/// A 1 for each item, and a 0 for each hole.
+fn marked(col: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.mark col.now }
+{
+    let mut out = Vec::with_capacity(col.len());
+    for &x in col {
+        out.push(if x.is_nan() { F::new(0.0) } else { F::new(1.0) });
+    }
+    out
+}
+
+impl Transformer for FillByNearest {
+    type Input = F;
+    type Output = F;
+    type Fitted = FilledByNearest;
+
+    ghost prepared = { λ it rows width. specs.learned it (specs.columns rows width) (length rows) };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> FilledByNearest {
+        let (mut cols, mut marks) = (Vec::with_capacity(width), Vec::with_capacity(width));
+        let mut means = Vec::with_capacity(width);
+        for col in &columns(rows, width) {
+            cols.push(plugged(col));
+            marks.push(marked(col));
+            means.push(fill_of(col, Filler::Mean));
+        }
+        FilledByNearest { cols, marks, means, size: rows.len(), by: *self }
+    }
+}

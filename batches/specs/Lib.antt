@@ -1,0 +1,83 @@
+-- Batches of rows, and sums over them.
+
+pub mod Finding
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use columns, line, plus, row_all, scale_all, zeros
+pub from Rattle.algebra.specs use product, times
+from Rattle.batches.types use Block
+pub from Rattle.linear.specs use lines
+pub from Rattle.math.specs use exp, part
+from Rattle.math.specs use item, sum, zero
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub block_size : ℕ → ℕ
+block_size left = cond (ltb 256 left) 256 left
+
+abbrev pub blocks : (width count : ℕ) → List (List Float) → List Block
+blocks width none rows = []
+blocks width (suc count) rows =
+  record { cols = columns (take (block_size (length rows)) rows) width; size = block_size (length rows) }
+    ∷ blocks width count (drop (block_size (length rows)) rows)
+
+abbrev pub less : (from x : Float) → Float
+less from x = sub binary64 x from
+
+abbrev pub product_line : (cols : List (List Float)) → (shares : List Float) → ℕ → List Float
+product_line cols shares i = product (take (i + 1) cols) (times shares (line i cols))
+
+abbrev pub full_products : (cols : List (List Float)) → (shares : List Float) → List (List Float)
+full_products cols shares = table (product_line cols shares) (length cols)
+
+abbrev pub no_block : Block
+no_block = record { cols = []; size = 0 }
+
+abbrev pub block_at : ℕ → List Block → Block
+block_at b [] = no_block
+block_at none (block ∷ blocks) = block
+block_at (suc b) (block ∷ blocks) = block_at b blocks
+
+abbrev pub plus_line : (a b : List (List Float)) → ℕ → List Float
+plus_line a b i = plus (line i a) (line i b)
+
+abbrev pub plus_lines : (a b : List (List Float)) → List (List Float)
+plus_lines a b = table (plus_line a b) (length a)
+
+-- ---- Sums of products
+
+abbrev pub sums_along : (rows : List (List Float)) → (width : ℕ) → (factors : List Float) → List Float
+sums_along rows width factors = scale_all (zeros width) factors rows ++ [ sum factors ]
+
+abbrev pub upper_item : (row : List Float) → (i j : ℕ) → Float
+upper_item row i j = cond (ltb j i) zero (item j row)
+
+abbrev pub upper_line : (row : List Float) → (width i : ℕ) → List Float
+upper_line row width i = table (upper_item row i) width
+
+abbrev pub upper_at : (rows : List (List Float)) → (width i : ℕ) → List Float
+upper_at rows width i = upper_line (line i rows) width i
+
+abbrev pub upper_products : (rows : List (List Float)) → (width : ℕ) → (factors : List Float) → List (List Float)
+upper_products rows width factors = table (upper_at (row_all 0 (lines width width) factors rows) width) width
+
+abbrev pub longer_line : (upper : List (List Float)) → (col : List Float) → ℕ → List Float
+longer_line upper col i = line i upper ++ [ item i col ]
+
+abbrev pub with_column : (upper : List (List Float)) → (col : List Float) → List (List Float)
+with_column upper col = table (longer_line upper col) (length upper) ++ [ zeros (length upper) ++ [ item (length upper) col ] ]
+
+abbrev pub all_products : (rows : List (List Float)) → (width : ℕ) → (factors : List Float) → List (List Float)
+all_products rows width factors = with_column (upper_products rows width factors) (sums_along rows width factors)
+
+abbrev pub add_products : (all : List (List Float)) → List (List (List Float)) → List (List Float)
+add_products all [] = all
+add_products all (some_lines ∷ more) = add_products (plus_lines all some_lines) more
+
+abbrev pub block_count : ℕ → ℕ
+block_count size = size / 256 + cond (eqb (size % 256) 0) 0 1

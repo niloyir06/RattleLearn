@@ -1,0 +1,119 @@
+-- The rising curve through some points, and how high it is.
+
+pub mod Rising
+pub mod Steps
+
+from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌+◌, ◌-◌
+from Rattle.binning.specs use bin_of, levels, sorted
+from Rattle.isotonic.types use Curve, IsotonicRegression, Level
+from Rattle.kinds.specs use places
+from Rattle.linear.specs use constant
+from Rattle.math.specs use zero
+from Rattle.tree.specs use tidied
+from Rattle.weighing.specs use times, usable
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, inf, is_nan
+from native.Bool use eqb, leb
+from native.List use length, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub from Rattle.binning.specs use key_of, of_key
+pub from Rattle.math.specs use item, one
+
+abbrev pub merged : (left right : Level) → Level
+merged left right = record {
+  low = left.low;
+  high = right.high;
+  value = div binary64 (add binary64 (mul binary64 left.weight left.value) (mul binary64 right.weight right.value)) (add binary64 left.weight right.weight);
+  weight = add binary64 left.weight right.weight;
+}
+
+abbrev pub no_level : Level
+no_level = record { low = zero; high = zero; value = zero; weight = zero }
+
+abbrev pub level_at : ℕ → List Level → Level
+level_at _ [] = no_level
+level_at none_left (level ∷ _) = level
+level_at (suc i) (_ ∷ levels) = level_at i levels
+
+-- Behind the first `count` pieces, if the last of these is lower. Or else behind the others, together with that one.
+abbrev pub put_behind : (count : ℕ) → List Level → Level → List Level
+put_behind none_left levels now = levels ++ [ now ]
+put_behind (suc count) levels now =
+  cond (lt (level_at count levels).value now.value) (levels ++ [ now ]) (put_behind count (take count levels) (merged (level_at count levels) now))
+
+abbrev pub point : (x weight sum : Float) → Level
+point x weight sum = record { low = x; high = x; value = div binary64 sum weight; weight = weight }
+
+abbrev pub put_if_any : List Level → Level → List Level
+put_if_any out one = cond (lt zero one.weight) (put_behind (length out) out one) out
+
+-- The points from place `k` on, one after the other.
+abbrev pub pooled_from : (keys : List ℕ) → (heavy sums : List Float) → (k : ℕ) → List ℕ → List Level → List Level
+pooled_from keys heavy sums k [] out = out
+pooled_from keys heavy sums k (key ∷ rest) out = pooled_from keys heavy sums (k + 1) rest (put_if_any out (point (of_key key) (item k heavy) (item k sums)))
+
+-- Each number is added to the total at its label.
+abbrev pub added : (totals : List Float) → (labels : List ℕ) → (numbers : List Float) → List Float
+added totals [] numbers = totals
+added totals (label ∷ labels) [] = totals
+added totals (label ∷ labels) (number ∷ numbers) = added (set totals label (add binary64 (item label totals) number)) labels numbers
+
+abbrev pub totals : (labels : List ℕ) → (numbers : List Float) → (count : ℕ) → List Float
+totals labels numbers count = added (constant zero count) labels numbers
+
+abbrev pub pooled_by : (keys own : List ℕ) → (ys weights : List Float) → List Level
+pooled_by keys own ys weights = pooled_from keys (totals own weights (length keys)) (totals own (times weights ys) (length keys)) 0 keys []
+
+abbrev pub pooled : (xs ys weights : List Float) → List Level
+pooled xs ys weights = pooled_by (levels (sorted (map key_of (tidied xs)))) (places (map key_of (tidied xs))) ys weights
+
+-- ---- The height at a place
+
+abbrev pub between : (left right : Level) → (x : Float) → Float
+between left right x =
+  add binary64 left.value (mul binary64 (sub binary64 x left.high) (div binary64 (sub binary64 right.value left.value) (sub binary64 right.low left.high)))
+
+abbrev pub height_after : List Level → (goes_on : Bool) → (i : ℕ) → (x : Float) → Float
+height_after levels goes_on i x =
+  cond (is_nan x || eqb (length levels) 0) canonical_nan
+    (cond (eqb i 0) (cond (goes_on || le (level_at i levels).low x) (level_at i levels).value canonical_nan)
+      (cond (le x (level_at (i - 1) levels).high) (level_at (i - 1) levels).value
+        (cond (leb (length levels) i) (cond goes_on (level_at (i - 1) levels).value canonical_nan)
+          (cond (le (level_at i levels).low x) (level_at i levels).value (between (level_at (i - 1) levels) (level_at i levels) x)))))
+
+abbrev pub low_of : Level → Float
+low_of level = level.low
+
+abbrev pub starts : List Level → List Float
+starts = map low_of
+
+abbrev pub height : Curve → Float → Float
+height it x = height_after it.levels it.goes_on (bin_of x (starts it.levels)) x
+
+-- ---- What is learned
+
+abbrev pub negated : Float → Float
+negated = sub binary64 zero
+
+abbrev pub upside_down : Level → Level
+upside_down level = record { low = level.low; high = level.high; value = negated level.value; weight = level.weight }
+
+abbrev pub is_finite : Float → Bool
+is_finite x = lt (inf true) x && lt x (inf false)
+
+abbrev pub are_finite : List Float → Bool
+are_finite [] = true
+are_finite (x ∷ xs) = cond (is_finite x) (are_finite xs) false
+
+abbrev pub fits : (xs ys weights : List Float) → Bool
+fits xs ys weights = usable weights (length ys) && (eqb (length xs) (length ys) && (are_finite xs && are_finite ys))
+
+abbrev pub pieces : (falls : Bool) → (xs ys weights : List Float) → List Level
+pieces falls xs ys weights = cond falls (map upside_down (pooled xs (map negated ys) weights)) (pooled xs ys weights)
+
+abbrev pub curve : IsotonicRegression → (xs ys weights : List Float) → Option Curve
+curve it xs ys weights = cond (fits xs ys weights) (some (record { levels = pieces it.falls xs ys weights; goes_on = it.goes_on })) none

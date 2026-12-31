@@ -1,0 +1,55 @@
+//! Support vector machines.
+
+use kernels::Kernel;
+use machines::{SVC, SVR};
+use margins::{LinearSVC, LinearSVR};
+use math::F;
+use model::{Estimator, Predictor};
+use super::{Words, show, show_counts, timed};
+
+fn kernel(words: &mut Words) -> Kernel {
+    match words.count() {
+        0 => Kernel::Linear,
+        1 => Kernel::Rbf(words.float()),
+        _ => Kernel::Polynomial(words.float(), words.float(), words.count()),
+    }
+}
+
+/// Times a request whose name starts with `vector-`.
+pub fn answer(name: &str, words: &mut Words, times: &mut Vec<u128>, out: &mut Vec<String>) {
+    match name {
+        "vector-lines" => {
+            let (threads, width, classes, tolerance) = (words.count(), words.count(), words.count(), words.float());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let settings = LinearSVC { classes, c: F::new(1.0), rounds: 1000, tolerance, threads };
+            let model = timed(times, || settings.fit(&rows, &labels, width)).unwrap();
+            let guess = timed(times, || model.predict_all(&rows));
+            show_counts(out, &guess);
+        }
+        "vector-tube" => {
+            let (width, tolerance) = (words.count(), words.float());
+            let (rows, targets) = (words.matrix(), words.floats());
+            let settings = LinearSVR { c: F::new(1.0), epsilon: F::new(0.1), rounds: 1000, tolerance };
+            let model = timed(times, || settings.fit(&rows, &targets, width)).unwrap();
+            show(out, &model.line.weights);
+        }
+        "vector-classes" => {
+            let (threads, width, classes, kernel, tolerance, c) =
+                (words.count(), words.count(), words.count(), kernel(words), words.float(), words.float());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let settings = SVC { classes, kernel, c, rounds: 100_000_000, tolerance, megabytes: 200, threads };
+            let model = timed(times, || settings.fit(&rows, &labels, width)).unwrap();
+            let guess = timed(times, || model.predict_all(&rows));
+            show_counts(out, &guess);
+        }
+        "vector-numbers" => {
+            let (threads, width, kernel, tolerance) = (words.count(), words.count(), kernel(words), words.float());
+            let (rows, targets) = (words.matrix(), words.floats());
+            let settings = SVR { kernel, c: F::new(1.0), epsilon: F::new(0.1), rounds: 100_000_000, tolerance, megabytes: 200, threads };
+            let model = timed(times, || settings.fit(&rows, &targets, width)).unwrap();
+            let guess = timed(times, || model.predict_all(&rows));
+            show(out, &guess);
+        }
+        name => panic!("unknown {}", name),
+    }
+}

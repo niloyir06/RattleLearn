@@ -1,0 +1,383 @@
+//! How much each column helps the trees of a model, as `feature_importances_` says it.
+//!
+//! A cut makes the rows on each side more alike. What it gains is by how much the Gini index or the squared error falls,
+//! times what the rows weigh. A column's number is the share of its cuts in all gains, and these shares add up to 1.
+//!
+//! A tree doesn't keep what its rows were. So this lets the rows that it learned from go down once more. It must be given
+//! the same rows, targets and weights. For a forest that draws rows, the seed says which ones each tree got.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+
+use algebra::{column_sums, zeros};
+use choosing::{Ranker, class_sums};
+use estimators::{
+    ClassForest, DecisionTree, DecisionTreeRegressor, ExtraTreesClassifier, ExtraTreesRegressor, Grown, NumberForest, NumberTree,
+    RandomForestClassifier, RandomForestRegressor,
+};
+use flat::{Flat, Node, ends, flatten};
+use forest::{drawn_counts, pulls, tree_key};
+use linear::constant;
+use math::{F, count, item, sum, weighed_mean};
+use model::Estimator;
+use neighbors::label_at;
+use parallel::Job;
+
+// ---- One tree
+
+/// The place of the values of a slot at a node, or `none` if there is no such slot.
+fn place_of(at: usize, slots: usize, slot: usize, none: usize) -> usize
+    ensures { result ≡ specs.place_of slots none at slot }
+{
+    if slot < slots { at.wrapping_mul(slots).wrapping_add(slot) } else { none }
+}
+
+/// `place_of` for the node and the slot of each row.
+pub fn places_of(ends: &[usize], slots: usize, kinds: &[usize], none: usize) -> Vec<usize>
+    ensures { result ≡ specs.places_of slots none kinds.now 0 ends.now }
+{
+    let mut out = Vec::with_capacity(ends.len());
+    let mut i = 0;
+    for &at in ends {
+        out.push(place_of(at, slots, label_at(kinds, i), none));
+        i += 1;
+    }
+    out
+}
+
+/// Whether a node is a split. A leaf leads back to itself.
+pub fn is_split(nodes: &[Node], at: usize) -> bool
+    ensures { result ≡ specs.is_split nodes.now at }
+{
+    if at < nodes.len() { nodes[at].high != at } else { false }
+}
+
+/// Where the upper side of a node starts.
+pub fn upper(nodes: &[Node], at: usize) -> usize
+    ensures { result ≡ specs.upper nodes.now at }
+{
+    if at < nodes.len() { nodes[at].high } else { 0 }
+}
+
+/// Gives each split the sum of its sides. The nodes of both sides come after it, so this goes from the last node to the first.
+pub fn rolled(nodes: &[Node], own: Vec<F>) -> Vec<F>
+    ensures { result ≡ specs.rolled nodes.now (length own) own }
+{
+    let mut sums = own;
+    let mut left = sums.len();
+    while 0 < left {
+        left -= 1;
+        if is_split(nodes, left) {
+            let both = item(&sums, left + 1) + item(&sums, upper(nodes, left));
+            sums[left] = both;
+        }
+    }
+    sums
+}
+
+/// The values of one slot at all nodes.
+fn slot_values(sums: &[F], slots: usize, slot: usize, count: usize) -> Vec<F>
+    ensures { result ≡ specs.slot_values sums.now slots slot count }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut at = 0;
+    while at < count {
+        out.push(item(sums, place_of(at, slots, slot, sums.len())));
+        at += 1;
+    }
+    out
+}
+
+/// Adds the square of each number to the sum at its place.
+fn add_squares(sums: Vec<F>, xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.with_squares sums xs.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    let mut i = 0;
+    while i < sums.len() {
+        let x = item(xs, i);
+        out.push(item(&sums, i) + x * x);
+        i += 1;
+    }
+    out
+}
+
+/// What each node is worth: the squares of its sums over its weight. It is 0 without a weight.
+fn worths(squares: &[F], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.worths squares.now weights.now }
+{
+    let mut out = Vec::with_capacity(squares.len());
+    let mut i = 0;
+    while i < squares.len() {
+        let weight = item(weights, i);
+        out.push(if F::new(0.0) < weight { item(squares, i) / weight } else { F::new(0.0) });
+        i += 1;
+    }
+    out
+}
+
+/// By how much both sides of each split are worth more than the whole.
+fn node_gains(nodes: &[Node], worths: &[F]) -> Vec<F>
+    ensures { result ≡ specs.node_gains nodes.now worths.now }
+{
+    let mut out = Vec::with_capacity(nodes.len());
+    let mut at = 0;
+    while at < nodes.len() {
+        let gain = if is_split(nodes, at) {
+            (item(worths, at + 1) + item(worths, upper(nodes, at))) - item(worths, at)
+        } else {
+            F::new(0.0)
+        };
+        out.push(gain);
+        at += 1;
+    }
+    out
+}
+
+/// The feature that each node looks at.
+fn features_of(nodes: &[Node]) -> Vec<usize>
+    ensures { result ≡ specs.features_of nodes.now }
+{
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        out.push(node.feature);
+    }
+    out
+}
+
+/// Numbers over their sum, or zeros if that isn't above 0.
+pub fn shares_of(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.shares_of xs.now }
+{
+    let total = sum(xs);
+    let is_some = F::new(0.0) < total;
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(if is_some { x / total } else { F::new(0.0) });
+    }
+    out
+}
+
+/// What the cuts at each column gain in a tree, as shares of all gains.
+///
+/// Each row pulls in the slot that `kinds` names. For classes that is its class, and the pull is its weight. For numbers
+/// there is one slot, and the pull is the weight times the distance from any number that is the same for all rows.
+pub fn tree_gains(tree: &Flat, rows: &[Vec<F>], kinds: &[usize], pulls: &[F], weights: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.tree_gains tree.now rows.now kinds.now pulls.now weights.now width }
+{
+    let nodes: &[Node] = &tree.nodes;
+    let ends = ends(tree, rows);
+    let none = tree.values.len();
+    let heavy = rolled(nodes, class_sums(weights, F::new(0.0), &ends, nodes.len()));
+    let sums = class_sums(pulls, F::new(0.0), &places_of(&ends, tree.slots, kinds, none), none);
+    let mut squares = zeros(nodes.len());
+    let mut slot = 0;
+    while slot < tree.slots {
+        squares = add_squares(squares, &rolled(nodes, slot_values(&sums, tree.slots, slot, nodes.len())));
+        slot += 1;
+    }
+    let gains = node_gains(nodes, &worths(&squares, &heavy));
+    shares_of(&class_sums(&gains, F::new(0.0), &features_of(nodes), width))
+}
+
+// ---- A forest
+
+/// How often a row was drawn.
+fn often_at(counts: &[u64], i: usize) -> usize
+    ensures { result ≡ specs.label_at i counts.now }
+{
+    if i < counts.len() { counts[i] as usize } else { 0 }
+}
+
+/// Numbers times how often each row was drawn.
+fn repeated(xs: &[F], counts: &[u64]) -> Vec<F>
+    ensures { result ≡ specs.repeated counts.now 0 xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    for &x in xs {
+        out.push(x * count(often_at(counts, i)));
+        i += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Gaining<'a> {
+    trees: &'a [Flat],
+    rows: &'a [Vec<F>],
+    kinds: &'a [usize],
+    pulls: &'a [F],
+    weights: &'a [F],
+    width: usize,
+    drawn: Option<u32>,
+}
+
+impl Job for Gaining<'_> {
+    type Out = Vec<F>;
+
+    ghost made = {
+        λ it i. specs.gains_of it.trees.now it.rows.now it.kinds.now it.pulls.now it.weights.now it.width it.drawn i
+    };
+
+    #[partial]
+    fn make(&self, i: usize) -> Vec<F> {
+        if self.trees.len() <= i {
+            return Vec::new();
+        }
+        let tree = &self.trees[i];
+        match self.drawn {
+            None => tree_gains(tree, self.rows, self.kinds, self.pulls, self.weights, self.width),
+            Some(seed) => {
+                let counts = drawn_counts(self.pulls.len(), (tree_key(seed, i) % 4294967296) as u32);
+                let (pulls, weights) = (repeated(self.pulls, &counts), repeated(self.weights, &counts));
+                tree_gains(tree, self.rows, self.kinds, &pulls, &weights, self.width)
+            }
+        }
+    }
+}
+
+/// `tree_gains` for all trees together. `drawn` is the seed if the trees drew their rows.
+pub fn forest_gains(
+    trees: &[Flat],
+    rows: &[Vec<F>],
+    kinds: &[usize],
+    pulls: &[F],
+    weights: &[F],
+    width: usize,
+    drawn: Option<u32>,
+    threads: usize,
+) -> Vec<F>
+    ensures { result ≡ specs.forest_gains trees.now rows.now kinds.now pulls.now weights.now width drawn }
+    total_if { 2 < this-call.lock_limit }
+{
+    let each = parallel::run(&Gaining { trees, rows, kinds, pulls, weights, width, drawn }, trees.len(), threads);
+    shares_of(&column_sums(&each, width))
+}
+
+/// The seed, if the rows are drawn.
+fn seed_if(bootstrap: bool, seed: u32) -> Option<u32>
+    ensures { result ≡ specs.seed_if bootstrap seed }
+{
+    if bootstrap { Some(seed) } else { None }
+}
+
+// ---- The estimators that grow trees
+
+/// An estimator whose model has trees.
+pub trait Grows: Estimator<Item = F> {
+    ghost gained: { Self → Self-Model → List (List Float) → List Self-Target → (weights : List Float) → ℕ → List Float };
+
+    /// How much each column helps a model that this estimator learned from the same rows, targets and weights. If it learned
+    /// without weights, each is 1.
+    fn gains(&self, model: &Self::Model, rows: &[Vec<F>], targets: &[Self::Target], weights: &[F], width: usize) -> Vec<F>
+        ensures { result ≡ gained self.now model.now rows.now targets.now weights.now width };
+}
+
+impl Grows for DecisionTree {
+    ghost gained = {
+        λ it model rows labels weights width. specs.tree_gains (specs.flatten it.classes model.tree) rows labels weights weights width
+    };
+
+    fn gains(&self, model: &Grown, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Vec<F> {
+        tree_gains(&flatten(&model.tree, self.classes), rows, targets, weights, weights, width)
+    }
+}
+
+impl Grows for DecisionTreeRegressor {
+    ghost gained = {
+        λ it model rows targets weights width.
+          specs.tree_gains (specs.flatten 1 model.tree) rows [] (specs.pulls 0 targets weights (specs.weighed_mean weights targets)) weights width
+    };
+
+    fn gains(&self, model: &NumberTree, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Vec<F> {
+        let pulls = pulls(targets, weights, weighed_mean(weights, targets));
+        tree_gains(&flatten(&model.tree, 1), rows, &[], &pulls, weights, width)
+    }
+}
+
+impl Grows for RandomForestClassifier {
+    ghost gained = {
+        λ it model rows labels weights width.
+          specs.forest_gains model.forest.trees rows labels weights weights width (specs.seed_if it.plan.bootstrap it.plan.seed)
+    };
+
+    fn gains(&self, model: &ClassForest, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
+        forest_gains(&model.forest.trees, rows, targets, weights, weights, width, drawn, self.threads)
+    }
+}
+
+impl Grows for ExtraTreesClassifier {
+    ghost gained = {
+        λ it model rows labels weights width.
+          specs.forest_gains model.forest.trees rows labels weights weights width (specs.seed_if it.plan.bootstrap it.plan.seed)
+    };
+
+    fn gains(&self, model: &ClassForest, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
+        forest_gains(&model.forest.trees, rows, targets, weights, weights, width, drawn, self.threads)
+    }
+}
+
+impl Grows for RandomForestRegressor {
+    ghost gained = {
+        λ it model rows targets weights width.
+          specs.forest_gains model.forest.trees rows [] (specs.pulls 0 targets weights model.forest.base) weights width
+            (specs.seed_if it.plan.bootstrap it.plan.seed)
+    };
+
+    fn gains(&self, model: &NumberForest, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
+        let pulls = pulls(targets, weights, model.forest.base);
+        forest_gains(&model.forest.trees, rows, &[], &pulls, weights, width, drawn, self.threads)
+    }
+}
+
+impl Grows for ExtraTreesRegressor {
+    ghost gained = {
+        λ it model rows targets weights width.
+          specs.forest_gains model.forest.trees rows [] (specs.pulls 0 targets weights model.forest.base) weights width
+            (specs.seed_if it.plan.bootstrap it.plan.seed)
+    };
+
+    fn gains(&self, model: &NumberForest, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
+        let pulls = pulls(targets, weights, model.forest.base);
+        forest_gains(&model.forest.trees, rows, &[], &pulls, weights, width, drawn, self.threads)
+    }
+}
+
+/// Grows trees, and goes by how much each column helps them. With `choosing::Above` this is `SelectFromModel` for a forest.
+#[derive(Clone, Copy, Drop)]
+pub struct ByGains<E: Drop> {
+    pub estimator: E,
+}
+
+impl<E: Grows + Drop> Ranker for ByGains<E> {
+    type Target = E::Target;
+
+    ghost ranks = {
+        λ it rows targets width.
+          specs.asked
+            (λ model. E-Grows.gained it.estimator model rows targets (specs.constant specs.one (length targets)) width)
+            (E-Estimator.learned it.estimator rows targets width)
+    };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> Option<Vec<F>> {
+        match self.estimator.fit(rows, targets, width) {
+            None => None,
+            Some(model) => Some(self.estimator.gains(&model, rows, targets, &constant(F::new(1.0), targets.len()), width)),
+        }
+    }
+}

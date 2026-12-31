@@ -1,0 +1,138 @@
+-- What the way back computes.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+pub from Rattle.binning.specs use bin_of, is_rising
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use exp, item, one, two, zero
+from Rattle.shaping.specs use half, log_above, raised, value_of
+from Rattle.shaping.types use PowerShape, RankCurve
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, fin, is_nan
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub near_top : List Float
+near_top = [
+    fin false 4732911241172193 (negsuc 55)
+  , fin false 5033340116989939 (negsuc 50)
+  , fin false 5665677198722487 (negsuc 44)
+  , fin false 4695748016471409 (negsuc 41)
+  , fin false 1247600811881659 (negsuc 35)
+  ]
+
+abbrev pub near_bottom : List Float
+near_bottom = [
+    fin false 1 (pos 0)
+  , fin false 3321586410576239 (negsuc 45)
+  , fin false 1073231707490999 (negsuc 39)
+  , fin false 705125892199865 (negsuc 35)
+  , fin false 6254542941030317 (negsuc 36)
+  ]
+
+abbrev pub far_top : List Float
+far_top = [
+    fin false 6507391862396949 (negsuc 78)
+  , fin false 3593345690365491 (negsuc 52)
+  , fin false 2500384381492737 (negsuc 47)
+  , fin false 1644986491068505 (negsuc 43)
+  , fin false 2626822455284273 (negsuc 41)
+  , fin false 1371386540475515 (negsuc 38)
+  , fin false 7529665029589207 (negsuc 39)
+  , fin false 199332033886331 (negsuc 33)
+  , fin false 2705544853421639 (negsuc 37)
+  ]
+
+abbrev pub far_bottom : List Float
+far_bottom = [
+    fin false 1 (pos 0)
+  , fin false 6267515498700699 (negsuc 47)
+  , fin false 8281975521529319 (negsuc 44)
+  , fin false 6682293350123967 (negsuc 41)
+  , fin false 7130946761563431 (negsuc 39)
+  , fin false 5117009369212579 (negsuc 37)
+  , fin false 2398375208585027 (negsuc 35)
+  , fin false 1337006252284921 (negsuc 34)
+  , fin false 5411089706868577 (negsuc 37)
+  ]
+
+abbrev pub tiny : Float
+tiny = fin false 6490371073168535 (negsuc 108)
+
+abbrev pub six : Float
+six = fin false 3 (pos 1)
+
+abbrev pub near : Float
+near = fin false 3037631786765219 (negsuc 51)
+
+abbrev pub less_half : Float
+less_half = fin true 1 (negsuc 0)
+
+abbrev pub least : Float
+least = fin false 472236653009331 (negsuc 71)
+
+abbrev pub greatest : Float
+greatest = fin false 562949897126311 (negsuc 48)
+
+-- ---- Powers
+
+abbrev pub unraised_log : (power y : Float) → Float
+unraised_log power y = cond (lt (abs (mul binary64 power y)) tiny) y (div binary64 (log_above (mul binary64 power y)) power)
+
+abbrev pub unraised : (power y : Float) → Float
+unraised power y = raised one (unraised_log power y) (exp (unraised_log power y))
+
+abbrev pub unreshaped : (power y : Float) → Float
+unreshaped power y = cond (lt y zero) (sub binary64 zero (unraised (sub binary64 two power) (sub binary64 zero y))) (unraised power y)
+
+abbrev pub unpowered_item : PowerShape → Float → Float
+unpowered_item shape y = cond (is_nan y) canonical_nan (unreshaped shape.power (add binary64 (mul binary64 y shape.scale) shape.middle))
+
+abbrev pub unpowered : (j : ℕ) → List PowerShape → List Float → List Float
+unpowered j [] row = []
+unpowered j (shape ∷ shapes) row = unpowered_item shape (item j row) ∷ unpowered (j + 1) shapes row
+
+-- ---- Ranks
+
+abbrev pub sized : Float → Float
+sized x = cond (lt six (abs x)) six (abs x)
+
+abbrev pub tail : (size : Float) → Float
+tail size = mul binary64 (exp (mul binary64 (mul binary64 size size) less_half)) (div binary64 (value_of far_top size) (value_of far_bottom size))
+
+abbrev pub normal_chance : Float → Float
+normal_chance x =
+  cond (le (sized x) near)
+    (add binary64 half (mul binary64 x (div binary64 (value_of near_top (mul binary64 x x)) (value_of near_bottom (mul binary64 x x)))))
+    (cond (lt x zero) (tail (sized x)) (sub binary64 one (tail (sized x))))
+
+abbrev pub inside : (chance : Float) → Float
+inside chance = cond (lt chance least) zero (cond (lt greatest chance) one chance)
+
+abbrev pub share_of : (normal : Bool) → Float → Float
+share_of normal y = cond normal (inside (normal_chance y)) y
+
+abbrev pub lows_rise : RankCurve → Bool
+lows_rise curve = is_rising curve.lows
+
+abbrev pub between : (from to part : Float) → Float
+between from to part = add binary64 (mul binary64 from (sub binary64 one part)) (mul binary64 to part)
+
+abbrev pub value_from : RankCurve → (share : Float) → ℕ → Float
+value_from curve share i =
+  let from = item (i - 1) curve.highs in
+  cond (eqb i 0 || le share from || not (ltb i (length curve.values))) (item (i - 1) curve.values)
+    (between (item (i - 1) curve.values) (item i curve.values) (div binary64 (sub binary64 share from) (sub binary64 (item i curve.lows) from)))
+
+abbrev pub value_at : RankCurve → (share : Float) → Float
+value_at curve share = cond (is_nan share) canonical_nan (value_from curve share (bin_of share curve.lows))
+
+abbrev pub unranked_from : (normal : Bool) → (j : ℕ) → List RankCurve → List Float → List Float
+unranked_from normal j [] row = []
+unranked_from normal j (curve ∷ curves) row = value_at curve (share_of normal (item j row)) ∷ unranked_from normal (j + 1) curves row
+
+abbrev pub unranked : (normal : Bool) → List RankCurve → List Float → List Float
+unranked normal curves row = unranked_from normal 0 curves row

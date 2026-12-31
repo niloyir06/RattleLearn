@@ -1,0 +1,444 @@
+-- Mixtures of normal distributions, and how rounds of expectation and maximization find them.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+pub from Rattle.algebra.specs use add_all, line, plus, product, times, zeros
+from Rattle.algebra.specs use add_scaled, add_square_gaps, cleared_row, columns, scale_all
+pub from Rattle.batches.specs use block_at, blocks, full_products, less, no_block, plus_lines
+from Rattle.batches.types use Block
+from Rattle.cluster.specs use labels
+use Rattle.kmeans.specs as of_kmeans
+from Rattle.kmeans.specs use Random
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.kmeans.types use Plan
+pub from Rattle.math.specs use dot, exp, fused, item, ln, zero
+from Rattle.math.specs use argmax, count, mean, one, sum, two
+from Rattle.math.specs.Tables use table
+from Rattle.mixtures.types use Diagonal, Full, GaussianMixture, Mixture, Part, Round, Settled, Shape, Sums, Turned, Work
+from Rattle.neighbors.specs use label_at
+from Rattle.random.specs use seeded
+from Rattle.softmax.specs use log_sum, softmax
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, fin
+pub from RattleIeee.Float use inf
+from RattleIntegers.Integer use negsuc
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, some
+pub from std.Option use none as nothing
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+-- ---- Blocks of rows
+
+abbrev pub gap : (cols : List (List Float)) → (center : List Float) → ℕ → List Float
+gap cols center j = map (less (item j center)) (line j cols)
+
+abbrev pub gaps : (cols : List (List Float)) → (center : List Float) → List (List Float)
+gaps cols center = table (gap cols center) (length cols)
+
+-- Sums with the squares of a combination of columns, and with those of a multiple of one column.
+abbrev pub add_squares : (cols : List (List Float)) → ℕ → (sums factors : List Float) → List Float
+add_squares cols size sums factors = add_square_gaps sums (zeros size) (scale_all (zeros size) factors cols)
+
+abbrev pub full_reaches : (gaps : List (List Float)) → (size i : ℕ) → (sums : List Float) → (whitening : List (List Float)) → List Float
+full_reaches gaps size i sums [] = sums
+full_reaches gaps size i sums (factors ∷ whitening) = full_reaches gaps size (i + 1) (add_squares gaps size sums (take (i + 1) factors)) whitening
+
+abbrev pub add_square : ℕ → (sums : List Float) → Float → (col : List Float) → List Float
+add_square size sums factor col = add_square_gaps sums (zeros size) (add_scaled (zeros size) factor col)
+
+abbrev pub diagonal_reaches : (factors : List Float) → ℕ → (j : ℕ) → (sums : List Float) → (gaps : List (List Float)) → List Float
+diagonal_reaches factors size j sums [] = sums
+diagonal_reaches factors size j sums (col ∷ gaps) = diagonal_reaches factors size (j + 1) (add_square size sums (item j factors) col) gaps
+
+abbrev pub log_density : (height reach : Float) → Float
+log_density height reach = sub binary64 height (mul binary64 half reach)
+
+abbrev pub reaches : Shape → (whitening gaps : List (List Float)) → ℕ → List Float
+reaches Full whitening gaps size = full_reaches gaps size 0 (zeros size) whitening
+reaches Diagonal whitening gaps size = diagonal_reaches (line 0 whitening) size 0 (zeros size) gaps
+
+abbrev pub part_logs : Shape → Block → Part → List Float
+part_logs shape block part = map (log_density part.height) (reaches shape part.whitening (gaps block.cols part.center) block.size)
+
+abbrev pub greater_one : (tops xs : List Float) → ℕ → Float
+greater_one tops xs i = cond (lt (item i tops) (item i xs)) (item i xs) (item i tops)
+
+abbrev pub greater : (tops xs : List Float) → List Float
+greater tops xs = table (greater_one tops xs) (length tops)
+
+abbrev pub lowest_one : ℕ → Float
+lowest_one _ = inf true
+
+abbrev pub lowest : ℕ → List Float
+lowest size = table lowest_one size
+
+abbrev pub tops : (tops : List Float) → List (List Float) → List Float
+tops best [] = best
+tops best (col ∷ cols) = tops (greater best col) cols
+
+abbrev pub below_one : (tops xs : List Float) → ℕ → Float
+below_one tops xs i = sub binary64 (item i xs) (item i tops)
+
+abbrev pub below : (tops xs : List Float) → List Float
+below tops xs = table (below_one tops xs) (length xs)
+
+abbrev pub exps_below : (tops xs : List Float) → List Float
+exps_below tops xs = map exp (below tops xs)
+
+abbrev pub log_of : (top all : Float) → Float
+log_of top all = add binary64 top (ln all)
+
+abbrev pub row_log : (tops all : List Float) → ℕ → Float
+row_log tops all i = log_of (item i tops) (item i all)
+
+abbrev pub row_logs : (tops all : List Float) → List Float
+row_logs tops all = table (row_log tops all) (length tops)
+
+abbrev pub share : (all exps : List Float) → ℕ → Float
+share all exps i = div binary64 (item i exps) (item i all)
+
+abbrev pub shares : (all exps : List Float) → List Float
+shares all exps = table (share all exps) (length exps)
+
+-- ---- Sums for the next parts
+
+abbrev pub square_sum : (shares gap : List Float) → Float
+square_sum shares gap = dot (times shares gap) gap
+
+abbrev pub products_of : Shape → (gaps : List (List Float)) → (shares : List Float) → List (List Float)
+products_of Full gaps shares = full_products gaps shares
+products_of Diagonal gaps shares = [ map (square_sum shares) gaps ]
+
+abbrev pub sums_of : Shape → Block → (center shares : List Float) → Sums
+sums_of shape block center shares = record {
+  size = sum shares;
+  shift = product (gaps block.cols center) shares;
+  products = products_of shape (gaps block.cols center) shares;
+}
+
+abbrev pub all_sums : Shape → Block → (exps : List (List Float)) → (all : List Float) → ℕ → List Part → List Sums
+all_sums shape block exps all k [] = []
+all_sums shape block exps all k (part ∷ parts) =
+  sums_of shape block part.center (shares all (line k exps)) ∷ all_sums shape block exps all (k + 1) parts
+
+abbrev pub round_by : Shape → Block → List Part → (tops : List Float) → (exps : List (List Float)) → (all : List Float) → Round
+round_by shape block parts tops exps all = record { measure = sum (row_logs tops all); sums = all_sums shape block exps all 0 parts }
+
+abbrev pub round_from : Shape → Block → List Part → (tops : List Float) → (exps : List (List Float)) → Round
+round_from shape block parts tops exps = round_by shape block parts tops exps (add_all (zeros block.size) exps)
+
+abbrev pub round_of : Shape → Block → List Part → (logs : List (List Float)) → Round
+round_of shape block parts logs =
+  round_from shape block parts (tops (lowest block.size) logs) (map (exps_below (tops (lowest block.size) logs)) logs)
+
+abbrev pub round : Shape → List Part → Block → Round
+round shape parts block = round_of shape block parts (map (part_logs shape block) parts)
+
+abbrev pub mark : (labels : List ℕ) → (start k i : ℕ) → Float
+mark labels start k i = cond (eqb (label_at ((start + i) % 18446744073709551616) labels) k) one zero
+
+abbrev pub marks : (labels : List ℕ) → (start size k : ℕ) → List Float
+marks labels start size k = table (mark labels start k) size
+
+abbrev pub first_sums : Shape → Block → (labels : List ℕ) → (start k : ℕ) → (centers : List (List Float)) → List Sums
+first_sums shape block labels start k [] = []
+first_sums shape block labels start k (center ∷ centers) =
+  sums_of shape block center (marks labels start block.size k) ∷ first_sums shape block labels start (k + 1) centers
+
+abbrev pub start : Shape → (centers : List (List Float)) → (labels : List ℕ) → List Block → ℕ → Round
+start shape centers labels blocks b = record {
+  measure = zero;
+  sums = first_sums shape (block_at b blocks) labels (b * 256 % 18446744073709551616) 0 centers;
+}
+
+abbrev pub zeros_to : ℕ → List Float
+zeros_to i = zeros (i + 1)
+
+abbrev pub no_products : Shape → ℕ → List (List Float)
+no_products Full width = table zeros_to width
+no_products Diagonal width = [ zeros width ]
+
+abbrev pub no_sums : Shape → ℕ → Sums
+no_sums shape width = record { size = zero; shift = zeros width; products = no_products shape width }
+
+abbrev pub plus_sums : (all more : Sums) → Sums
+plus_sums all more =
+  record { size = add binary64 all.size more.size; shift = plus all.shift more.shift; products = plus_lines all.products more.products }
+
+abbrev pub plus_round : ℕ → (all : Sums) → List Sums → Sums
+plus_round k all [] = all
+plus_round none all (more ∷ sums) = plus_sums all more
+plus_round (suc k) all (more ∷ sums) = plus_round k all sums
+
+abbrev pub gathered : ℕ → (all : Sums) → List Round → Sums
+gathered k all [] = all
+gathered k all (round ∷ rounds) = gathered k (plus_round k all round.sums) rounds
+
+-- ---- The next parts
+
+abbrev pub cleared_line : (row pivot : List Float) → ℕ → Bool → List Float
+cleared_line row pivot k is_below = cond is_below (cleared_row pivot row false k) row
+
+abbrev pub cleared_at : ℕ → (rows : List (List Float)) → ℕ → List Float
+cleared_at k rows i = cleared_line (line i rows) (line k rows) k (ltb k i)
+
+abbrev pub cleared_below : ℕ → List (List Float) → List (List Float)
+cleared_below k rows = table (cleared_at k rows) (length rows)
+
+abbrev pub lowered_from : (k left : ℕ) → List (List Float) → List (List Float)
+lowered_from k none rows = rows
+lowered_from k (suc left) rows = lowered_from (k + 1) left (cleared_below k rows)
+
+abbrev pub covariance_at : (products shift : List Float) → (size : Float) → (i j : ℕ) → Float
+covariance_at products shift size i j =
+  sub binary64 (div binary64 (item j products) size) (mul binary64 (item i shift) (item j shift))
+
+abbrev pub covariance_item : (products shift : List Float) → (size ridge : Float) → (i j : ℕ) → Float
+covariance_item products shift size ridge i j =
+  cond (eqb i j) (add binary64 (covariance_at products shift size i j) ridge) (covariance_at products shift size i j)
+
+abbrev pub covariance_line : (products shift : List Float) → (size ridge : Float) → ℕ → List Float
+covariance_line products shift size ridge i = table (covariance_item products shift size ridge i) (length products)
+
+abbrev pub covariance_row : (products : List (List Float)) → (shift : List Float) → (size ridge : Float) → ℕ → List Float
+covariance_row products shift size ridge i = covariance_line (line i products) shift size ridge i
+
+abbrev pub full_covariance : (products : List (List Float)) → (shift : List Float) → (size ridge : Float) → List (List Float)
+full_covariance products shift size ridge = table (covariance_row products shift size ridge) (length products)
+
+abbrev pub variance_at : (products shift : List Float) → (size ridge : Float) → ℕ → Float
+variance_at products shift size ridge j = add binary64 (covariance_at products shift size j j) ridge
+
+abbrev pub variances : (products shift : List Float) → (size ridge : Float) → List Float
+variances products shift size ridge = table (variance_at products shift size ridge) (length products)
+
+abbrev pub covariance_of : Shape → (products : List (List Float)) → (shift : List Float) → (size ridge : Float) → List (List Float)
+covariance_of Full products shift size ridge = full_covariance products shift size ridge
+covariance_of Diagonal products shift size ridge = [ variances (line 0 products) shift size ridge ]
+
+abbrev pub mirrored : (lower : List (List Float)) → (i j : ℕ) → Float
+mirrored lower i j = cond (ltb i j) (item i (line j lower)) (item j (line i lower))
+
+abbrev pub unit : (i j : ℕ) → Float
+unit i j = cond (eqb i j) one zero
+
+abbrev pub widened_line : (lower : List (List Float)) → ℕ → List Float
+widened_line lower i = table (mirrored lower i) (length lower) ++ table (unit i) (length lower)
+
+abbrev pub widened : (lower : List (List Float)) → List (List Float)
+widened lower = table (widened_line lower) (length lower)
+
+abbrev pub diagonal_item : (rows : List (List Float)) → ℕ → Float
+diagonal_item rows i = item i (line i rows)
+
+abbrev pub diagonal : (rows : List (List Float)) → List Float
+diagonal rows = table (diagonal_item rows) (length rows)
+
+abbrev pub root_share : Float → Float
+root_share x = div binary64 one (sqrt binary64 x)
+
+abbrev pub whitening_item : (row : List Float) → (width : ℕ) → (factor : Float) → ℕ → Float
+whitening_item row width factor j = mul binary64 (item ((width + j) % 18446744073709551616) row) factor
+
+abbrev pub whitening_line : (row : List Float) → (width : ℕ) → (factor : Float) → ℕ → List Float
+whitening_line row width factor size = table (whitening_item row width factor) size
+
+abbrev pub whitening_row : (rows : List (List Float)) → (factors : List Float) → ℕ → List Float
+whitening_row rows factors i = whitening_line (line i rows) (length rows) (item i factors) (length rows)
+
+abbrev pub full_whitening : (rows : List (List Float)) → (factors : List Float) → List (List Float)
+full_whitening rows factors = table (whitening_row rows factors) (length rows)
+
+abbrev pub all_positive : List Float → Bool
+all_positive [] = true
+all_positive (x ∷ xs) = cond (lt zero x) (all_positive xs) false
+
+abbrev pub over_size : (size x : Float) → Float
+over_size size x = div binary64 x size
+
+abbrev pub full_turned : (rows : List (List Float)) → Turned
+full_turned rows = record { whitening = full_whitening rows (map root_share (diagonal rows)); pivots = diagonal rows }
+
+abbrev pub turned : Shape → (covariance : List (List Float)) → Turned
+turned Full covariance = full_turned (lowered_from 0 (length (widened covariance)) (widened covariance))
+turned Diagonal covariance = record { whitening = [ map root_share (line 0 covariance) ]; pivots = line 0 covariance }
+
+abbrev pub height : (share : Float) → (pivots : List Float) → Float
+height share pivots =
+  sub binary64 (ln share) (mul binary64 half (add binary64 (mul binary64 (count (length pivots)) (fin false 2069265617858477 (negsuc 49))) (sum (map ln pivots))))
+
+abbrev pub part_of : (share : Float) → (center : List Float) → (covariance : List (List Float)) → Turned → Option Part
+part_of share center covariance it = cond (all_positive it.pivots)
+  (some (record { share = share; center = center; covariance = covariance; whitening = it.whitening; height = height share it.pivots })) nothing
+
+abbrev pub renewed_by : Shape → (ridge rows size : Float) → Sums → (shift center : List Float) → Option Part
+renewed_by shape ridge rows size sums shift center =
+  part_of (div binary64 size rows) (plus center shift) (covariance_of shape sums.products shift size ridge)
+    (turned shape (covariance_of shape sums.products shift size ridge))
+
+abbrev pub full_size : Sums → Float
+full_size sums = add binary64 sums.size (fin false 5 (negsuc 50))
+
+abbrev pub renewed : Shape → (ridge rows : Float) → Sums → (center : List Float) → Option Part
+renewed shape ridge rows sums center = renewed_by shape ridge rows (full_size sums) sums (map (over_size (full_size sums)) sums.shift) center
+
+abbrev pub joined : Option Part → Option (List Part) → Option (List Part)
+joined nothing _ = nothing
+joined (some part) nothing = nothing
+joined (some part) (some parts) = some (part ∷ parts)
+
+abbrev pub all_renewed : Shape → List Round → (ridge rows : Float) → (width k : ℕ) → (centers : List (List Float)) → Option (List Part)
+all_renewed shape rounds ridge rows width k [] = some []
+all_renewed shape rounds ridge rows width k (center ∷ centers) =
+  joined (renewed shape ridge rows (gathered k (no_sums shape width) rounds) center) (all_renewed shape rounds ridge rows width (k + 1) centers)
+
+-- Some parts, and then those that may be there.
+abbrev pub after : List Part → Option (List Part) → Option (List Part)
+after parts nothing = nothing
+after parts (some more) = some (parts ++ more)
+
+abbrev pub center_of : Part → List Float
+center_of part = part.center
+
+abbrev pub measure_of : Round → Float
+measure_of round = round.measure
+
+abbrev pub rounds_of : Work → List Part → List Round
+rounds_of work parts = table (λ b. round work.shape parts (block_at b work.blocks)) (length work.blocks)
+
+abbrev pub measured : Work → List Round → Float
+measured work rounds = div binary64 (sum (map measure_of rounds)) (count work.rows)
+
+abbrev pub next_parts : Work → List Round → List Part → Option (List Part)
+next_parts work rounds parts = all_renewed work.shape rounds work.ridge (count work.rows) work.width 0 (map center_of parts)
+
+-- What follows a round, where `again` is what follows if the learning isn't done.
+abbrev pub settle_by : Work → (before measure : Float) → (again : List Part → Option Settled) → Option (List Part) → Option Settled
+settle_by work before measure again nothing = nothing
+settle_by work before measure again (some next) =
+  cond (lt (abs (sub binary64 measure before)) work.tolerance) (some (record { measure = measure; parts = next })) (again next)
+
+abbrev pub settle : Work → (left : ℕ) → (before : Float) → List Part → Option Settled
+settle work none before parts = nothing
+settle work (suc left) before parts =
+  settle_by work before (measured work (rounds_of work parts)) (settle work left (measured work (rounds_of work parts)))
+    (next_parts work (rounds_of work parts) parts)
+
+abbrev pub tries : ℕ → ℕ
+tries parts = cond (ltb parts 3) 2 (cond (ltb parts 8) 3 (cond (ltb parts 21) 4 (cond (ltb parts 55) 5 (cond (ltb parts 149) 6 7))))
+
+abbrev pub starts_of : Work → (rows centers : List (List Float)) → List Round
+starts_of work rows centers = table (start work.shape centers (labels centers rows) work.blocks) (length work.blocks)
+
+abbrev pub settle_from : Work → ℕ → Option (List Part) → Option Settled
+settle_from work rounds nothing = nothing
+settle_from work rounds (some parts) = settle work rounds (inf true) parts
+
+abbrev pub attempt_from : Work → (rows : List (List Float)) → ℕ → (centers : List (List Float)) → Option Settled
+attempt_from work rows rounds centers =
+  settle_from work rounds (all_renewed work.shape (starts_of work rows centers) work.ridge (count work.rows) work.width 0 centers)
+
+abbrev pub attempt : Work → (rows : List (List Float)) → Plan → (limit : Float) → ℕ → Random → Option Settled × Random
+attempt work rows plan limit rounds random =
+  let found = of_kmeans.run rows [] work.width plan limit random in (attempt_from work rows rounds found.0, found.1)
+
+abbrev pub better : (best next : Option Settled) → Option Settled
+better nothing next = next
+better (some best) nothing = some best
+better (some best) (some next) = cond (lt best.measure next.measure) (some next) (some best)
+
+abbrev pub attempts : Work → (rows : List (List Float)) → Plan → (limit : Float) → ℕ → (left : ℕ) → Option Settled → Random → Option Settled
+attempts work rows plan limit rounds none best random = best
+attempts work rows plan limit rounds (suc left) best random =
+  let next = attempt work rows plan limit rounds random in attempts work rows plan limit rounds left (better best next.0) next.1
+
+abbrev pub mixture_of : GaussianMixture → (width : ℕ) → Option Settled → Option Mixture
+mixture_of it width nothing = nothing
+mixture_of it width (some found) =
+  some (record { parts = found.parts; shape = it.shape; width = width; measure = found.measure; threads = it.threads })
+
+abbrev pub plan_of : GaussianMixture → Plan
+plan_of it = record {
+  clusters = it.parts; rounds = 300; tolerance = fin false 7378697629483821 (negsuc 65); tries = tries it.parts; starts = 1; seed = it.seed;
+}
+
+abbrev pub starts_or_one : ℕ → ℕ
+starts_or_one starts = cond (eqb starts 0) 1 starts
+
+abbrev pub work_threads : (threads rows : ℕ) → ℕ
+work_threads threads rows = cond (ltb (1 + rows / 4096) threads) (1 + rows / 4096) threads
+
+abbrev pub fit_by : GaussianMixture → (rows : List (List Float)) → ℕ → Work → Option Mixture
+fit_by it rows width work = mixture_of it width
+  (attempts work rows (plan_of it) (of_kmeans.limit_of rows width (fin false 7378697629483821 (negsuc 65))) it.rounds (starts_or_one it.starts)
+    nothing (seeded it.seed))
+
+abbrev pub fit : GaussianMixture → (rows : List (List Float)) → ℕ → Option Mixture
+fit it rows width =
+  cond (eqb it.parts 0 || (eqb width 0 || ltb (length rows) it.parts)) nothing
+    (fit_by it rows width (record {
+      blocks = blocks width ((length rows - 1) / 256 + 1) rows; rows = length rows; width = width; shape = it.shape; ridge = it.ridge;
+      tolerance = it.tolerance; threads = work_threads it.threads (length rows);
+    }))
+
+-- ---- New rows
+
+abbrev pub row_gap : (row center : List Float) → ℕ → Float
+row_gap row center j = sub binary64 (item j row) (item j center)
+
+abbrev pub row_gaps : (row center : List Float) → List Float
+row_gaps row center = table (row_gap row center) (length center)
+
+abbrev pub square_length : List Float → Float
+square_length xs = dot xs xs
+
+abbrev pub add_reach : (gaps : List Float) → (total : Float) → (line : List Float) → Float
+add_reach gaps total line = fused (dot line gaps) (dot line gaps) total
+
+abbrev pub reach_from : (gaps : List Float) → (total : Float) → (lines : List (List Float)) → Float
+reach_from gaps total [] = total
+reach_from gaps total (line ∷ lines) = reach_from gaps (add_reach gaps total line) lines
+
+abbrev pub row_reach : Shape → (whitening : List (List Float)) → (gaps : List Float) → Float
+row_reach Full whitening gaps = reach_from gaps zero whitening
+row_reach Diagonal whitening gaps = square_length (times (line 0 whitening) gaps)
+
+abbrev pub row_part : Shape → (row : List Float) → Part → Float
+row_part shape row part = log_density part.height (row_reach shape part.whitening (row_gaps row part.center))
+
+abbrev pub logs : Mixture → (row : List Float) → List Float
+logs it row = map (row_part it.shape row) it.parts
+
+abbrev pub log_likelihood : Mixture → (row : List Float) → Float
+log_likelihood it row = log_sum (logs it row)
+
+abbrev pub chances : Mixture → (row : List Float) → List Float
+chances it row = softmax (logs it row)
+
+abbrev pub likeliest : Mixture → (row : List Float) → ℕ
+likeliest it row = argmax (logs it row)
+
+abbrev pub score : Mixture → (rows : List (List Float)) → Float
+score it rows = mean (map (log_likelihood it) rows)
+
+abbrev pub freedom_of : Shape → (width : Float) → Float
+freedom_of Full width = mul binary64 (mul binary64 width (add binary64 width one)) half
+freedom_of Diagonal width = width
+
+abbrev pub freedom_by : (parts width each : Float) → Float
+freedom_by parts width each = sub binary64 (add binary64 (add binary64 (mul binary64 parts each) (mul binary64 parts width)) parts) one
+
+abbrev pub freedom : Mixture → Float
+freedom it = freedom_by (count (length it.parts)) (count it.width) (freedom_of it.shape (count it.width))
+
+abbrev pub bic : Mixture → (rows : List (List Float)) → Float
+bic it rows =
+  sub binary64 (mul binary64 (freedom it) (ln (count (length rows)))) (mul binary64 (mul binary64 two (score it rows)) (count (length rows)))
+
+abbrev pub aic : Mixture → (rows : List (List Float)) → Float
+aic it rows = sub binary64 (mul binary64 two (freedom it)) (mul binary64 (mul binary64 two (score it rows)) (count (length rows)))

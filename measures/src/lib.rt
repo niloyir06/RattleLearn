@@ -1,0 +1,525 @@
+//! More scores of predictions: rates of classes and their averages, agreement beyond chance, and errors of numbers.
+//!
+//! Lists of different lengths are compared up to the end of the shorter one. A class past the last one counts nowhere.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.metrics.specs as of_metrics };
+
+use binning::{of_key, sorted_keys};
+use math::{F, count, dot, item, ln, maximum, mean, sum, variance};
+use metrics::constant;
+use model::Score;
+use neighbors::label_at;
+
+// ---- Classes
+
+fn shorter(one: usize, other: usize) -> usize
+    ensures { result ≡ specs.shorter one other }
+{
+    if one < other { one } else { other }
+}
+
+/// How many items are of each class.
+pub fn tallies(labels: &[usize], classes: usize) -> Vec<usize>
+    ensures { result ≡ specs.tallies labels.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(0);
+        class += 1;
+    }
+    for &label in labels {
+        if label < out.len() {
+            out[label] += 1;
+        }
+    }
+    out
+}
+
+/// The labels of those samples whose answer is right.
+fn agreed(truth: &[usize], guess: &[usize]) -> Vec<usize>
+    ensures { result ≡ specs.agreed truth.now guess.now }
+{
+    let mut out = Vec::with_capacity(truth.len());
+    let mut i = 0;
+    while (i < truth.len()) && (i < guess.len()) {
+        if truth[i] == guess[i] {
+            out.push(truth[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn floats(sizes: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.floats sizes.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        out.push(count(size));
+    }
+    out
+}
+
+/// For each class, how many samples are of it and were taken for it, how many were taken for it, and how many are of it.
+#[derive(Drop)]
+pub struct Counts {
+    pub hits: Vec<F>,
+    pub taken: Vec<F>,
+    pub actual: Vec<F>,
+}
+
+/// This goes through the samples once, however many classes there are.
+pub fn counts_of(truth: &[usize], guess: &[usize], classes: usize) -> Counts
+    ensures { result ≡ specs.counts_of truth.now guess.now classes }
+{
+    Counts {
+        hits: floats(&tallies(&agreed(truth, guess), classes)),
+        taken: floats(&tallies(guess, classes)),
+        actual: floats(&tallies(truth, classes)),
+    }
+}
+
+/// A share, or 0 of nothing.
+fn ratio(part: F, whole: F) -> F
+    ensures { result ≡ specs.ratio part whole }
+{
+    if whole == F::new(0.0) { 0.0 } else { part / whole }
+}
+
+/// How well a class is found.
+#[derive(Clone, Copy)]
+pub enum Rate {
+    /// Of what was taken for the class, how much is of it.
+    Precision,
+    /// Of what is of the class, how much was taken for it.
+    Recall,
+    /// The harmonic mean of the two, where the recall counts as much as the square of this number says. With 1 it is F1.
+    Fbeta(F),
+    /// Of what is of the class or was taken for it, how much is both.
+    Jaccard,
+}
+
+/// A rate from the counts of a class. It is 0 if it would be a share of nothing.
+pub fn rate_of(rate: Rate, hits: F, taken: F, actual: F) -> F
+    ensures { result ≡ specs.rate_of rate hits taken actual }
+{
+    match rate {
+        Rate::Precision => ratio(hits, taken),
+        Rate::Recall => ratio(hits, actual),
+        Rate::Fbeta(beta) => {
+            let square = beta * beta;
+            if square == F::new(f64::INFINITY) {
+                ratio(hits, actual)
+            } else {
+                ratio((F::new(1.0) + square) * hits, square * actual + taken)
+            }
+        }
+        Rate::Jaccard => ratio(hits, taken + actual - hits),
+    }
+}
+
+/// The rate of each class.
+pub fn rates(rate: Rate, counts: &Counts) -> Vec<F>
+    ensures { result ≡ specs.rates rate counts.now }
+{
+    let mut out = Vec::with_capacity(counts.hits.len());
+    let mut class = 0;
+    while class < counts.hits.len() {
+        out.push(rate_of(rate, item(&counts.hits, class), item(&counts.taken, class), item(&counts.actual, class)));
+        class += 1;
+    }
+    out
+}
+
+/// How the rates of the classes become one number.
+#[derive(Clone, Copy)]
+pub enum Average {
+    /// Each class counts the same.
+    Macro,
+    /// Each class counts as much as it has samples.
+    Weighted,
+    /// The counts of all classes are added up first, so each sample counts the same.
+    Micro,
+    /// Only this class counts, as with `average="binary"`.
+    Only(usize),
+}
+
+/// A rate over all classes from 0 to before `classes`. A class that never occurs has the rate 0, and it counts for `Macro`
+/// as any other does. scikit-learn does the same if it gets all classes as `labels`.
+pub fn rate_score(truth: &[usize], guess: &[usize], classes: usize, rate: Rate, average: Average) -> F
+    ensures { result ≡ specs.rate_score truth.now guess.now classes rate average }
+{
+    let counts = counts_of(truth, guess, classes);
+    match average {
+        Average::Macro => mean(&rates(rate, &counts)),
+        Average::Weighted => ratio(dot(&counts.actual, &rates(rate, &counts)), sum(&counts.actual)),
+        Average::Micro => rate_of(rate, sum(&counts.hits), sum(&counts.taken), sum(&counts.actual)),
+        Average::Only(class) => item(&rates(rate, &counts), class),
+    }
+}
+
+pub fn precision_score(truth: &[usize], guess: &[usize], classes: usize, average: Average) -> F
+    ensures { result ≡ specs.rate_score truth.now guess.now classes types.Precision average }
+{
+    rate_score(truth, guess, classes, Rate::Precision, average)
+}
+
+pub fn recall_score(truth: &[usize], guess: &[usize], classes: usize, average: Average) -> F
+    ensures { result ≡ specs.rate_score truth.now guess.now classes types.Recall average }
+{
+    rate_score(truth, guess, classes, Rate::Recall, average)
+}
+
+/// With a `beta` of 1 this is `f1_score`.
+pub fn fbeta_score(truth: &[usize], guess: &[usize], classes: usize, beta: F, average: Average) -> F
+    ensures { result ≡ specs.rate_score truth.now guess.now classes (types.Fbeta beta) average }
+{
+    rate_score(truth, guess, classes, Rate::Fbeta(beta), average)
+}
+
+pub fn jaccard_score(truth: &[usize], guess: &[usize], classes: usize, average: Average) -> F
+    ensures { result ≡ specs.rate_score truth.now guess.now classes types.Jaccard average }
+{
+    rate_score(truth, guess, classes, Rate::Jaccard, average)
+}
+
+/// The correlation of the true classes and the answers, from -1 to 1. It is 0 if one of them is always the same class. This is
+/// `matthews_corrcoef`.
+pub fn matthews_correlation(truth: &[usize], guess: &[usize], classes: usize) -> F
+    ensures { result ≡ specs.matthews truth.now guess.now classes }
+{
+    let counts = counts_of(truth, guess, classes);
+    let size = sum(&counts.actual);
+    let both = sum(&counts.hits) * size - dot(&counts.taken, &counts.actual);
+    let taken = size * size - dot(&counts.taken, &counts.taken);
+    let actual = size * size - dot(&counts.actual, &counts.actual);
+    ratio(both, (taken * actual).sqrt())
+}
+
+/// How bad it is to take one class for another.
+#[derive(Clone, Copy)]
+pub enum Cost {
+    /// All mistakes are the same.
+    Same,
+    /// As bad as the classes' numbers are far apart, for classes with an order.
+    Linear,
+    /// As bad as the square of that.
+    Quadratic,
+}
+
+pub fn cost_of(cost: Cost, one: usize, other: usize) -> F
+    ensures { result ≡ specs.cost_of cost one other }
+{
+    let gap = count(one) - count(other);
+    match cost {
+        Cost::Same => if one == other { 0.0 } else { 1.0 },
+        Cost::Linear => gap.abs(),
+        Cost::Quadratic => gap * gap,
+    }
+}
+
+/// What it costs to take each class for `other`.
+fn costs(cost: Cost, other: usize, classes: usize) -> Vec<F>
+    ensures { result ≡ specs.costs cost other classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(cost_of(cost, class, other));
+        class += 1;
+    }
+    out
+}
+
+/// What each answer costs.
+fn paid(cost: Cost, truth: &[usize], guess: &[usize]) -> Vec<F>
+    ensures { result ≡ specs.paid cost truth.now guess.now }
+{
+    let size = shorter(truth.len(), guess.len());
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(cost_of(cost, label_at(truth, i), label_at(guess, i)));
+        i += 1;
+    }
+    out
+}
+
+/// For each answer, what it would cost if the samples of each class got it alike.
+fn dues(cost: Cost, counts: &Counts) -> Vec<F>
+    ensures { result ≡ specs.dues cost counts.now }
+{
+    let mut out = Vec::with_capacity(counts.taken.len());
+    let mut other = 0;
+    while other < counts.taken.len() {
+        out.push(dot(&costs(cost, other, counts.actual.len()), &counts.actual));
+        other += 1;
+    }
+    out
+}
+
+/// How much better the answers are than such by chance: 1 if all are right, 0 if they are no better. This is Cohen's kappa,
+/// `cohen_kappa_score`. It is a NaN if chance would make no mistake, as with one class only.
+pub fn cohen_kappa_score(truth: &[usize], guess: &[usize], classes: usize, cost: Cost) -> F
+    ensures { result ≡ specs.kappa truth.now guess.now classes cost }
+{
+    let counts = counts_of(truth, guess, classes);
+    F::new(1.0) - sum(&paid(cost, truth, guess)) * sum(&counts.actual) / dot(&dues(cost, &counts), &counts.taken)
+}
+
+// ---- Numbers
+
+/// How far each number is above its guess.
+pub fn gaps(truth: &[F], guess: &[F]) -> Vec<F>
+    ensures { result ≡ specs.gaps truth.now guess.now }
+{
+    let size = shorter(truth.len(), guess.len());
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(item(truth, i) - item(guess, i));
+        i += 1;
+    }
+    out
+}
+
+fn sizes(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.sizes xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x.abs());
+    }
+    out
+}
+
+/// The numbers from the least to the greatest. A NaN comes last.
+fn in_order(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.in_order xs.now }
+{
+    let keys = sorted_keys(xs);
+    let mut out = Vec::with_capacity(keys.len());
+    for &key in &keys {
+        out.push(of_key(key));
+    }
+    out
+}
+
+/// The median. That of nothing or with a NaN is a NaN.
+pub fn median(xs: &[F]) -> F
+    ensures { result ≡ specs.median xs.now }
+{
+    let xs = in_order(xs);
+    if xs.len() == 0 {
+        return F::new(f64::NAN);
+    }
+    let last = item(&xs, xs.len() - 1);
+    let half = xs.len() / 2;
+    if last.is_nan() {
+        last
+    } else if xs.len() % 2 == 1 {
+        item(&xs, half)
+    } else {
+        (item(&xs, half.saturating_sub(1)) + item(&xs, half)) / F::new(2.0)
+    }
+}
+
+/// The median of the absolute differences. So a few wild guesses don't change it much.
+pub fn median_absolute_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.median_absolute_error truth.now guess.now }
+{
+    median(&sizes(&gaps(truth, guess)))
+}
+
+pub fn root_mean_squared_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.root_mean_squared_error truth.now guess.now }
+{
+    metrics::mean_squared_error(truth, guess).sqrt()
+}
+
+/// The distance from 1 to the next float.
+const EPSILON: f64 = 2.220446049250313e-16;
+
+fn relative(truth: &[F], guess: &[F]) -> Vec<F>
+    ensures { result ≡ specs.relative truth.now guess.now }
+{
+    let size = shorter(truth.len(), guess.len());
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        let x = item(truth, i);
+        out.push((x - item(guess, i)).abs() / x.abs().max(F::new(EPSILON)));
+        i += 1;
+    }
+    out
+}
+
+/// The mean of the absolute differences, each as a share of the true number. 0.1 stands for 10%. For a truth of 0 the share is of
+/// 2⁻⁵², so it is huge.
+pub fn mean_absolute_percentage_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.mean_absolute_percentage_error truth.now guess.now }
+{
+    mean(&relative(truth, guess))
+}
+
+/// The greatest absolute difference. That of nothing or with a NaN is a NaN.
+pub fn max_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.max_error truth.now guess.now }
+{
+    let all = sizes(&gaps(truth, guess));
+    let middle = mean(&all);
+    if middle.is_nan() { middle } else { maximum(&all) }
+}
+
+/// How much of the variance of the truth the guesses explain. Unlike R², it forgives guesses that are all off by the same
+/// amount. If the truth is constant, it is 1 if they are, and else 0.
+pub fn explained_variance_score(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.explained_variance truth.now guess.now }
+{
+    let gaps = gaps(truth, guess);
+    let (missed, spread) = (variance(&gaps), variance(truth));
+    if constant(truth) || spread == F::new(0.0) {
+        if constant(&gaps) || missed == F::new(0.0) { 1.0 } else { 0.0 }
+    } else {
+        F::new(1.0) - missed / spread
+    }
+}
+
+fn pinballs(gaps: &[F], share: F) -> Vec<F>
+    ensures { result ≡ specs.pinballs share gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    for &gap in gaps {
+        out.push(if F::new(0.0) <= gap { share * gap } else { (share - F::new(1.0)) * gap });
+    }
+    out
+}
+
+/// The error of guesses that should lie above a `share` of the numbers. A number above its guess costs `share` times the gap, and one
+/// below it `1 - share` times.
+pub fn mean_pinball_loss(truth: &[F], guess: &[F], share: F) -> F
+    ensures { result ≡ specs.mean_pinball_loss truth.now guess.now share }
+{
+    mean(&pinballs(&gaps(truth, guess), share))
+}
+
+fn logarithms(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.logarithms xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(ln(F::new(1.0) + x));
+    }
+    out
+}
+
+/// The mean squared difference of the logarithms of one more than each number, for numbers from 0 up that differ by factors.
+pub fn mean_squared_log_error(truth: &[F], guess: &[F]) -> F
+    ensures { result ≡ specs.mean_squared_log_error truth.now guess.now }
+{
+    metrics::mean_squared_error(&logarithms(truth), &logarithms(guess))
+}
+
+// ---- To choose a model by
+
+/// `rate_score`. For example, `f1_weighted` is `RateScore { classes, rate: Rate::Fbeta(1.0), average: Average::Weighted }`.
+#[derive(Clone, Copy)]
+pub struct RateScore {
+    pub classes: usize,
+    pub rate: Rate,
+    pub average: Average,
+}
+
+impl Score<usize> for RateScore {
+    ghost worth = { λ it truth guess. specs.rate_score truth guess it.classes it.rate it.average };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[usize], guess: &[usize]) -> F {
+        rate_score(truth, guess, self.classes, self.rate, self.average)
+    }
+}
+
+/// `matthews_correlation`.
+#[derive(Clone, Copy)]
+pub struct Matthews {
+    pub classes: usize,
+}
+
+impl Score<usize> for Matthews {
+    ghost worth = { λ it truth guess. specs.matthews truth guess it.classes };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[usize], guess: &[usize]) -> F {
+        matthews_correlation(truth, guess, self.classes)
+    }
+}
+
+/// `cohen_kappa_score`.
+#[derive(Clone, Copy)]
+pub struct CohenKappa {
+    pub classes: usize,
+    pub cost: Cost,
+}
+
+impl Score<usize> for CohenKappa {
+    ghost worth = { λ it truth guess. specs.kappa truth guess it.classes it.cost };
+    ghost is_less_better = { λ _. false };
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+
+    fn score(&self, truth: &[usize], guess: &[usize]) -> F {
+        cohen_kappa_score(truth, guess, self.classes, self.cost)
+    }
+}
+
+/// How far off the guesses of numbers are. Less is better, but for `ExplainedVariance`.
+#[derive(Clone, Copy)]
+pub enum NumberScore {
+    MedianAbsoluteError,
+    RootMeanSquaredError,
+    MeanAbsolutePercentageError,
+    MeanSquaredLogError,
+    MaxError,
+    /// `mean_pinball_loss` with this share.
+    Pinball(F),
+    ExplainedVariance,
+}
+
+impl Score<F> for NumberScore {
+    ghost worth = { λ it truth guess. specs.number_score it truth guess };
+    ghost is_less_better = { λ it. specs.is_error it };
+
+    fn is_loss(&self) -> bool {
+        match self {
+            NumberScore::ExplainedVariance => false,
+            _ => true,
+        }
+    }
+
+    fn score(&self, truth: &[F], guess: &[F]) -> F {
+        match self {
+            NumberScore::MedianAbsoluteError => median_absolute_error(truth, guess),
+            NumberScore::RootMeanSquaredError => root_mean_squared_error(truth, guess),
+            NumberScore::MeanAbsolutePercentageError => mean_absolute_percentage_error(truth, guess),
+            NumberScore::MeanSquaredLogError => mean_squared_log_error(truth, guess),
+            NumberScore::MaxError => max_error(truth, guess),
+            NumberScore::Pinball(share) => mean_pinball_loss(truth, guess, *share),
+            NumberScore::ExplainedVariance => explained_variance_score(truth, guess),
+        }
+    }
+}

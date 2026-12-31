@@ -1,0 +1,538 @@
+//! Rows that aren't like the others: isolation forests and local outlier factors, as scikit-learn's `IsolationForest` and
+//! `LocalOutlierFactor` find them.
+//!
+//! Both give each row a number that is greater the rarer it is. Which rows are outliers depends on where the line is drawn,
+//! which `Line` says.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{columns, copied, line};
+use extra_trees::{bounds, parted, value_within};
+use flat::{Flat, flatten};
+use forest::{Forest, tree_key};
+use grower::Sample;
+use math::{F, count, exp, item, ln, mean, squared_distance};
+use model::Predictor;
+use neighbors::{items_at, label_at};
+use parallel::Job;
+use preparing::ordered;
+use random::{draw, fraction, mix};
+use tree::{Tree, order_at, places};
+
+// ---- Where the line is
+
+/// Which rows are outliers.
+#[derive(Clone, Copy)]
+pub enum Line {
+    /// Those that are rarer than the usual limit, which is that of `contamination="auto"`.
+    Usual,
+    /// So many of the rows that were learned from, the rarest ones, and new rows that are at least as rare. If some are as
+    /// rare as the last one of them, there are more.
+    Rarest(usize),
+}
+
+/// A line that has been drawn. The rows on it count if it is `closed`.
+#[derive(Clone, Copy)]
+pub struct Bar {
+    pub at: F,
+    pub closed: bool,
+}
+
+/// Whether a number is over a bar.
+fn is_over(bar: &Bar, x: F) -> bool
+    ensures { result ≡ specs.is_over bar.now x }
+{
+    if bar.closed { bar.at <= x } else { bar.at < x }
+}
+
+/// The line for the numbers of the rows that were learned from. A NaN among them is never rare.
+fn bar_for(way: Line, usual: F, xs: &[F]) -> Bar
+    ensures { result ≡ specs.bar_for way usual xs.now }
+{
+    match way {
+        Line::Usual => Bar { at: usual, closed: false },
+        Line::Rarest(most) => {
+            let sorted = ordered(xs);
+            if most == 0 || sorted.len() == 0 {
+                Bar { at: F::new(f64::INFINITY), closed: false }
+            } else {
+                Bar { at: item(&sorted, sorted.len().saturating_sub(most)), closed: true }
+            }
+        }
+    }
+}
+
+fn all_over(bar: &Bar, xs: &[F]) -> Vec<bool>
+    ensures { result ≡ map (specs.is_over bar.now) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(is_over(bar, x));
+    }
+    out
+}
+
+// ---- Isolation forests
+
+/// About how many random cuts it takes to set one of `size` rows apart from the others.
+///
+/// This is twice the logarithm of `size - 1` and Euler's constant, less twice the share of `size - 1` in `size`.
+fn cuts_for(size: usize) -> F
+    ensures { result ≡ specs.cuts_for size }
+{
+    if size < 2 {
+        return F::new(0.0);
+    }
+    if size == 2 {
+        return F::new(1.0);
+    }
+    let less = count(size - 1);
+    F::new(2.0) * (ln(less) + F::new(0.5772156649015329)) - F::new(2.0) * less / count(size)
+}
+
+/// `size` random rows out of as many as `order` has, none twice.
+fn drawn(order: Vec<usize>, base: u64, size: usize) -> Vec<Sample>
+    ensures { result ≡ specs.drawn base size 0 order }
+{
+    let mut order = order;
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        draw(&mut order, base, i);
+        out.push(Sample { place: label_at(&order, i), slot: 0, pull: 1, weight: 1 });
+        i += 1;
+    }
+    out
+}
+
+/// A random value between the least and the greatest one of a feature, unless these are the same.
+fn cut_by(cols: &[Vec<F>], samples: &[Sample], key: u64, feature: usize) -> Option<(usize, F)>
+    ensures { result ≡ specs.cut_by cols.now samples.now key feature }
+{
+    let (low, high) = bounds(line(cols, feature), samples);
+    if low < high { Some((feature, value_within(low, high, fraction(mix(key.wrapping_add(feature as u64)))))) } else { None }
+}
+
+/// A random cut by the first feature that allows one, if they are gone through in a random order.
+fn first_cut(cols: &[Vec<F>], samples: &[Sample], key: u64) -> Option<(usize, F)>
+    ensures { result ≡ specs.first_cut cols.now samples.now key }
+{
+    let count = cols.len();
+    let mut order = places(count);
+    let base = mix(key.wrapping_add(3));
+    let values = mix(key.wrapping_add(4));
+    let mut left = count;
+    let mut i = 0;
+    while 0 < left {
+        draw(&mut order, base, i);
+        if let Some(found) = cut_by(cols, samples, values, label_at(&order, i)) {
+            return Some(found);
+        }
+        left -= 1;
+        i += 1;
+    }
+    None
+}
+
+/// A leaf at a level. It has the number of cuts that lead there, and about how many more its rows would take, as a part of
+/// `whole`, which is what all rows of a tree would take.
+fn ending(level: F, size: usize, whole: F) -> Tree
+    ensures { result ≡ specs.ending level size whole }
+{
+    let mut out = Vec::with_capacity(1);
+    out.push(if whole == F::new(0.0) { F::new(1.0) } else { (level + cuts_for(size)) / whole });
+    Tree::Leaf(out)
+}
+
+/// Cuts some samples at random, until each is alone or as many cuts as `depth` lead there.
+fn grow(cols: &[Vec<F>], samples: &[Sample], whole: F, level: F, depth: usize, key: u64) -> Tree
+    ensures { result ≡ specs.grow cols.now whole depth level key samples.now }
+{
+    if depth == 0 || samples.len() < 2 {
+        return ending(level, samples.len(), whole);
+    }
+    match first_cut(cols, samples, key) {
+        None => ending(level, samples.len(), whole),
+        Some((feature, at)) => {
+            let (low, high) = parted(line(cols, feature), samples, at);
+            let next = level + F::new(1.0);
+            let left = grow(cols, &low, whole, next, depth - 1, mix(key.wrapping_add(1)));
+            let right = grow(cols, &high, whole, next, depth - 1, mix(key.wrapping_add(2)));
+            Tree::Split(feature, at, Box::new(left), Box::new(right))
+        }
+    }
+}
+
+/// How often one has to double 1 to get at least `size`.
+fn depth_for(size: usize) -> usize
+    ensures { result ≡ specs.depth_from size 64 0 1 }
+{
+    let mut left: usize = 64;
+    let mut depth: usize = 0;
+    let mut room: usize = 1;
+    while 0 < left {
+        if size <= room {
+            return depth;
+        }
+        depth += 1;
+        room = room.wrapping_mul(2);
+        left -= 1;
+    }
+    depth
+}
+
+#[derive(Drop)]
+struct Growing<'a> {
+    cols: &'a [Vec<F>],
+    rows: usize,
+    size: usize,
+    depth: usize,
+    whole: F,
+    seed: u32,
+}
+
+impl Job for Growing<'_> {
+    type Out = Flat;
+
+    ghost made = { λ it i. specs.flat_tree it.cols.now it.rows it.size it.depth it.whole it.seed i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Flat {
+        let key = tree_key(self.seed, i);
+        let samples = drawn(places(self.rows), mix(key.wrapping_add(5)), self.size);
+        flatten(&grow(self.cols, &samples, self.whole, F::new(0.0), self.depth, key), 1)
+    }
+}
+
+/// `IsolationForest`: rows that a few random cuts set apart from the others are rare.
+///
+/// Each tree gets `sample` random rows, or all if there are fewer. It cuts them by random features at random values. Its
+/// depth is limited to what cuts in halves would take.
+#[derive(Clone, Copy)]
+pub struct IsolationForest {
+    pub trees: usize,
+    /// How many rows each tree gets. scikit-learn's default is 256.
+    pub sample: usize,
+    pub line: Line,
+    pub seed: u32,
+    pub threads: usize,
+}
+
+/// A forest that has been grown. Its number for a row is how many cuts set it apart, as a part of what is usual.
+#[derive(Drop)]
+pub struct Isolated {
+    pub forest: Forest,
+    pub bar: Bar,
+    pub threads: usize,
+}
+
+/// The negative of each number.
+fn negated(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.negated xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(F::new(0.0) - x);
+    }
+    out
+}
+
+/// 2 to the power of each number.
+fn powers(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.power xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(exp(F::new(0.6931471805599453) * x));
+    }
+    out
+}
+
+/// The negative of how many cuts set each row apart, as a part of what is usual.
+fn rarities(forest: &Forest, rows: &[Vec<F>], threads: usize) -> Vec<F>
+    ensures { result ≡ map (specs.rarity forest.now) rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    negated(&forest.numbers(rows, threads))
+}
+
+/// The line of a forest. Only `Rarest` needs to look at the rows.
+fn isolation_bar(way: Line, forest: &Forest, rows: &[Vec<F>], threads: usize) -> Bar
+    ensures { result ≡ specs.bar_for way specs.usual (map (specs.rarity forest.now) rows.now) }
+    total_if { 2 < this-call.lock_limit }
+{
+    match way {
+        Line::Usual => bar_for(Line::Usual, F::new(-1.0), &[]),
+        Line::Rarest(most) => bar_for(Line::Rarest(most), F::new(-1.0), &rarities(forest, rows, threads)),
+    }
+}
+
+impl IsolationForest {
+    /// The forest for these rows. It is `None` without rows, without trees, or if the trees get no rows.
+    pub fn fit(&self, rows: &[Vec<F>], width: usize) -> Option<Isolated>
+        ensures { result ≡ specs.isolated self.now rows.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let size = if self.sample < rows.len() { self.sample } else { rows.len() };
+        if size == 0 || self.trees == 0 {
+            return None;
+        }
+        let cols = columns(rows, width);
+        let job = Growing { cols: &cols, rows: rows.len(), size, depth: depth_for(size), whole: cuts_for(size), seed: self.seed };
+        let trees = parallel::run(&job, self.trees, self.threads);
+        let forest = Forest { base: F::new(0.0), slots: 1, trees };
+        let bar = isolation_bar(self.line, &forest, rows, self.threads);
+        Some(Isolated { forest, bar, threads: self.threads })
+    }
+}
+
+impl Isolated {
+    /// How rare each row is, from 0 to 1. About a half is usual, and more is rare. scikit-learn's `score_samples` is the
+    /// negative of this.
+    pub fn scores(&self, rows: &[Vec<F>]) -> Vec<F>
+        ensures { result ≡ map (specs.isolation_score self.now.forest) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        powers(&rarities(&self.forest, rows, self.threads))
+    }
+}
+
+/// Whether each row is an outlier.
+impl Predictor for Isolated {
+    type Item = F;
+    type Answer = bool;
+
+    ghost answer = { λ it row. specs.is_over it.bar (specs.rarity it.forest row) };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<bool>
+        total_if { 2 < this-call.lock_limit }
+    {
+        all_over(&self.bar, &rarities(&self.forest, rows, self.threads))
+    }
+}
+
+// ---- Local outlier factors
+
+/// The first `k` places other than a row's own.
+fn others(near: &[usize], own: usize, k: usize) -> Vec<usize>
+    ensures { result ≡ specs.others own k near.now }
+{
+    let mut out = Vec::with_capacity(k);
+    let mut left = k;
+    for &at in near {
+        if 0 < left {
+            if at != own {
+                out.push(at);
+                left -= 1;
+            }
+        }
+    }
+    out
+}
+
+/// `others` for each row.
+fn all_others(near: &[Vec<usize>], k: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ specs.all_others near.now k }
+{
+    let mut out = Vec::with_capacity(near.len());
+    let mut i = 0;
+    while i < near.len() {
+        out.push(others(order_at(near, i), i, k));
+        i += 1;
+    }
+    out
+}
+
+/// How far a row is from some others.
+fn gaps_to(rows: &[Vec<F>], row: &[F], near: &[usize]) -> Vec<F>
+    ensures { result ≡ map (specs.gap_to rows.now row.now) near.now }
+{
+    let mut out = Vec::with_capacity(near.len());
+    for &at in near {
+        out.push(squared_distance(row, line(rows, at)).sqrt());
+    }
+    out
+}
+
+/// `gaps_to` for each point and its neighbors.
+fn all_gaps(rows: &[Vec<F>], points: &[Vec<F>], near: &[Vec<usize>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_gaps rows.now points.now near.now }
+{
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while i < points.len() {
+        out.push(gaps_to(rows, line(points, i), order_at(near, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The last item of each line.
+fn lasts(gaps: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map specs.last_item gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    for some in gaps {
+        out.push(item(some, some.len().saturating_sub(1)));
+    }
+    out
+}
+
+/// How far a row is from its neighbors, where none counts as nearer than its own farthest neighbor is from it.
+fn reaches(gaps: &[F], near: &[usize], ends: &[F]) -> Vec<F>
+    ensures { result ≡ specs.reaches gaps.now near.now ends.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    let mut i = 0;
+    while i < gaps.len() {
+        let (gap, end) = (item(gaps, i), item(ends, label_at(near, i)));
+        out.push(if gap < end { end } else { gap });
+        i += 1;
+    }
+    out
+}
+
+/// How dense the rows are around one. The small number is for a row whose neighbors are all the same.
+fn density(reaches: &[F]) -> F
+    ensures { result ≡ specs.density reaches.now }
+{
+    F::new(1.0) / (mean(reaches) + F::new(1e-10))
+}
+
+fn density_of(gaps: &[F], near: &[usize], ends: &[F]) -> F
+    ensures { result ≡ specs.density_of gaps.now near.now ends.now }
+{
+    density(&reaches(gaps, near, ends))
+}
+
+fn densities(gaps: &[Vec<F>], near: &[Vec<usize>], ends: &[F]) -> Vec<F>
+    ensures { result ≡ specs.densities gaps.now near.now ends.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    let mut i = 0;
+    while i < gaps.len() {
+        out.push(density_of(line(gaps, i), order_at(near, i), ends));
+        i += 1;
+    }
+    out
+}
+
+/// How much denser the rows are around the neighbors than around the row itself.
+fn factor_of(own: F, near: &[usize], densities: &[F]) -> F
+    ensures { result ≡ specs.factor_of own near.now densities.now }
+{
+    mean(&items_at(densities, near)) / own
+}
+
+fn factors(own: &[F], near: &[Vec<usize>], densities: &[F]) -> Vec<F>
+    ensures { result ≡ specs.factors own.now near.now densities.now }
+{
+    let mut out = Vec::with_capacity(own.len());
+    let mut i = 0;
+    while i < own.len() {
+        out.push(factor_of(item(own, i), order_at(near, i), densities));
+        i += 1;
+    }
+    out
+}
+
+/// `LocalOutlierFactor`: rows around which it is less dense than around their neighbors are rare.
+#[derive(Clone, Copy)]
+pub struct LocalOutlierFactor {
+    /// How many neighbors to look at. If there are fewer other rows, it is all of them.
+    pub k: usize,
+    pub line: Line,
+    pub threads: usize,
+}
+
+/// The rows, and how rare each of them is.
+#[derive(Drop)]
+pub struct Local {
+    pub rows: Vec<Vec<F>>,
+    /// How far each row is from its last neighbor.
+    pub ends: Vec<F>,
+    pub densities: Vec<F>,
+    /// The factor of each row: about 1 is usual, and more is rare. This is the negative of `negative_outlier_factor_`.
+    pub factors: Vec<F>,
+    pub bar: Bar,
+    pub k: usize,
+    pub threads: usize,
+}
+
+fn all_copied(rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(copied(row));
+    }
+    out
+}
+
+/// How many neighbors there can be.
+fn useful(k: usize, rows: usize) -> usize
+    ensures { result ≡ specs.useful k rows }
+{
+    let most = rows.saturating_sub(1);
+    if k == 0 {
+        1
+    } else if most < k {
+        most
+    } else {
+        k
+    }
+}
+
+impl LocalOutlierFactor {
+    /// How rare each row is among the others. It is `None` for fewer than two rows.
+    pub fn fit(&self, rows: &[Vec<F>]) -> Option<Local>
+        ensures { result ≡ specs.local self.now rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.len() < 2 {
+            return None;
+        }
+        let k = useful(self.k, rows.len());
+        // Each row is its own neighbor too, so it takes one more.
+        let near = all_others(&nearby::nearest_all(rows, rows, k.saturating_add(1), self.threads), k);
+        let gaps = all_gaps(rows, rows, &near);
+        let ends = lasts(&gaps);
+        let densities = densities(&gaps, &near, &ends);
+        let factors = factors(&densities, &near, &densities);
+        let bar = bar_for(self.line, F::new(1.5), &factors);
+        Some(Local { rows: all_copied(rows), ends, densities, factors, bar, k, threads: self.threads })
+    }
+}
+
+impl Local {
+    /// The factors of new rows, which don't count as neighbors: the negative of `score_samples` with `novelty`.
+    ///
+    /// A row that was learned from is new here too. So it has itself as a neighbor, and another factor than in `factors`.
+    pub fn factors_of(&self, points: &[Vec<F>]) -> Vec<F>
+        ensures { result ≡ specs.factors_of self.now points.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let near = nearby::nearest_all(&self.rows, points, self.k, self.threads);
+        let own = densities(&all_gaps(&self.rows, points, &near), &near, &self.ends);
+        factors(&own, &near, &self.densities)
+    }
+
+    /// Whether each of the rows that were learned from is an outlier: `fit_predict`.
+    pub fn found(&self) -> Vec<bool>
+        ensures { result ≡ map (specs.is_over self.now.bar) self.now.factors }
+    {
+        all_over(&self.bar, &self.factors)
+    }
+
+    /// Whether each new row is an outlier: `predict` with `novelty`.
+    pub fn found_new(&self, points: &[Vec<F>]) -> Vec<bool>
+        ensures { result ≡ map (specs.is_over self.now.bar) (specs.factors_of self.now points.now) }
+        total_if { 2 < this-call.lock_limit }
+    {
+        all_over(&self.bar, &self.factors_of(points))
+    }
+}

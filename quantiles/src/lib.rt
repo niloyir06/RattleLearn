@@ -1,0 +1,592 @@
+//! Lines that a given share of the targets lies below, as scikit-learn's `QuantileRegressor`.
+//!
+//! Such a line minimizes the distances of the targets, where those above it count `quantile` times and those below it 1 less
+//! `quantile` times. Think of each target as pulling at the line: with some force between these two if it is on the line, and
+//! else with all that it has. The line is the best one if the pulls are in balance.
+//!
+//! Finding it is a linear program. This is Mehrotra's interior point method, as Portnoy and Koenker use it for quantiles.
+//! It takes some 10 to 15 rounds, however many rows there are. The pulls that it finds along with the line prove how good
+//! that is: no line is better by more than the distances less what the pulls hold. This is computed anew from the rows
+//! before a line is returned, and so is the balance of the pulls.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{copied, inverse, is_flat, line, plus, plus_scaled, product, times, zeros};
+use batches::{BLOCK, all_added, all_products, block_count, rows_part, sums_along};
+use linear::{Linear, constant, front, grown, scores};
+use math::{F, count, dot, item, part, sum};
+use model::{Estimator, Predictor, Weighted};
+use neighbors::items_at;
+use parallel::Job;
+use weighing::usable;
+
+/// `QuantileRegressor`.
+///
+/// It minimizes the mean loss of the rows plus `alpha` times the sum of the weights' sizes. The intercept has no penalty.
+///
+/// There is no model if after `rounds` rounds it isn't sure that no line is better by more than `tolerance` times the loss of
+/// a level line at the mean, with pulls whose balance is off by at most `tolerance` times what they could be, or if there
+/// isn't one target for each row. So there is none without a penalty (`alpha`) if there are more columns than rows, since all
+/// targets can then be met in many ways.
+#[derive(Clone, Copy)]
+pub struct QuantileRegressor {
+    /// Which share of the targets should be below the line: more than 0 and less than 1.
+    pub quantile: F,
+    pub alpha: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// Answers with a line's height.
+#[derive(Drop)]
+pub struct QuantileLine {
+    pub line: Linear,
+}
+
+impl Predictor for QuantileLine {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. specs.prediction it.line.weights it.line.intercept row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        self.line.predict_all(rows)
+    }
+}
+
+/// What a fit is about, but for the rows. A penalty for a weight is like a target of 0 for a row with a 1 in the weight's
+/// column and zeros elsewhere. So after the rows there are `more` of these, as many as there are weights or none.
+#[derive(Drop)]
+struct Frame {
+    width: usize,
+    more: usize,
+    targets: Vec<F>,
+    /// The least and the greatest pull of each target.
+    lows: Vec<F>,
+    highs: Vec<F>,
+    threads: usize,
+}
+
+/// A line, the pull of each target, and how far each is above the line and below it.
+#[derive(Drop)]
+struct Place {
+    weights: Vec<F>,
+    pulls: Vec<F>,
+    /// How far each pull is from its greatest value, and from its least one. That is almost 0 for most in the end, so rounding
+    /// would lose it if it weren't kept.
+    ups: Vec<F>,
+    downs: Vec<F>,
+    above: Vec<F>,
+    below: Vec<F>,
+}
+
+// ---- Lists of numbers
+
+fn followed(xs: Vec<F>, ys: &[F]) -> Vec<F>
+    ensures { result ≡ xs ++ ys.now }
+{
+    let mut out = xs;
+    for &y in ys {
+        out.push(y);
+    }
+    out
+}
+
+fn less(xs: &[F], ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.less xs.now ys.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        out.push(item(xs, i) - item(ys, i));
+        i += 1;
+    }
+    out
+}
+
+fn sizes(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.abs xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x.abs());
+    }
+    out
+}
+
+/// The least of some numbers.
+fn least(first: F, xs: &[F]) -> F
+    ensures { result ≡ specs.least first xs.now }
+{
+    let mut best = first;
+    for &x in xs {
+        best = if x < best { x } else { best };
+    }
+    best
+}
+
+// ---- The rows
+
+/// The line's height at each row, and then its weights, for the penalties.
+fn heights(frame: &Frame, rows: &[Vec<F>], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.heights frame.now rows.now weights.now }
+{
+    followed(scores(rows, weights, frame.width), &front(weights, frame.more))
+}
+
+/// What some pulls add up to along each weight, and then along the intercept.
+fn balance(frame: &Frame, rows: &[Vec<F>], pulls: &[F]) -> Vec<F>
+    ensures { result ≡ specs.balance frame.now rows.now pulls.now }
+{
+    let end = rows.len().wrapping_add(frame.more);
+    plus(&sums_along(rows, frame.width, part(pulls, 0, rows.len())), part(pulls, rows.len(), end))
+}
+
+#[derive(Drop)]
+struct Products<'a> {
+    rows: &'a [Vec<F>],
+    width: usize,
+    factors: &'a [F],
+}
+
+impl Job for Products<'_> {
+    type Out = Vec<Vec<F>>;
+
+    ghost made = { λ it b. specs.products_at it.rows.now it.width it.factors.now b };
+
+    #[partial]
+    fn make(&self, b: usize) -> Vec<Vec<F>> {
+        let start = b.wrapping_mul(BLOCK);
+        let end = start.wrapping_add(BLOCK);
+        all_products(rows_part(self.rows, start, end), self.width, part(self.factors, start, end))
+    }
+}
+
+/// What to add on the diagonal: the factors of the penalties, and so little more that it only matters if a column depends on
+/// others. Then the matrix would have no inverse, though there are lines.
+fn firm(products: &[Vec<F>], factors: &[F]) -> Vec<F>
+    ensures { result ≡ specs.firm products.now factors.now }
+{
+    let mut out = Vec::with_capacity(products.len());
+    let mut j = 0;
+    while j < products.len() {
+        out.push(item(factors, j) + (item(line(products, j), j) * F::new(1e-12) + F::new(1e-300)));
+        j += 1;
+    }
+    out
+}
+
+/// The inverse of the products of each two columns, where each row counts by its factor.
+fn inverse_by(frame: &Frame, rows: &[Vec<F>], factors: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.inverse_by frame.now rows.now factors.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let job = Products { rows, width: frame.width, factors: part(factors, 0, rows.len()) };
+    let all = all_added(parallel::run(&job, block_count(rows.len()), frame.threads), frame.width.wrapping_add(1));
+    inverse(&all, &firm(&all, part(factors, rows.len(), rows.len().wrapping_add(frame.more))))
+}
+
+// ---- One round
+
+/// How the distances and pulls are at a place.
+#[derive(Drop)]
+struct Rooms {
+    /// How far each target is from the line.
+    gaps: Vec<F>,
+    /// How much each pull changes with the distance.
+    factors: Vec<F>,
+    inverse: Vec<Vec<F>>,
+}
+
+fn factors(above: &[F], below: &[F], ups: &[F], downs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.factors above.now below.now ups.now downs.now }
+{
+    let mut out = Vec::with_capacity(ups.len());
+    let mut i = 0;
+    while i < ups.len() {
+        out.push(F::new(1.0) / (item(above, i) / item(ups, i) + item(below, i) / item(downs, i)));
+        i += 1;
+    }
+    out
+}
+
+fn rooms(frame: &Frame, rows: &[Vec<F>], place: &Place) -> Rooms
+    ensures { result ≡ specs.rooms frame.now rows.now place.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let factors = factors(&place.above, &place.below, &place.ups, &place.downs);
+    let inverse = inverse_by(frame, rows, &factors);
+    Rooms { gaps: less(&frame.targets, &heights(frame, rows, &place.weights)), factors, inverse }
+}
+
+/// How far each distance should be from the line, so that its product with the room of its pull becomes `goal` less `cross`.
+fn aims(goal: F, cross: &[F], rooms: &[F]) -> Vec<F>
+    ensures { result ≡ specs.aims goal cross.now rooms.now }
+{
+    let mut out = Vec::with_capacity(rooms.len());
+    let mut i = 0;
+    while i < rooms.len() {
+        out.push((goal - item(cross, i)) / item(rooms, i));
+        i += 1;
+    }
+    out
+}
+
+/// How a distance changes when its room gets smaller by `steps`.
+fn turns(aims: &[F], distances: &[F], rooms: &[F], steps: &[F]) -> Vec<F>
+    ensures { result ≡ specs.turns aims.now distances.now rooms.now steps.now }
+{
+    let mut out = Vec::with_capacity(aims.len());
+    let mut i = 0;
+    while i < aims.len() {
+        out.push(item(aims, i) - item(distances, i) + item(distances, i) / item(rooms, i) * item(steps, i));
+        i += 1;
+    }
+    out
+}
+
+/// Where Newton's method goes, so that all products of distances and rooms become `goal`, less what `over` and `under` say.
+fn direction(frame: &Frame, rows: &[Vec<F>], place: &Place, rooms: &Rooms, goal: F, over: &[F], under: &[F]) -> Place
+    ensures { result ≡ specs.direction frame.now rows.now place.now rooms.now goal over.now under.now }
+{
+    let high = aims(goal, over, &place.ups);
+    let low = aims(goal, under, &place.downs);
+    let missing = plus(&less(&rooms.gaps, &high), &low);
+    let weights = product(&rooms.inverse, &balance(frame, rows, &plus(&place.pulls, &times(&missing, &rooms.factors))));
+    let pulls = times(&less(&missing, &heights(frame, rows, &weights)), &rooms.factors);
+    let ups = grown(F::new(-1.0), &pulls);
+    let above = turns(&high, &place.above, &place.ups, &pulls);
+    let below = turns(&low, &place.below, &place.downs, &ups);
+    Place { weights, downs: copied(&pulls), pulls, ups, above, below }
+}
+
+/// How much of a step keeps each number above 0.
+fn limits(xs: &[F], steps: &[F]) -> Vec<F>
+    ensures { result ≡ specs.limits xs.now steps.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        let step = item(steps, i);
+        out.push(if step < F::new(0.0) { F::new(0.9995) * (item(xs, i) / (F::new(0.0) - step)) } else { F::new(1.0) });
+        i += 1;
+    }
+    out
+}
+
+/// How much of a step keeps all numbers of two lists above 0.
+fn reach(xs: &[F], steps: &[F], ys: &[F], others: &[F]) -> F
+    ensures { result ≡ specs.reach xs.now steps.now ys.now others.now }
+{
+    least(least(1.0, &limits(xs, steps)), &limits(ys, others))
+}
+
+/// The pulls, but none stronger than its target has. Rounding can make one so.
+fn within(frame: &Frame, pulls: &[F]) -> Vec<F>
+    ensures { result ≡ specs.within frame.now pulls.now }
+{
+    let mut out = Vec::with_capacity(pulls.len());
+    let mut i = 0;
+    while i < pulls.len() {
+        out.push(held(item(&frame.lows, i), item(&frame.highs, i), item(pulls, i)));
+        i += 1;
+    }
+    out
+}
+
+fn held(low: F, high: F, x: F) -> F
+    ensures { result ≡ specs.held low high x }
+{
+    if high < x {
+        high
+    } else if x < low {
+        low
+    } else {
+        x
+    }
+}
+
+/// The place after a step, of which the pulls take the part `pulling` and the line the part `moving`.
+fn moved(frame: &Frame, place: &Place, step: &Place, pulling: F, moving: F) -> Place
+    ensures { result ≡ specs.moved frame.now place.now step.now pulling moving }
+{
+    Place {
+        weights: plus_scaled(&place.weights, moving, &step.weights),
+        pulls: within(frame, &plus_scaled(&place.pulls, pulling, &step.pulls)),
+        ups: plus_scaled(&place.ups, pulling, &step.ups),
+        downs: plus_scaled(&place.downs, pulling, &step.downs),
+        above: plus_scaled(&place.above, moving, &step.above),
+        below: plus_scaled(&place.below, moving, &step.below),
+    }
+}
+
+/// As much of a step as leaves all pulls and distances within their bounds.
+fn followed_step(frame: &Frame, place: &Place, step: &Place) -> Place
+    ensures { result ≡ specs.followed_step frame.now place.now step.now }
+{
+    let pulling = reach(&place.ups, &step.ups, &place.downs, &step.downs);
+    moved(frame, place, step, pulling, reach(&place.above, &step.above, &place.below, &step.below))
+}
+
+/// The sum of the products of distances and rooms.
+fn slack(place: &Place) -> F
+    ensures { result ≡ specs.slack place.now }
+{
+    dot(&place.above, &place.ups) + dot(&place.below, &place.downs)
+}
+
+/// What the products should become, by how much a step that aims for 0 would leave.
+fn goal_for(left: F, before: F, size: usize) -> F
+    ensures { result ≡ specs.goal_for left before size }
+{
+    let share = left / before;
+    share * share * share * before / (F::new(2.0) * count(size))
+}
+
+/// The next place. The first step only shows how far one gets, and by how much the products miss their goal because both
+/// factors change.
+fn advanced(frame: &Frame, rows: &[Vec<F>], place: &Place) -> Place
+    ensures { result ≡ specs.advanced frame.now rows.now place.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let rooms = rooms(frame, rows, place);
+    let none = zeros(place.pulls.len());
+    let first = direction(frame, rows, place, &rooms, F::new(0.0), &none, &none);
+    let left = slack(&followed_step(frame, place, &first));
+    let goal = goal_for(left, slack(place), place.pulls.len());
+    let over = times(&first.above, &first.ups);
+    let under = times(&first.below, &first.downs);
+    let second = direction(frame, rows, place, &rooms, goal, &over, &under);
+    followed_step(frame, place, &second)
+}
+
+// ---- The proof that a line is good
+
+/// What the distances cost.
+fn costs(frame: &Frame, gaps: &[F]) -> Vec<F>
+    ensures { result ≡ specs.costs frame.now gaps.now }
+{
+    let mut out = Vec::with_capacity(gaps.len());
+    let mut i = 0;
+    while i < gaps.len() {
+        let gap = item(gaps, i);
+        out.push(if F::new(0.0) < gap { item(&frame.highs, i) * gap } else { item(&frame.lows, i) * gap });
+        i += 1;
+    }
+    out
+}
+
+fn loss(frame: &Frame, rows: &[Vec<F>], weights: &[F]) -> F
+    ensures { result ≡ specs.loss frame.now rows.now weights.now }
+{
+    sum(&costs(frame, &less(&frame.targets, &heights(frame, rows, weights))))
+}
+
+/// Whether each pull is one that its target can have.
+fn all_possible(frame: &Frame, pulls: &[F]) -> bool
+    ensures { result ≡ specs.all_possible frame.now pulls.now }
+{
+    let ups = less(&frame.highs, pulls);
+    let downs = less(pulls, &frame.lows);
+    (F::new(0.0) <= least(0.0, &ups)) & (F::new(0.0) <= least(0.0, &downs))
+}
+
+/// By how much another line may be better, as far as its weights aren't larger. For any line, the loss is at least what the
+/// pulls hold: the sum of each target's product with its pull, up to how much the pulls are out of balance.
+fn doubt(frame: &Frame, rows: &[Vec<F>], weights: &[F], pulls: &[F]) -> F
+    ensures { result ≡ specs.doubt frame.now rows.now weights.now pulls.now }
+{
+    let held = dot(pulls, &frame.targets) - dot(&sizes(&balance(frame, rows, pulls)), &sizes(weights));
+    loss(frame, rows, weights) - held
+}
+
+/// How far the proof has to go.
+#[derive(Drop)]
+struct Bounds {
+    doubt: F,
+    /// For each weight and the intercept, how much the pulls may be out of balance.
+    balance: Vec<F>,
+}
+
+fn all_sizes(rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.sizes rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(sizes(row));
+    }
+    out
+}
+
+/// The tolerance times the loss at some weights, and times all that the targets could pull along each column.
+fn bounds(frame: &Frame, rows: &[Vec<F>], weights: &[F], tolerance: F) -> Bounds
+    ensures { result ≡ specs.bounds frame.now rows.now weights.now tolerance }
+{
+    let ranges = less(&frame.highs, &frame.lows);
+    let most = sums_along(&all_sizes(rows), frame.width, part(&ranges, 0, rows.len()));
+    Bounds { doubt: tolerance * loss(frame, rows, weights), balance: grown(tolerance, &most) }
+}
+
+fn is_sure(frame: &Frame, rows: &[Vec<F>], bounds: &Bounds, place: &Place) -> bool
+    ensures { result ≡ specs.is_sure frame.now rows.now bounds.now place.now }
+{
+    let is_good = (doubt(frame, rows, &place.weights, &place.pulls) <= bounds.doubt) & all_possible(frame, &place.pulls);
+    is_good & is_flat(&balance(frame, rows, &place.pulls), &bounds.balance)
+}
+
+/// Goes on from a place until it is sure enough that the line is good, for at most `rounds` rounds.
+fn settle(frame: &Frame, rows: &[Vec<F>], start: Place, bounds: &Bounds, rounds: usize) -> Option<Place>
+    ensures { result ≡ specs.settle frame.now rows.now bounds.now rounds start }
+    ensures sure { (found : _) → result ≡ Some found → specs.Sure frame.now rows.now bounds.now found }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut place = start;
+    let mut left = rounds;
+    while 0 < left {
+        if is_sure(frame, rows, bounds, &place) {
+            return Some(place);
+        }
+        place = advanced(frame, rows, &place);
+        left -= 1;
+    }
+    None
+}
+
+// ---- The model
+
+/// The places of the rows that count.
+fn places(shares: &[F]) -> Vec<usize>
+    ensures { result ≡ specs.places 0 shares.now }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    for &share in shares {
+        if F::new(0.0) < share {
+            out.push(i);
+        }
+        i = i.wrapping_add(1);
+    }
+    out
+}
+
+fn lines_at(rows: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.line_at rows.now) places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(copied(line(rows, place)));
+    }
+    out
+}
+
+/// A level line at the mean, where no target pulls.
+fn start(frame: &Frame, rows: &[Vec<F>], mean: F) -> Place
+    ensures { result ≡ specs.start frame.now rows.now mean }
+{
+    let mut weights = constant(0.0, frame.width);
+    weights.push(mean);
+    let gaps = less(&frame.targets, &heights(frame, rows, &weights));
+    let some = sum(&sizes(&gaps)) / count(rows.len());
+    let above = aboves(some, &gaps);
+    let below = aboves(some, &grown(F::new(-1.0), &gaps));
+    let downs = grown(F::new(-1.0), &frame.lows);
+    Place { weights, pulls: zeros(gaps.len()), ups: copied(&frame.highs), downs, above, below }
+}
+
+/// Each number, or 0 if it is below that, and `some` more.
+fn aboves(some: F, xs: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.above some) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(if F::new(0.0) < x { x + some } else { some });
+    }
+    out
+}
+
+/// How many threads to use. Little work isn't worth one.
+fn work_threads(threads: usize, size: usize) -> usize
+    ensures { result ≡ specs.work_threads threads size }
+{
+    let most = 1 + size / 2048;
+    if most < threads { most } else { threads }
+}
+
+impl QuantileRegressor {
+    fn frame(&self, targets: &[F], shares: &[F], width: usize) -> Frame
+        ensures { result ≡ specs.frame self.now targets.now shares.now width }
+    {
+        let cost = self.alpha * sum(shares);
+        let more = if cost == F::new(0.0) { 0 } else { width };
+        Frame {
+            width,
+            more,
+            targets: followed(copied(targets), &zeros(more)),
+            lows: followed(grown(self.quantile - F::new(1.0), shares), &constant(F::new(0.0) - cost, more)),
+            highs: followed(grown(self.quantile, shares), &constant(cost, more)),
+            threads: work_threads(self.threads, targets.len()),
+        }
+    }
+
+    /// All rows have to count.
+    fn fit_all(&self, rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize) -> Option<QuantileLine>
+        ensures { result ≡ specs.fit_all self.now rows.now targets.now shares.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let frame = self.frame(targets, shares, width);
+        let first = start(&frame, rows, dot(shares, targets) / sum(shares));
+        let bounds = bounds(&frame, rows, &first.weights, self.tolerance);
+        match settle(&frame, rows, first, &bounds, self.rounds) {
+            None => None,
+            Some(found) => Some(QuantileLine { line: Linear { weights: front(&found.weights, width), intercept: item(&found.weights, width) } }),
+        }
+    }
+
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], shares: &[F], width: usize) -> Option<QuantileLine>
+        ensures { result ≡ specs.fit_by self.now rows.now targets.now shares.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if targets.len() != rows.len() {
+            return None;
+        }
+        let places = places(shares);
+        if places.len() == rows.len() {
+            return self.fit_all(rows, targets, shares, width);
+        }
+        self.fit_all(&lines_at(rows, &places), &items_at(targets, &places), &items_at(shares, &places), width)
+    }
+}
+
+impl Estimator for QuantileRegressor {
+    type Item = F;
+    type Target = F;
+    type Model = QuantileLine;
+
+    ghost learned = { λ it rows targets width. specs.fit_by it rows targets (specs.constant specs.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<QuantileLine>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &constant(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for QuantileRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (specs.usable weights (length targets)) (specs.fit_by it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<QuantileLine>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, weights, width)
+    }
+}

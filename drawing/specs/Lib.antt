@@ -1,0 +1,122 @@
+-- Settings at random, and searches with rounds.
+
+pub mod Steps
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.drawing.types use Halving, Range, Round
+from Rattle.math.specs use exp, item, ln
+from Rattle.neighbors.specs use label_at
+from Rattle.random.specs use below, step, uniform
+from Rattle.selection.specs use order
+from Rattle.splits.specs use again, capped, gathered, range
+from Rattle.tuning.specs use best_of, is_better, mean_of
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use Float, binary64, canonical_nan
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Settings at random
+
+abbrev pub between : (low high share : Float) → Float
+between low high share = add binary64 low (mul binary64 (sub binary64 high low) share)
+
+abbrev pub placed : Range → (share : Float) → Float
+placed (Range.Even low high) share = between low high share
+placed (Range.Log low high) share = exp (between (ln low) (ln high) share)
+
+abbrev pub draw : Range → List ℕ → Float × List ℕ
+draw range words = (placed range (uniform words), step (step words))
+
+abbrev pub draws : Range → (count : ℕ) → List ℕ → List Float × List ℕ
+draws range count words = again (draw range) count words
+
+abbrev pub whole_draw : (low high : ℕ) → List ℕ → ℕ × List ℕ
+whole_draw low high words = (capped (low + (below (capped (high - low + 1)) words).0), (below (capped (high - low + 1)) words).1)
+
+abbrev pub whole_draws : (low high count : ℕ) → List ℕ → List ℕ × List ℕ
+whole_draws low high count words = again (whole_draw low high) count words
+
+abbrev pub first : (count : ℕ) → List ℕ → List ℕ
+first count [] = []
+first zero (_ ∷ _) = []
+first (suc count) (x ∷ xs) = x ∷ first count xs
+
+abbrev pub picks : (size count : ℕ) → List ℕ → List ℕ × List ℕ
+picks size count words = (first count (order size words).0, (order size words).1)
+
+abbrev pub sampled : {A : Type 0} → (items : List A) → (count : ℕ) → List ℕ → List A × List ℕ
+sampled items count words = (gathered items (picks (length items) count words).0, (picks (length items) count words).1)
+
+-- ---- Fewer candidates on more rows
+
+-- Whether the score at place `i` goes before the one at place `at`, which is `own`.
+abbrev pub goes_before : Bool → (own : Float) → (at i : ℕ) → (mean : Float) → Bool
+goes_before is_loss own at i mean = is_better is_loss mean own || (ltb i at && not (is_better is_loss own mean))
+
+-- How many go before it, of the scores from place `i` on.
+abbrev pub rank_from : Bool → (own : Float) → (at i : ℕ) → List Float → ℕ
+rank_from is_loss own at i [] = 0
+rank_from is_loss own at i (mean ∷ means) = cond (goes_before is_loss own at i mean) 1 0 + rank_from is_loss own at (i + 1) means
+
+abbrev pub rank : Bool → List Float → (at : ℕ) → ℕ
+rank is_loss means at = rank_from is_loss (item at means) at 0 means
+
+-- The places from place `i` on whose scores are among the `most` best.
+abbrev pub kept_from : Bool → (means : List Float) → (most i : ℕ) → List ℕ → List ℕ
+kept_from is_loss means most i [] = []
+kept_from is_loss means most i (place ∷ places) =
+  cond (ltb (rank is_loss means i) most) [ place ] [] ++ kept_from is_loss means most (i + 1) places
+
+abbrev pub share_of : (factor size : ℕ) → ℕ
+share_of factor size = cond (eqb factor 0) 0 (size / factor + cond (eqb (size % factor) 0) 0 1)
+
+abbrev pub kept : Bool → (factor : ℕ) → Round → List ℕ
+kept is_loss factor round = kept_from is_loss round.means (share_of factor (length round.places)) 0 round.places
+
+abbrev pub or_nan : {E : Type 0} → (mean : E → Float) → Option E → Float
+or_nan mean none = canonical_nan
+or_nan mean (some candidate) = mean candidate
+
+abbrev pub mean_at : {E : Type 0} → (mean : E → Float) → (candidates : List E) → (place : ℕ) → Float
+mean_at mean candidates place = or_nan mean (get_elem? candidates place)
+
+-- The mean scores of some candidates on some rows.
+abbrev pub means_on : {E Item Target M : Type 0} → (learned : E → List (List Item) → List Target → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → ℕ → (folds : List ℕ) → (count : ℕ) → (candidates : List E) → (order : List ℕ) → (size : ℕ) → (places : List ℕ) → List Float
+means_on learned answer worth rows targets width folds count candidates order size places =
+  map (mean_at (mean_of learned answer worth (gathered rows (first size order)) (gathered targets (first size order)) width (gathered folds (first size order)) count)
+    candidates) places
+
+abbrev pub no_more : (size all : ℕ) → ℕ
+no_more size all = cond (ltb size all) size all
+
+abbrev pub round_of : (means : ℕ → List ℕ → List Float) → (all size : ℕ) → List ℕ → Round
+round_of means all size places = record { size = no_more size all; places = places; means = means size places }
+
+abbrev pub is_last : (all size : ℕ) → (places : List ℕ) → Bool
+is_last all size places = leb (length places) 1 || leb all size
+
+-- At most `left` more rounds, where `all` is the number of rows.
+abbrev pub rounds_from : (means : ℕ → List ℕ → List Float) → Bool → (all factor left size : ℕ) → List ℕ → List Round
+rounds_from means is_loss all factor zero size places = []
+rounds_from means is_loss all factor (suc left) size places =
+  round_of means all size places
+    ∷ cond (is_last all size places) []
+        (rounds_from means is_loss all factor left (capped (size * factor)) (kept is_loss factor (round_of means all size places)))
+
+abbrev pub at_least : (least n : ℕ) → ℕ
+at_least least n = cond (ltb n least) least n
+
+abbrev pub rounds : (means : ℕ → List ℕ → List Float) → Bool → (candidates all : ℕ) → Halving → List Round
+rounds means is_loss candidates all plan = rounds_from means is_loss all (at_least 2 plan.factor) 65 (at_least 1 plan.least) (range 0 candidates)
+
+abbrev pub winner_after : Bool → (best : ℕ) → List Round → ℕ
+winner_after is_loss best [] = best
+winner_after is_loss best (round ∷ rounds) = winner_after is_loss (label_at (best_of is_loss round.means) round.places) rounds
+
+abbrev pub winner : Bool → List Round → ℕ
+winner is_loss rounds = winner_after is_loss 0 rounds

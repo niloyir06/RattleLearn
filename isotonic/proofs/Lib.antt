@@ -1,0 +1,64 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.isotonic.crate.needs use impl-Predictor-for-Curve-predict_all-returns-goal, level_at-returns-goal, pooled-loop-k-preserved-goal, totals-loop-i-preserved-goal
+use Rattle.isotonic.specs as specs
+from Rattle.isotonic.types use Level
+from Rattle.math.specs use zero
+from Rattle.isotonic.specs.Steps use added_next, level_found, level_past, pooled_next
+from Rattle.model.specs use map_twice
+from RattleGenerated.Prelude use inl, inr, length, ◌≡◌, ℕ
+from RattleIeee.Arithmetic use add, div
+from RattleIeee.Compare use lt
+from RattleIeee.Float use binary64
+from native.List use get_elem?, set, set_of_length-le
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub level_at-returns {𝓁} : level_at-returns-goal {𝓁}
+level_at-returns known = elim known.if-i-len.branch [
+      inl way ↦ way.value-is ∙ level_found known.args.levels.now known.args.i way.element-levels.is
+    | inr way ↦ way.value-is ∙ sym (level_past known.args.levels.now known.args.i (grind only (way.if-i-len.is, known.len.ensures.value)))
+    ]
+
+pub impl-Predictor-for-Curve-predict_all-returns {𝓁} : impl-Predictor-for-Curve-predict_all-returns-goal {𝓁}
+impl-Predictor-for-Curve-predict_all-returns known =
+  known.heights.ensures.value ∙ ap (map (specs.height known.args.self.now)) (known.deref.ensures.value ∙ known.firsts.ensures.value)
+    ∙ map_twice (specs.item 0) (specs.height known.args.self.now) known.args.rows.now
+
+pub pooled-loop-k-preserved {𝓁} : pooled-loop-k-preserved-goal {𝓁}
+pooled-loop-k-preserved known =
+  let heavy = known.totals-heavy.result in
+  let sums = known.totals-sums.result in
+  let k : ℕ = known.loop-k.k in
+  let out = known.loop-k.out in
+  let key : ℕ = known.element-value.value in
+  let one : Level = specs.point (specs.of_key key) (specs.item k heavy) (specs.item k sums) in
+  let weight : known.item-weight.result ≡ specs.item k heavy = known.item-weight.ensures.value ∙ ap (specs.item k) known.deref-9.ensures.value in
+  let test : lt zero (specs.item k heavy) ≡ lt known.new.result known.item-weight.result = λ i. lt (sym known.new.ensures.value i) (sym weight i) in
+  pooled_next known.levels-keys.result heavy sums k known.k.result key out known.if-new-weight.out _ known.k.is
+    (sym (ap (λ l. get_elem? l k) known.deref-8.ensures.value) ∙ known.element-value.is)
+    (elim known.if-new-weight.branch [
+        inl way ↦ inl (test ∙ way.if-new-weight.is, way.out-is ∙ way.put_behind.ensures.value ∙ (λ i. specs.put_behind (length out) out (record {
+            low = known.of_key-x.ensures.value i;
+            high = known.of_key-x.ensures.value i;
+            value = div binary64 ((way.item.ensures.value ∙ ap (specs.item k) way.deref-then-new-weight.ensures.value) i) (weight i);
+            weight = weight i;
+          })))
+      | inr way ↦ inr (test ∙ way.if-new-weight.is, way.out-is)
+      ]) known.loop-k.invariant
+
+pub totals-loop-i-preserved {𝓁} : totals-loop-i-preserved-goal {𝓁}
+totals-loop-i-preserved known =
+  let out = known.loop-i.out in
+  let labels = known.args.labels.now in
+  let numbers = known.args.numbers.now in
+  added_next labels numbers out known.if-label-len.out _ known.loop-i.i known.i.result known.element-labels.value _ known.total.result known.i.is known.element-labels.is
+    known.element-numbers.is (known.total.is ∙ ap (λ x. add binary64 x known.element-numbers.value) (known.item.ensures.value ∙ ap (specs.item known.element-labels.value) known.deref.ensures.value))
+    (elim known.if-label-len.branch [
+        inl way ↦ way.out-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. set l known.element-labels.value known.total.result) way.deref_mut.ensures.before
+      | inr way ↦ way.out-is ∙ sym (set_of_length-le out known.element-labels.value known.total.result (omega only (way.if-label-len.is, known.len-3.ensures.value)))
+      ]) known.loop-i.invariant

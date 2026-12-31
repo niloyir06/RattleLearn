@@ -1,0 +1,53 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.encoding.crate.needs use fold_tables-loop-fold-preserved-goal, impl-Encoded-change-loop-j-preserved-goal
+use Rattle.encoding.specs as specs
+from Rattle.math.specs.Reading use map_at
+from Rattle.math.specs.Tables use table_push
+from RattleGenerated.Prelude use Some, drop, inl, inr, ℕ, ◌+◌, ◌++◌, ◌≡◌
+from RattleIeee.Float use Float
+from native.List use get_elem?, get_elem?-eq-none
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub fold_tables-loop-fold-preserved {𝓁} : fold_tables-loop-fold-preserved-goal {𝓁}
+fold_tables-loop-fold-preserved known =
+  let codes : List ℕ = known.args.codes.now in
+  let ys : List Float = known.args.ys.now in
+  let count : ℕ = known.args.count in
+  let folds : List ℕ = known.args.folds.now in
+  let made : known.table_of.result ≡ specs.fold_table known.args.smoothing codes ys count folds known.loop-fold.fold =
+    known.table_of.ensures.value
+      ∙ (λ i. specs.table_of known.args.smoothing ((known.deref.ensures.value ∙ known.picked.ensures.value) i)
+          ((known.deref-2.ensures.value ∙ known.picked-2.ensures.value) i) count) in
+  table_push (specs.fold_table known.args.smoothing codes ys count folds) known.loop-fold.out known.borrow-push.new known.loop-fold.fold known.fold.result
+    known.args.most known.table_of.result known.loop-fold-test.is known.fold.is known.push.ensures.value made known.loop-fold.invariant
+
+pub impl-Encoded-change-loop-j-preserved {𝓁} : impl-Encoded-change-loop-j-preserved-goal {𝓁}
+impl-Encoded-change-loop-j-preserved known = λ given.
+  let it = known.args.self.now in
+  let row : List Float = known.args.row.now in
+  let j : ℕ = known.loop-j.j in
+  let encoder = known.element-value.value in
+  let done : List Float = known.loop-j.out in
+  let found : get_elem? it.encoders j ≡ Some encoder = ap (λ l. get_elem? l j) (sym known.deref-encoder.ensures.value) ∙ known.element-value.is in
+  let at_quick : get_elem? known.args.quick.now j ≡ Some (specs.encoder_rises encoder) =
+    ap (λ l. get_elem? l j) given ∙ map_at specs.encoder_rises it.encoders j found in
+  let quick_is : known.if-j-len.value ≡ specs.encoder_rises encoder = elim known.if-j-len.branch [
+      inl way ↦ grind only (way.value-is, way.element-quick.is, at_quick)
+    | inr way ↦ grind only (at_quick, get_elem?-eq-none known.args.quick.now {n = j} (grind only (way.if-j-len.is, known.len-3.ensures.value)))
+    ] in
+  let code : known.code_of-code.result ≡ specs.code_of encoder.values (specs.item j row) =
+    known.code_of-code.ensures.value (quick_is ∙ ap specs.is_rising (sym known.deref.ensures.value))
+      ∙ (λ i. specs.code_of (known.deref.ensures.value i) (known.item.ensures.value i)) in
+  let added : List Float = map (specs.item (specs.code_of encoder.values (specs.item j row))) encoder.tables in
+  let pushed : known.borrow-add_items.new ≡ done ++ added =
+    known.add_items.ensures.value ∙ (λ i. done ++ map (specs.item (code i)) (known.deref-2.ensures.value i)) in
+  (λ i. pushed i ++ specs.encoded (known.j.is i) (drop (known.j.is i) it.encoders) row)
+    ∙ append_assoc done added (specs.encoded (j + 1) (drop (j + 1) it.encoders) row)
+    ∙ sym (ap (λ l. done ++ specs.encoded j l row) (drop_next it.encoders j found)) ∙ known.loop-j.invariant given

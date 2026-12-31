@@ -1,0 +1,114 @@
+-- What a jump of all free betas needs: its rows exist, and it leaves as many numbers as there were.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Rattle.math.specs use item, one, zero
+from Rattle.math.specs.Tables use over
+from Rattle.supports.specs use
+    AllUnder, Under, climbed, free_rows, free_rows_from, is_free, is_worth, landed, leaps, leaps_from, leapt, leapt_by, leapt_with, load, march, moved,
+    moves, paired, price, put, raised, reach, reduced, room, row_at, shifted_by, system
+from Rattle.supports.specs.Holding use AsLong, put_long
+from Rattle.supports.types use Problem, Walk
+from RattleIeee.Arithmetic use mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub row_found : (rows : List ℕ) (i : ℕ) {row : ℕ} → get_elem? rows i ≡ some row → row ≡ row_at i rows
+row_found [] i found = absurd grind_qf
+row_found (y ∷ rows) none found = grind_qf only (found)
+row_found (y ∷ rows) (suc i) found = row_found rows i found
+
+under_or : (test : Bool) (size i : ℕ) (rows : List ℕ) → i < size → Under size rows → Under size (cond test (i ∷ rows) rows)
+under_or true size i rows inside under = (inside, under)
+under_or false size i rows inside under = under
+
+free_under : (problem : Problem) (walk : Walk) (size i count : ℕ) → i + count ≡ size → Under size (free_rows_from problem walk i count)
+free_under problem walk size i none all = tt
+free_under problem walk size i (suc count) all =
+  under_or (is_free problem walk i) size i (free_rows_from problem walk (i + 1) count) omega (free_under problem walk size (i + 1) count omega)
+
+pub free_exist : (problem : Problem) (walk : Walk) → Under (length walk.betas) (free_rows problem walk)
+free_exist problem walk = free_under problem walk (length walk.betas) 0 (length walk.betas) omega
+
+row_under : (size : ℕ) (rows : List ℕ) (i : ℕ) → i < length rows → Under size rows → row_at i rows < size
+row_under size [] i inside under = absurd omega
+row_under size (row ∷ rows) none inside under = under.0
+row_under size (row ∷ rows) (suc i) inside under = row_under size rows i omega under.1
+
+pairs_under : (size : ℕ) (rows : List ℕ) (moves : List Float) (i count : ℕ) → i + count ≡ length rows → Under size rows →
+  AllUnder size (over (λ k. (row_at k rows, item k moves)) i count)
+pairs_under size rows moves i none all under = tt
+pairs_under size rows moves i (suc count) all under = (row_under size rows i omega under, pairs_under size rows moves (i + 1) count omega under)
+
+pub pairs_exist : (size : ℕ) (rows : List ℕ) (moves : List Float) → Under size rows → AllUnder size (over (λ k. (row_at k rows, item k moves)) 0 (length rows))
+pairs_exist size rows moves under = pairs_under size rows moves 0 (length rows) omega under
+
+pub land_long : (problem : Problem) (walk : Walk) (jump : List (ℕ × Float)) (far : Float) → AsLong (landed problem walk jump far) walk
+land_long problem walk [] far = (refl, refl, refl)
+land_long problem walk (move ∷ moves) far =
+  let beta = moved (item move.0 walk.betas) (item move.0 problem.caps.now) (mul binary64 far move.1) in
+  let first = put_long problem walk move.0 beta in
+  let rest = land_long problem (put problem walk move.0 beta) moves far in
+  (rest.0 ∙ first.0, rest.1 ∙ first.1, rest.2 ∙ first.2)
+
+-- ---- One round of the loops
+
+pub rows_yes : (problem : Problem) (walk : Walk) (out new : List ℕ) (i next count : ℕ) → i < count → next ≡ i + 1 → is_free problem walk i ≡ true →
+  new ≡ out ++ [ i ] → new ++ free_rows_from problem walk next (count - next) ≡ out ++ free_rows_from problem walk i (count - i)
+rows_yes problem walk out new i next count inside next_is free pushed =
+  (λ k. pushed k ++ free_rows_from problem walk (next_is k) (count - next_is k))
+    ∙ append_assoc out [ i ] (free_rows_from problem walk (i + 1) (count - (i + 1)))
+    ∙ sym (ap (λ rest. out ++ rest) (ap (free_rows_from problem walk i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more)
+        ∙ ap (λ test. cond test (i ∷ free_rows_from problem walk (i + 1) (count - (i + 1))) (free_rows_from problem walk (i + 1) (count - (i + 1)))) free))
+
+pub rows_no : (problem : Problem) (walk : Walk) (out : List ℕ) (i next count : ℕ) → i < count → next ≡ i + 1 → is_free problem walk i ≡ false →
+  out ++ free_rows_from problem walk next (count - next) ≡ out ++ free_rows_from problem walk i (count - i)
+rows_no problem walk out i next count inside next_is free =
+  (λ k. out ++ free_rows_from problem walk (next_is k) (count - next_is k))
+    ∙ sym (ap (λ rest. out ++ rest) (ap (free_rows_from problem walk i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more)
+        ∙ ap (λ test. cond test (i ∷ free_rows_from problem walk (i + 1) (count - (i + 1))) (free_rows_from problem walk (i + 1) (count - (i + 1)))) free))
+
+abbrev pub leaps_rest : Problem → (goes : ℕ) → (walk next : Walk) → (left : Float) → Walk
+leaps_rest problem goes walk next left = leaps_from problem goes next (sub binary64 left (price problem (length (free_rows problem walk))))
+
+-- What follows a jump, or that there is none.
+pub leaps_on : (problem : Problem) (goes rest : ℕ) (walk next : Walk) (left : Float) (over : Bool) → goes ≡ suc rest → is_worth problem (free_rows problem walk) left ≡ true →
+  (next, over) ≡ leapt problem walk (free_rows problem walk) →
+  leaps_from problem goes walk left ≡ cond over next (leaps_rest problem rest walk next left)
+leaps_on problem goes rest walk next left over more worth leaped =
+  ap (λ n. leaps_from problem n walk left) more
+    ∙ ap (λ test. cond test (cond (leapt problem walk (free_rows problem walk)).1 (leapt problem walk (free_rows problem walk)).0
+          (leaps_from problem rest (leapt problem walk (free_rows problem walk)).0 (sub binary64 left (price problem (length (free_rows problem walk)))))) walk) worth
+    ∙ ap (λ pair. cond pair.1 pair.0 (leaps_from problem rest pair.0 (sub binary64 left (price problem (length (free_rows problem walk)))))) (sym leaped)
+
+pub leaps_end : (problem : Problem) (goes : ℕ) (walk : Walk) (left : Float) → is_worth problem (free_rows problem walk) left ≡ false → leaps_from problem goes walk left ≡ walk
+leaps_end problem none walk left poor = refl
+leaps_end problem (suc rest) walk left poor =
+  ap (λ test. cond test (cond (leapt problem walk (free_rows problem walk)).1 (leapt problem walk (free_rows problem walk)).0
+        (leaps_from problem rest (leapt problem walk (free_rows problem walk)).0 (sub binary64 left (price problem (length (free_rows problem walk)))))) walk) poor
+
+-- What follows a lap.
+abbrev pub after_lap : Problem → (laps waited : ℕ) → Walk → Walk
+after_lap problem laps waited next =
+  cond (is_worth problem (free_rows problem next) (room problem (waited + 1))) (march problem laps 0 (leaps problem next (room problem (waited + 1))))
+    (march problem laps (waited + 1) next)
+
+pub march_on : (problem : Problem) (laps rest waited : ℕ) (walk next : Walk) (over : Bool) → laps ≡ suc rest → (next, over) ≡ climbed problem 100 walk →
+  march problem laps waited walk ≡ cond over next (after_lap problem rest waited next)
+march_on problem laps rest waited walk next over more climbs =
+  ap (λ n. march problem n waited walk) more ∙ ap (λ pair. cond pair.1 pair.0 (after_lap problem rest waited pair.0)) (sym climbs)
+
+-- A jump, when it goes anywhere.
+pub leapt_yes : (problem : Problem) (walk : Walk) (rows : List ℕ) (ways : List Float) (jump : List (ℕ × Float)) (far : Float) →
+  ways ≡ moves (reduced (system problem walk rows)) → jump ≡ paired rows ways → far ≡ reach problem walk.betas jump → lt zero far ≡ true → lt (load ways) (inf false) ≡ true →
+  leapt problem walk rows ≡ (landed problem (raised walk (shifted_by problem walk.heights jump far)) jump far, le one far)
+leapt_yes problem walk rows ways jump far ways_are jump_is far_is goes finite =
+  let whole : far ≡ reach problem walk.betas (paired rows ways) = far_is ∙ ap (reach problem walk.betas) jump_is in
+  ap (leapt_with problem walk rows) (sym ways_are)
+    ∙ (λ k. leapt_by problem walk ways (sym jump_is k) (sym whole k))
+    ∙ (λ k. cond (goes k && lt (load ways) (inf false)) (landed problem (raised walk (shifted_by problem walk.heights jump far)) jump far, le one far) (walk, true))
+    ∙ (λ k. cond (finite k) (landed problem (raised walk (shifted_by problem walk.heights jump far)) jump far, le one far) (walk, true))

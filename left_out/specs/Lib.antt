@@ -1,0 +1,75 @@
+-- The answers of a forest for its own rows, by the trees that didn't get them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌%◌
+from Rattle.algebra.specs use add_to, quotients
+from Rattle.flat.specs use end_of, values_at
+from Rattle.flat.types use Flat
+from Rattle.forest.specs use copies, drawn_counts, seeded, tree_key
+from Rattle.forest.types use Forest
+from Rattle.math.specs use argmax, item
+from Rattle.math.specs.Tables use table
+from RattleIeee.Arithmetic use add
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use get_elem?, get_or, length
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+pub from Rattle.algebra.specs use zeros
+
+-- How often tree `i` got each of the rows.
+abbrev pub counts_of : (size seed i : ℕ) → List ℕ
+counts_of size seed i = drawn_counts size size (seeded (tree_key seed i % 4294967296)) (copies 0 size)
+
+abbrev pub landed : (counts : List ℕ) → (place : ℕ) → List ℕ → List (Option ℕ)
+landed counts place [] = []
+landed counts place (end ∷ ends) = cond (eqb (get_or counts place 0) 0) (some end) none ∷ landed counts (place + 1) ends
+
+abbrev pub landings : Flat → List (List Float) → (counts : List ℕ) → List (Option ℕ)
+landings tree rows counts = landed counts 0 (map (end_of tree) rows)
+
+abbrev pub sent : List (List Float) → (seed i : ℕ) → Option Flat → List (Option ℕ)
+sent rows seed i none = []
+sent rows seed i (some tree) = landings tree rows (counts_of (length rows) seed i)
+
+abbrev pub leaf_at : List (Option ℕ) → (place : ℕ) → Option ℕ
+leaf_at spots place = get_or spots place none
+
+-- What a tree adds to the sums and to the number of trees, if the row ends in this leaf or in none.
+abbrev pub heard : Flat → Option ℕ → (sums : List Float) → (seen : ℕ) → List Float × ℕ
+heard tree none sums seen = (sums, seen)
+heard tree (some end) sums seen = (add_to sums (values_at tree end), seen + 1)
+
+abbrev pub told : List Flat → List (List (Option ℕ)) → (place : ℕ) → (sums : List Float) → (seen : ℕ) → List Float × ℕ
+told [] spots place sums seen = (sums, seen)
+told (tree ∷ trees) [] place sums seen = (sums, seen)
+told (tree ∷ trees) (spot ∷ spots) place sums seen =
+  told trees spots place (heard tree (leaf_at spot place) sums seen).0 (heard tree (leaf_at spot place) sums seen).1
+
+abbrev pub average : (slots : ℕ) → List Float × ℕ → Option (List Float)
+average slots all = cond (eqb all.1 0) none (some (quotients all.0 all.1))
+
+abbrev pub shares : Forest → List (List Float) → (seed : ℕ) → List (Option (List Float))
+shares forest rows seed =
+  table (λ place. average forest.slots (told forest.trees (table (λ i. sent rows seed i (get_elem? forest.trees i)) (length forest.trees)) place (zeros forest.slots) 0))
+    (length rows)
+
+abbrev pub mapped {ℓ} : {A B : Type ℓ} → (A → B) → Option A → Option B
+mapped f none = none
+mapped f (some x) = some (f x)
+
+abbrev pub classes : Forest → List (List Float) → (seed : ℕ) → List (Option ℕ)
+classes forest rows seed = map (mapped argmax) (shares forest rows seed)
+
+abbrev pub numbers : Forest → List (List Float) → (seed : ℕ) → List (Option Float)
+numbers forest rows seed = map (mapped (λ shares. add binary64 forest.base (item 0 shares))) (shares forest rows seed)
+
+abbrev pub known_step {ℓ} : {T : Type ℓ} → T → Option T → List T × List T → List T × List T
+known_step truth none rest = rest
+known_step truth (some guess) rest = (truth ∷ rest.0, guess ∷ rest.1)
+
+abbrev pub known {ℓ} : {T : Type ℓ} → List T → List (Option T) → List T × List T
+known [] guesses = ([], [])
+known (truth ∷ truths) [] = ([], [])
+known (truth ∷ truths) (guess ∷ guesses) = known_step truth guess (known truths guesses)

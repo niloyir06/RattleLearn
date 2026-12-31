@@ -1,0 +1,106 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs.Tables use length-over, over, table_done, table_push
+from Rattle.measures.crate.needs use
+    agreed-loop-i-preserved-goal, agreed-returns-goal, costs-loop-class-preserved-goal, paid-loop-i-preserved-goal,
+    tallies-loop-label-init-goal, tallies-loop-label-preserved-goal, tallies-overflow_add-deref_mut-goal, tallies-returns-goal
+use Rattle.measures.specs as specs
+from Rattle.measures.specs.Counting use Counted, agreed_done, agreed_next, count_next, count_past, is_over, tally_fits, zeros_count
+from Rattle.metrics.specs use tally
+from Rattle.neighbors.specs use label_at
+from RattleGenerated.Prelude use [], Some, cond, eqb, false, inl, inr, length, true, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ℕ
+from native.List use drop, get_elem?, length-set, set
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub tallies-loop-label-init {𝓁} : tallies-loop-label-init-goal {𝓁}
+tallies-loop-label-init known =
+  let zeros : known.loop-class.out ≡ over (λ _. 0) 0 known.args.classes =
+    sym (table_done (λ _. 0) known.loop-class.out known.loop-class.class known.args.classes (omega only (known.loop-class-test.is))) ∙ known.loop-class.invariant in
+  (ap length zeros ∙ length-over (λ _. 0) 0 known.args.classes,
+   λ class n at. subst (λ l. n + tally class l ≡ tally class known.args.labels.now) (sym known.into_iter.ensures.value)
+     (zeros_count 0 known.args.classes known.args.labels.now class n (sym (ap (λ l. get_elem? l class) zeros) ∙ at)))
+
+pub tallies-overflow_add-deref_mut {𝓁} : tallies-overflow_add-deref_mut-goal {𝓁}
+tallies-overflow_add-deref_mut known =
+  let next : known.loop-label.label-iterator ≡ known.in-Some.field-0.now ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let label : ℕ = known.in-Some.field-0.now in
+  let n : ℕ = known.element-value.value in
+  let there : get_elem? known.loop-label.out label ≡ Some n = grind only (known.deref_mut.ensures.before, known.element-value.is) in
+  let counted : n + tally label (label ∷ known.borrow-next.new) ≡ tally label known.args.labels.now =
+    subst (λ l. n + tally label l ≡ tally label known.args.labels.now) next (known.loop-label.invariant.1 label n there) in
+  let more : tally label (label ∷ known.borrow-next.new) ≡ 1 + tally label known.borrow-next.new = grind in
+  omega only (counted, more, tally_fits label known.args.labels.now, known.ranges.labels-length)
+
+pub tallies-loop-label-preserved {𝓁} : tallies-loop-label-preserved-goal {𝓁}
+tallies-loop-label-preserved known =
+  let labels : List ℕ = known.args.labels.now in
+  let label : ℕ = known.in-Some.field-0.now in
+  let next : known.loop-label.label-iterator ≡ label ∷ known.borrow-next.new = grind only (known.next.ensures.value, known.in-Some.is) in
+  let counted : Counted known.loop-label.out (label ∷ known.borrow-next.new) labels =
+    subst (λ l. Counted known.loop-label.out l labels) next known.loop-label.invariant.1 in
+  elim known.if-label-len.branch [
+      inl way ↦
+        let there : get_elem? known.loop-label.out label ≡ Some way.element-value.value = grind only (way.deref_mut.ensures.before, way.element-value.is) in
+        let is : known.if-label-len.out ≡ _ = way.out-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. set l label (way.element-value.value + 1)) way.deref_mut.ensures.before in
+        (ap length is ∙ length-set known.loop-label.out label _ ∙ known.loop-label.invariant.0,
+         subst (λ l. Counted l known.borrow-next.new labels) (sym is)
+           (count_next known.loop-label.out known.borrow-next.new labels label way.element-value.value there counted))
+    | inr way ↦
+        (ap length way.out-is ∙ known.loop-label.invariant.0,
+         subst (λ l. Counted l known.borrow-next.new labels) (sym way.out-is)
+           (count_past known.loop-label.out known.borrow-next.new labels label (grind only (way.if-label-len.is, known.len.ensures.value)) counted))
+    ]
+
+pub tallies-returns {𝓁} : tallies-returns-goal {𝓁}
+tallies-returns known =
+  let ended : known.loop-label.label-iterator ≡ [] = grind only (known.next.ensures.value, known.in-None.is) in
+  is_over (λ class. tally class known.args.labels.now) known.loop-label.out 0 known.args.classes known.loop-label.invariant.0
+    (λ class n at. (let e : n ≡ n + 0 = omega in e) ∙ sym (ap (λ l. n + tally class l) ended) ∙ known.loop-label.invariant.1 class n at
+      ∙ ap (λ c. tally c known.args.labels.now) (let e : class ≡ 0 + class = omega in e))
+
+pub agreed-returns {𝓁} : agreed-returns-goal {𝓁}
+agreed-returns known =
+  let truth = known.args.truth.now in
+  let guess = known.args.guess.now in
+  let done : specs.agreed (drop known.loop-i.i truth) (drop known.loop-i.i guess) ≡ [] =
+    agreed_done truth guess known.loop-i.i (elim known.not-then-i-len.branch [
+        inl way ↦ inl (grind (way.if-i-len.is))
+      | inr way ↦ inr (grind (way.if-i-len-then-i-len.is))
+      ]) in
+  sym (append-nil known.loop-i.out) ∙ sym (ap (λ l. known.loop-i.out ++ l) done) ∙ known.loop-i.invariant
+
+pub agreed-loop-i-preserved {𝓁} : agreed-loop-i-preserved-goal {𝓁}
+agreed-loop-i-preserved known =
+  let truth = known.args.truth.now in
+  let guess = known.args.guess.now in
+  let i = known.loop-i.i in
+  let t : ℕ = known.element-truth.value in
+  let g : ℕ = known.element-guess.value in
+  let rest : List ℕ = specs.agreed (drop (i + 1) truth) (drop (i + 1) guess) in
+  let added : known.if-truth-guess.out ≡ known.loop-i.out ++ cond (eqb t g) [ t ] [] = elim known.if-truth-guess.branch [
+      inl way ↦ way.out-is ∙ way.push.ensures.value ∙ sym (ap (λ b. known.loop-i.out ++ cond b [ t ] []) (let e : eqb t g ≡ true = grind only (way.if-truth-guess.is) in e))
+    | inr way ↦ way.out-is ∙ sym (append-nil known.loop-i.out)
+        ∙ sym (ap (λ b. known.loop-i.out ++ cond b [ t ] []) (let e : eqb t g ≡ false = grind only (way.if-truth-guess.is) in e))
+    ] in
+  (λ k. added k ++ specs.agreed (drop (known.i.is k) truth) (drop (known.i.is k) guess))
+    ∙ append_assoc known.loop-i.out (cond (eqb t g) [ t ] []) rest
+    ∙ sym (ap (λ l. known.loop-i.out ++ l) (agreed_next truth guess i known.element-truth.is known.element-guess.is)) ∙ known.loop-i.invariant
+
+pub costs-loop-class-preserved {𝓁} : costs-loop-class-preserved-goal {𝓁}
+costs-loop-class-preserved known =
+  table_push (λ class. specs.cost_of known.args.cost class known.args.other) known.loop-class.out known.borrow-push.new known.loop-class.class known.class.result
+    known.args.classes known.cost_of.result known.loop-class-test.is known.class.is known.push.ensures.value known.cost_of.ensures.value known.loop-class.invariant
+
+pub paid-loop-i-preserved {𝓁} : paid-loop-i-preserved-goal {𝓁}
+paid-loop-i-preserved known =
+  let truth = known.args.truth.now in
+  let guess = known.args.guess.now in
+  table_push (λ i. specs.cost_of known.args.cost (label_at i truth) (label_at i guess)) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result
+    known.shorter-size.result known.cost_of.result known.loop-i-test.is known.i.is known.push.ensures.value
+    (known.cost_of.ensures.value ∙ (λ k. specs.cost_of known.args.cost (known.label_at.ensures.value k) (known.label_at-2.ensures.value k))) known.loop-i.invariant

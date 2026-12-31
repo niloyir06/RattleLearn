@@ -21,13 +21,20 @@ import pandas
 from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans, kmeans_plusplus
 from sklearn.compose import ColumnTransformer
 from sklearn.decomposition import PCA
+from sklearn.experimental import enable_halving_search_cv  # noqa: F401
+from sklearn.model_selection import HalvingGridSearchCV, TimeSeriesSplit, cross_val_score
 from sklearn.ensemble import (
+    BaggingClassifier, StackingClassifier, VotingClassifier,
     HistGradientBoostingClassifier, HistGradientBoostingRegressor, ExtraTreesClassifier, ExtraTreesRegressor, RandomForestClassifier, RandomForestRegressor,
 )
 from sklearn.feature_extraction.text import CountVectorizer, TfidfTransformer, TfidfVectorizer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Lasso, LinearRegression, LogisticRegression, Ridge
+from sklearn.calibration import CalibratedClassifierCV, calibration_curve
+from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import (
+    average_precision_score, cohen_kappa_score, f1_score, matthews_corrcoef, mean_absolute_percentage_error, mean_pinball_loss, median_absolute_error,
+    precision_recall_curve, roc_curve, top_k_accuracy_score,
     accuracy_score, adjusted_mutual_info_score, adjusted_rand_score, calinski_harabasz_score, confusion_matrix, davies_bouldin_score, mean_squared_error,
     normalized_mutual_info_score, r2_score, roc_auc_score, silhouette_samples,
 )
@@ -35,10 +42,12 @@ from sklearn.multiclass import OneVsRestClassifier
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures, RobustScaler, StandardScaler
+from sklearn.svm import SVC, SVR, LinearSVC, LinearSVR
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from threadpoolctl import threadpool_limits
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "parity"))
+import features  # noqa: E402
 from harness import counts, matrix, of_word, to_word, vector  # noqa: E402
 
 WIDTH = 20
@@ -610,6 +619,88 @@ def one_vs_rest(d, program):
     return ["OneVsRest(LogisticRegression) fit", "OneVsRest predict"], theirs, mine
 
 
+def margin_lines(d, program):
+    def theirs():
+        fit, model = timed(lambda: LinearSVC().fit(d.x, d.classes))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "vector-lines", threads, WIDTH, CLASSES, to_word(1e-4), matrix(d.x), counts(d.classes))
+        return times, agreement(ints(words), guess, 0.98)
+    return ["LinearSVC (3 classes) fit", "LinearSVC (3 classes) predict"], theirs, mine
+
+
+def margin_two(d, program):
+    def theirs():
+        fit, model = timed(lambda: LinearSVC().fit(d.x, d.two))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "vector-lines", threads, WIDTH, 2, to_word(1e-4), matrix(d.x), counts(d.two))
+        return times, agreement(ints(words), guess, 0.98)
+    return ["LinearSVC (2 classes) fit", "LinearSVC (2 classes) predict"], theirs, mine
+
+
+def margin_tube(d, program):
+    def theirs():
+        settings = LinearSVR(epsilon=0.1, loss="squared_epsilon_insensitive", dual=False)
+        fit, model = timed(lambda: settings.fit(d.x, d.y))
+        return [fit], model.coef_
+
+    def mine(result, threads):
+        times, words = ours(program, "vector-tube", WIDTH, to_word(1e-4), matrix(d.x), vector(d.y))
+        np.testing.assert_allclose(floats(words), result, rtol=0.05, atol=0.05)
+        return times, "same to 5e-2"
+    return ["LinearSVR fit"], theirs, mine
+
+
+KERNELS = {  # What scikit-learn calls each kernel, and our words for it.
+    "linear": (dict(kernel="linear"), (0,)),
+    "rbf": (dict(kernel="rbf", gamma=1 / 20), (1, to_word(1 / 20))),
+    "polynomial": (dict(kernel="poly", gamma=1 / 20, coef0=1.0, degree=3), (2, to_word(1 / 20), to_word(1.0), 3)),
+}
+
+
+def machine_classes(name, many, c=1):
+    def operation(d, program):
+        settings, kernel = KERNELS[name]
+        labels, classes = (d.classes, CLASSES) if many else (d.two, 2)
+
+        def theirs():
+            fit, model = timed(lambda: SVC(C=c, **settings).fit(d.x, labels))
+            use, guess = timed(lambda: model.predict(d.x))
+            return [fit, use], guess
+
+        def mine(guess, threads):
+            times, words = ours(program, "vector-classes", threads, WIDTH, classes, *kernel, to_word(1e-3), to_word(float(c)), matrix(d.x), counts(labels))
+            return times, agreement(ints(words), guess, 0.99)
+        title = f"SVC ({name}, {classes} classes{'' if c == 1 else f', C={c}'})"
+        return [title + " fit", title + " predict"], theirs, mine
+    operation.__name__ = f"machine_{name}_{'many' if many else 'two'}{'' if c == 1 else '_hard'}"
+    return operation
+
+
+MACHINES = [machine_classes("rbf", False), machine_classes("rbf", True), machine_classes("linear", False), machine_classes("polynomial", False)]
+HARD = machine_classes("linear", False, 100)
+
+
+def machine_numbers(d, program):
+    settings, kernel = KERNELS["rbf"]
+
+    def theirs():
+        fit, model = timed(lambda: SVR(**settings).fit(d.x, d.y))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "vector-numbers", threads, WIDTH, *kernel, to_word(1e-3), matrix(d.x), vector(d.y))
+        np.testing.assert_allclose(floats(words), guess, rtol=0.01, atol=0.01)
+        return times, "same to 1e-2"
+    return ["SVR (rbf) fit", "SVR (rbf) predict"], theirs, mine
+
+
 def multinomial(d, program):
     def theirs():
         fit, model = timed(lambda: LogisticRegression().fit(d.x, d.classes))
@@ -695,6 +786,113 @@ def spread(d, program):
     return ["k-means++ starts (8)"], theirs, mine
 
 
+def measured(d, program):
+    rng = np.random.default_rng(d.n)
+    truth = rng.integers(0, CLASSES, d.n)
+    guess = np.where(rng.random(d.n) < 0.7, truth, rng.integers(0, CLASSES, d.n))
+    numbers = rng.normal(size=d.n)
+    others = numbers + rng.normal(size=d.n)
+    names = {
+        "f1_score, weighted": lambda: f1_score(truth, guess, average="weighted"), "matthews_corrcoef": lambda: matthews_corrcoef(truth, guess),
+        "cohen_kappa_score, quadratic": lambda: cohen_kappa_score(truth, guess, weights="quadratic"),
+        "median_absolute_error": lambda: median_absolute_error(numbers, others),
+        "mean_absolute_percentage_error": lambda: mean_absolute_percentage_error(numbers, others),
+        "mean_pinball_loss": lambda: mean_pinball_loss(numbers, others, alpha=0.9),
+    }
+
+    def theirs():
+        done = [timed(work) for work in names.values()]
+        return [spent for spent, _ in done], [result for _, result in done]
+
+    def mine(result, threads):
+        times, words = ours(program, "measures", CLASSES, counts(truth), counts(guess), vector(numbers), vector(others))
+        return times, close(floats(words), result)
+    return list(names), theirs, mine
+
+
+def curves(d, program):
+    rng = np.random.default_rng(d.n)
+    truth = np.append(rng.integers(0, 2, d.n - 2), [0, 1])
+    scores = 1 / (1 + np.exp(-rng.normal(size=d.n) - truth))
+    labels = np.append(np.arange(5), rng.integers(0, 5, d.n - 5))
+    chances = rng.dirichlet(np.ones(5), d.n)
+    names = {
+        "roc_curve": lambda: roc_curve(truth, scores), "precision_recall_curve": lambda: precision_recall_curve(truth, scores),
+        "calibration_curve": lambda: calibration_curve(truth, scores, n_bins=10), "average_precision_score": lambda: average_precision_score(truth, scores),
+        "roc_auc_score, 5 classes": lambda: roc_auc_score(labels, chances, multi_class="ovr"),
+        "top_k_accuracy_score": lambda: top_k_accuracy_score(labels, chances, k=2),
+    }
+
+    def theirs():
+        done = [timed(work) for work in names.values()]
+        roc, line, bins = (result for _, result in done[:3])
+        return [spent for spent, _ in done], [roc[1][len(roc[1]) // 2], line[0][len(line[0]) // 2], bins[0][0], *(result for _, result in done[3:])]
+
+    def mine(result, threads):
+        times, words = ours(program, "curves", counts(truth), vector(scores), 5, counts(labels), matrix(chances))
+        return times, close(floats(words), result)
+    return list(names), theirs, mine
+
+
+def teams(d, program):
+    def two():
+        return [("bayes", GaussianNB()), ("near", KNeighborsClassifier(5))]
+
+    work = {
+        "VotingClassifier, fit and chances": lambda: VotingClassifier(two(), voting="soft").fit(d.x, d.two).predict_proba(d.x),
+        "BaggingClassifier, 10 trees, fit and chances":
+            lambda: BaggingClassifier(DecisionTreeClassifier(max_depth=6), 10, random_state=0).fit(d.x, d.two).predict_proba(d.x),
+        "StackingClassifier, 5 folds, fit and chances": lambda: StackingClassifier(two(), GaussianNB()).fit(d.x, d.two).predict_proba(d.x),
+    }
+
+    def theirs():
+        done = [timed(one) for one in work.values()]
+        return [spent for spent, _ in done], [done[0][1][0], done[2][1][0]]
+
+    def mine(result, threads):
+        times, words = ours(program, "teams", WIDTH, matrix(d.x), counts(d.two))
+        found = floats(words)  # Bagging draws other samples.
+        return times, close(np.concatenate([found[:2], found[4:]]), np.concatenate(result), 1e-5)
+    return list(work), theirs, mine
+
+
+def searches(d, program):
+    strengths = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0, 1000.0, 1e4]
+
+    def halved():
+        search = HalvingGridSearchCV(Ridge(), {"alpha": strengths}, scoring="neg_mean_squared_error", cv=5, factor=3, min_resources=d.n // 9, random_state=0)
+        return search.fit(d.x, d.y)
+
+    def theirs():
+        first, scores = timed(lambda: cross_val_score(Ridge(), d.x, d.y, cv=TimeSeriesSplit(5), scoring="neg_mean_squared_error"))
+        return [first, timed(halved)[0]], -scores[0]
+
+    def mine(result, threads):
+        times, words = ours(program, "searches", WIDTH, matrix(d.x), vector(d.y))
+        return times, close(floats(words)[0], result, 1e-5)
+    return ["cross_val_score, Ridge, TimeSeriesSplit(5)", "HalvingGridSearchCV, Ridge, 9 strengths"], theirs, mine
+
+
+def corrected(d, program):
+    def calibrated(method):
+        return lambda: CalibratedClassifierCV(GaussianNB(), method=method, cv=5).fit(d.x, d.two).predict_proba(d.x)
+
+    work = {
+        "IsotonicRegression, fit and predict": lambda: IsotonicRegression(out_of_bounds="clip").fit(d.x[:, 0], d.y).predict(d.x[:, 0]),
+        "CalibratedClassifierCV, sigmoid, 5 folds": calibrated("sigmoid"),
+        "CalibratedClassifierCV, isotonic, 5 folds": calibrated("isotonic"),
+    }
+
+    def theirs():
+        done = [timed(one) for one in work.values()]
+        return [spent for spent, _ in done], np.concatenate([done[0][1][:2], done[1][1][0], done[2][1][0]])
+
+    def mine(result, threads):
+        times, words = ours(program, "corrected", WIDTH, matrix(d.x), counts(d.two), vector(d.y))
+        return times, close(floats(words), result, 1e-3)
+    return list(work), theirs, mine
+
+
 # The most rows to try. A tree's time grows with the square of them.
 OPERATIONS = {
     scaler: 100_000, classification: 100_000, regression: 100_000, squares: 100_000, ridge: 100_000,
@@ -703,19 +901,25 @@ OPERATIONS = {
     tree_some: 100_000, tree_steps: 100_000,
     forest_classes: 100_000, forest_numbers: 100_000, extra_classes: 100_000, extra_numbers: 100_000, boosted_numbers: 100_000, boosted_two: 100_000, boosted_many: 100_000,
     boosted_judged: 100_000,
-    prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000, area: 100_000, spread: 100_000,
+    prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000,
+    margin_lines: 100_000, margin_two: 100_000, margin_tube: 100_000,
+    **{operation: 10_000 for operation in MACHINES}, HARD: 1000, machine_numbers: 10_000,
+    area: 100_000, spread: 100_000,
     mixed: 10_000, texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
     density: 100_000, density_wide: 100_000,
     groups: 100_000, many_groups: 100_000, silhouettes: 10_000, separation: 100_000,
     joining: 10_000, joining_average: 10_000, joining_complete: 10_000, joining_single: 10_000,
     joining_grid: 10_000, joining_coarse: 10_000,
+    measured: 100_000, curves: 100_000, teams: 10_000, searches: 100_000, corrected: 100_000,
 }
 THREADED = {
     squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, extra_classes, extra_numbers, boosted_numbers, boosted_two, boosted_many, boosted_judged,
-    principal, exact_principal, lasso, one_vs_rest, multinomial, spread, mixed, texts, text_classes, text_pairs,
+    principal, exact_principal, lasso, one_vs_rest, multinomial, margin_lines, *MACHINES, HARD, machine_numbers, spread, mixed, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }
 JOBS = {forest_classes, forest_numbers, extra_classes, extra_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
+
+features.add(globals())
 
 
 def pretty(seconds):

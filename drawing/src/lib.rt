@@ -1,0 +1,348 @@
+//! Searches that don't test every setting on all rows.
+//!
+//! With many settings a full grid is slow, and most of it tells nothing. `draws` and `whole_draws` draw settings from ranges, `picks` and
+//! `sampled` choose some of a list, and any search takes the candidates that are made from them. `random_search` does that in one call, as
+//! `RandomizedSearchCV` does. `halving_search` first tests all candidates on few rows, and then only the best ones on more, as
+//! `HalvingGridSearchCV` does.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? as item_at };
+ghost { from std.List use map };
+ghost { use Rattle.splits.specs as of_splits };
+ghost { use Rattle.tuning.specs as of_tuning };
+
+use math::F;
+use model::{Estimator, Predictor, Score};
+use neighbors::label_at;
+use random::Random;
+use selection::cross_val_score;
+use splits::{gathered, gathered_rows, range};
+use tuning::{Found, best_of, grid_search, is_better, mean_score};
+
+// ---- Settings at random
+
+/// Where a setting comes from.
+#[derive(Clone, Copy)]
+pub enum Range {
+    /// Any number from the first to before the second, each with the same chance.
+    Even(F, F),
+    /// The same for the logarithm, so that 0.001 to 0.01 is as likely as 1 to 10. Both numbers have to be greater than 0. This is
+    /// `scipy.stats.loguniform`.
+    Log(F, F),
+}
+
+/// A number from a range.
+pub fn draw(range: Range, random: &mut Random) -> F
+    ensures value { result ≡ (specs.draw range random.old).0 }
+    ensures rest { random.new ≡ (specs.draw range random.old).1 }
+{
+    let share = random.uniform();
+    match range {
+        Range::Even(low, high) => low + (high - low) * share,
+        Range::Log(low, high) => {
+            let (low, high) = (math::ln(low), math::ln(high));
+            math::exp(low + (high - low) * share)
+        }
+    }
+}
+
+/// `count` numbers from a range.
+pub fn draws(range: Range, count: usize, random: &mut Random) -> Vec<F>
+    ensures value { result ≡ (specs.draws range count random.old).0 }
+    ensures rest { random.new ≡ (specs.draws range count random.old).1 }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(draw(range, random));
+        i += 1;
+    }
+    out
+}
+
+/// A whole number from `low` to `high`, both included, each with the same chance. If `high` is less, it is `low`.
+pub fn whole_draw(low: usize, high: usize, random: &mut Random) -> usize
+    ensures value { result ≡ (specs.whole_draw low high random.old).0 }
+    ensures rest { random.new ≡ (specs.whole_draw low high random.old).1 }
+{
+    low.saturating_add(random.below(high.saturating_sub(low).saturating_add(1)))
+}
+
+/// `count` whole numbers.
+pub fn whole_draws(low: usize, high: usize, count: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.whole_draws low high count random.old).0 }
+    ensures rest { random.new ≡ (specs.whole_draws low high count random.old).1 }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(whole_draw(low, high, random));
+        i += 1;
+    }
+    out
+}
+
+/// The first items of a list.
+fn first(xs: &[usize], count: usize) -> Vec<usize>
+    ensures { result ≡ specs.first count xs.now }
+{
+    let mut out = Vec::with_capacity(if count < xs.len() { count } else { xs.len() });
+    let mut i = 0;
+    while (i < count) && (i < xs.len()) {
+        out.push(xs[i]);
+        i += 1;
+    }
+    out
+}
+
+/// `count` different numbers below `size`, in a random order. There are fewer if `size` is less than that.
+pub fn picks(size: usize, count: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.picks size count random.old).0 }
+    ensures rest { random.new ≡ (specs.picks size count random.old).1 }
+{
+    first(&random.order(size), count)
+}
+
+/// `count` items of a list at random, none of them twice.
+pub fn sampled<T: Copy>(items: &[T], count: usize, random: &mut Random) -> Vec<T>
+    ensures value { result ≡ (specs.sampled items.now count random.old).0 }
+    ensures rest { random.new ≡ (specs.sampled items.now count random.old).1 }
+{
+    gathered(items, &picks(items.len(), count, random))
+}
+
+/// What a random search has found. `places` says which candidates were tested, and `found` counts in that list, not in that of all.
+#[derive(Drop)]
+pub struct Drawn<M: Drop> {
+    pub places: Vec<usize>,
+    pub found: Found<M>,
+}
+
+/// Scores `tries` of the candidates, chosen at random, on all folds, and lets the best one learn from all rows. This is
+/// `RandomizedSearchCV` for settings from lists.
+pub fn random_search<E: Estimator + Copy, S: Score<E::Target>>(
+    candidates: &[E],
+    tries: usize,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    random: &mut Random,
+) -> Drawn<E::Model>
+    ensures places { result.places ≡ (specs.picks (length candidates.now) tries random.old).0 }
+    ensures rest { random.new ≡ (specs.picks (length candidates.now) tries random.old).1 }
+    ensures means {
+        result.found.means
+          ≡ map
+              (of_tuning.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+              (of_splits.gathered candidates.now result.places)
+    }
+    ensures best { result.found.best ≡ of_tuning.best_of (S-Score.is_less_better score.now) result.found.means }
+    ensures model {
+        (candidate : E) → item_at (of_splits.gathered candidates.now result.places) result.found.best ≡ Some candidate →
+          result.found.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+{
+    let places = picks(candidates.len(), tries, random);
+    let chosen = gathered(candidates, &places);
+    let found = grid_search(&chosen, score, rows, targets, width, folds, count);
+    Drawn { places, found }
+}
+
+// ---- Fewer candidates on more rows
+
+/// One round: which candidates were tested on how many rows, and their mean scores.
+#[derive(Drop)]
+pub struct Round {
+    pub size: usize,
+    pub places: Vec<usize>,
+    pub means: Vec<F>,
+}
+
+/// How a search goes on from round to round.
+#[derive(Clone, Copy)]
+pub struct Halving {
+    /// How many rows the first round takes. It should be enough for a model that learns from all folds but one.
+    pub least: usize,
+    /// Each round takes this many times as many rows, and keeps one in so many candidates. It is at least 2, and 3 is a good choice.
+    pub factor: usize,
+}
+
+/// What a search by halves has found: its rounds, the place of the best candidate of the last one, and what that learns from all rows.
+#[derive(Drop)]
+pub struct Halved<M: Drop> {
+    pub best: usize,
+    pub rounds: Vec<Round>,
+    pub model: Option<M>,
+}
+
+/// Whether the score `one` at place `i` goes before the score `own` at place `at`.
+fn goes_before(one: F, i: usize, own: F, at: usize, is_loss: bool) -> bool
+    ensures { result ≡ specs.goes_before is_loss own at i one }
+{
+    is_better(one, own, is_loss) | ((i < at) & !is_better(own, one, is_loss))
+}
+
+/// How many scores are better than the one at a place, and in a draw those that come first count as better.
+fn rank(means: &[F], at: usize, is_loss: bool) -> usize
+    ensures { result ≡ specs.rank is_loss means.now at }
+{
+    let own = math::item(means, at);
+    let mut before = 0;
+    let mut i = 0;
+    while i < means.len() {
+        if goes_before(means[i], i, own, at, is_loss) {
+            before += 1;
+        }
+        i += 1;
+    }
+    before
+}
+
+/// One in `factor`, rounded up.
+fn share_of(factor: usize, size: usize) -> usize
+    ensures { result ≡ specs.share_of factor size }
+{
+    if factor == 0 { 0 } else { (size / factor).saturating_add(if size % factor == 0 { 0 } else { 1 }) }
+}
+
+/// The candidates of a round that go on to the next, which are one in `factor`, rounded up.
+fn kept(round: &Round, factor: usize, is_loss: bool) -> Vec<usize>
+    ensures { result ≡ specs.kept is_loss factor round.now }
+{
+    let most = share_of(factor, round.places.len());
+    let mut out = Vec::with_capacity(round.places.len());
+    let mut i = 0;
+    while i < round.places.len() {
+        if rank(&round.means, i, is_loss) < most {
+            out.push(round.places[i]);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The mean score of each of these candidates.
+fn means_at<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    places: &[usize],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+) -> Vec<F>
+    ensures {
+        result
+          ≡ map
+              (specs.mean_at
+                (of_tuning.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+                candidates.now)
+              places.now
+    }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        if place < candidates.len() {
+            out.push(mean_score(&cross_val_score(&candidates[place], score, rows, targets, width, folds, count)));
+        } else {
+            out.push(F::new(f64::NAN));
+        }
+    }
+    out
+}
+
+/// The best candidate of the last round.
+fn winner(rounds: &[Round], is_loss: bool) -> usize
+    ensures { result ≡ specs.winner is_loss rounds.now }
+{
+    let mut best = 0;
+    for round in rounds {
+        best = label_at(&round.places, best_of(&round.means, is_loss));
+    }
+    best
+}
+
+fn at_least(least: usize, n: usize) -> usize
+    ensures { result ≡ specs.at_least least n }
+{
+    if n < least { least } else { n }
+}
+
+fn no_more(size: usize, all: usize) -> usize
+    ensures { result ≡ specs.no_more size all }
+{
+    if size < all { size } else { all }
+}
+
+/// Whether nothing is left to decide, or there are no more rows.
+fn is_last(places: &[usize], all: usize, size: usize) -> bool
+    ensures { result ≡ specs.is_last all size places.now }
+{
+    (places.len() <= 1) | (all <= size)
+}
+
+/// With twice the rows in each round, the rows of all but the last round are fewer than 2⁶⁴ after so many.
+const ROUNDS: usize = 65;
+
+/// Tests all candidates on the first rows of `order`, the best ones of them on more rows, and so on until the rows are used up or one
+/// candidate is left. That one learns from all rows. This is like `HalvingGridSearchCV`.
+///
+/// `order` should be a random order of the rows, such as from `Random::order`. Each row stays in its fold, whatever the round.
+pub fn halving_search<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    order: &[usize],
+    plan: Halving,
+) -> Halved<E::Model>
+    ensures rounds {
+        result.rounds
+          ≡ specs.rounds
+              (specs.means_on E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count
+                candidates.now order.now)
+              (S-Score.is_less_better score.now) (length candidates.now) (length order.now) plan
+    }
+    ensures best { result.best ≡ specs.winner (S-Score.is_less_better score.now) result.rounds }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+{
+    let is_loss = score.is_loss();
+    let factor = at_least(2, plan.factor);
+    let mut places = range(0, candidates.len());
+    let mut size = at_least(1, plan.least);
+    let mut rounds = Vec::new();
+    let mut left = ROUNDS;
+    while 0 < left {
+        let some = first(order, size);
+        let means = means_at(
+            candidates,
+            &places,
+            score,
+            &gathered_rows(rows, &some),
+            &gathered(targets, &some),
+            width,
+            &gathered(folds, &some),
+            count,
+        );
+        let round = Round { size: no_more(size, order.len()), places, means };
+        places = kept(&round, factor, is_loss);
+        left = if is_last(&round.places, order.len(), size) { 0 } else { left - 1 };
+        size = size.saturating_mul(factor);
+        rounds.push(round);
+    }
+    let best = winner(&rounds, is_loss);
+    let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Halved { best, rounds, model }
+}

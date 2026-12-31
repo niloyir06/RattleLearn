@@ -1,0 +1,261 @@
+-- The curves, the thresholds and the scores by their definitions.
+
+pub mod Finding
+
+from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line
+from Rattle.binning.specs use cuts, key_of, levels, of_key, sorted
+from Rattle.curves.types use Bin, Point, RocPoint, Step, Steps
+from Rattle.math.specs use argmax, column, mean, one, part, sum, zero
+from Rattle.math.specs.Tables use over, table
+from Rattle.measures.specs use rate_of, tallies
+from Rattle.measures.types use Fbeta
+from Rattle.metrics.specs use mean_squared_error, one_if
+from Rattle.neighbors.specs use label_at
+from Rattle.scores.specs use below, chosen, roc_auc
+from Rattle.tree.specs use tidied
+from Rattle.weighing.specs use totals
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub from Rattle.math.specs use count, item
+
+-- ---- The thresholds
+
+-- The scores of class 1, or of all others, as keys in order.
+abbrev pub keys_of : (is_up : Bool) → (truth : List ℕ) → (scores : List Float) → List ℕ
+keys_of is_up truth scores = sorted (map key_of (tidied (chosen 1 is_up truth scores)))
+
+-- Those that are at least as high as a key.
+abbrev pub from_key : (keys : List ℕ) → ℕ → Float
+from_key keys key = count (length keys - below false key keys)
+
+abbrev pub step_of : (ups downs : List ℕ) → ℕ → Step
+step_of ups downs key = record { threshold = of_key key; hits = from_key ups key; falls = from_key downs key }
+
+-- Each score that occurs, once.
+abbrev pub thresholds : (truth : List ℕ) → (scores : List Float) → List ℕ
+thresholds truth scores = levels (sorted (map key_of (tidied (part 0 (length truth) scores))))
+
+abbrev pub steps_of : (truth : List ℕ) → (scores : List Float) → Steps
+steps_of truth scores = record {
+  ups = count (length (keys_of true truth scores));
+  downs = count (length (keys_of false truth scores));
+  steps = map (step_of (keys_of true truth scores) (keys_of false truth scores)) (thresholds truth scores);
+}
+
+abbrev pub no_step : Step
+no_step = record { threshold = zero; hits = zero; falls = zero }
+
+abbrev pub step_at : ℕ → List Step → Step
+step_at _ [] = no_step
+step_at none_left (step ∷ _) = step
+step_at (suc i) (_ ∷ steps) = step_at i steps
+
+-- The first `count` steps, the last one first.
+abbrev pub backward : List Step → (count : ℕ) → List Step
+backward steps none_left = []
+backward steps (suc i) = step_at i steps ∷ backward steps i
+
+abbrev pub turned : List Step → List Step
+turned steps = backward steps (length steps)
+
+-- Whether a number isn't in the middle of the other two.
+abbrev pub bends : (before here after : Float) → Bool
+bends before here after = not (eq (add binary64 before after) (add binary64 here here))
+
+abbrev pub is_corner : List Step → ℕ → Bool
+is_corner steps i =
+  eqb i 0 || leb (length steps) (i + 1)
+    || bends (step_at (i - 1) steps).hits (step_at i steps).hits (step_at (i + 1) steps).hits
+    || bends (step_at (i - 1) steps).falls (step_at i steps).falls (step_at (i + 1) steps).falls
+
+-- `make i` for each number that passes the test, for `left` numbers from `i` on.
+abbrev pub kept : {A : Type 0} → (test : ℕ → Bool) → (make : ℕ → A) → (i left : ℕ) → List A
+kept test make i none_left = []
+kept test make i (suc left) = cond (test i) [ make i ] [] ++ kept test make (i + 1) left
+
+abbrev pub the_step : List Step → ℕ → Step
+the_step steps i = step_at i steps
+
+abbrev pub corners : List Step → List Step
+corners steps = kept (is_corner steps) (the_step steps) 0 (length steps)
+
+-- ---- The curves
+
+abbrev pub roc_point : Steps → Step → RocPoint
+roc_point all step = record { threshold = step.threshold; false_rate = div binary64 step.falls all.downs; true_rate = div binary64 step.hits all.ups }
+
+abbrev pub roc_start : Step
+roc_start = record { threshold = inf false; hits = zero; falls = zero }
+
+abbrev pub roc_steps : (drops : Bool) → Steps → List Step
+roc_steps drops all = cond drops (corners (turned all.steps)) (turned all.steps)
+
+abbrev pub roc_of : (drops : Bool) → Steps → List RocPoint
+roc_of drops all = roc_point all roc_start ∷ map (roc_point all) (roc_steps drops all)
+
+abbrev pub roc_curve : (truth : List ℕ) → (scores : List Float) → (drops : Bool) → List RocPoint
+roc_curve truth scores drops = roc_of drops (steps_of truth scores)
+
+abbrev pub point_of : (ups : Float) → Step → Point
+point_of ups step = record {
+  threshold = step.threshold;
+  precision = div binary64 step.hits (add binary64 step.hits step.falls);
+  recall = cond (eq ups zero) one (div binary64 step.hits ups);
+}
+
+abbrev pub last_point : Point
+last_point = record { threshold = inf false; precision = one; recall = zero }
+
+abbrev pub points_of : Steps → List Point
+points_of all = map (point_of all.ups) all.steps ++ [ last_point ]
+
+abbrev pub precision_recall_curve : (truth : List ℕ) → (scores : List Float) → List Point
+precision_recall_curve truth scores = points_of (steps_of truth scores)
+
+-- What each step adds, from the one with the greatest threshold on.
+abbrev pub gained : (ups total before : Float) → List Step → Float
+gained ups total before [] = total
+gained ups total before (step ∷ steps) =
+  gained ups (add binary64 total (mul binary64 (sub binary64 (point_of ups step).recall before) (point_of ups step).precision))
+    (point_of ups step).recall steps
+
+abbrev pub average_of : Steps → Float
+average_of all = cond (eq all.ups zero) zero (gained all.ups zero zero (turned all.steps))
+
+abbrev pub average_precision : (truth : List ℕ) → (scores : List Float) → Float
+average_precision truth scores = average_of (steps_of truth scores)
+
+-- ---- Thresholds to choose
+
+abbrev pub worth_of : (ups beta : Float) → Step → Float
+worth_of ups beta step = rate_of (Fbeta beta) step.hits (add binary64 step.hits step.falls) ups
+
+abbrev pub best_of : Steps → (beta : Float) → Option Point
+best_of all beta =
+  cond (eqb (length all.steps) 0) none (some (point_of all.ups (step_at (argmax (map (worth_of all.ups beta) all.steps)) all.steps)))
+
+abbrev pub best_threshold : (truth : List ℕ) → (scores : List Float) → (beta : Float) → Option Point
+best_threshold truth scores beta = best_of (steps_of truth scores) beta
+
+abbrev pub first_precise : (ups wanted : Float) → List Step → Option Point
+first_precise ups wanted [] = none
+first_precise ups wanted (step ∷ steps) =
+  cond (le wanted (point_of ups step).precision) (some (point_of ups step)) (first_precise ups wanted steps)
+
+abbrev pub first_full : (ups wanted : Float) → List Step → Option Point
+first_full ups wanted [] = none
+first_full ups wanted (step ∷ steps) = cond (le wanted (point_of ups step).recall) (some (point_of ups step)) (first_full ups wanted steps)
+
+abbrev pub precise_in : Steps → (wanted : Float) → Option Point
+precise_in all wanted = first_precise all.ups wanted all.steps
+
+abbrev pub full_in : Steps → (wanted : Float) → Option Point
+full_in all wanted = first_full all.ups wanted (turned all.steps)
+
+abbrev pub threshold_for_precision : (truth : List ℕ) → (scores : List Float) → (precision : Float) → Option Point
+threshold_for_precision truth scores precision = precise_in (steps_of truth scores) precision
+
+abbrev pub threshold_for_recall : (truth : List ℕ) → (scores : List Float) → (recall : Float) → Option Point
+threshold_for_recall truth scores recall = full_in (steps_of truth scores) recall
+
+abbrev pub answer_at : (threshold x : Float) → ℕ
+answer_at threshold x = cond (le threshold x) 1 0
+
+abbrev pub at_least : (threshold : Float) → List Float → List ℕ
+at_least threshold scores = map (answer_at threshold) scores
+
+-- ---- How far chances can be trusted
+
+abbrev pub even_bound : (bins i : ℕ) → Float
+even_bound bins i = mul binary64 (count i) (div binary64 one (count bins))
+
+abbrev pub even_bounds : (bins : ℕ) → List Float
+even_bounds bins = over (even_bound bins) 1 (bins - 1)
+
+abbrev pub mark : (class label : ℕ) → ℕ
+mark class label = cond (eqb label class) 1 0
+
+abbrev pub marked : (class : ℕ) → (truth : List ℕ) → List ℕ
+marked class truth = map (mark class) truth
+
+abbrev pub bin_of : (keys : List ℕ) → Float → ℕ
+bin_of keys x = below false (key_of x) keys
+
+abbrev pub bins_of : (bounds chances : List Float) → List ℕ
+bins_of bounds chances = map (bin_of (sorted (map key_of bounds))) chances
+
+abbrev pub bin : (sizes : List ℕ) → (sums ups : List Float) → ℕ → Bin
+bin sizes sums ups i = record {
+  size = count (label_at i sizes);
+  chance = div binary64 (item i sums) (count (label_at i sizes));
+  share = div binary64 (item i ups) (count (label_at i sizes));
+}
+
+abbrev pub has_some : (sizes : List ℕ) → ℕ → Bool
+has_some sizes i = lt zero (count (label_at i sizes))
+
+abbrev pub binned : (own : List ℕ) → (truth : List ℕ) → (seen : List Float) → (groups : ℕ) → List Bin
+binned own truth seen groups =
+  kept (has_some (tallies own groups)) (bin (tallies own groups) (totals own seen groups) (totals own (map count (marked 1 truth)) groups)) 0 groups
+
+abbrev pub bounds_of : (by_count : Bool) → (seen : List Float) → (bins : ℕ) → List Float
+bounds_of by_count seen bins = cond by_count (cuts seen bins) (even_bounds bins)
+
+abbrev pub seen_of : (truth : List ℕ) → (chances : List Float) → List Float
+seen_of truth chances = tidied (part 0 (length truth) chances)
+
+abbrev pub sorted_into : (bounds : List Float) → (truth : List ℕ) → (seen : List Float) → List Bin
+sorted_into bounds truth seen = binned (bins_of bounds seen) truth seen (length bounds + 1)
+
+abbrev pub calibration_curve : (truth : List ℕ) → (chances : List Float) → (bins : ℕ) → (by_count : Bool) → List Bin
+calibration_curve truth chances bins by_count = sorted_into (bounds_of by_count (seen_of truth chances) bins) truth (seen_of truth chances)
+
+-- ---- More scores of chances
+
+abbrev pub brier : (truth : List ℕ) → (chances : List Float) → Float
+brier truth chances = mean_squared_error (map count (marked 1 truth)) chances
+
+abbrev pub square : Float → Float
+square x = mul binary64 x x
+
+abbrev pub gap_at : (chances : List Float) → (class other : ℕ) → Float
+gap_at chances class other = square (sub binary64 (item other chances) (cond (eqb other class) one zero))
+
+abbrev pub miss : (chances : List Float) → (class : ℕ) → Float
+miss chances class = sum (table (gap_at chances class) (length chances))
+
+abbrev pub miss_of : (truth : List ℕ) → (chances : List (List Float)) → ℕ → Float
+miss_of truth chances i = miss (line i chances) (label_at i truth)
+
+abbrev pub full_brier : (truth : List ℕ) → (chances : List (List Float)) → Float
+full_brier truth chances = mean (table (miss_of truth chances) (length truth))
+
+abbrev pub is_ahead : (own : Float) → (class other : ℕ) → (x : Float) → Bool
+is_ahead own class other x = lt own x || (eq own x && ltb class other)
+
+abbrev pub rank : (own : Float) → (class other : ℕ) → (chances : List Float) → ℕ
+rank own class other [] = 0
+rank own class other (x ∷ chances) = one_if (is_ahead own class other x) + rank own class (other + 1) chances
+
+abbrev pub is_among : (chances : List Float) → (class k : ℕ) → Bool
+is_among chances class k = ltb class (length chances) && ltb (rank (item class chances) class 0 chances) k
+
+abbrev pub among : (truth : List ℕ) → (chances : List (List Float)) → (k i : ℕ) → Float
+among truth chances k i = cond (is_among (line i chances) (label_at i truth) k) one zero
+
+abbrev pub top_k : (truth : List ℕ) → (chances : List (List Float)) → (k : ℕ) → Float
+top_k truth chances k = mean (table (among truth chances k) (length truth))
+
+abbrev pub area_of : (truth : List ℕ) → (chances : List (List Float)) → (class : ℕ) → Float
+area_of truth chances class = roc_auc (marked class truth) (map (item class) chances)
+
+abbrev pub macro_roc_auc : (truth : List ℕ) → (chances : List (List Float)) → (classes : ℕ) → Float
+macro_roc_auc truth chances classes = mean (table (area_of truth chances) classes)

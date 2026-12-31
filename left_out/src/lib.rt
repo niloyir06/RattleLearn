@@ -1,0 +1,160 @@
+//! What a forest says of the rows that it learned from, if only the trees that didn't get a row may answer for it. These
+//! are the out-of-bag predictions of scikit-learn. They say how good a forest is without a second set of rows.
+//!
+//! A tree that draws its rows misses about 37 of 100. Which ones follows from the seed, so nothing had to be kept for
+//! this. It works for the forests of `forest` and of `extra_trees` that grew with `bootstrap`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? };
+
+use algebra::{add_to, quotients, zeros};
+use flat::{Flat, ends, values_at};
+use forest::{Forest, drawn_counts, tree_key};
+use math::{F, argmax, item};
+use parallel::Job;
+
+/// The leaf of each row in a tree that didn't get it, and nothing for the rows that it got.
+fn landings(tree: &Flat, rows: &[Vec<F>], counts: &[u64]) -> Vec<Option<usize>>
+    ensures { result ≡ specs.landings tree.now rows.now counts.now }
+{
+    let ends = ends(tree, rows);
+    let mut out = Vec::with_capacity(rows.len());
+    let mut place = 0;
+    for &end in &ends {
+        let often = if place < counts.len() { counts[place] } else { 0 };
+        out.push(if often == 0 { Some(end) } else { None });
+        place += 1;
+    }
+    out
+}
+
+/// The work of sending the rows down, a tree at a time.
+#[derive(Drop)]
+struct Sending<'a> {
+    forest: &'a Forest,
+    rows: &'a [Vec<F>],
+    seed: u32,
+}
+
+impl Job for Sending<'_> {
+    type Out = Vec<Option<usize>>;
+
+    ghost made = { λ it i. specs.sent it.rows.now it.seed i (get_elem? it.forest.now.trees i) };
+
+    #[partial]
+    fn make(&self, i: usize) -> Vec<Option<usize>> {
+        let trees: &[Flat] = &self.forest.trees;
+        if trees.len() <= i {
+            return Vec::new();
+        }
+        let counts = drawn_counts(self.rows.len(), (tree_key(self.seed, i) % 4294967296) as u32);
+        landings(&trees[i], self.rows, &counts)
+    }
+}
+
+/// The leaf of a row in a tree, if there is one.
+fn leaf_at(spots: &[Option<usize>], place: usize) -> Option<usize>
+    ensures { result ≡ specs.leaf_at spots.now place }
+{
+    if place < spots.len() { spots[place] } else { None }
+}
+
+/// The average of what the trees that didn't get a row say of it.
+fn average(trees: &[Flat], slots: usize, spots: &[Vec<Option<usize>>], place: usize) -> Option<Vec<F>>
+    ensures { result ≡ specs.average slots (specs.told trees.now spots.now place (specs.zeros slots) 0) }
+{
+    let mut sums = zeros(slots);
+    let mut seen = 0;
+    let mut i = 0;
+    for tree in trees {
+        if i < spots.len() {
+            if let Some(end) = leaf_at(&spots[i], place) {
+                add_to(&mut sums, values_at(tree, end));
+                seen += 1;
+            }
+        }
+        i += 1;
+    }
+    if seen == 0 { None } else { Some(quotients(&sums, seen)) }
+}
+
+/// The work of averaging, a row at a time.
+#[derive(Drop)]
+struct Averaging<'a> {
+    forest: &'a Forest,
+    spots: &'a [Vec<Option<usize>>],
+}
+
+impl Job for Averaging<'_> {
+    type Out = Option<Vec<F>>;
+
+    ghost made = {
+        λ it place. specs.average it.forest.now.slots (specs.told it.forest.now.trees it.spots.now place (specs.zeros it.forest.now.slots) 0)
+    };
+
+    #[partial]
+    fn make(&self, place: usize) -> Option<Vec<F>> {
+        average(&self.forest.trees, self.forest.slots, self.spots, place)
+    }
+}
+
+/// The share of each class for each row, by the trees that didn't get it. There is nothing for a row that all trees got.
+/// `rows` and `seed` have to be those that the forest grew from.
+pub fn shares(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<Vec<F>>>
+    ensures { result ≡ specs.shares forest.now rows.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    let spots = parallel::run(&Sending { forest, rows, seed }, forest.trees.len(), threads);
+    parallel::run(&Averaging { forest, spots: &spots }, rows.len(), threads)
+}
+
+/// The class with the greatest share for each row.
+pub fn classes(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<usize>>
+    ensures { result ≡ specs.classes forest.now rows.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for shares in &shares(forest, rows, seed, threads) {
+        out.push(match shares {
+            None => None,
+            Some(shares) => Some(argmax(shares)),
+        });
+    }
+    out
+}
+
+/// The number for each row.
+pub fn numbers(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<F>>
+    ensures { result ≡ specs.numbers forest.now rows.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for shares in &shares(forest, rows, seed, threads) {
+        out.push(match shares {
+            None => None,
+            Some(shares) => Some(forest.base + item(shares, 0)),
+        });
+    }
+    out
+}
+
+/// The answers that are known, and what is true in their places, for a score from `scores`.
+pub fn known<T: Copy>(truth: &[T], guesses: &[Option<T>]) -> (Vec<T>, Vec<T>)
+    ensures { result ≡ specs.known truth.now guesses.now }
+{
+    let mut kept = Vec::new();
+    let mut known = Vec::new();
+    let mut i = 0;
+    while (i < truth.len()) && (i < guesses.len()) {
+        let real = truth[i];
+        if let Some(guess) = guesses[i] {
+            kept.push(real);
+            known.push(guess);
+        }
+        i += 1;
+    }
+    (kept, known)
+}

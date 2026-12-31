@@ -1,0 +1,214 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none
+from Rattle.algebra.specs use SameUpper, add_scaled, combination, equations, line, moments, penalized, product, row_all, scale_all, solution, times, zeros
+from Rattle.algebra.specs.Sums use combination_is, item_found, moments_is, row_all_is
+from Rattle.algebra.specs.Upper use equations_same, upper_same, upper_then
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.linear.specs use constant, lines, lowered, with_ones
+from Rattle.margins.crate.needs use impl-Rowwise-for-Deciding-answer_all-returns-then-len-eq1-goal
+from Rattle.margins.crate.needs use
+    bends-loop-i-preserved-goal, fit-loop-round-preserved-goal, fit-returns-goal, fit_numbers-returns-goal, lefts-loop-i-preserved-goal, raise-loop-j-preserved-goal,
+    search-loop-tried-preserved-goal, search-returns-then-count-first-goal, slopes-returns-goal, stepped-returns-goal
+use Rattle.margins.specs as specs
+from Rattle.margins.types use Place, Problem
+from Rattle.math.specs use dot, item, one, zero
+from Rattle.math.specs.Tables use Filled, fill_length, fill_next, fill_reads, length-over, table_push
+from RattleGenerated.Prelude use Bool, None, Some, cond, false, inl, inr, length, true, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from native.List use get_elem?, set
+from Rattle.linear.types use Linear
+from std.List use List, map, append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub lefts-loop-i-preserved {𝓁} : lefts-loop-i-preserved-goal {𝓁}
+lefts-loop-i-preserved known =
+  let points = known.args.points.now in
+  let i = known.loop-i.i in
+  let inside : i < length points = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (specs.left_of known.args.lows.now known.args.highs.now known.args.scales.now points) known.loop-i.out known.borrow-push.new i known.i.result
+    (length points) _ inside known.i.is known.push.ensures.value
+    (λ k. mul binary64 (known.item.ensures.value k)
+      ((known.off.ensures.value ∙ (λ k. specs.off (known.item-2.ensures.value k) (known.item-3.ensures.value k) (item_found points i known.element-points.is k))) k))
+    known.loop-i.invariant
+
+pub bends-loop-i-preserved {𝓁} : bends-loop-i-preserved-goal {𝓁}
+bends-loop-i-preserved known =
+  let problem = known.args.problem.now in
+  let points = known.args.points.now in
+  let i = known.loop-i.i in
+  let inside : i < length points = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  let within : known.is_in-inside.result ≡ specs.is_in (item i problem.lows) (item i problem.highs) (item i points) =
+    known.is_in-inside.ensures.value ∙ (λ k. specs.is_in ((known.item.ensures.value ∙ ap (item i) known.deref.ensures.value) k)
+      ((known.item-2.ensures.value ∙ ap (item i) known.deref-2.ensures.value) k) (item_found points i known.element-points.is k)) in
+  table_push (specs.bend_of problem points) known.loop-i.out known.borrow-push.new i known.i.result (length points) known.if-inside.value inside known.i.is
+    known.push.ensures.value
+    (elim known.if-inside.branch [
+        inl way ↦ way.value-is ∙ way.new.ensures.value ∙ ap (λ test. cond test zero (item i problem.scales.now)) (sym way.if-inside.is ∙ within)
+      | inr way ↦ way.value-is ∙ way.item-else-inside.ensures.value ∙ ap (λ test. cond test zero (item i problem.scales.now)) (sym way.if-inside.is ∙ within)
+      ])
+    known.loop-i.invariant
+
+pub raise-loop-j-preserved {𝓁} : raise-loop-j-preserved-goal {𝓁}
+raise-loop-j-preserved known =
+  let old : List Float = known.args.tops.old in
+  let row = known.args.row.now in
+  let j = known.loop-j.j in
+  let f : ℕ → Float = λ j. greatest (abs (item j row)) (item j old) in
+  let inside : j < length old = omega only (known.loop-j-test.is, known.len.ensures.value, fill_length f known.loop-j.tops old j known.loop-j.invariant) in
+  let there : known.element-tops.value ≡ item j old = item_found old j (sym (fill_reads f known.loop-j.tops old j known.loop-j.invariant inside) ∙ known.element-tops.is) in
+  fill_next f known.loop-j.tops old j known.j.result known.max-top.result known.loop-j.invariant inside
+    (known.max-top.ensures.value ∙ (λ k. greatest ((known.abs.ensures.value ∙ ap abs known.item.ensures.value) k) (there k))) known.j.is
+
+pub slopes-returns {𝓁} : slopes-returns-goal {𝓁}
+slopes-returns known =
+  let left = known.args.left.now in
+  let problem = known.args.problem.now in
+  let sums_are : known.borrow-deref_mut.new ≡ combination left problem.rows.now (length problem.penalties) =
+    sym known.deref_mut.ensures.after ∙ known.add_combination.ensures.value
+      ∙ (λ k. scale_all ((known.deref_mut.ensures.before ∙ known.zeros-sums.ensures.value ∙ ap zeros known.len.ensures.value) k) left problem.rows.now)
+      ∙ combination_is left problem.rows.now (length problem.penalties) in
+  known.penalized.ensures.value
+    ∙ (λ k. penalized ((known.deref.ensures.value ∙ sums_are) k) (known.deref-2.ensures.value k) known.args.weights.now)
+
+mod _ (slope_at : Float → Float × Float) (first : Float) where
+  pub search_small : (tries : ℕ) (ends : Float × Float × Float) → specs.is_small first (slope_at ends.2).0 ≡ true → specs.search_from slope_at first tries ends ≡ ends.2
+  search_small none ends small = refl
+  search_small (suc tries) ends small =
+    ap (λ test. cond test ends.2 (specs.search_from slope_at first tries (specs.closer ends.0 ends.1 ends.2 (slope_at ends.2).0 (slope_at ends.2).1))) small
+
+  pub search_on : (tries next : ℕ) (ends : Float × Float × Float) → tries ≡ suc next → specs.is_small first (slope_at ends.2).0 ≡ false →
+    specs.search_from slope_at first tries ends ≡ specs.search_from slope_at first next (specs.closer ends.0 ends.1 ends.2 (slope_at ends.2).0 (slope_at ends.2).1)
+  search_on tries next ends more large =
+    ap (λ n. specs.search_from slope_at first n ends) more
+      ∙ ap (λ test. cond test ends.2 (specs.search_from slope_at first next (specs.closer ends.0 ends.1 ends.2 (slope_at ends.2).0 (slope_at ends.2).1))) large
+
+pub search-returns-then-count-first {𝓁} : search-returns-then-count-first-goal {𝓁}
+search-returns-then-count-first known =
+  let slope_at = specs.along_at known.args.problem.now known.args.at.now known.args.step.now known.args.along.now in
+  sym (search_small slope_at known.dot-first.result (40 - known.loop-tried.tried) (known.loop-tried.low, known.loop-tried.high, known.loop-tried.far)
+      ((λ k. specs.is_small known.dot-first.result (sym (ap (λ p. p.0) known.along_at-still.ensures.value) k))
+        ∙ (λ k. le (mul binary64 (sym known.count.ensures.value k) (sym known.abs.ensures.value k)) known.dot-first.result) ∙ known.if-count-first.is))
+    ∙ known.loop-tried.invariant
+
+pub search-loop-tried-preserved {𝓁} : search-loop-tried-preserved-goal {𝓁}
+search-loop-tried-preserved known =
+  let slope_at = specs.along_at known.args.problem.now known.args.at.now known.args.step.now known.args.along.now in
+  let ends : Float × Float × Float = (known.loop-tried.low, known.loop-tried.high, known.loop-tried.far) in
+  let read : known.along_at-still.result ≡ slope_at known.loop-tried.far = known.along_at-still.ensures.value in
+  let large : specs.is_small known.dot-first.result (slope_at known.loop-tried.far).0 ≡ false =
+    (λ k. specs.is_small known.dot-first.result (sym read k).0)
+      ∙ (λ k. le (mul binary64 (sym known.count.ensures.value k) (sym known.abs.ensures.value k)) known.dot-first.result) ∙ known.if-count-first.is in
+  let tries = 40 - known.tried.result in
+  ap (specs.search_from slope_at known.dot-first.result tries)
+      (known.closer-low.ensures.value ∙ (λ k. specs.closer known.loop-tried.low known.loop-tried.high known.loop-tried.far (read k).0 (read k).1))
+    ∙ sym (search_on slope_at known.dot-first.result (40 - known.loop-tried.tried) tries ends (omega only (known.tried.is, known.loop-tried-test.is)) large)
+    ∙ known.loop-tried.invariant
+
+pub stepped-returns {𝓁} : stepped-returns-goal {𝓁}
+stepped-returns known =
+  let problem = known.args.problem.now in
+  let at = known.args.at.now in
+  let size = length problem.penalties in
+  let size_is : known.len-size.result ≡ size = known.len-size.ensures.value in
+  let bends_are : known.deref-2.result.now ≡ specs.bends problem at.points =
+    known.deref-2.ensures.value ∙ known.bends.ensures.value ∙ ap (specs.bends problem) known.deref.ensures.value in
+  let start_is : known.deref_mut.result.old ≡ lines size size =
+    known.deref_mut.ensures.before ∙ known.lines-moments.ensures.value ∙ (λ k. lines (size_is k) (size_is k)) in
+  let made : SameUpper 0 known.borrow-deref_mut.new (moments (specs.bends problem at.points) problem.rows.now size) =
+    subst (λ l. SameUpper 0 l (moments (specs.bends problem at.points) problem.rows.now size)) known.deref_mut.ensures.after
+      (upper_then 0 known.deref_mut.result.new _ _
+        (subst (λ n. SameUpper n known.deref_mut.result.new (row_all n known.deref_mut.result.old known.deref-2.result.now problem.rows.now))
+          (let past : known.len-size.result - length known.deref_mut.result.old ≡ 0 = omega only (size_is, ap length start_is, length-over (λ _. zeros size) 0 size) in past)
+          known.add_moments.ensures.value)
+        (upper_same 0 ((λ k. row_all 0 (start_is k) (bends_are k) problem.rows.now) ∙ moments_is (specs.bends problem at.points) problem.rows.now size 0 size))) in
+  let step_is : known.solution-step.result ≡ specs.step_from problem at =
+    known.solution-step.ensures.value ∙ ap solution (known.equations.ensures.value
+      ∙ (λ k. equations (known.deref-3.ensures.value k) (known.deref-4.ensures.value k) (known.deref-5.ensures.value k)) ∙ equations_same _ _ problem.props at.slopes made) in
+  let along_is : known.product-along.result ≡ product problem.rows.now (specs.step_from problem at) =
+    known.product-along.ensures.value ∙ ap (product problem.rows.now) (known.deref-6.ensures.value ∙ step_is) in
+  known.plus_scaled.ensures.value
+    ∙ (λ k. add_scaled (known.deref-9.ensures.value k)
+        ((known.search-far.ensures.value ∙ (λ k. specs.search problem at ((known.deref-7.ensures.value ∙ step_is) k) ((known.deref-8.ensures.value ∙ along_is) k))) k)
+        ((known.deref-10.ensures.value ∙ step_is) k))
+
+mod _ (problem : Problem) where
+  climb_open : (left next : ℕ) (at next_at : Place) → left ≡ suc next → at.ended ≡ false → next_at ≡ specs.place problem (specs.stepped problem at) →
+    specs.climb problem left at ≡ specs.climb problem next next_at
+  climb_open left next at next_at more goes next_is =
+    ap (λ n. specs.climb problem n at) more
+      ∙ ap (λ test. cond test at (specs.climb problem next (specs.place problem (specs.stepped problem at)))) goes
+      ∙ ap (specs.climb problem next) (sym next_is)
+
+  climb_ended : (left : ℕ) (at : Place) → at.ended ≡ true → specs.climb problem left at ≡ at
+  climb_ended none at ended = refl
+  climb_ended (suc left) at ended = ap (λ test. cond test at (specs.climb problem left (specs.place problem (specs.stepped problem at)))) ended
+
+pub fit-loop-round-preserved {𝓁} : fit-loop-round-preserved-goal {𝓁}
+fit-loop-round-preserved known =
+  let problem = known.args.problem.now in
+  let next_is : known.place-at-then-not-ended.result ≡ specs.place problem known.stepped.result = known.place-at-then-not-ended.ensures.value in
+  let weights_are : known.place-at-then-not-ended.result.weights ≡ known.stepped.result = ap (λ at. at.weights) next_is in
+  (next_is ∙ ap (specs.place problem) (sym weights_are),
+   sym (climb_open problem (known.args.rounds - known.loop-round.round) (known.args.rounds - known.round.result) known.loop-round.at known.place-at-then-not-ended.result
+        (omega only (known.round.is, known.if-round-rounds.is)) known.if-not-ended.is (next_is ∙ ap (specs.place problem) known.stepped.ensures.value))
+     ∙ known.loop-round.invariant.1)
+
+pub fit-returns {𝓁} : fit-returns-goal {𝓁}
+fit-returns known =
+  let problem = known.args.problem.now in
+  let at = known.loop-round.at in
+  let left = known.args.rounds - known.loop-round.round in
+  let ended : specs.climb problem left at ≡ at = elim known.not-then-round-rounds.branch [
+      inl way ↦ ap (λ n. specs.climb problem n at) (let none_left : left ≡ 0 = omega only (way.if-round-rounds.is) in none_left)
+    | inr way ↦ climb_ended problem left at way.if-not-ended.is
+    ] in
+  let answer : known.if-flat.value ≡ specs.answer at = elim known.if-flat.branch [
+      inl way ↦ way.value-is ∙ ap (λ test. cond test (Some at.weights) None) (sym way.if-flat.is)
+    | inr way ↦ way.value-is ∙ ap (λ test. cond test (Some at.weights) None) (sym way.if-flat.is)
+    ] in
+  answer ∙ ap specs.answer (sym ended ∙ known.loop-round.invariant.1)
+
+pub fit_numbers-returns {𝓁} : fit_numbers-returns-goal {𝓁}
+fit_numbers-returns known =
+  let rows = known.args.rows.now in
+  let targets = known.args.targets.now in
+  let width = known.args.width in
+  let epsilon = known.args.epsilon in
+  let height = known.mean-height.result in
+  let asked : List (List Float) → Float → Problem = λ wide height.
+    specs.problem (record { now = wide }) (record { now = specs.reach wide width }) width (lowered targets (add binary64 height epsilon))
+      (lowered targets (sub binary64 height epsilon)) known.args.scales known.args.tolerance in
+  let fits : lt (abs height) (inf false) ≡ true =
+    (λ k. lt (sym known.abs.ensures.value k) (sym known.new.ensures.value k)) ∙ known.if-not-abs-new.is in
+  let wide_is : known.with_ones-wide.result ≡ with_ones rows width = known.with_ones-wide.ensures.value in
+  let reach_is : known.reach-reach.result ≡ specs.reach (with_ones rows width) width =
+    known.reach-reach.ensures.value ∙ ap (λ wide. specs.reach wide width) (known.deref.ensures.value ∙ wide_is) in
+  let problem_is : known.problem.result ≡ asked (with_ones rows width) height = 
+    known.problem.ensures.value
+      ∙ (λ k. specs.problem (record { now = (known.deref-2.ensures.value ∙ wide_is) k }) (record { now = (known.deref-3.ensures.value ∙ reach_is) k }) width
+          (known.lowered-lows.ensures.value k) (known.lowered-highs.ensures.value k) known.args.scales known.args.tolerance) in
+  let found : known.fit.result ≡ specs.fit (asked (with_ones rows width) height) known.args.rounds =
+    known.fit.ensures.value ∙ ap (λ problem. specs.fit problem known.args.rounds) problem_is in
+  let settled : known.match-fit.value ≡ specs.line_from width height known.fit.result = elim known.match-fit.branch [
+      inl way ↦ way.value-is ∙ ap (specs.line_from width height) (sym way.in-None.is)
+    | inr way ↦ way.value-is ∙ ap Some (way.line_of.ensures.value ∙ ap (specs.line_of width height) way.deref-in-Some.ensures.value)
+        ∙ ap (specs.line_from width height) (sym way.in-Some.is)
+    ] in
+  settled ∙ ap (specs.line_from width height) found
+    ∙ ap (λ test. cond test (specs.line_from width height (specs.fit (asked (with_ones rows width) height) known.args.rounds)) None) (sym fits)
+    ∙ ap (λ height. specs.fit_around (with_ones rows width) targets width epsilon height known.args.scales known.args.rounds known.args.tolerance) known.mean-height.ensures.value
+
+pub impl-Rowwise-for-Deciding-answer_all-returns-then-len-eq1 {𝓁} : impl-Rowwise-for-Deciding-answer_all-returns-then-len-eq1-goal {𝓁}
+impl-Rowwise-for-Deciding-answer_all-returns-then-len-eq1 known =
+  let lines : List Linear = known.args.self.now.model.now.lines in
+  known.sides.ensures.value ∙ ap (map specs.side) (known.deref-then-len-eq1.ensures.value ∙ known.predict_all.ensures.value)
+    ∙ specs.one_line lines known.element-value.value (sym known.len.ensures.value ∙ known.if-len-eq1.is)
+        (sym (ap (λ lines. get_elem? lines 0) known.deref.ensures.value) ∙ known.element-value.is) known.args.rows.now

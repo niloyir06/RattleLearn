@@ -1,0 +1,119 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.batches.specs.Finding use block_found, block_missing
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs.Tables use table_push
+from Rattle.mixtures.crate.needs use
+    first-returns-goal, impl-Job-for-Rounds-make-returns-goal,
+    impl-Job-for-Start-make-returns-goal, plus_round-returns-goal, plus_round-returns-then-k-len-goal,
+    reach_of-fours-preserved-goal, reach_of-ones-preserved-goal, row_logs-loop-i-preserved-goal
+use Rattle.mixtures.specs as specs
+from Rattle.mixtures.types use Sums
+from RattleGenerated.Prelude use Some, inl, inr, length, refl, ◌%◌, ◌*◌, ◌+◌, ◌++◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, take_of_length-le
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub row_logs-loop-i-preserved {𝓁} : row_logs-loop-i-preserved-goal {𝓁}
+row_logs-loop-i-preserved known =
+  let tops : List Float = known.args.tops.now in
+  let all : List Float = known.args.all.now in
+  table_push (specs.row_log tops all) known.loop-i.out known.borrow-push.new known.loop-i.i known.i.result (length tops) known.row_log.result
+    (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value
+    (known.row_log.ensures.value ∙ (λ k. specs.log_of (known.item.ensures.value k) (known.item-2.ensures.value k))) known.loop-i.invariant
+
+-- ---- Blocks and sums by their numbers
+
+round_found : (sums : List Sums) (k : ℕ) (all : Sums) {some : Sums} → get_elem? sums k ≡ Some some → specs.plus_round k all sums ≡ specs.plus_sums all some
+round_found [] k all found = grind
+round_found (x ∷ sums) none all found = grind
+round_found (x ∷ sums) (suc k) all found = round_found sums k all found
+
+round_missing : (sums : List Sums) (k : ℕ) (all : Sums) → length sums ≤ k → specs.plus_round k all sums ≡ all
+round_missing [] k all _ = refl
+round_missing (x ∷ sums) none all past = absurd omega
+round_missing (x ∷ sums) (suc k) all past = round_missing sums k all omega
+
+pub impl-Job-for-Rounds-make-returns {𝓁} : impl-Job-for-Rounds-make-returns-goal {𝓁}
+impl-Job-for-Rounds-make-returns known =
+  let it = known.args.self.now in
+  elim known.if-b-len.branch [
+      inl way ↦ way.value-is ∙ way.round.ensures.value ∙ ap (specs.round it.shape it.parts.now) (sym (block_found it.blocks.now known.args.b way.element-self-blocks.is))
+    | inr way ↦ way.value-is ∙ way.round-else-b-len.ensures.value ∙ ap (specs.round it.shape it.parts.now)
+        (way.no_block.ensures.value ∙ sym (block_missing it.blocks.now known.args.b (omega only (way.if-b-len.is, known.len.ensures.value))))
+    ]
+
+pub impl-Job-for-Start-make-returns {𝓁} : impl-Job-for-Start-make-returns-goal {𝓁}
+impl-Job-for-Start-make-returns known =
+  let it = known.args.self.now in
+  let b : ℕ = known.args.b in
+  let sums_are : known.if-b-len.sums ≡ specs.first_sums it.shape (specs.block_at b it.blocks.now) it.labels.now known.wrapping_mul-start.result 0 it.centers.now =
+    elim known.if-b-len.branch [
+        inl way ↦ way.sums-is ∙ way.first_sums-sums.ensures.value
+          ∙ ap (λ block. specs.first_sums it.shape block it.labels.now known.wrapping_mul-start.result 0 it.centers.now)
+              (sym (block_found it.blocks.now b way.element-self-blocks.is))
+      | inr way ↦ way.sums-is ∙ way.first_sums-sums-else-b-len.ensures.value
+          ∙ ap (λ block. specs.first_sums it.shape block it.labels.now known.wrapping_mul-start.result 0 it.centers.now)
+              (way.no_block.ensures.value ∙ sym (block_missing it.blocks.now b (omega only (way.if-b-len.is, known.len.ensures.value))))
+      ] in
+  λ k. record {
+    measure = known.new.ensures.value k;
+    sums = (sums_are ∙ ap (λ start. specs.first_sums it.shape (specs.block_at b it.blocks.now) it.labels.now start 0 it.centers.now)
+      (known.wrapping_mul-start.ensures.value ∙ ap (λ words. b * 256 % words) (sym known.target-width ∙ known.wide_words.address_space))) k;
+  }
+
+pub plus_round-returns-then-k-len {𝓁} : plus_round-returns-then-k-len-goal {𝓁}
+plus_round-returns-then-k-len known = grind (round_found known.args.sums.now known.args.k known.args.all known.element-sums.is, known.plus.ensures.value, known.plus_lines.ensures.value)
+
+pub plus_round-returns {𝓁} : plus_round-returns-goal {𝓁}
+plus_round-returns known = sym (round_missing known.args.sums.now known.args.k known.args.all (omega only (known.if-k-len.is, known.len.ensures.value)))
+
+-- ---- Distances of one row
+
+one_line : (gaps : List Float) (lines : List (List Float)) (i j : ℕ) (line : List Float) (total new : Float) → get_elem? lines i ≡ Some line → j ≡ i + 1 →
+  new ≡ specs.add_reach gaps total line → specs.reach_from gaps new (drop j lines) ≡ specs.reach_from gaps total (drop i lines)
+one_line gaps lines i j line total new at next is =
+  (λ k. specs.reach_from gaps (is k) (drop (next k) lines)) ∙ ap (specs.reach_from gaps total) (sym (drop_next lines i at))
+
+pub reach_of-ones-preserved {𝓁} : reach_of-ones-preserved-goal {𝓁}
+reach_of-ones-preserved known =
+  let gaps : List Float = known.args.gaps.now in
+  let a : known.dot-a.result ≡ specs.dot known.element-lines.value gaps = known.dot-a.ensures.value ∙ ap (λ l. specs.dot l gaps) known.deref-5.ensures.value in
+  one_line gaps known.args.lines.now known.ones.i known.i.result known.element-lines.value known.ones.total known.fused-total-2.result known.element-lines.is known.i.is
+    (known.fused-total-2.ensures.value ∙ (λ k. specs.fused (a k) (a k) known.ones.total)) ∙ known.ones.invariant
+
+pub reach_of-fours-preserved {𝓁} : reach_of-fours-preserved-goal {𝓁}
+reach_of-fours-preserved known =
+  let gaps : List Float = known.args.gaps.now in
+  let lines : List (List Float) = known.args.lines.now in
+  let i : ℕ = known.fours.i in
+  let total : Float = known.fours.total in
+  let e = known.four_dots-a.ensures in
+  let a = e.first ∙ ap (λ l. specs.dot l gaps) known.deref.ensures.value in
+  let b = e.second ∙ ap (λ l. specs.dot l gaps) known.deref-2.ensures.value in
+  let c = e.third ∙ ap (λ l. specs.dot l gaps) known.deref-3.ensures.value in
+  let d = e.fourth ∙ ap (λ l. specs.dot l gaps) known.deref-4.ensures.value in
+  let end : i + 4 ≡ i + 3 + 1 = omega in
+  (omega only (known.i.is, known.fours-test.is, known.fours.invariant.0, known.len.ensures.value),
+   ap (λ j. specs.reach_from gaps known.fused-total.result (drop j lines)) (known.i.is ∙ end)
+     ∙ one_line gaps lines (i + 3) (i + 3 + 1) known.element-lines-4.value known.fused-3.result known.fused-total.result known.element-lines-4.is (λ _. i + 3 + 1)
+         (known.fused-total.ensures.value ∙ (λ k. specs.fused (d k) (d k) known.fused-3.result))
+     ∙ one_line gaps lines (i + 2) (i + 3) known.element-lines-3.value known.fused-2.result known.fused-3.result known.element-lines-3.is (omega)
+         (known.fused-3.ensures.value ∙ (λ k. specs.fused (c k) (c k) known.fused-2.result))
+     ∙ one_line gaps lines (i + 1) (i + 2) known.element-lines-2.value known.fused.result known.fused-2.result known.element-lines-2.is (omega)
+         (known.fused-2.ensures.value ∙ (λ k. specs.fused (b k) (b k) known.fused.result))
+     ∙ one_line gaps lines i (i + 1) known.element-lines.value total known.fused.result known.element-lines.is (λ _. i + 1)
+         (known.fused.ensures.value ∙ (λ k. specs.fused (a k) (a k) total))
+     ∙ known.fours.invariant.1)
+
+pub first-returns {𝓁} : first-returns-goal {𝓁}
+first-returns known = elim known.if-size-len.branch [
+    inl way ↦ ap (λ l. l.now) way.value-is ∙ way.index.ensures.value
+  | inr way ↦ ap (λ l. l.now) way.value-is ∙ sym (take_of_length-le known.args.xs.now (omega only (way.if-size-len.is, known.len.ensures.value)))
+  ]

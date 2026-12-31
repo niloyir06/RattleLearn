@@ -1,0 +1,49 @@
+-- Steps of the loops.
+
+from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌+◌, ◌≤◌
+from Rattle.binning.specs use of_key
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.isotonic.specs use added, item, level_at, no_level, point, pooled_from, put_behind, put_if_any
+from Rattle.isotonic.types use Level
+from Rattle.math.specs use zero
+from RattleIeee.Arithmetic use add
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use drop, get_elem?, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub level_found : (levels : List Level) (i : ℕ) {level : Level} → get_elem? levels i ≡ some level → level ≡ level_at i levels
+level_found [] i is = absurd grind_qf
+level_found (level ∷ levels) none_left is = grind_qf
+level_found (level ∷ levels) (suc i) is = level_found levels i is
+
+pub level_past : (levels : List Level) (i : ℕ) → length levels ≤ i → level_at i levels ≡ no_level
+level_past [] i past = refl
+level_past (level ∷ levels) none_left past = absurd (omega only (past))
+level_past (level ∷ levels) (suc i) past = level_past levels i (omega only (past))
+
+-- One more number.
+pub added_next : (labels : List ℕ) (numbers totals new all : List Float) (i next label : ℕ) (number total : Float) → next ≡ i + 1 →
+  get_elem? labels i ≡ some label → get_elem? numbers i ≡ some number → total ≡ add binary64 (item label totals) number → new ≡ set totals label total →
+  added totals (drop i labels) (drop i numbers) ≡ all → added new (drop next labels) (drop next numbers) ≡ all
+added_next labels numbers totals new all i next label number total step label_is number_is total_is new_is so_far =
+  ap (λ n. added new (drop n labels) (drop n numbers)) step ∙ ap (λ t. added t (drop (i + 1) labels) (drop (i + 1) numbers)) (new_is ∙ ap (set totals label) total_is)
+    ∙ sym (λ k. added totals (drop_next labels i label_is k) (drop_next numbers i number_is k)) ∙ so_far
+
+-- One more point.
+pub pooled_next : (keys : List ℕ) (heavy sums : List Float) (k next key : ℕ) (out new all : List Level) → next ≡ k + 1 → get_elem? keys k ≡ some key →
+  ((lt zero (item k heavy) ≡ true) × (new ≡ put_behind (length out) out (point (of_key key) (item k heavy) (item k sums)))) ⊎ ((lt zero (item k heavy) ≡ false) × (new ≡ out)) →
+  pooled_from keys heavy sums k (drop k keys) out ≡ all → pooled_from keys heavy sums next (drop next keys) new ≡ all
+pooled_next keys heavy sums k next key out new all step at_k way so_far =
+  ap (λ n. pooled_from keys heavy sums n (drop n keys) new) step ∙ ap (pooled_from keys heavy sums (k + 1) (drop (k + 1) keys)) (go way)
+    ∙ sym (ap (λ l. pooled_from keys heavy sums k l out) (drop_next keys k at_k)) ∙ so_far
+  where
+    here : Level
+    here = point (of_key key) (item k heavy) (item k sums)
+    go : ((lt zero (item k heavy) ≡ true) × (new ≡ put_behind (length out) out here)) ⊎ ((lt zero (item k heavy) ≡ false) × (new ≡ out)) → new ≡ put_if_any out here
+    go (inl (weighs, put)) = put ∙ sym (ap (λ b. cond b (put_behind (length out) out here) out) weighs)
+    go (inr (weighs_not, kept)) = kept ∙ sym (ap (λ b. cond b (put_behind (length out) out here) out) weighs_not)

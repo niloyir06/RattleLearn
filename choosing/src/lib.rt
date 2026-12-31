@@ -1,0 +1,689 @@
+//! Chooses columns, as `sklearn.feature_selection` does.
+//!
+//! `VarianceThreshold` goes by the rows alone, so it is a `Transformer`. The others also look at the targets. `Best` and
+//! `Above` ask a `Ranker` how much each column says about them, and stand in front of an estimator in a `Guided`. That way
+//! a cross-validation chooses anew in each fold, and the rows that it tests on have no say.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from RattleIeee.Arithmetic use mul };
+ghost { from RattleIeee.Float use binary64 };
+ghost { from native.List use length };
+ghost { use Rattle.inspecting.specs as of_inspecting };
+
+use algebra::{columns, line, plus_scaled, zeros};
+use binning::{in_order, key_of};
+use columns::picked_columns;
+use estimators::{Highest, Regression, Side, Softmaxed};
+use guided::GuidedTransformer;
+use inspecting::permutation_importance;
+use linear::{Linear, lowered};
+use math::{F, count, dot, item, maximum, mean, minimum, sum, variance};
+use metrics::tally;
+use model::{Estimator, Predictor, Score, Transform, Transformer};
+use neighbors::label_at;
+use parallel::Job;
+use preparing::{median, ordered, present};
+
+/// Keeps some columns, in this order.
+#[derive(Drop)]
+pub struct Chosen {
+    pub places: Vec<usize>,
+}
+
+impl Transform for Chosen {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it row. specs.picked it.places row };
+    ghost new_width = { λ it _. length it.places };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        picked_columns(rows, &self.places)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.places.len()
+    }
+}
+
+/// The places of the numbers above a limit.
+pub fn above(xs: &[F], limit: F) -> Vec<usize>
+    ensures { result ≡ specs.above limit 0 xs.now }
+{
+    let mut out = Vec::new();
+    let mut j = 0;
+    for &x in xs {
+        if limit < x {
+            out.push(j);
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The places of the numbers that aren't below a limit.
+pub fn at_least(xs: &[F], limit: F) -> Vec<usize>
+    ensures { result ≡ specs.at_least limit 0 xs.now }
+{
+    let mut out = Vec::new();
+    let mut j = 0;
+    for &x in xs {
+        if limit <= x {
+            out.push(j);
+        }
+        j += 1;
+    }
+    out
+}
+
+// ---- By how much a column varies
+
+/// The variance of what isn't missing. If the limit is 0, it is at most the distance from the least number to the greatest.
+/// So a column of equal numbers has exactly 0, whatever the rounding does.
+pub fn spread_of(col: &[F], limit: F) -> F
+    ensures { result ≡ specs.spread_of limit col.now }
+{
+    let there = present(col);
+    let spread = variance(&there);
+    let range = maximum(&there) - minimum(&there);
+    if (limit == F::new(0.0)) & (range < spread) { range } else { spread }
+}
+
+/// `VarianceThreshold`: keeps the columns whose variance is above the limit. With 0 it drops those of equal numbers.
+///
+/// scikit-learn refuses rows if no column is left. This gives empty rows then.
+#[derive(Clone, Copy)]
+pub struct VarianceThreshold {
+    pub limit: F,
+}
+
+impl Transformer for VarianceThreshold {
+    type Input = F;
+    type Output = F;
+    type Fitted = Chosen;
+
+    ghost prepared = { λ it rows width. record { places = specs.above it.limit 0 (specs.spreads it.limit rows width) } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Chosen {
+        let cols = columns(rows, width);
+        let mut spreads = Vec::with_capacity(width);
+        for col in &cols {
+            spreads.push(spread_of(col, self.limit));
+        }
+        Chosen { places: above(&spreads, self.limit) }
+    }
+}
+
+// ---- How much a column says about the targets
+
+/// Adds each item, less `start`, to the sum of its class.
+pub fn class_sums(col: &[F], start: F, labels: &[usize], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.class_sums start labels.now 0 (specs.zeros classes) col.now }
+{
+    let mut sums = zeros(classes);
+    let mut i = 0;
+    for &x in col {
+        let label = label_at(labels, i);
+        if label < sums.len() {
+            sums[label] = sums[label] + (x - start);
+        }
+        i += 1;
+    }
+    sums
+}
+
+/// How many rows each class has.
+pub fn class_sizes(labels: &[usize], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.class_sizes labels.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut k = 0;
+    while k < classes {
+        out.push(count(tally(labels, k)));
+        k += 1;
+    }
+    out
+}
+
+/// How many numbers are above 0.
+pub fn kinds(xs: &[F]) -> usize
+    ensures { result ≡ specs.kinds 0 xs.now }
+{
+    let mut some = 0;
+    for &x in xs {
+        if F::new(0.0) < x {
+            some += 1;
+        }
+    }
+    some
+}
+
+/// Each sum over the number at the same place.
+pub fn over_each(sums: &[F], sizes: &[F]) -> Vec<F>
+    ensures { result ≡ specs.over_each sums.now sizes.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut k = 0;
+    while k < sizes.len() {
+        out.push(item(sums, k) / item(sizes, k));
+        k += 1;
+    }
+    out
+}
+
+/// What the distances of the class means from the mean of all add up to. A class without rows doesn't count.
+pub fn spread_between(means: &[F], sizes: &[F], middle: F) -> F
+    ensures { result ≡ specs.spread_between means.now sizes.now middle }
+{
+    let mut gaps = Vec::with_capacity(sizes.len());
+    let mut k = 0;
+    while k < sizes.len() {
+        let size = item(sizes, k);
+        let gap = item(means, k) - middle;
+        gaps.push(if F::new(0.0) < size { size * (gap * gap) } else { F::new(0.0) });
+        k += 1;
+    }
+    sum(&gaps)
+}
+
+/// What the squares of the distances from the own class's mean add up to. All are relative to `start`.
+pub fn spread_within(col: &[F], start: F, labels: &[usize], means: &[F]) -> F
+    ensures { result ≡ specs.spread_within start labels.now means.now 0 (specs.zero) col.now }
+{
+    let mut total: F = 0.0;
+    let mut i = 0;
+    for &x in col {
+        let label = label_at(labels, i);
+        if label < means.len() {
+            let gap = (x - start) - means[label];
+            total = total + gap * gap;
+        }
+        i += 1;
+    }
+    total
+}
+
+/// The F value of an analysis of variance: how far the means of the classes are apart, compared to how far the rows are from
+/// the mean of their class.
+///
+/// It is relative to the first item. So a column of equal numbers gives exactly 0 / 0, a NaN, and no rounding error can
+/// make it look good.
+pub fn class_ratio(col: &[F], labels: &[usize], sizes: &[F]) -> F
+    ensures { result ≡ specs.class_ratio labels.now sizes.now col.now }
+{
+    let start = item(col, 0);
+    let sums = class_sums(col, start, labels, sizes.len());
+    let means = over_each(&sums, sizes);
+    let all = sum(sizes);
+    let between = spread_between(&means, sizes, sum(&sums) / all);
+    let within = spread_within(col, start, labels, &means);
+    let some = count(kinds(sizes));
+    (between / (some - F::new(1.0))) / (within / (all - some))
+}
+
+/// Numbers less their mean. They are taken relative to the first one before, so equal ones give exactly 0.
+pub fn centered(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.centered xs.now }
+{
+    let near = lowered(xs, item(xs, 0));
+    lowered(&near, mean(&near))
+}
+
+/// The F value of a line through centered numbers: what it explains of the targets, compared to what it leaves.
+pub fn line_ratio(xs: &[F], ys: &[F]) -> F
+    ensures { result ≡ specs.line_ratio ys.now xs.now }
+{
+    let both = dot(xs, ys);
+    let slope = both / dot(xs, xs);
+    let left = plus_scaled(ys, F::new(0.0) - slope, xs);
+    (slope * both) / (dot(&left, &left) / (count(ys.len()) - F::new(2.0)))
+}
+
+/// How far the sums of the classes are from shares of the whole sum that go by the numbers of rows, as chi-squared measures
+/// it. The numbers should be counts, and a negative one gives a NaN.
+pub fn sum_gaps(col: &[F], labels: &[usize], sizes: &[F]) -> F
+    ensures { result ≡ specs.sum_gaps labels.now sizes.now col.now }
+{
+    if minimum(col) < F::new(0.0) {
+        return F::new(f64::NAN);
+    }
+    let sums = class_sums(col, F::new(0.0), labels, sizes.len());
+    let share = sum(&sums) / sum(sizes);
+    let mut parts = Vec::with_capacity(sizes.len());
+    let mut k = 0;
+    while k < sizes.len() {
+        let size = item(sizes, k);
+        let fair = share * size;
+        let gap = item(&sums, k) - fair;
+        parts.push(if F::new(0.0) < size { gap * gap / fair } else { F::new(0.0) });
+        k += 1;
+    }
+    sum(&parts)
+}
+
+/// How much each column says about the targets. More is better, and a NaN is the least.
+pub trait Ranker {
+    type Target: Copy;
+
+    ghost ranks: { Self → List (List Float) → List Self-Target → ℕ → Option (List Float) };
+
+    /// A number for each of the first `width` columns. It is `None` if there are none to go by, as when there isn't one
+    /// target for each row.
+    fn scores(&self, rows: &[Vec<F>], targets: &[Self::Target], width: usize) -> Option<Vec<F>>
+        ensures { result ≡ ranks self.now rows.now targets.now width };
+}
+
+/// `f_classif`: how well a column tells the classes apart, by the F value of an analysis of variance.
+#[derive(Clone, Copy)]
+pub struct ByClasses {
+    pub classes: usize,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+struct Parting<'a> {
+    cols: &'a [Vec<F>],
+    labels: &'a [usize],
+    sizes: &'a [F],
+}
+
+impl Job for Parting<'_> {
+    type Out = F;
+
+    ghost made = { λ it j. specs.class_ratio it.labels.now it.sizes.now (specs.line j it.cols.now) };
+
+    #[partial]
+    fn make(&self, j: usize) -> F {
+        class_ratio(line(self.cols, j), self.labels, self.sizes)
+    }
+}
+
+impl Ranker for ByClasses {
+    type Target = usize;
+
+    ghost ranks = { λ it rows labels width. specs.class_ranks it.classes rows labels width };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.len() != targets.len() {
+            return None;
+        }
+        let cols = columns(rows, width);
+        let sizes = class_sizes(targets, self.classes);
+        Some(parallel::run(&Parting { cols: &cols, labels: targets, sizes: &sizes }, width, self.threads))
+    }
+}
+
+/// `f_regression`: how well a line along one column fits the targets, by its F value.
+#[derive(Clone, Copy)]
+pub struct ByLines {
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+struct Lining<'a> {
+    cols: &'a [Vec<F>],
+    aims: &'a [F],
+}
+
+impl Job for Lining<'_> {
+    type Out = F;
+
+    ghost made = { λ it j. specs.line_ratio it.aims.now (specs.centered (specs.line j it.cols.now)) };
+
+    #[partial]
+    fn make(&self, j: usize) -> F {
+        line_ratio(&centered(line(self.cols, j)), self.aims)
+    }
+}
+
+impl Ranker for ByLines {
+    type Target = F;
+
+    ghost ranks = { λ _ rows targets width. specs.line_ranks rows targets width };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.len() != targets.len() {
+            return None;
+        }
+        let cols = columns(rows, width);
+        let aims = centered(targets);
+        Some(parallel::run(&Lining { cols: &cols, aims: &aims }, width, self.threads))
+    }
+}
+
+/// `chi2`: how unevenly a column of counts is spread among the classes.
+#[derive(Clone, Copy)]
+pub struct ByCounts {
+    pub classes: usize,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+struct Sharing<'a> {
+    cols: &'a [Vec<F>],
+    labels: &'a [usize],
+    sizes: &'a [F],
+}
+
+impl Job for Sharing<'_> {
+    type Out = F;
+
+    ghost made = { λ it j. specs.sum_gaps it.labels.now it.sizes.now (specs.line j it.cols.now) };
+
+    #[partial]
+    fn make(&self, j: usize) -> F {
+        sum_gaps(line(self.cols, j), self.labels, self.sizes)
+    }
+}
+
+impl Ranker for ByCounts {
+    type Target = usize;
+
+    ghost ranks = { λ it rows labels width. specs.count_ranks it.classes rows labels width };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.len() != targets.len() {
+            return None;
+        }
+        let cols = columns(rows, width);
+        let sizes = class_sizes(targets, self.classes);
+        Some(parallel::run(&Sharing { cols: &cols, labels: targets, sizes: &sizes }, width, self.threads))
+    }
+}
+
+// ---- By what a model goes by
+
+/// A model that has a number for each column, which says how much it goes by it.
+pub trait Weighs {
+    ghost shares: { Self → ℕ → List Float };
+
+    fn importances(&self, width: usize) -> Vec<F>
+        ensures { result ≡ shares self.now width };
+}
+
+/// The size of a column's weight, or the sum of these if there are several lines.
+pub fn total_size(lines: &[Linear], j: usize) -> F
+    ensures { result ≡ specs.total_size j specs.zero lines.now }
+{
+    let mut total: F = 0.0;
+    for one in lines {
+        total = total + item(&one.weights, j).abs();
+    }
+    total
+}
+
+/// `total_size` for each column.
+pub fn total_sizes(lines: &[Linear], width: usize) -> Vec<F>
+    ensures { result ≡ specs.total_sizes lines.now width }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(total_size(lines, j));
+        j += 1;
+    }
+    out
+}
+
+/// The sizes of the first weights.
+pub fn weight_sizes(weights: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.weight_sizes weights.now width }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(item(weights, j).abs());
+        j += 1;
+    }
+    out
+}
+
+impl Weighs for Regression {
+    ghost shares = { λ it. specs.weight_sizes it.line.weights };
+
+    fn importances(&self, width: usize) -> Vec<F> {
+        weight_sizes(&self.line.weights, width)
+    }
+}
+
+impl Weighs for Side {
+    ghost shares = { λ it. specs.weight_sizes it.line.weights };
+
+    fn importances(&self, width: usize) -> Vec<F> {
+        weight_sizes(&self.line.weights, width)
+    }
+}
+
+impl Weighs for Highest {
+    ghost shares = { λ it. specs.total_sizes it.lines };
+
+    fn importances(&self, width: usize) -> Vec<F> {
+        total_sizes(&self.lines, width)
+    }
+}
+
+impl Weighs for Softmaxed {
+    ghost shares = { λ it. specs.total_sizes it.highest.lines };
+
+    fn importances(&self, width: usize) -> Vec<F> {
+        total_sizes(&self.highest.lines, width)
+    }
+}
+
+/// Fits a model, and asks it how much it goes by each column. The columns should have the same scale, since a weight means
+/// more on a column of large numbers.
+#[derive(Clone, Copy, Drop)]
+pub struct ByModel<E: Drop> {
+    pub estimator: E,
+}
+
+impl<E: Estimator<Item = F> + Drop> Ranker for ByModel<E>
+where
+    E::Model: Weighs,
+{
+    type Target = E::Target;
+
+    ghost ranks = {
+        λ it rows targets width. specs.asked (λ model. E-Model-Weighs.shares model width) (E-Estimator.learned it.estimator rows targets width)
+    };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> Option<Vec<F>> {
+        match self.estimator.fit(rows, targets, width) {
+            None => None,
+            Some(model) => Some(model.importances(width)),
+        }
+    }
+}
+
+/// Fits a model, and looks how much worse it gets if a column is shuffled, on average. This works for any model.
+#[derive(Clone, Copy, Drop)]
+pub struct ByShuffles<E: Drop, S: Drop> {
+    pub estimator: E,
+    pub score: S,
+    pub repeats: usize,
+    pub seed: u32,
+}
+
+/// The mean of each row.
+pub fn row_means(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.row_means rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(mean(row));
+    }
+    out
+}
+
+impl<E: Estimator<Item = F> + Drop, S: Score<E::Target> + Drop> Ranker for ByShuffles<E, S> {
+    type Target = E::Target;
+
+    ghost ranks = {
+        λ it rows targets width.
+          specs.asked
+            (λ model.
+              specs.row_means
+                (of_inspecting.table
+                  (λ place. of_inspecting.column_importance (E-Model-Predictor.answer model) (S-Score.worth it.score targets)
+                    (S-Score.is_less_better it.score) rows place it.repeats it.seed)
+                  width))
+            (E-Estimator.learned it.estimator rows targets width)
+    };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> Option<Vec<F>> {
+        match self.estimator.fit(rows, targets, width) {
+            None => None,
+            Some(model) => {
+                Some(row_means(&permutation_importance(&model, &self.score, rows, targets, width, self.repeats, self.seed)))
+            }
+        }
+    }
+}
+
+// ---- Choosing
+
+/// A number that is less for a lesser score. A NaN has the least, 0.
+pub fn score_key(x: F) -> usize
+    ensures { result ≡ specs.score_key x }
+{
+    if x.is_nan() { 0 } else { key_of(x + F::new(0.0)) as usize }
+}
+
+/// How many numbers aren't below a limit.
+fn not_below(keys: &[usize], bar: usize) -> usize
+    ensures { result ≡ specs.not_below bar 0 keys.now }
+{
+    let mut some = 0;
+    for &key in keys {
+        if bar <= key {
+            some += 1;
+        }
+    }
+    some
+}
+
+/// The places of the numbers above a limit, and of those that are equal to it but for the first `skip` of them.
+fn kept(keys: &[usize], bar: usize, skip: usize) -> Vec<usize>
+    ensures { result ≡ specs.kept bar skip 0 keys.now }
+{
+    let mut skip = skip;
+    let mut out = Vec::new();
+    let mut j = 0;
+    for &key in keys {
+        if bar < key {
+            out.push(j);
+        } else if key == bar {
+            if 0 < skip {
+                skip -= 1;
+            } else {
+                out.push(j);
+            }
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The places of the `most` greatest scores, in their order. If scores are equal, the later ones come first, as in
+/// scikit-learn.
+pub fn greatest(scores: &[F], most: usize) -> Vec<usize>
+    ensures { result ≡ specs.greatest most scores.now }
+{
+    let mut keys = Vec::with_capacity(scores.len());
+    let mut copy = Vec::with_capacity(scores.len());
+    for &x in scores {
+        let key = score_key(x);
+        keys.push(key);
+        copy.push(key);
+    }
+    if most == 0 {
+        return Vec::new();
+    }
+    let order = in_order(copy);
+    let bar = label_at(&order, order.len().saturating_sub(most));
+    kept(&keys, bar, not_below(&keys, bar).saturating_sub(most))
+}
+
+/// `SelectKBest`: keeps the `most` columns with the greatest scores, or all if there are fewer.
+#[derive(Clone, Copy, Drop)]
+pub struct Best<R: Drop> {
+    pub ranker: R,
+    pub most: usize,
+}
+
+/// These columns, and the rows with nothing else.
+fn chosen(rows: &[Vec<F>], places: Vec<usize>) -> (Chosen, Vec<Vec<F>>)
+    ensures { result ≡ specs.chosen rows.now places }
+{
+    let changed = picked_columns(rows, &places);
+    (Chosen { places }, changed)
+}
+
+impl<R: Ranker + Drop> GuidedTransformer for Best<R> {
+    type Input = F;
+    type Target = R::Target;
+    type Output = F;
+    type Fitted = Chosen;
+
+    ghost guided = { λ it rows targets width. specs.chosen_by (specs.greatest it.most) rows (R-Ranker.ranks it.ranker rows targets width) };
+
+    fn fit_transform(&self, rows: &[Vec<F>], targets: &[R::Target], width: usize) -> Option<(Chosen, Vec<Vec<F>>)> {
+        match self.ranker.scores(rows, targets, width) {
+            None => None,
+            Some(scores) => Some(chosen(rows, greatest(&scores, self.most))),
+        }
+    }
+}
+
+/// The least score that a column may have: a number, or some times the mean or the median of all scores.
+#[derive(Clone, Copy)]
+pub enum Bar {
+    Fixed(F),
+    Mean(F),
+    Median(F),
+}
+
+/// The limit for these scores.
+pub fn limit_of(bar: Bar, scores: &[F]) -> F
+    ensures { result ≡ specs.limit_of bar scores.now }
+{
+    match bar {
+        Bar::Fixed(x) => x,
+        Bar::Mean(factor) => factor * mean(scores),
+        Bar::Median(factor) => factor * median(&ordered(scores)),
+    }
+}
+
+/// `SelectFromModel`: keeps the columns whose score isn't below the bar. scikit-learn's default is the mean, and 10⁻⁵ after
+/// a lasso.
+#[derive(Clone, Copy, Drop)]
+pub struct Above<R: Drop> {
+    pub ranker: R,
+    pub bar: Bar,
+}
+
+impl<R: Ranker + Drop> GuidedTransformer for Above<R> {
+    type Input = F;
+    type Target = R::Target;
+    type Output = F;
+    type Fitted = Chosen;
+
+    ghost guided = {
+        λ it rows targets width. specs.chosen_by (specs.good_enough it.bar) rows (R-Ranker.ranks it.ranker rows targets width)
+    };
+
+    fn fit_transform(&self, rows: &[Vec<F>], targets: &[R::Target], width: usize) -> Option<(Chosen, Vec<Vec<F>>)> {
+        match self.ranker.scores(rows, targets, width) {
+            None => None,
+            Some(scores) => Some(chosen(rows, at_least(&scores, limit_of(self.bar, &scores)))),
+        }
+    }
+}

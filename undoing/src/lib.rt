@@ -1,0 +1,305 @@
+//! The way back from changed rows to the rows they were made of, as `inverse_transform` goes in scikit-learn.
+//!
+//! `Undo` is a trait of its own, since not every change can be undone. A missing value is a NaN, and stays one. An item that a
+//! row lacks counts as 0.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.preprocessing.specs as of_preprocessing };
+ghost { use Rattle.reduction.specs as of_reduction };
+
+use binning::{is_rising, quick_bin, slow_bin};
+use columns::Chained;
+use estimators::{Rescaled, Standardized};
+use math::{F, exp, item};
+use model::Transform;
+use parallel::Rowwise;
+use reduction::Projection;
+use shaping::{PowerShape, Powered, RankCurve, Ranked, log_above, polynomial, raised};
+
+/// The normal distribution near its middle, by Cody. From the highest power down.
+const NEAR_TOP: [f64; 5] = [
+    0.06568233791820745,
+    2.2352520354606837,
+    161.02823106855587,
+    1067.6894854603709,
+    18154.98125334356,
+];
+const NEAR_BOTTOM: [f64; 5] = [1.0, 47.202581904688245, 976.0985517377767, 10260.932208618979, 45507.78933502673];
+/// The same far from the middle. From the highest power down.
+const FAR_TOP: [f64; 9] = [
+    1.0765576773720192e-08,
+    0.39894151208813466,
+    8.883149794388377,
+    93.50665613217785,
+    597.2702763948002,
+    2494.5375852903726,
+    6848.190450536283,
+    11602.65143764735,
+    9842.714838383978,
+];
+const FAR_BOTTOM: [f64; 9] = [
+    1.0,
+    22.266688044328117,
+    235.387901782625,
+    1519.3775994075547,
+    6485.558298266761,
+    18615.571640885097,
+    34900.95272114598,
+    38912.00328609327,
+    19685.429676859992,
+];
+
+/// A change of rows that can be undone.
+pub trait Undo: Transform {
+    ghost undone: { Self → List Self-Output → List Self-Input };
+
+    /// For each changed row, the one that it was made of, as far as the change kept what it takes to know.
+    fn undo_all(&self, rows: &[Vec<Self::Output>]) -> Vec<Vec<Self::Input>>
+        ensures { result ≡ map (undone self.now) rows.now };
+}
+
+// ---- Scales
+
+impl Undo for Standardized {
+    ghost undone = { λ it row. of_preprocessing.unstandardized it.scaler.means it.scaler.scales row };
+
+    fn undo_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.scaler.inverse_transform(row));
+        }
+        out
+    }
+}
+
+impl Undo for Rescaled {
+    ghost undone = { λ it row. of_preprocessing.unranged it.scaler.scales it.scaler.offsets row };
+
+    fn undo_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.scaler.inverse_transform(row));
+        }
+        out
+    }
+}
+
+// ---- Powers
+
+/// The `x` from 0 on whose logarithm `raised` makes `y` of, where the logarithm is that of `1 + x`.
+fn unraised(power: F, y: F) -> F
+    ensures { result ≡ specs.unraised power y }
+{
+    let z = power * y;
+    // A tiny `z` is its own logarithm, and this also holds for a power of 0.
+    let log = if z.abs() < F::new(1e-17) { y } else { log_above(z) / power };
+    raised(F::new(1.0), log, exp(log))
+}
+
+/// The number that `reshaped` makes `y` of. If there is none it is infinite or a NaN.
+pub fn unreshaped(power: F, y: F) -> F
+    ensures { result ≡ specs.unreshaped power y }
+{
+    let zero = F::new(0.0);
+    if y < zero { zero - unraised(F::new(2.0) - power, zero - y) } else { unraised(power, y) }
+}
+
+fn unpowered_item(shape: &PowerShape, y: F) -> F
+    ensures { result ≡ specs.unpowered_item shape.now y }
+{
+    if y.is_nan() { F::new(f64::NAN) } else { unreshaped(shape.power, y * shape.scale + shape.middle) }
+}
+
+fn unpowered(shapes: &[PowerShape], row: &[F]) -> Vec<F>
+    ensures { result ≡ specs.unpowered 0 shapes.now row.now }
+{
+    let mut out = Vec::with_capacity(shapes.len());
+    let mut j = 0;
+    for shape in shapes {
+        out.push(unpowered_item(shape, item(row, j)));
+        j += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Unpowering<'a> {
+    by: &'a Powered,
+}
+
+impl Rowwise for Unpowering<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.unpowered 0 it.by.now.shapes row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(unpowered(&self.by.shapes, row));
+        }
+        out
+    }
+}
+
+impl Undo for Powered {
+    ghost undone = { λ it row. specs.unpowered 0 it.shapes row };
+
+    fn undo_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Unpowering { by: self }, rows, self.threads)
+    }
+}
+
+// ---- Ranks
+
+/// The chance that a normal variable is below `x`. A number that is more than 6 from 0 counts as 6 or -6.
+pub fn normal_chance(x: F) -> F
+    ensures { result ≡ specs.normal_chance x }
+{
+    let size = if F::new(6.0) < x.abs() { F::new(6.0) } else { x.abs() };
+    if size <= F::new(0.67448975) {
+        let square = x * x;
+        return F::new(0.5) + x * (polynomial(&NEAR_TOP, square) / polynomial(&NEAR_BOTTOM, square));
+    }
+    let tail = exp(size * size * F::new(-0.5)) * (polynomial(&FAR_TOP, size) / polynomial(&FAR_BOTTOM, size));
+    if x < F::new(0.0) { tail } else { F::new(1.0) - tail }
+}
+
+/// The share of a column that this changed number stands for. The least and the greatest number that `normal_quantile` gives
+/// stand for 0 and 1.
+fn share_of(normal: bool, y: F) -> F
+    ensures { result ≡ specs.share_of normal y }
+{
+    if !normal {
+        return y;
+    }
+    let chance = normal_chance(y);
+    if chance < F::new(1.00000001e-7) {
+        F::new(0.0)
+    } else if F::new(0.99999989999999) < chance {
+        F::new(1.0)
+    } else {
+        chance
+    }
+}
+
+/// The value that this share of a column is below. `quick` says whether the curve's `lows` rise.
+fn value_at(curve: &RankCurve, quick: bool, share: F) -> F
+    ensures { quick ≡ specs.is_rising curve.now.lows → result ≡ specs.value_at curve.now share }
+{
+    if share.is_nan() {
+        return F::new(f64::NAN);
+    }
+    let i = if quick { quick_bin(&curve.lows, share) } else { slow_bin(&curve.lows, share) };
+    let value = item(&curve.values, i.saturating_sub(1));
+    let from = item(&curve.highs, i.saturating_sub(1));
+    if i == 0 || share <= from || curve.values.len() <= i {
+        return value;
+    }
+    let part = (share - from) / (item(&curve.lows, i) - from);
+    value * (F::new(1.0) - part) + item(&curve.values, i) * part
+}
+
+/// Whether the shares of each curve rise.
+fn all_rising(curves: &[RankCurve]) -> Vec<bool>
+    ensures { result ≡ map specs.lows_rise curves.now }
+{
+    let mut out = Vec::with_capacity(curves.len());
+    for curve in curves {
+        out.push(is_rising(&curve.lows));
+    }
+    out
+}
+
+/// The row that was changed to this one. `quick` says of each curve whether its shares rise.
+fn unranked(by: &Ranked, quick: &[bool], row: &[F]) -> Vec<F>
+    ensures { quick.now ≡ map specs.lows_rise by.now.curves → result ≡ specs.unranked by.now.normal by.now.curves row.now }
+{
+    let mut out = Vec::with_capacity(by.curves.len());
+    let mut j = 0;
+    while j < by.curves.len() {
+        let share = share_of(by.normal, item(row, j));
+        out.push(value_at(&by.curves[j], if j < quick.len() { quick[j] } else { false }, share));
+        j += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Unranking<'a> {
+    by: &'a Ranked,
+}
+
+impl Rowwise for Unranking<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.unranked it.by.now.normal it.by.now.curves row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let quick = all_rising(&self.by.curves);
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(unranked(self.by, &quick, row));
+        }
+        out
+    }
+}
+
+impl Undo for Ranked {
+    ghost undone = { λ it row. specs.unranked it.normal it.curves row };
+
+    fn undo_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Unranking { by: self }, rows, self.threads)
+    }
+}
+
+// ---- Fewer directions, and one change after another
+
+#[derive(Drop)]
+struct Restoring<'a> {
+    by: &'a Projection,
+}
+
+impl Rowwise for Restoring<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. of_reduction.restored 0 it.by.now.lines row it.by.now.centers };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.by.restored(row));
+        }
+        out
+    }
+}
+
+/// The rows come back only about as they were, unless all directions were kept.
+impl Undo for Projection {
+    ghost undone = { λ it row. of_reduction.restored 0 it.lines row it.centers };
+
+    fn undo_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Restoring { by: self }, rows, self.threads)
+    }
+}
+
+/// The last change is undone first.
+impl<A: Undo + Drop, B: Undo<Input = A::Output> + Drop> Undo for Chained<A, B> {
+    ghost undone = { λ it row. A-Undo.undone it.first (B-Undo.undone it.second row) };
+
+    fn undo_all(&self, rows: &[Vec<B::Output>]) -> Vec<Vec<A::Input>> {
+        self.first.undo_all(&self.second.undo_all(rows))
+    }
+}

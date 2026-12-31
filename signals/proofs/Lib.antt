@@ -1,0 +1,69 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+use Rattle.boosting.specs as of_boosting
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.estimators.types use Booster, Many, Two
+from Rattle.linear.specs use prediction
+use Rattle.machines.specs as of_machines
+use Rattle.margins.specs as of_margins
+from Rattle.model.specs use map_twice
+from Rattle.signals.crate.needs use
+    impl-Signals-for-BoostedClasses-signals_all-returns-goal, impl-Signals-for-Margins-signals_all-returns-goal,
+    impl-Signals-for-Piped-T-M-signals_all-returns-goal, impl-Signals-for-Side-signals_all-returns-goal,
+    impl-Signals-for-SpotLines-signals_all-returns-goal, impl-Signals-for-Voters-signals_all-returns-then-classes-eq2-goal
+use Rattle.signals.specs as specs
+use Rattle.spot_lines.specs as of_spot_lines
+from RattleGenerated.Prelude use inl, inr, ◌≡◌
+from RattleIeee.Float use Float
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub impl-Signals-for-Voters-signals_all-returns-then-classes-eq2 {𝓁} : impl-Signals-for-Voters-signals_all-returns-then-classes-eq2-goal {𝓁}
+impl-Signals-for-Voters-signals_all-returns-then-classes-eq2 known =
+  let it = known.args.self.now in
+  let rows = known.args.rows.now in
+  let decided = of_machines.decisions it.machine in
+  known.told_all.ensures.value ∙ ap (map specs.told) (known.deref.ensures.value ∙ known.decisions_all.ensures.value) ∙ map_twice decided specs.told rows
+    ∙ (λ k. map (λ row. cond (eqb (sym known.if-classes-eq2.is k) 2) (specs.told (decided row)) (of_machines.class_heights it row)) rows)
+
+pub impl-Signals-for-Margins-signals_all-returns {𝓁} : impl-Signals-for-Margins-signals_all-returns-goal {𝓁}
+impl-Signals-for-Margins-signals_all-returns known =
+  known.told_all.ensures.value ∙ ap (map specs.told) (known.deref.ensures.value ∙ known.heights_all.ensures.value)
+    ∙ map_twice (of_margins.heights known.args.self.now.lines) specs.told known.args.rows.now
+
+pub impl-Signals-for-Side-signals_all-returns {𝓁} : impl-Signals-for-Side-signals_all-returns-goal {𝓁}
+impl-Signals-for-Side-signals_all-returns known =
+  let line = known.args.self.now.line in
+  known.faced.ensures.value ∙ ap (map specs.faced) (known.deref.ensures.value ∙ known.predict_all.ensures.value)
+    ∙ map_twice (prediction line.weights line.intercept) specs.faced known.args.rows.now
+
+pub impl-Signals-for-SpotLines-signals_all-returns {𝓁} : impl-Signals-for-SpotLines-signals_all-returns-goal {𝓁}
+impl-Signals-for-SpotLines-signals_all-returns known =
+  let rows = known.args.rows.now in
+  known.told_all.ensures.value
+    ∙ ap (map specs.told) (known.deref-2.ensures.value ∙ known.heights_all.ensures.value ∙ ap (λ lines. map (of_spot_lines.heights lines) rows) known.deref.ensures.value)
+    ∙ map_twice (of_spot_lines.heights known.args.self.now.lines) specs.told rows
+
+pub impl-Signals-for-BoostedClasses-signals_all-returns {𝓁} : impl-Signals-for-BoostedClasses-signals_all-returns-goal {𝓁}
+impl-Signals-for-BoostedClasses-signals_all-returns known =
+  let rows = known.args.rows.now in
+  let whole = λ (model : Booster). map (specs.boosted_signals model) rows in
+  elim known.match-model.branch [
+      inl way ↦
+        way.value-is ∙ way.faced.ensures.value ∙ ap (map specs.faced) (way.deref.ensures.value ∙ way.answers.ensures.value)
+          ∙ map_twice (of_boosting.answer way.in-Two.field-0) specs.faced rows ∙ ap whole (sym way.in-Two.is)
+    | inr way ↦
+        way.value-is ∙ way.told_all.ensures.value ∙ ap (map specs.told) (way.deref-in-Many.ensures.value ∙ way.answers-in-Many.ensures.value)
+          ∙ map_twice (of_boosting.many_answers way.in-Many.field-0) specs.told rows ∙ ap whole (sym way.in-Many.is)
+    ]
+
+pub impl-Signals-for-Piped-T-M-signals_all-returns {𝓁} : impl-Signals-for-Piped-T-M-signals_all-returns-goal {𝓁}
+impl-Signals-for-Piped-T-M-signals_all-returns generics known =
+  let change = generics.T-Transform.changed known.args.self.now.transform in
+  let signals = generics.M-Signals.signals known.args.self.now.model in
+  known.signals_all.ensures.value ∙ ap (map signals) (known.deref.ensures.value ∙ known.transform_all.ensures.value) ∙ map_twice change signals known.args.rows.now

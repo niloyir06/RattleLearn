@@ -8,7 +8,7 @@ pub from Rattle.fixed.specs use value
 from Rattle.grower.types use Cell, Cut, Limits, Room, Sample
 from Rattle.math.specs use count, item, zero
 from Rattle.math.specs.Tables use every, table
-pub from Rattle.random.specs use key_after, mix, swapped
+pub from Rattle.random.specs use drawn_at, key_after, mix, swapped
 from Rattle.tree.specs use places
 from Rattle.tree.types use Leaf, Split, Tree
 from RattleIeee.Arithmetic use add, div, mul, sub
@@ -16,7 +16,7 @@ from RattleIeee.Compare use eq, lt
 from RattleIeee.Float use Float, binary64, inf
 from RattleGenerated.Prelude use bit_and
 from native.Bool use eqb, leb, ltb
-from native.List use get_or, length
+from native.List use get_or, length, set
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌∷◌, ◌++◌
 from std.Path use ◌≡◌
@@ -31,6 +31,13 @@ plus a b = record {
   pull = (a.pull + b.pull) % 18446744073709551616;
   weight = (a.weight + b.weight) % 18446744073709551616;
 }
+
+-- A cell as the two lanes of a vector, and back.
+abbrev pub lanes_of : Cell → List ℕ
+lanes_of cell = [ cell.pull, cell.weight ]
+
+abbrev pub of_lanes : List ℕ → Cell
+of_lanes lanes = record { pull = get_or lanes 0 0; weight = get_or lanes 1 0 }
 
 abbrev pub minus : Cell → Cell → Cell
 minus a b = record {
@@ -96,6 +103,10 @@ code_at place codes = get_or codes place 0
 abbrev pub cell_at : ℕ → List Cell → Cell
 cell_at i cells = get_or cells i NONE
 
+-- One more sample in a bin.
+abbrev pub raised : List Cell → (bin : ℕ) → Cell → List Cell
+raised cells bin one = set cells bin (plus (cell_at bin cells) one)
+
 abbrev pub is_in : List ℕ → (slot bin : ℕ) → Sample → Bool
 is_in codes slot bin sample = eqb sample.slot slot && eqb (code_at sample.place codes) bin
 
@@ -147,10 +158,9 @@ bins_at _ [] = []
 bins_at none (bins ∷ _) = bins
 bins_at (suc j) (_ ∷ codes) = bins_at j codes
 
--- The next feature goes to place `i`. If all features are tried, they stay in their order.
-abbrev pub drawn : (tries base i : ℕ) → List ℕ → List ℕ
-drawn tries base i order =
-  cond (ltb tries (length order)) (swapped order i (i + key_after base i % (length order - i))) order
+-- The next feature goes to place `i`. If all features are tried, they stay in their order unless they are to be mixed.
+abbrev pub drawn : Limits → (base i : ℕ) → List ℕ → List ℕ
+drawn limits base i order = cond (limits.mixed || ltb limits.tries (length order)) (drawn_at base i order) order
 
 abbrev pub better : Cut → (feature : ℕ) → Float × ℕ → Cut
 better best feature found =
@@ -168,8 +178,8 @@ abbrev pub search :
 search limits cut_of base none i order best = best
 search limits cut_of base (suc count) i order best =
   cond (goes_on limits.tries i best)
-    (search limits cut_of base count (i + 1) (drawn limits.tries base i order)
-      (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0))))
+    (search limits cut_of base count (i + 1) (drawn limits base i order)
+      (better best (get_or (drawn limits base i order) i 0) (cut_of (get_or (drawn limits base i order) i 0))))
     best
 
 abbrev pub no_cut : Cut
@@ -291,7 +301,14 @@ all_less whole part = table (λ j. less (get_or whole j []) (get_or part j [])) 
 abbrev pub one_cut : Limits → Cell → List Cell → Float × ℕ
 one_cut limits all bins = best_cut limits [ all ] (λ bin _. cell_at bin bins)
 
-abbrev pub first_from : Limits → Cell → (feature : ℕ) → List (List Cell) → Cut → Cut
-first_from limits all feature [] best = best
-first_from limits all feature (bins ∷ sums) best =
-  first_from limits all (feature + 1) sums (better best feature (one_cut limits all bins))
+-- Each item of the order is below `count`.
+abbrev pub Within : (count : ℕ) → List ℕ → Type 0
+Within count order = (j : ℕ) → j < length order → get_or order j 0 < count
+
+abbrev pub known_cut : Limits → Cell → List (List Cell) → (feature : ℕ) → Float × ℕ
+known_cut limits all sums feature = one_cut limits all (get_or sums feature [])
+
+-- The same search as `best_split`, with the sums at hand.
+abbrev pub known_split : Limits → Cell → List (List Cell) → (key : ℕ) → Cut
+known_split limits all sums key =
+  search limits (known_cut limits all sums) (key_after key 3) (length sums) 0 (places (length sums)) no_cut

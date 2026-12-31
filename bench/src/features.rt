@@ -1,0 +1,144 @@
+//! Timings for choosing columns, more ways to change them, mixtures, outliers and generalized linear models.
+
+use chances::Chances;
+use choosing::{Best, ByClasses, ByCounts, ByLines, Ranker, VarianceThreshold};
+use estimators::RandomForestClassifier;
+use gains::Grows;
+use guided::GuidedTransformer;
+use math::F;
+use model::{Estimator, Predictor, Transform, Transformer};
+use undoing::Undo;
+
+use super::{Words, show, timed};
+
+pub fn run(name: &str, words: &mut Words<'_>, times: &mut Vec<u128>, out: &mut Vec<String>) {
+    match name {
+        "choosing" => {
+            let (threads, classes, width) = (words.count(), words.count(), words.count());
+            let (rows, counted, labels, targets) = (words.matrix(), words.matrix(), words.counts(), words.floats());
+            let found = timed(times, || VarianceThreshold { limit: F::new(0.0) }.fit(&rows, width));
+            show(out, &found.transform_all(&rows[..1])[0]);
+            show(out, &timed(times, || ByClasses { classes, threads }.scores(&rows, &labels, width)).unwrap());
+            show(out, &timed(times, || ByLines { threads }.scores(&rows, &targets, width)).unwrap());
+            show(out, &timed(times, || ByCounts { classes, threads }.scores(&counted, &labels, width)).unwrap());
+        }
+        "gains" => {
+            let (threads, classes, width, trees, tries) = (words.count(), words.count(), words.count(), words.count(), words.count());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let plan = forest::Plan { trees, depth: 1000, least: 1, tries, bins: 255, seed: 0, bootstrap: true };
+            let estimator = RandomForestClassifier { classes, plan, threads };
+            let model = timed(times, || estimator.fit(&rows, &labels, width)).unwrap();
+            let ones = linear::constant(F::new(1.0), rows.len());
+            show(out, &timed(times, || estimator.gains(&model, &rows, &labels, &ones, width)));
+        }
+        "shaping" => {
+            let (threads, width, rows) = (words.count(), words.count(), words.matrix());
+            let last = &rows[rows.len() - 1..];
+            for normal in [false, true] {
+                let way = shaping::Quantiles { count: 1000, normal, threads };
+                let ranked = timed(times, || way.fit(&rows, width));
+                timed(times, || ranked.transform_all(&rows));
+                show(out, &ranked.transform_all(last)[0]);
+            }
+            let bins = timed(times, || shaping::Bins { count: 5, by_count: true, marks: false }.fit(&rows, width));
+            timed(times, || bins.transform_all(&rows));
+            show(out, &bins.transform_all(last)[0]);
+            let powers = timed(times, || shaping::Power { scales: true, threads }.fit(&rows, width));
+            timed(times, || powers.transform_all(&rows));
+            show(out, &powers.transform_all(last)[0]);
+        }
+        "undoing" => {
+            let (threads, width, rows) = (words.count(), words.count(), words.matrix());
+            for normal in [false, true] {
+                let ranked = shaping::Quantiles { count: 1000, normal, threads }.fit(&rows, width);
+                let there = ranked.transform_all(&rows);
+                show(out, &timed(times, || ranked.undo_all(&there))[rows.len() / 2]);
+            }
+            let powers = shaping::Power { scales: true, threads }.fit(&rows, width);
+            let there = powers.transform_all(&rows);
+            show(out, &timed(times, || powers.undo_all(&there))[rows.len() / 2]);
+        }
+        "encoding" => {
+            let (threads, width) = (words.count(), words.count());
+            let (rows, targets) = (words.matrix(), words.floats());
+            let way = encoding::EncodeByNumbers { smoothing: encoding::Smoothing::Auto, folds: 5, seed: 0, threads };
+            let (fitted, there) = timed(times, || way.fit_transform(&rows, &targets, width)).unwrap();
+            show(out, &there[there.len() - 1]);
+            show(out, &timed(times, || fitted.transform_all(&rows))[0]);
+        }
+        "near-fill" => {
+            let (threads, width, rows) = (words.count(), words.count(), words.matrix());
+            let way = near_filling::FillByNearest { k: 5, by_distance: false, threads };
+            let fitted = timed(times, || way.fit(&rows, width));
+            let there = timed(times, || fitted.transform_all(&rows));
+            for row in there.iter().take(100) {
+                show(out, row);
+            }
+        }
+        "mixing" => {
+            let (threads, full, width, rows) = (words.count(), words.count() == 1, words.count(), words.matrix());
+            let shape = if full { mixtures::Shape::Full } else { mixtures::Shape::Diagonal };
+            let settings =
+                mixtures::GaussianMixture { parts: 5, shape, rounds: 100, tolerance: 1e-3, starts: 1, ridge: 1e-6, seed: 0, threads };
+            match timed(times, || settings.fit(&rows, width)) {
+                None => out.push("none".to_string()),
+                Some(found) => {
+                    let chances = timed(times, || found.chances_all(&rows));
+                    show(out, &[found.measure]);
+                    for row in chances.iter().take(100) {
+                        show(out, row);
+                    }
+                }
+            }
+        }
+        "isolating" => {
+            let (threads, width, rows) = (words.count(), words.count(), words.matrix());
+            let settings = outliers::IsolationForest { trees: 100, sample: 256, line: outliers::Line::Usual, seed: 0, threads };
+            let found = timed(times, || settings.fit(&rows, width)).unwrap();
+            show(out, &timed(times, || found.scores(&rows)));
+        }
+        "local" => {
+            let (threads, rows) = (words.count(), words.matrix());
+            let settings = outliers::LocalOutlierFactor { k: 20, line: outliers::Line::Usual, threads };
+            let found = timed(times, || settings.fit(&rows)).unwrap();
+            let new = timed(times, || found.factors_of(&rows));
+            show(out, &found.factors);
+            show(out, &new);
+        }
+        "generalized" => {
+            let (threads, width, power, rows, targets) = (words.count(), words.count(), words.count(), words.matrix(), words.floats());
+            let family = if power == 1 { generalized::Family::Poisson } else { generalized::Family::Gamma };
+            let settings = generalized::LogRegressor { family, alpha: 1.0, rounds: 100, tolerance: 1e-4, threads };
+            let model = timed(times, || settings.fit(&rows, &targets, width)).unwrap();
+            timed(times, || model.predict_all(&rows));
+            show(out, &model.line.weights);
+        }
+        "steady" => {
+            let (threads, width, rows, targets) = (words.count(), words.count(), words.matrix(), words.floats());
+            let settings = generalized::HuberRegressor { edge: 1.35, alpha: 1e-4, rounds: 100, tolerance: 1e-5, threads };
+            let model = timed(times, || settings.fit(&rows, &targets, width)).unwrap();
+            show(out, &model.line.weights);
+        }
+        "quantiles" => {
+            let (threads, width, rows, targets) = (words.count(), words.count(), words.matrix(), words.floats());
+            let settings =
+                quantiles::QuantileRegressor { quantile: 0.8, alpha: 0.01, rounds: 100, tolerance: 1e-8, threads };
+            let model = timed(times, || settings.fit(&rows, &targets, width)).unwrap();
+            show(out, &model.line.weights);
+        }
+        "directions" => {
+            let (threads, count, width) = (words.count(), words.count(), words.count());
+            let (sizes, places, values) = (words.counts(), words.counts(), words.floats());
+            let (mut rows, mut at) = (Vec::new(), 0);
+            for &size in &sizes {
+                rows.push((at..at + size).map(|i| spots::Spot { at: places[i], value: values[i] }).collect::<Vec<spots::Spot>>());
+                at += size;
+            }
+            let by = spot_reduction::SpotDirections { count, rounds: 20, tolerance: 1e-6, seed: 0, threads };
+            let model = timed(times, || by.fit(&rows, width)).unwrap();
+            timed(times, || model.transform_all(&rows));
+            show(out, &model.lengths);
+        }
+        name => panic!("unknown {}", name),
+    }
+}

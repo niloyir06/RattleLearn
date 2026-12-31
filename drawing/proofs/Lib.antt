@@ -1,0 +1,136 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.drawing.crate.needs use
+    first-loop-i-preserved-goal, first-returns-goal, halving_search-loop-left-preserved-goal, halving_search-returns-clause-model-goal, kept-loop-i-preserved-goal, means_at-loop-place-preserved-goal, rank-loop-i-preserved-goal, whole_draw-returns-clause-rest-goal, whole_draws-loop-i-preserved-goal
+use Rattle.drawing.specs as specs
+from Rattle.drawing.types use Round
+from Rattle.drawing.specs.Steps use first_done, first_next, kept_step, mean_past, mean_there, rank_next, rounds_next
+use Rattle.random.specs as of_random
+use Rattle.splits.specs as of_splits
+use Rattle.tuning.specs as of_tuning
+from Rattle.splits.specs use capped
+from Rattle.splits.specs.Steps use again_next
+from RattleGenerated.Prelude use Some, cond, false, inl, inr, length, true, ◌*◌, ◌+◌, ◌-◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ℕ
+from native.Bool use ltb
+from native.List use drop, get_elem?-eq-none
+from RattleIeee.Float use canonical_nan
+from std.List use List, [], map, append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub whole_draw-returns-clause-rest {𝓁} : whole_draw-returns-clause-rest-goal {𝓁}
+whole_draw-returns-clause-rest known =
+  known.below.ensures.rest ∙ ap (λ n. (of_random.below n known.args.random.old).1)
+    (let e : known.saturating_add.result ≡ capped (known.args.high - known.args.low + 1) = grind in e)
+
+pub whole_draws-loop-i-preserved {𝓁} : whole_draws-loop-i-preserved-goal {𝓁}
+whole_draws-loop-i-preserved known =
+  let draw = specs.whole_draw known.args.low known.args.high in
+  let step = again_next draw known.loop-i.out known.borrow-push.new (known.args.count - known.loop-i.i) (known.args.count - known.i.result)
+    known.loop-i.random known.whole_draw.result known.borrow-whole_draw.new (omega only (known.loop-i-test.is, known.i.is)) known.push.ensures.value
+    known.whole_draw.ensures.value known.whole_draw.ensures.rest in
+  (step.0 ∙ known.loop-i.invariant.0, step.1 ∙ known.loop-i.invariant.1)
+
+pub first-loop-i-preserved {𝓁} : first-loop-i-preserved-goal {𝓁}
+first-loop-i-preserved known =
+  (grind only (known.i.is, known.if-i-len.is, known.len-then-i-count.ensures.value),
+   first_next known.args.count known.loop-i.i known.i.result known.element-xs.value known.loop-i.out known.borrow-push.new known.args.xs.now _ known.i.is
+     (omega only (known.if-i-count.is)) known.element-xs.is known.push.ensures.value known.loop-i.invariant.1)
+
+pub first-returns {𝓁} : first-returns-goal {𝓁}
+first-returns known =
+  sym (first_done known.args.count known.loop-i.i known.loop-i.out known.args.xs.now (elim known.not-then-i-count.branch [
+      inl way ↦ inl (omega only (way.if-i-count.is))
+    | inr way ↦ inr (grind only (way.if-i-len.is, way.len-then-i-count.ensures.value))
+    ])) ∙ known.loop-i.invariant.1
+
+pub rank-loop-i-preserved {𝓁} : rank-loop-i-preserved-goal {𝓁}
+rank-loop-i-preserved known =
+  let i : ℕ = known.loop-i.i in
+  let test : known.goes_before.result ≡ specs.goes_before known.args.is_loss known.item-own.result known.args.at i known.element-means.value = known.goes_before.ensures.value in
+  let counted : known.if-goes_before.before ≡ known.loop-i.before + cond (specs.goes_before known.args.is_loss known.item-own.result known.args.at i known.element-means.value) 1 0 =
+    elim known.if-goes_before.branch [
+        inl way ↦ way.before-is ∙ way.before-2.is ∙ ap (λ b. known.loop-i.before + cond b 1 0) (sym way.if-goes_before.is ∙ test)
+      | inr way ↦ way.before-is ∙ (let e : known.loop-i.before ≡ known.loop-i.before + 0 = omega in e) ∙ ap (λ b. known.loop-i.before + cond b 1 0) (sym way.if-goes_before.is ∙ test)
+      ] in
+  (grind only (known.loop-i.invariant.0, known.i.is, counted),
+   rank_next known.args.is_loss known.item-own.result known.element-means.value known.args.at i known.i.result known.loop-i.before known.if-goes_before.before
+     known.args.means.now _ known.i.is known.element-means.is counted known.loop-i.invariant.1)
+
+pub kept-loop-i-preserved {𝓁} : kept-loop-i-preserved-goal {𝓁}
+kept-loop-i-preserved known =
+  let round = known.args.round.now in
+  let factor : ℕ = known.args.factor in
+  let i : ℕ = known.loop-i.i in
+  let most_is : known.share_of-most.result ≡ specs.share_of factor (length round.places) = known.share_of-most.ensures.value ∙ ap (specs.share_of factor) known.len.ensures.value in
+  let test : ltb known.rank.result known.share_of-most.result ≡ ltb (specs.rank known.args.is_loss round.means i) (specs.share_of factor (length round.places)) =
+    λ k. ltb ((known.rank.ensures.value ∙ ap (λ l. specs.rank known.args.is_loss l i) known.deref.ensures.value) k) (most_is k) in
+  let inside : i < length round.places = grind only (known.loop-i-test.is, known.len-3.ensures.value) in
+  let found = has_some round.places i inside in
+  kept_step known.args.is_loss round.means (specs.share_of factor (length round.places)) i known.i.result found.0 known.loop-i.out known.if-rank-most.out round.places _
+    (ltb known.rank.result known.share_of-most.result) known.i.is found.1 test (elim known.if-rank-most.branch [
+        inl way ↦ inl ((let e : ltb known.rank.result known.share_of-most.result ≡ true = grind only (way.if-rank-most.is) in e),
+          way.out-is ∙ way.push.ensures.value ∙ ap (λ x. known.loop-i.out ++ (x ∷ [])) (let e : way.element-value.value ≡ found.0 = grind only (way.element-value.is, way.deref-then-rank-most.ensures.value, found.1) in e))
+      | inr way ↦ inr ((let e : ltb known.rank.result known.share_of-most.result ≡ false = grind only (way.if-rank-most.is) in e), way.out-is)
+      ]) known.loop-i.invariant
+
+pub means_at-loop-place-preserved {𝓁} : means_at-loop-place-preserved-goal {𝓁}
+means_at-loop-place-preserved generics known =
+  let mean = of_tuning.mean_of generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now) known.args.rows.now
+    known.args.targets.now known.args.width known.args.folds.now known.args.count in
+  let candidates = known.args.candidates.now in
+  let place : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let split : known.loop-place.place-iterator ≡ place ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let pushed : known.if-place-len.out ≡ known.loop-place.out ++ (specs.mean_at mean candidates place ∷ []) = elim known.if-place-len.branch [
+      inl way ↦ way.out-is ∙ way.push.ensures.value ∙ ap (λ x. known.loop-place.out ++ (x ∷ []))
+        (way.mean_score.ensures.value ∙ ap of_tuning.mean_score (way.deref.ensures.value ∙ way.cross_val_score.ensures.value)
+          ∙ sym (mean_there mean candidates place way.element-candidates.value way.element-candidates.is))
+    | inr way ↦ way.out-is ∙ way.push-else-place-len.ensures.value ∙ ap (λ x. known.loop-place.out ++ (x ∷ []))
+        ((let e : way.new.result ≡ canonical_nan = grind in e) ∙ sym (mean_past mean candidates place (grind only (way.if-place-len.is, known.len-2.ensures.value))))
+    ] in
+  ap (λ l. l ++ map (specs.mean_at mean candidates) rest) pushed ∙ append_assoc known.loop-place.out (specs.mean_at mean candidates place ∷ []) _
+    ∙ sym (ap (λ l. known.loop-place.out ++ map (specs.mean_at mean candidates) l) split) ∙ known.loop-place.invariant
+
+pub halving_search-loop-left-preserved {𝓁} : halving_search-loop-left-preserved-goal {𝓁}
+halving_search-loop-left-preserved generics known =
+  let is_loss = generics.S-Score.is_less_better known.args.score.now in
+  let means = specs.means_on generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now) known.args.rows.now known.args.targets.now
+    known.args.width known.args.folds.now known.args.count known.args.candidates.now known.args.order.now in
+  let factor : ℕ = known.at_least-factor.result in
+  let size : ℕ = known.loop-left.size in
+  let all : ℕ = length known.args.order.now in
+  let round : Round = record { size = known.no_more.result; places = known.loop-left.places; means = known.means_at-means.result } in
+  let some : List ℕ = specs.first size known.args.order.now in
+  let some_is : known.first-some.result ≡ some = known.first-some.ensures.value in
+  let rows_is : known.deref-3.result.now ≡ of_splits.gathered known.args.rows.now some =
+    known.deref-3.ensures.value ∙ known.gathered_rows.ensures.value ∙ ap (of_splits.gathered known.args.rows.now) (known.deref-2.ensures.value ∙ some_is) in
+  let targets_is : known.deref-5.result.now ≡ of_splits.gathered known.args.targets.now some =
+    known.deref-5.ensures.value ∙ known.gathered.ensures.value ∙ ap (of_splits.gathered known.args.targets.now) (known.deref-4.ensures.value ∙ some_is) in
+  let folds_is : known.deref-7.result.now ≡ of_splits.gathered known.args.folds.now some =
+    known.deref-7.ensures.value ∙ known.gathered-2.ensures.value ∙ ap (of_splits.gathered known.args.folds.now) (known.deref-6.ensures.value ∙ some_is) in
+  let size_is : known.no_more.result ≡ specs.no_more size all = known.no_more.ensures.value ∙ ap (specs.no_more size) known.len-2.ensures.value in
+  let means_is : known.means_at-means.result ≡ means size known.loop-left.places =
+    known.means_at-means.ensures.value ∙ (λ k. map (specs.mean_at (of_tuning.mean_of generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now)
+      (rows_is k) (targets_is k) known.args.width (folds_is k) known.args.count) known.args.candidates.now) (known.deref.ensures.value k)) in
+  let round_is : round ≡ specs.round_of means all size known.loop-left.places =
+    λ k. record { size = size_is k; places = known.loop-left.places; means = means_is k } in
+  rounds_next means is_loss all factor known.loop-left.left (known.loop-left.left - 1) size known.if-is_last.value known.saturating_mul-size.result
+    known.loop-left.places known.kept-places.result known.loop-left.rounds known.borrow-push.new round known.is_last.result
+    (omega only (known.loop-left-test.is)) round_is known.push.ensures.value
+    (known.kept-places.ensures.value ∙ ap (λ b. specs.kept b factor round) known.is_loss-is_loss.ensures.value) (let e : known.saturating_mul-size.result ≡ capped (size * factor) = grind in e) (known.is_last.ensures.value ∙ (λ k. specs.is_last (known.len-3.ensures.value k) size (known.deref-8.ensures.value k)))
+    (elim known.if-is_last.branch [
+        inl way ↦ inl (way.if-is_last.is, way.value-is)
+      | inr way ↦ inr (way.if-is_last.is, way.value-is)
+      ]) ∙ known.loop-left.invariant
+
+pub halving_search-returns-clause-model {𝓁} : halving_search-returns-clause-model-goal {𝓁}
+halving_search-returns-clause-model generics known candidate at_best = elim known.if-best-len.branch [
+    inl way ↦ way.model-is ∙ way.fit-model.ensures.value ∙ ap (λ one. generics.E-Estimator.learned one known.args.rows.now known.args.targets.now known.args.width)
+      (let e : way.element-candidates.value ≡ candidate = grind only (way.element-candidates.is, at_best) in e)
+  | inr way ↦ absurd (grind (get_elem?-eq-none, way.if-best-len.is, known.len-4.ensures.value, at_best))
+  ]

@@ -1,0 +1,47 @@
+-- Steps of the loops.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use line
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.neighbors.specs.Steps use label_found
+from Rattle.splits.specs use again, backward, gathered, if_any, raised, set, tallied
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, get_elem?-eq-none, length
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One more draw: what came out so far, and what the rest will bring.
+pub again_next : {A : Type 0} (draw : List ℕ → A × List ℕ) (out new : List A) (left less : ℕ) (words : List ℕ) (x : A) (rest : List ℕ) → left ≡ suc less →
+  new ≡ out ++ [ x ] → x ≡ (draw words).0 → rest ≡ (draw words).1 →
+  (new ++ (again draw less rest).0 ≡ out ++ (again draw left words).0) × ((again draw less rest).1 ≡ (again draw left words).1)
+again_next draw out new left less words x rest size pushed is rest_is =
+  ((λ k. pushed k ++ (again draw less (rest_is k)).0) ∙ append_assoc out [ x ] _
+     ∙ (λ k. out ++ (is k ∷ (again draw less (draw words).1).0)) ∙ sym (ap (λ n. out ++ (again draw n words).0) size),
+   (λ k. (again draw less (rest_is k)).1) ∙ sym (ap (λ n. (again draw n words).1) size))
+
+-- One more item from the end.
+pub backward_next : (out new xs : List ℕ) (i less x : ℕ) → i ≡ suc less → get_elem? xs less ≡ some x → new ≡ out ++ [ x ] →
+  new ++ backward xs less ≡ out ++ backward xs i
+backward_next out new xs i less x step at_less pushed =
+  ap (λ l. l ++ backward xs less) pushed ∙ append_assoc out [ x ] (backward xs less)
+    ∙ ap (λ y. out ++ (y ∷ backward xs less)) (sym (label_found xs less at_less)) ∙ sym (ap (λ n. out ++ backward xs n) step)
+
+-- A place adds its item, or nothing if it is past the end.
+pub gathered_next : {A : Type 0} (out new items : List A) (place : ℕ) (places : List ℕ) →
+  ((x : A) × (get_elem? items place ≡ some x) × (new ≡ out ++ [ x ])) ⊎ ((length items ≤ place) × (new ≡ out)) →
+  new ++ gathered items places ≡ out ++ gathered items (place ∷ places)
+gathered_next out new items place places (inl (x, at_place, pushed)) =
+  ap (λ l. l ++ gathered items places) pushed ∙ append_assoc out [ x ] (gathered items places)
+    ∙ sym (ap (λ y. out ++ (if_any y ++ gathered items places)) at_place)
+gathered_next out new items place places (inr (past, kept)) =
+  ap (λ l. l ++ gathered items places) kept ∙ sym (ap (λ y. out ++ (if_any y ++ gathered items places)) (get_elem?-eq-none items past))
+
+-- One more row is counted.
+pub tallied_next : (groups labels : List ℕ) (lines new : List (List Float)) (all : List (List Float)) (i next group label : ℕ) → next ≡ i + 1 →
+  get_elem? groups i ≡ some group → get_elem? labels i ≡ some label → new ≡ set lines group (raised (line group lines) label) →
+  tallied lines (drop i groups) (drop i labels) ≡ all → tallied new (drop next groups) (drop next labels) ≡ all
+tallied_next groups labels lines new all i next group label step group_is label_is new_is so_far =
+  ap (λ n. tallied new (drop n groups) (drop n labels)) step ∙ ap (λ l. tallied l (drop (i + 1) groups) (drop (i + 1) labels)) new_is
+    ∙ sym (λ k. tallied lines (drop_next groups i group_is k) (drop_next labels i label_is k)) ∙ so_far

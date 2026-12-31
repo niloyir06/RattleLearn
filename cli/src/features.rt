@@ -1,0 +1,465 @@
+//! Choosing columns, more ways to change them, mixtures, outliers and generalized linear models.
+
+use chances::Chances;
+use choosing::{Above, Bar, Best, ByClasses, ByCounts, ByLines, ByModel, ByShuffles, Ranker, VarianceThreshold};
+use columns::Chain;
+use encoding::{EncodeByClasses, EncodeByNumbers, Smoothing};
+use estimators::{
+    ClassForest, DecisionTree, DecisionTreeRegressor, ExtraTreesClassifier, ExtraTreesRegressor, GaussianNB, Grown, Logistic, Multinomial,
+    NumberForest, NumberTree, RandomForestClassifier, RandomForestRegressor, Rescale, Ridge, Standardize,
+};
+use gains::{ByGains, Grows};
+use generalized::{Family, HuberRegressor, LogLine, LogRegressor, Steady};
+use guided::{Guided, GuidedTransformer};
+use linear::Linear;
+use math::F;
+use mixtures::{GaussianMixture, Shape};
+use model::{Accuracy, Estimator, Pipeline, Predictor, Transform, Transformer, Weighted};
+use outliers::{IsolationForest, Line, LocalOutlierFactor};
+use quantiles::{QuantileLine, QuantileRegressor};
+use reduction::Principal;
+use saving::{Saved, pack, unpack};
+use spot_reduction::SpotDirections;
+use undoing::Undo;
+
+use super::choosing::kept as kept_bytes;
+use super::{Words, extra_plan, forest_plan, show, show_all, show_places, show_tree, show_trees, tree_plan};
+
+fn some_numbers(found: Option<Vec<F>>) -> String {
+    found.map_or("none".to_string(), |all| show_all(&all))
+}
+
+/// Which columns are kept, and what the rows become.
+fn kept<T: GuidedTransformer<Input = F, Output = F, Fitted = choosing::Chosen>>(way: &T, rows: &[Vec<F>], targets: &[T::Target], width: usize) -> String {
+    match way.fit_transform(rows, targets, width) {
+        None => "none".to_string(),
+        Some((fitted, changed)) => {
+            // Compared as text, since a NaN isn't equal to itself.
+            let again = fitted.transform_all(rows);
+            assert!(changed.iter().map(|row| show_all(row)).eq(again.iter().map(|row| show_all(row))));
+            assert!(fitted.width_after(width) == fitted.places.len());
+            show_places(&fitted.places)
+        }
+    }
+}
+
+/// The scores of this ranker, and then the columns that a way to choose keeps by it.
+fn ranked<R: Ranker + Drop>(way: &str, number: F, ranker: R, rows: &[Vec<F>], targets: &[R::Target], width: usize) -> String {
+    match way {
+        "scores" => some_numbers(ranker.scores(rows, targets, width)),
+        "best" => kept(&Best { ranker, most: math::plain(number) as usize }, rows, targets, width),
+        "fixed" => kept(&Above { ranker, bar: Bar::Fixed(number) }, rows, targets, width),
+        "mean" => kept(&Above { ranker, bar: Bar::Mean(number) }, rows, targets, width),
+        _ => kept(&Above { ranker, bar: Bar::Median(number) }, rows, targets, width),
+    }
+}
+
+fn choose(words: &mut Words<'_>) -> String {
+    let (way, kind) = (words.text().to_string(), words.text().to_string());
+    let (number, classes, threads, width) = (words.float(), words.count(), words.count(), words.count());
+    let (rows, labels, targets) = (words.matrix(), words.counts(), words.floats());
+    let (c, tolerance) = (F::new(1.0), F::new(1e-10));
+    match kind.as_str() {
+        "classes" => ranked(&way, number, ByClasses { classes, threads }, &rows, &labels, width),
+        "counts" => ranked(&way, number, ByCounts { classes, threads }, &rows, &labels, width),
+        "lines" => ranked(&way, number, ByLines { threads }, &rows, &targets, width),
+        "ridge" => {
+            let ranker = ByModel { estimator: Ridge { alpha: c, tolerance, threads } };
+            ranked(&way, number, ranker, &rows, &targets, width)
+        }
+        "logistic" => {
+            let ranker = ByModel { estimator: Logistic { c, rounds: 100, tolerance } };
+            ranked(&way, number, ranker, &rows, &labels, width)
+        }
+        "multinomial" => {
+            let ranker = ByModel { estimator: Multinomial { classes, c, rounds: 100, tolerance, threads } };
+            ranked(&way, number, ranker, &rows, &labels, width)
+        }
+        _ => {
+            let estimator = Logistic { c, rounds: 100, tolerance };
+            ranked(&way, number, ByShuffles { estimator, score: Accuracy, repeats: 3, seed: 5 }, &rows, &labels, width)
+        }
+    }
+}
+
+/// The accuracy on each fold of a logistic model that sees only the best columns, and the chances that it gives all rows.
+fn choose_study(words: &mut Words<'_>) -> String {
+    let (most, classes, count, width) = (words.count(), words.count(), words.count(), words.count());
+    let (folds, rows, labels) = (words.counts(), words.matrix(), words.counts());
+    let last = Multinomial { classes, c: F::new(1.0), rounds: 100, tolerance: F::new(1e-9), threads: 2 };
+    let estimator = Guided {
+        transformer: Best { ranker: ByClasses { classes, threads: 2 }, most },
+        estimator: Pipeline { transformer: Standardize, estimator: last },
+    };
+    let scores = selection::cross_val_score(&estimator, &Accuracy, &rows, &labels, width, &folds, count);
+    let mut out: Vec<String> = scores.iter().map(|one| one.map_or("none".to_string(), show)).collect();
+    match estimator.fit(&rows, &labels, width) {
+        None => out.push("none".to_string()),
+        Some(model) => {
+            assert!(model.predict_all(&rows).len() == rows.len());
+            out.extend(model.chances_all(&rows).iter().map(|row| show_all(row)));
+        }
+    }
+    out.join(" ")
+}
+
+/// What each column gains by two ways, if both are the same, and what the model looks like.
+fn gained<E>(estimator: E, targets: &[E::Target], rows: &[Vec<F>], weights: &[F], width: usize, shape: impl Fn(&E::Model) -> String) -> String
+where
+    E: Grows + Weighted + Copy + Drop,
+{
+    let Some(model) = estimator.fit_weighted(rows, targets, weights, width) else {
+        return "none".to_string();
+    };
+    let found = show_all(&estimator.gains(&model, rows, targets, weights, width));
+    if weights.iter().all(|&weight| weight == F::new(1.0)) {
+        assert!(found == some_numbers(ByGains { estimator }.scores(rows, targets, width)));
+    }
+    format!("{} {}", found, shape(&model))
+}
+
+fn gains_of(words: &mut Words<'_>) -> String {
+    let kind = words.text().to_string();
+    let (classes, threads, width) = (words.count(), words.count(), words.count());
+    let (rows, labels, targets, weights) = (words.matrix(), words.counts(), words.floats(), words.floats());
+    match kind.as_str() {
+        "tree" => {
+            let shape = |model: &Grown| show_tree(&model.tree);
+            gained(DecisionTree { classes, plan: tree_plan(words) }, &labels, &rows, &weights, width, shape)
+        }
+        "tree-mean" => {
+            let shape = |model: &NumberTree| show_tree(&model.tree);
+            gained(DecisionTreeRegressor { plan: tree_plan(words) }, &targets, &rows, &weights, width, shape)
+        }
+        "forest" | "extra" => {
+            let shape = |model: &ClassForest| show_trees(&model.forest.trees);
+            if kind == "forest" {
+                gained(RandomForestClassifier { classes, plan: forest_plan(words), threads }, &labels, &rows, &weights, width, shape)
+            } else {
+                gained(ExtraTreesClassifier { classes, plan: extra_plan(words), threads }, &labels, &rows, &weights, width, shape)
+            }
+        }
+        _ => {
+            let shape = |model: &NumberForest| show_trees(&model.forest.trees);
+            if kind == "forest-mean" {
+                gained(RandomForestRegressor { plan: forest_plan(words), threads }, &targets, &rows, &weights, width, shape)
+            } else {
+                gained(ExtraTreesRegressor { plan: extra_plan(words), threads }, &targets, &rows, &weights, width, shape)
+            }
+        }
+    }
+}
+
+/// What a transformer learns, and what it then makes of some points.
+fn changed<T: Transformer<Input = F, Output = F>>(way: &T, words: &mut Words<'_>, about: impl Fn(&T::Fitted) -> String) -> String {
+    let (width, rows, points) = (words.count(), words.matrix(), words.matrix());
+    let fitted = way.fit(&rows, width);
+    let there = fitted.transform_all(&points);
+    assert!(there.iter().all(|row| row.len() == fitted.width_after(width)));
+    let mut out = vec![about(&fitted)];
+    out.extend(there.iter().map(|row| show_all(row)));
+    out.join(" ")
+}
+
+/// What the rows become while a model learns from them, and what some points become later.
+fn encoded<T: GuidedTransformer<Input = F, Output = F>>(way: &T, targets: &[T::Target], rows: &[Vec<F>], points: &[Vec<F>], width: usize) -> String {
+    match way.fit_transform(rows, targets, width) {
+        None => "none".to_string(),
+        Some((fitted, there)) => {
+            let later = fitted.transform_all(points);
+            assert!(later.iter().all(|row| row.len() == fitted.width_after(width)));
+            there.iter().chain(later.iter()).map(|row| show_all(row)).collect::<Vec<String>>().join(" ")
+        }
+    }
+}
+
+fn encode(words: &mut Words<'_>) -> String {
+    let (kind, more) = (words.text().to_string(), words.float());
+    let (classes, folds, seed, threads, width) = (words.count(), words.count(), words.count() as u32, words.count(), words.count());
+    let (rows, labels, targets, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+    let smoothing = if more.is_nan() { Smoothing::Auto } else { Smoothing::Rows(more) };
+    if kind == "numbers" {
+        return encoded(&EncodeByNumbers { smoothing, folds, seed, threads }, &targets, &rows, &points, width);
+    }
+    let transformer = EncodeByClasses { classes, smoothing, folds, seed, threads };
+    if kind == "classes" {
+        return encoded(&transformer, &labels, &rows, &points, width);
+    }
+    // How well a model does on each fold that neither it nor the encoding has seen.
+    let last = Multinomial { classes, c: F::new(1.0), rounds: 100, tolerance: F::new(1e-9), threads };
+    let estimator = Guided { transformer, estimator: Pipeline { transformer: Standardize, estimator: last } };
+    let parts: Vec<usize> = (0..rows.len()).map(|i| i % 4).collect();
+    let scores = selection::cross_val_score(&estimator, &Accuracy, &rows, &labels, width, &parts, 4);
+    scores.iter().map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ")
+}
+
+fn mixture(words: &mut Words<'_>) -> String {
+    let (parts, full, rounds, tolerance) = (words.count(), words.count() == 1, words.count(), words.float());
+    let (starts, ridge, seed, threads, width) = (words.count(), words.float(), words.count() as u32, words.count(), words.count());
+    let (rows, points) = (words.matrix(), words.matrix());
+    let shape = if full { Shape::Full } else { Shape::Diagonal };
+    let settings = GaussianMixture { parts, shape, rounds, tolerance, starts, ridge, seed, threads };
+    let Some(found) = settings.fit(&rows, width) else {
+        return "none".to_string();
+    };
+    let mut out = vec![show(found.measure), show(found.bic(&points)), show(found.aic(&points)), show(found.score(&points))];
+    for part in &found.parts {
+        out.push(show(part.share));
+        out.push(show_all(&part.center));
+        out.push(part.covariance.iter().map(|line| show_all(line)).collect::<Vec<String>>().join(" "));
+    }
+    out.push(show_all(&found.log_likelihoods(&points)));
+    out.extend(found.chances_all(&points).iter().map(|row| show_all(row)));
+    out.extend(found.predict_all(&points).iter().map(|part| part.to_string()));
+    out.join(" ")
+}
+
+fn line_of(words: &mut Words<'_>) -> Line {
+    let (usual, most) = (words.count() == 1, words.count());
+    if usual { Line::Usual } else { Line::Rarest(most) }
+}
+
+fn show_flags(flags: &[bool]) -> String {
+    flags.iter().map(|&flag| if flag { "1" } else { "0" }).collect()
+}
+
+fn isolate(words: &mut Words<'_>) -> String {
+    let (trees, sample, line, seed) = (words.count(), words.count(), line_of(words), words.count() as u32);
+    let (threads, width, rows, points) = (words.count(), words.count(), words.matrix(), words.matrix());
+    match (IsolationForest { trees, sample, line, seed, threads }).fit(&rows, width) {
+        None => "none".to_string(),
+        Some(found) => format!("{} {}", show_flags(&found.predict_all(&points)), show_all(&found.scores(&points))),
+    }
+}
+
+fn local(words: &mut Words<'_>) -> String {
+    let (k, line, threads, rows, points) = (words.count(), line_of(words), words.count(), words.matrix(), words.matrix());
+    match (LocalOutlierFactor { k, line, threads }).fit(&rows) {
+        None => "none".to_string(),
+        Some(it) => {
+            let flags = format!("{}{}", show_flags(&it.found()), show_flags(&it.found_new(&points)));
+            format!("{flags} {} {}", show_all(&it.factors), show_all(&it.factors_of(&points)))
+        }
+    }
+}
+
+/// Fits with weights if there are any. Gives the line and the answers for some points.
+fn lined<E: Weighted<Item = F, Target = F>>(estimator: &E, words: &mut Words<'_>, line: impl Fn(&E::Model) -> Vec<F>) -> String {
+    let (width, rows, targets) = (words.count(), words.matrix(), words.floats());
+    let (weights, points) = (words.floats(), words.matrix());
+    let found = if weights.is_empty() { estimator.fit(&rows, &targets, width) } else { estimator.fit_weighted(&rows, &targets, &weights, width) };
+    match found {
+        None => "none".to_string(),
+        Some(model) => format!("{} {}", show_all(&line(&model)), show_all(&model.predict_all(&points))),
+    }
+}
+
+fn curved(words: &mut Words<'_>) -> String {
+    let family = match words.text() {
+        "poisson" => Family::Poisson,
+        "gamma" => Family::Gamma,
+        power => Family::Tweedie(F::new(power.parse().unwrap())),
+    };
+    let (alpha, rounds, tolerance, threads) = (words.float(), words.count(), words.float(), words.count());
+    lined(&LogRegressor { family, alpha, rounds, tolerance, threads }, words, |model| {
+        model.line.weights.iter().copied().chain([model.line.intercept]).collect()
+    })
+}
+
+fn steady(words: &mut Words<'_>) -> String {
+    let (edge, alpha, rounds, tolerance, threads) = (words.float(), words.float(), words.count(), words.float(), words.count());
+    lined(&HuberRegressor { edge, alpha, rounds, tolerance, threads }, words, |model| {
+        model.line.weights.iter().copied().chain([model.line.intercept, model.scale]).collect()
+    })
+}
+
+fn split(words: &mut Words<'_>) -> String {
+    let (quantile, alpha, rounds, tolerance, threads) = (words.float(), words.float(), words.count(), words.float(), words.count());
+    lined(&QuantileRegressor { quantile, alpha, rounds, tolerance, threads }, words, |model| {
+        model.line.weights.iter().copied().chain([model.line.intercept]).collect()
+    })
+}
+
+fn directed(words: &mut Words<'_>) -> String {
+    let by = SpotDirections { count: words.count(), rounds: words.count(), tolerance: words.float(), seed: words.count() as u64, threads: words.count() };
+    let (width, rows, points) = (words.count(), words.spots(), words.spots());
+    let labels = vec![0; rows.len()];
+    match by.fit_transform(&rows, &labels, width) {
+        None => "none".to_string(),
+        Some((model, changed)) => {
+            assert!(model.transform_all(&rows) == changed && model.width_after(width) == model.lines.len());
+            let all = |rows: &[Vec<F>]| rows.iter().map(|row| show_all(row)).collect::<Vec<String>>().join(" ");
+            let lines: Vec<Vec<F>> = model.lines.iter().map(|line| line.weights.clone()).collect();
+            let numbers = [show_all(&model.lengths), show_all(&model.variances), show(model.total), all(&lines)];
+            format!("{} {} {}", model.lines.len(), numbers.join(" "), all(&model.transform_all(&points)))
+        }
+    }
+}
+
+/// The changed rows, and the rows that undoing this makes of them and of some others.
+fn undone<T: Transformer<Input = F, Output = F>>(way: T, rows: &[Vec<F>], points: &[Vec<F>], others: &[Vec<F>], width: usize) -> String
+where
+    T::Fitted: Undo,
+{
+    let fitted = way.fit(rows, width);
+    let there = fitted.transform_all(points);
+    let back = fitted.undo_all(&there);
+    there.iter().chain(back.iter()).chain(fitted.undo_all(others).iter()).map(|row| show_all(row)).collect::<Vec<String>>().join(" ")
+}
+
+fn undo(words: &mut Words<'_>) -> String {
+    let (kind, count, threads, width) = (words.text().to_string(), words.count(), words.count(), words.count());
+    let (rows, points, others) = (words.matrix(), words.matrix(), words.matrix());
+    let (rows, points, others) = (&rows[..], &points[..], &others[..]);
+    match kind.as_str() {
+        "standard" => undone(Standardize, rows, points, others, width),
+        "range" => undone(Rescale { low: F::new(-1.0), high: F::new(3.0) }, rows, points, others, width),
+        "ranks" => undone(shaping::Quantiles { count, normal: false, threads }, rows, points, others, width),
+        "normal-ranks" => undone(shaping::Quantiles { count, normal: true, threads }, rows, points, others, width),
+        "powers" => undone(shaping::Power { scales: false, threads }, rows, points, others, width),
+        "scaled-powers" => undone(shaping::Power { scales: true, threads }, rows, points, others, width),
+        "principal" => undone(Principal { count, exact: false, threads }, rows, points, others, width),
+        _ => {
+            let last = Chain { first: Standardize, second: Principal { count, exact: false, threads } };
+            undone(Chain { first: shaping::Power { scales: false, threads }, second: last }, rows, points, others, width)
+        }
+    }
+}
+
+/// The rows that a fitted transformer makes, before and after it was kept as bytes.
+fn kept_change<T: Transform<Input = F, Output = F> + Saved>(fitted: Option<T>, points: &[Vec<F>], width: usize) -> String {
+    kept_bytes(fitted, |fitted: &T| {
+        let rows: Vec<String> = fitted.transform_all(points).iter().map(|row| show_all(row)).collect();
+        format!("{} {}", fitted.width_after(width), rows.join(" "))
+    })
+}
+
+fn kept_line<E: Estimator<Item = F, Target = F>>(estimator: E, rows: &[Vec<F>], targets: &[F], points: &[Vec<F>], width: usize) -> String
+where
+    E::Model: Saved,
+{
+    kept_bytes(estimator.fit(rows, targets, width), |model: &E::Model| show_all(&model.predict_all(points)))
+}
+
+/// A model of some kind as bytes, by `kept` of the other file.
+fn kept_feature(words: &mut Words<'_>) -> String {
+    let kind = words.text().to_string();
+    let (classes, width, rows) = (words.count(), words.count(), words.matrix());
+    let (labels, targets, points) = (words.counts(), words.floats(), words.matrix());
+    let (rounds, tolerance, threads, alpha) = (200, F::new(1e-6), 3, F::new(0.01));
+    let ranker = ByClasses { classes, threads };
+    match kind.as_str() {
+        "chosen" => kept_change(VarianceThreshold { limit: F::new(0.1) }.fit(&rows, width).into(), &points, width),
+        "ranks" => kept_change(shaping::Quantiles { count: 20, normal: false, threads }.fit(&rows, width).into(), &points, width),
+        "normal-ranks" => kept_change(shaping::Quantiles { count: 20, normal: true, threads }.fit(&rows, width).into(), &points, width),
+        "bins" => kept_change(shaping::Bins { count: 4, by_count: true, marks: false }.fit(&rows, width).into(), &points, width),
+        "marks" => kept_change(shaping::Bins { count: 4, by_count: false, marks: true }.fit(&rows, width).into(), &points, width),
+        "powers" => kept_change(shaping::Power { scales: true, threads }.fit(&rows, width).into(), &points, width),
+        "near-fill" => kept_change(near_filling::FillByNearest { k: 3, by_distance: true, threads }.fit(&rows, width).into(), &points, width),
+        "encoded" => {
+            let way = EncodeByClasses { classes, smoothing: Smoothing::Auto, folds: 3, seed: 1, threads };
+            kept_change(way.fit_transform(&rows, &labels, width).map(|(fitted, _)| fitted), &points, width)
+        }
+        "guided" => {
+            // The settings are used twice, since they can be copied.
+            let last = GaussianNB { classes, smoothing: F::new(1e-9) };
+            let estimator = Guided { transformer: Best { ranker, most: 2 }, estimator: last };
+            let again = estimator;
+            assert!(again.fit(&rows, &labels, width).is_some() == estimator.fit(&rows, &labels, width).is_some());
+            kept_bytes(again.fit(&rows, &labels, width), |model| {
+                let chances: Vec<String> = model.chances_all(&points).iter().map(|row| show_all(row)).collect();
+                format!("{} {}", show_places(&model.predict_all(&points)), chances.join(" "))
+            })
+        }
+        "full" | "diagonal" => {
+            let shape = if kind == "full" { Shape::Full } else { Shape::Diagonal };
+            let settings = GaussianMixture { parts: 2, shape, rounds, tolerance, starts: 2, ridge: tolerance, seed: 1, threads };
+            kept_bytes(settings.fit(&rows, width), |found| {
+                let chances: Vec<String> = found.chances_all(&points).iter().map(|row| show_all(row)).collect();
+                let numbers = show_all(&[found.measure, found.bic(&points), found.aic(&points)]);
+                format!("{numbers} {} {}", show_all(&found.log_likelihoods(&points)), chances.join(" "))
+            })
+        }
+        "isolated" => kept_bytes(IsolationForest { trees: 20, sample: 64, line: Line::Rarest(5), seed: 1, threads }.fit(&rows, width), |found| {
+            format!("{} {}", show_flags(&found.predict_all(&points)), show_all(&found.scores(&points)))
+        }),
+        "local" => kept_bytes(LocalOutlierFactor { k: 5, line: Line::Usual, threads }.fit(&rows), |found| {
+            let flags = format!("{}{}", show_flags(&found.found()), show_flags(&found.found_new(&points)));
+            format!("{flags} {} {}", show_all(&found.factors), show_all(&found.factors_of(&points)))
+        }),
+        "poisson" => kept_line(LogRegressor { family: Family::Poisson, alpha, rounds, tolerance, threads }, &rows, &targets, &points, width),
+        "huber" => kept_line(HuberRegressor { edge: F::new(1.35), alpha, rounds, tolerance, threads }, &rows, &targets, &points, width),
+        "quantile" => kept_line(QuantileRegressor { quantile: F::new(0.3), alpha, rounds, tolerance, threads }, &rows, &targets, &points, width),
+        _ => {
+            let (rows, points) = (spots::all_spots(&rows), spots::all_spots(&points));
+            kept_bytes(SpotDirections { count: 2, rounds, tolerance, seed: 1, threads }.fit(&rows, width), |model| {
+                let numbers = [show_all(&model.lengths), show_all(&model.variances), show(model.total)].join(" ");
+                format!("{numbers} {}", model.transform_all(&points).iter().map(|row| show_all(row)).collect::<Vec<String>>().join(" "))
+            })
+        }
+    }
+}
+
+/// The number of each kind of model here, and how many of three with alike words are read from the bytes of another.
+fn kinds(line: Linear) -> String {
+    let marks = [
+        <choosing::Chosen>::mark(), <shaping::RankCurve>::mark(), <shaping::Ranked>::mark(), <shaping::Binning>::mark(),
+        <shaping::PowerShape>::mark(), <shaping::Powered>::mark(), <encoding::Encoder>::mark(), <encoding::Encoded>::mark(),
+        <near_filling::FillByNearest>::mark(), <near_filling::FilledByNearest>::mark(), <mixtures::Part>::mark(), <Shape>::mark(),
+        <mixtures::Mixture>::mark(), <outliers::Bar>::mark(), <outliers::Isolated>::mark(), <outliers::Local>::mark(), <LogLine>::mark(),
+        <Steady>::mark(), <QuantileLine>::mark(), <spot_reduction::SpotProjection>::mark(),
+    ];
+    let bytes = pack(&LogLine { line });
+    assert!(unpack::<LogLine>(&bytes).is_some());
+    let wrong = unpack::<QuantileLine>(&bytes).is_some() as usize + unpack::<Linear>(&bytes).is_some() as usize + unpack::<Steady>(&bytes).is_some() as usize;
+    format!("{} {}", wrong, marks.iter().map(|mark| mark.to_string()).collect::<Vec<String>>().join(" "))
+}
+
+pub fn answer(name: &str, words: &mut Words<'_>) -> String {
+    match name {
+        "choose" => choose(words),
+        "choose-study" => choose_study(words),
+        "encode" => encode(words),
+        "gains" => gains_of(words),
+        "curve" => curved(words),
+        "quantile" => split(words),
+        "directions" => directed(words),
+        "undo" => undo(words),
+        "unreshaped" => {
+            let (power, all) = (words.float(), words.floats());
+            show_all(&all.iter().map(|&y| undoing::unreshaped(power, y)).collect::<Vec<F>>())
+        }
+        "normal-chances" => show_all(&words.floats().iter().map(|&x| undoing::normal_chance(x)).collect::<Vec<F>>()),
+        "kept-feature" => kept_feature(words),
+        "feature-kinds" => kinds(Linear { weights: words.floats(), intercept: words.float() }),
+        "steady" => steady(words),
+        "isolate" => isolate(words),
+        "local" => local(words),
+        "mixture" => mixture(words),
+        "near-fill" => {
+            let way = near_filling::FillByNearest { k: words.count(), by_distance: words.count() == 1, threads: words.count() };
+            changed(&way, words, |_| String::new())
+        }
+        "normal-quantiles" => show_all(&words.floats().iter().map(|&x| shaping::normal_quantile(x)).collect::<Vec<F>>()),
+        "ranks" => {
+            let way = shaping::Quantiles { count: words.count(), normal: words.count() == 1, threads: words.count() };
+            changed(&way, words, |_| String::new())
+        }
+        "bins" => {
+            let way = shaping::Bins { count: words.count(), by_count: words.count() == 1, marks: words.count() == 1 };
+            changed(&way, words, |fitted| fitted.borders.iter().map(|one| format!("{} {}", one.len(), show_all(one))).collect::<Vec<String>>().join(" "))
+        }
+        "powers" => {
+            let way = shaping::Power { scales: words.count() == 1, threads: words.count() };
+            changed(&way, words, |fitted| show_all(&fitted.shapes.iter().map(|shape| shape.power).collect::<Vec<F>>()))
+        }
+        "varying" => {
+            let (limit, width, rows) = (words.float(), words.count(), words.matrix());
+            let fitted = VarianceThreshold { limit }.fit(&rows, width);
+            let mut out = vec![show_places(&fitted.places)];
+            out.extend(fitted.transform_all(&rows).iter().map(|row| show_all(row)));
+            out.join(" ")
+        }
+        _ => format!("unknown {}", name),
+    }
+}

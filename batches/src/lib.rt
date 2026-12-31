@@ -1,0 +1,200 @@
+//! Rows in batches, whose columns stay in a processor's cache while they are worked on.
+//!
+//! What a batch gives is the same on any thread. So work on many rows can be shared out without a change of the result.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use algebra::{add_combination, add_moments, columns, copied, line, plus, product, times, zeros};
+use linear::lines;
+use math::{F, exp, four_exps, item, sum};
+
+/// How many rows are worked on at a time. Their columns stay in a processor's cache.
+pub const BLOCK: usize = 256;
+
+/// The columns of some neighbouring rows.
+#[derive(Drop)]
+pub struct Block {
+    pub cols: Vec<Vec<F>>,
+    pub size: usize,
+}
+
+/// The rows in `count` blocks.
+pub fn blocks(rows: &[Vec<F>], width: usize, count: usize) -> Vec<Block>
+    ensures { result ≡ specs.blocks width count rows.now }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut rest = rows;
+    let mut left = count;
+    while 0 < left {
+        let size = if BLOCK < rest.len() { BLOCK } else { rest.len() };
+        let (some, later) = rest.split_at(size);
+        out.push(Block { cols: columns(some, width), size });
+        rest = later;
+        left -= 1;
+    }
+    out
+}
+
+/// How far a column is from a number.
+pub fn moved(col: &[F], from: F) -> Vec<F>
+    ensures { result ≡ map (specs.less from) col.now }
+{
+    let mut out = Vec::with_capacity(col.len());
+    for &x in col {
+        out.push(x - from);
+    }
+    out
+}
+
+/// The exponential of each number.
+pub fn exps(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.exp xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    'fours: while 4 <= xs.len() - i {
+        let (a, b, c, d) = four_exps(xs[i], xs[i + 1], xs[i + 2], xs[i + 3]);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < xs.len() {
+        out.push(exp(xs[i]));
+        i += 1;
+    }
+    out
+}
+
+/// For each two columns, up to the diagonal, the sum of the products of their items, each times its row's share.
+pub fn full_products(cols: &[Vec<F>], shares: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.full_products cols.now shares.now }
+{
+    let mut out = Vec::with_capacity(cols.len());
+    let mut i = 0;
+    while i < cols.len() {
+        out.push(product(&cols[..i + 1], &times(shares, line(cols, i))));
+        i += 1;
+    }
+    out
+}
+
+/// A block without rows.
+pub fn no_block() -> Block
+    ensures { result ≡ specs.no_block }
+{
+    Block { cols: Vec::new(), size: 0 }
+}
+
+/// Adds the lines of a matrix to those of another one.
+pub fn plus_lines(a: &[Vec<F>], b: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.plus_lines a.now b.now }
+{
+    let mut out = Vec::with_capacity(a.len());
+    let mut i = 0;
+    while i < a.len() {
+        out.push(plus(line(a, i), line(b, i)));
+        i += 1;
+    }
+    out
+}
+
+// ---- Sums of products
+
+/// A list, and one more item after it.
+pub fn with_last(xs: Vec<F>, x: F) -> Vec<F>
+    ensures { result ≡ xs ++ [ x ] }
+{
+    let mut out = xs;
+    out.push(x);
+    out
+}
+
+/// For the columns and then the intercept, the sum of the items, each times its row's factor.
+pub fn sums_along(rows: &[Vec<F>], width: usize, factors: &[F]) -> Vec<F>
+    ensures { result ≡ specs.sums_along rows.now width factors.now }
+{
+    let mut out = zeros(width);
+    add_combination(&mut out, factors, rows);
+    with_last(out, sum(factors))
+}
+
+/// A line of a matrix with zeros before the diagonal.
+pub fn upper_line(row: &[F], width: usize, i: usize) -> Vec<F>
+    ensures { result ≡ specs.upper_line row.now width i }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(if j < i { F::new(0.0) } else { item(row, j) });
+        j += 1;
+    }
+    out
+}
+
+/// The products of each two columns, each counted by its row's factor, on the diagonal and above it.
+pub fn upper_products(rows: &[Vec<F>], width: usize, factors: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.upper_products rows.now width factors.now }
+{
+    let mut all = lines(width, width);
+    add_moments(&mut all, width, factors, rows);
+    let mut out = Vec::with_capacity(width);
+    let mut i = 0;
+    while i < width {
+        out.push(upper_line(line(&all, i), width, i));
+        i += 1;
+    }
+    out
+}
+
+/// A matrix that has nothing but zeros below the diagonal, and one more column. The new line gets its last item.
+pub fn with_column(upper: &[Vec<F>], col: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.with_column upper.now col.now }
+{
+    let mut out = Vec::with_capacity(upper.len());
+    let mut i = 0;
+    while i < upper.len() {
+        out.push(with_last(copied(line(upper, i)), item(col, i)));
+        i += 1;
+    }
+    out.push(with_last(zeros(upper.len()), item(col, upper.len())));
+    out
+}
+
+/// The products of each two columns, and those with the intercept.
+pub fn all_products(rows: &[Vec<F>], width: usize, factors: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_products rows.now width factors.now }
+{
+    with_column(&upper_products(rows, width, factors), &sums_along(rows, width, factors))
+}
+
+/// The rows from `at` to before `end`, as far as there are any.
+pub fn rows_part(rows: &[Vec<F>], at: usize, end: usize) -> &[Vec<F>]
+    ensures { result.now ≡ specs.part at end rows.now }
+{
+    let end = if rows.len() < end { rows.len() } else { end };
+    let at = if end < at { end } else { at };
+    &rows[at..end]
+}
+
+/// The sum of some matrices with `size` lines and columns.
+pub fn all_added(products: Vec<Vec<Vec<F>>>, size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.add_products (specs.lines size size) products }
+{
+    let mut out = lines(size, size);
+    for some in &products {
+        out = plus_lines(&out, some);
+    }
+    out
+}
+
+/// How many blocks there are for so many rows.
+pub fn block_count(size: usize) -> usize
+    ensures { result ≡ specs.block_count size }
+{
+    size / BLOCK + (if size % BLOCK == 0 { 0 } else { 1 })
+}

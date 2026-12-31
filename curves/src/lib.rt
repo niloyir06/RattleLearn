@@ -1,0 +1,520 @@
+//! What happens at each threshold of a score, as the ROC curve and the precision-recall curve show it, the best threshold, and how far
+//! chances can be trusted.
+//!
+//! A sample is taken for class 1 if its score is at least the threshold. All other classes count as "not class 1". Lists of
+//! different lengths are compared up to the end of the shorter one. A NaN counts as the greatest score.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from Rattle.binning.specs use InOrder };
+ghost { from std.List use map };
+ghost { use Rattle.chances.specs as of_chances };
+ghost { use Rattle.scores.specs as of_scores };
+
+use algebra::line;
+use binning::{cuts, key_of, levels, of_key, sorted_keys};
+use chances::{ChanceScore, chances_of};
+use math::{F, argmax, count, item, mean, part, sum};
+use measures::{Rate, rate_of, tallies};
+use metrics::mean_squared_error;
+use neighbors::label_at;
+use scores::{below, chosen, roc_auc_score};
+use tree::tidied;
+use weighing::totals;
+
+// ---- The thresholds
+
+/// How many samples of class 1 and how many others have a score of at least `threshold`.
+#[derive(Clone, Copy)]
+pub struct Step {
+    pub threshold: F,
+    pub hits: F,
+    pub falls: F,
+}
+
+/// All thresholds that make a difference, from the least to the greatest. `ups` is the number of samples of class 1, and `downs`
+/// that of the others.
+#[derive(Drop)]
+pub struct Steps {
+    pub ups: F,
+    pub downs: F,
+    pub steps: Vec<Step>,
+}
+
+/// How many keys are below another. The keys have to be in order. It is fastest if the place is `from` or a little behind.
+fn place(keys: &[u64], from: usize, key: u64) -> usize
+    ensures { InOrder keys.now → result ≡ of_scores.below false key keys.now }
+{
+    let mut i = 0;
+    if (0 < from) && (from <= keys.len()) {
+        if keys[from - 1] < key {
+            i = from;
+        }
+    }
+    while (i < keys.len()) && (keys[i] < key) {
+        i += 1;
+    }
+    i
+}
+
+/// Every score that occurs is a threshold. This takes about as long as sorting the scores.
+pub fn steps_of(truth: &[usize], scores: &[F]) -> Steps
+    ensures { result ≡ specs.steps_of truth.now scores.now }
+{
+    let ups = sorted_keys(&tidied(&chosen(truth, scores, 1, true)));
+    let downs = sorted_keys(&tidied(&chosen(truth, scores, 1, false)));
+    let keys = levels(&sorted_keys(&tidied(part(scores, 0, truth.len()))));
+    let mut steps = Vec::with_capacity(keys.len());
+    let mut lost = 0;
+    let mut spared = 0;
+    for &key in &keys {
+        lost = place(&ups, lost, key);
+        spared = place(&downs, spared, key);
+        steps.push(Step {
+            threshold: of_key(key),
+            hits: count(ups.len().saturating_sub(lost)),
+            falls: count(downs.len().saturating_sub(spared)),
+        });
+    }
+    Steps { ups: count(ups.len()), downs: count(downs.len()), steps }
+}
+
+/// A step, or an empty one past the end.
+fn step_at(steps: &[Step], i: usize) -> Step
+    ensures { result ≡ specs.step_at i steps.now }
+{
+    if i < steps.len() {
+        steps[i]
+    } else {
+        Step { threshold: 0.0, hits: 0.0, falls: 0.0 }
+    }
+}
+
+/// The steps from the greatest threshold to the least.
+fn turned(steps: &[Step]) -> Vec<Step>
+    ensures { result ≡ specs.turned steps.now }
+{
+    let mut out = Vec::with_capacity(steps.len());
+    let mut i = steps.len();
+    while 0 < i {
+        i -= 1;
+        out.push(step_at(steps, i));
+    }
+    out
+}
+
+/// Whether a step is the first one, the last one, or a place where the curve changes its direction.
+fn is_corner(steps: &[Step], i: usize) -> bool
+    ensures { result ≡ specs.is_corner steps.now i }
+{
+    let (one, two, three) = (step_at(steps, i.saturating_sub(1)), step_at(steps, i), step_at(steps, i.saturating_add(1)));
+    (i == 0)
+        | (steps.len() <= i.saturating_add(1))
+        | (one.hits + three.hits != two.hits + two.hits)
+        | (one.falls + three.falls != two.falls + two.falls)
+}
+
+/// The steps without those that lie on a straight line between their neighbours.
+fn corners(steps: &[Step]) -> Vec<Step>
+    ensures { result ≡ specs.corners steps.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < steps.len() {
+        if is_corner(steps, i) {
+            out.push(step_at(steps, i));
+        }
+        i += 1;
+    }
+    out
+}
+
+// ---- The curves
+
+/// A point of the ROC curve: what share of the samples of class 1 and what share of the others are taken for class 1.
+#[derive(Clone, Copy)]
+pub struct RocPoint {
+    pub threshold: F,
+    pub false_rate: F,
+    pub true_rate: F,
+}
+
+/// The ROC curve, from no sample taken for class 1, where the threshold is infinite, to all of them. This is `roc_curve`.
+///
+/// With `drops` it leaves out most points on straight lines, as `drop_intermediate` does. The rates are a NaN if there are no samples to
+/// take a share of.
+pub fn roc_curve(truth: &[usize], scores: &[F], drops: bool) -> Vec<RocPoint>
+    ensures { result ≡ specs.roc_curve truth.now scores.now drops }
+{
+    let all = steps_of(truth, scores);
+    let mut steps = turned(&all.steps);
+    if drops {
+        steps = corners(&steps);
+    }
+    let zero: F = 0.0;
+    let mut out = Vec::with_capacity(steps.len());
+    out.push(RocPoint { threshold: F::new(f64::INFINITY), false_rate: zero / all.downs, true_rate: zero / all.ups });
+    for step in &steps {
+        out.push(RocPoint { threshold: step.threshold, false_rate: step.falls / all.downs, true_rate: step.hits / all.ups });
+    }
+    out
+}
+
+/// A point of the precision-recall curve.
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub threshold: F,
+    /// Of the samples taken for class 1, what share is of it.
+    pub precision: F,
+    /// Of the samples of class 1, what share is taken for it.
+    pub recall: F,
+}
+
+/// Without samples of class 1 every recall is 1.
+fn point_of(ups: F, step: Step) -> Point
+    ensures { result ≡ specs.point_of ups step }
+{
+    Point {
+        threshold: step.threshold,
+        precision: step.hits / (step.hits + step.falls),
+        recall: if ups == F::new(0.0) { 1.0 } else { step.hits / ups },
+    }
+}
+
+/// The precision and the recall at each threshold, from the least one to the greatest. The last point has the precision 1, the recall 0 and
+/// an infinite threshold. This is `precision_recall_curve`.
+pub fn precision_recall_curve(truth: &[usize], scores: &[F]) -> Vec<Point>
+    ensures { result ≡ specs.precision_recall_curve truth.now scores.now }
+{
+    let all = steps_of(truth, scores);
+    let mut out = Vec::with_capacity(all.steps.len());
+    for &step in &all.steps {
+        out.push(point_of(all.ups, step));
+    }
+    out.push(Point { threshold: F::new(f64::INFINITY), precision: 1.0, recall: 0.0 });
+    out
+}
+
+/// The mean of the precisions at all thresholds, where each counts as much as the recall gains there. This sums up the
+/// precision-recall curve, and suits rare classes better than the area under the ROC curve. It is 0 without samples of class 1.
+pub fn average_precision_score(truth: &[usize], scores: &[F]) -> F
+    ensures { result ≡ specs.average_precision truth.now scores.now }
+{
+    let all = steps_of(truth, scores);
+    let steps = turned(&all.steps);
+    if all.ups == F::new(0.0) {
+        return F::new(0.0);
+    }
+    let mut total: F = 0.0;
+    let mut before: F = 0.0;
+    for &step in &steps {
+        let point = point_of(all.ups, step);
+        total = total + (point.recall - before) * point.precision;
+        before = point.recall;
+    }
+    total
+}
+
+// ---- Thresholds to choose
+
+/// The threshold with the greatest F-beta score, and the least such threshold if there are several. With a `beta` of 1 this
+/// is the best F1 score. It is `None` if there are no samples.
+pub fn best_threshold(truth: &[usize], scores: &[F], beta: F) -> Option<Point>
+    ensures { result ≡ specs.best_threshold truth.now scores.now beta }
+{
+    let all = steps_of(truth, scores);
+    if all.steps.len() == 0 {
+        return None;
+    }
+    let mut worth = Vec::with_capacity(all.steps.len());
+    for &step in &all.steps {
+        worth.push(rate_of(Rate::Fbeta(beta), step.hits, step.hits + step.falls, all.ups));
+    }
+    Some(point_of(all.ups, step_at(&all.steps, argmax(&worth))))
+}
+
+/// The least threshold whose precision is at least `precision`, so the one of those with the greatest recall. It is `None` if none
+/// gets there.
+pub fn threshold_for_precision(truth: &[usize], scores: &[F], precision: F) -> Option<Point>
+    ensures { result ≡ specs.threshold_for_precision truth.now scores.now precision }
+{
+    let all = steps_of(truth, scores);
+    for &step in &all.steps {
+        let point = point_of(all.ups, step);
+        if precision <= point.precision {
+            return Some(point);
+        }
+    }
+    None
+}
+
+/// The greatest threshold whose recall is at least `recall`.
+pub fn threshold_for_recall(truth: &[usize], scores: &[F], recall: F) -> Option<Point>
+    ensures { result ≡ specs.threshold_for_recall truth.now scores.now recall }
+{
+    let all = steps_of(truth, scores);
+    let steps = turned(&all.steps);
+    for &step in &steps {
+        let point = point_of(all.ups, step);
+        if recall <= point.recall {
+            return Some(point);
+        }
+    }
+    None
+}
+
+/// The answers with a threshold: class 1 for each score that is at least as high, and class 0 for the others and for a NaN.
+pub fn at_least(scores: &[F], threshold: F) -> Vec<usize>
+    ensures { result ≡ specs.at_least threshold scores.now }
+{
+    let mut out = Vec::with_capacity(scores.len());
+    for &x in scores {
+        out.push(if threshold <= x { 1 } else { 0 });
+    }
+    out
+}
+
+// ---- How far chances can be trusted
+
+/// Some samples with chances that are close together.
+#[derive(Clone, Copy)]
+pub struct Bin {
+    pub size: F,
+    /// The mean of the chances.
+    pub chance: F,
+    /// What share of the samples is of class 1. If the chances can be trusted, this is about the same.
+    pub share: F,
+}
+
+/// The bounds between `bins` bins of the same width from 0 to 1.
+fn even_bounds(bins: usize) -> Vec<F>
+    ensures { result ≡ specs.even_bounds bins }
+{
+    let width = F::new(1.0) / count(bins);
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < bins {
+        out.push(count(i) * width);
+        i += 1;
+    }
+    out
+}
+
+/// 1 for each sample of `class`, and 0 for the others.
+pub fn marked(truth: &[usize], class: usize) -> Vec<usize>
+    ensures { result ≡ specs.marked class truth.now }
+{
+    let mut out = Vec::with_capacity(truth.len());
+    for &label in truth {
+        out.push(if label == class { 1 } else { 0 });
+    }
+    out
+}
+
+fn floats(marks: &[usize]) -> Vec<F>
+    ensures { result ≡ map specs.count marks.now }
+{
+    let mut out = Vec::with_capacity(marks.len());
+    for &mark in marks {
+        out.push(count(mark));
+    }
+    out
+}
+
+/// The bin of each chance: how many bounds lie below it.
+fn bins_of(bounds: &[F], chances: &[F]) -> Vec<usize>
+    ensures { result ≡ specs.bins_of bounds.now chances.now }
+{
+    let keys = sorted_keys(bounds);
+    let mut out = Vec::with_capacity(chances.len());
+    for &x in chances {
+        out.push(below(&keys, key_of(x), false));
+    }
+    out
+}
+
+/// Sorts samples into bins by their chances of being of class 1, and says for each bin how many really are. This is
+/// `calibration_curve`. Bins without samples are left out.
+///
+/// The bins have the same width, or with `by_count` about the same number of samples. In that case there may be at most 256, and if there are
+/// no more different chances than bins, each chance has a bin of its own.
+pub fn calibration_curve(truth: &[usize], chances: &[F], bins: usize, by_count: bool) -> Vec<Bin>
+    ensures { result ≡ specs.calibration_curve truth.now chances.now bins by_count }
+{
+    let seen = tidied(part(chances, 0, truth.len()));
+    let bounds = if by_count { cuts(&seen, bins) } else { even_bounds(bins) };
+    let groups = bounds.len() + 1;
+    let own = bins_of(&bounds, &seen);
+    let sizes = tallies(&own, groups);
+    let sums = totals(&own, &seen, groups);
+    let ups = totals(&own, &floats(&marked(truth, 1)), groups);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < groups {
+        let size = count(label_at(&sizes, i));
+        if F::new(0.0) < size {
+            out.push(Bin { size, chance: item(&sums, i) / size, share: item(&ups, i) / size });
+        }
+        i += 1;
+    }
+    out
+}
+
+// ---- More scores of chances
+
+/// The mean squared distance of the chances of class 1 from 1 for the samples of it, and from 0 for the others. Less is better.
+pub fn brier_score_loss(truth: &[usize], chances: &[F]) -> F
+    ensures { result ≡ specs.brier truth.now chances.now }
+{
+    mean_squared_error(&floats(&marked(truth, 1)), chances)
+}
+
+/// The squared distance of a row of chances from the row that gives all to this class.
+fn miss(chances: &[F], class: usize) -> F
+    ensures { result ≡ specs.miss chances.now class }
+{
+    let mut all = Vec::with_capacity(chances.len());
+    let mut other = 0;
+    while other < chances.len() {
+        let wanted: F = if other == class { 1.0 } else { 0.0 };
+        let gap = item(chances, other) - wanted;
+        all.push(gap * gap);
+        other += 1;
+    }
+    sum(&all)
+}
+
+/// `brier_score_loss` for any number of classes. With two classes it is twice as large as the one above.
+pub fn full_brier_score_loss(truth: &[usize], chances: &[Vec<F>]) -> F
+    ensures { result ≡ specs.full_brier truth.now chances.now }
+{
+    let mut all = Vec::with_capacity(truth.len());
+    let mut i = 0;
+    while i < truth.len() {
+        all.push(miss(line(chances, i), label_at(truth, i)));
+        i += 1;
+    }
+    mean(&all)
+}
+
+/// How many classes have a greater chance than this one. Of equal chances, that of the later class counts as greater.
+fn rank(chances: &[F], class: usize) -> usize
+    ensures value { result ≡ specs.rank (specs.item class chances.now) class 0 chances.now }
+    ensures bound { result ≤ length chances.now }
+{
+    let own = item(chances, class);
+    let mut ahead = 0;
+    let mut other = 0;
+    for &x in chances {
+        if (own < x) | ((own == x) & (class < other)) {
+            ahead += 1;
+        }
+        other += 1;
+    }
+    ahead
+}
+
+/// How often the true class is among the `k` classes with the greatest chances. This is `top_k_accuracy_score` for three or more
+/// classes.
+pub fn top_k_accuracy_score(truth: &[usize], chances: &[Vec<F>], k: usize) -> F
+    ensures { result ≡ specs.top_k truth.now chances.now k }
+{
+    let mut all = Vec::with_capacity(truth.len());
+    let mut i = 0;
+    while i < truth.len() {
+        let (row, class) = (line(chances, i), label_at(truth, i));
+        all.push(if (class < row.len()) & (rank(row, class) < k) { F::new(1.0) } else { F::new(0.0) });
+        i += 1;
+    }
+    mean(&all)
+}
+
+/// The mean over all classes of the area under the ROC curve of the class against all others. This is `roc_auc_score` with
+/// `multi_class="ovr"`. It is a NaN if a class doesn't occur.
+pub fn macro_roc_auc_score(truth: &[usize], chances: &[Vec<F>], classes: usize) -> F
+    ensures { result ≡ specs.macro_roc_auc truth.now chances.now classes }
+{
+    let mut all = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        all.push(roc_auc_score(&marked(truth, class), &chances_of(chances, class)));
+        class += 1;
+    }
+    mean(&all)
+}
+
+// ---- To choose a model by
+
+/// `average_precision_score` of the chances of class 1. More is better.
+#[derive(Clone, Copy)]
+pub struct AveragePrecision;
+
+impl ChanceScore for AveragePrecision {
+    ghost worth = { λ _ truth chances. specs.average_precision truth (map (of_chances.chance_of 1) chances) };
+    ghost is_less_better = { λ _. false };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
+        average_precision_score(truth, &chances_of(chances, 1))
+    }
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+}
+
+/// `macro_roc_auc_score`. More is better.
+#[derive(Clone, Copy)]
+pub struct MacroAreaUnder {
+    pub classes: usize,
+}
+
+impl ChanceScore for MacroAreaUnder {
+    ghost worth = { λ it truth chances. specs.macro_roc_auc truth chances it.classes };
+    ghost is_less_better = { λ _. false };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
+        macro_roc_auc_score(truth, chances, self.classes)
+    }
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+}
+
+/// `full_brier_score_loss`. Less is better.
+#[derive(Clone, Copy)]
+pub struct Brier;
+
+impl ChanceScore for Brier {
+    ghost worth = { λ _. specs.full_brier };
+    ghost is_less_better = { λ _. true };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
+        full_brier_score_loss(truth, chances)
+    }
+
+    fn is_loss(&self) -> bool {
+        true
+    }
+}
+
+/// `top_k_accuracy_score`. More is better.
+#[derive(Clone, Copy)]
+pub struct TopK {
+    pub k: usize,
+}
+
+impl ChanceScore for TopK {
+    ghost worth = { λ it truth chances. specs.top_k truth chances it.k };
+    ghost is_less_better = { λ _. false };
+
+    fn score(&self, truth: &[usize], chances: &[Vec<F>]) -> F {
+        top_k_accuracy_score(truth, chances, self.k)
+    }
+
+    fn is_loss(&self) -> bool {
+        false
+    }
+}

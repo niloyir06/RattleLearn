@@ -1,0 +1,594 @@
+//! Support vector machines with kernels, as `SVC` and `SVR` of scikit-learn.
+//!
+//! Classes are told apart in pairs: each pair of classes has a machine of its own, which learns from the rows of these two
+//! alone. A row gets the class that wins the most pairs.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.linear.specs as of_linear };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::{copied, line, plus, product, zeros};
+use kernels::{Kernel, fronts, line_with, owns};
+use linear::{constant, front, grown, lowered};
+use math::{F, argmax, dot, item};
+use model::{Estimator, Predictor, Weighted};
+use neighbors::{items_at, label_at};
+use parallel::{Job, Rowwise};
+use supports::{Solved, counts, load, problem, solve};
+use weighing::usable;
+
+// ---- What is learned
+
+/// Some functions of a row: each is a sum of its kernels with the same rows, times coefficients, plus a base.
+#[derive(Drop)]
+pub struct Machine {
+    pub kernel: Kernel,
+    pub width: usize,
+    /// The rows with a coefficient other than 0, and the product of each with itself.
+    pub supports: Vec<Vec<F>>,
+    pub owns: Vec<F>,
+    /// The coefficients of each function.
+    pub coefs: Vec<Vec<F>>,
+    pub bases: Vec<F>,
+}
+
+impl Machine {
+    /// The value of each function at a row.
+    pub fn decisions(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.decisions self.now row.now }
+    {
+        let point = front(row, self.width);
+        let line = line_with(self.kernel, &self.supports, &self.owns, &point, dot(&point, &point));
+        plus(&product(&self.coefs, &line), &self.bases)
+    }
+}
+
+/// Some of the rows.
+pub fn rows_at(rows: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.rows_at rows.now places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(copied(line(rows, place)));
+    }
+    out
+}
+
+/// Whether any of the solutions needs a row.
+pub fn is_used(found: &[Solved], place: usize) -> bool
+    ensures { result ≡ specs.is_used place found.now }
+{
+    for one in found {
+        if counts(item(&one.betas, place)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The rows that some solution needs.
+pub fn used(found: &[Solved], size: usize) -> Vec<usize>
+    ensures { result ≡ specs.used found.now size }
+{
+    let mut out = Vec::new();
+    let mut place = 0;
+    while place < size {
+        if is_used(found, place) {
+            out.push(place);
+        }
+        place += 1;
+    }
+    out
+}
+
+/// The machine with these solutions, one for each function.
+pub fn assembled(kernel: Kernel, width: usize, rows: &[Vec<F>], own: &[F], found: &[Solved], size: usize) -> Machine
+    ensures { result ≡ specs.assembled kernel width rows.now own.now found.now size }
+{
+    let places = used(found, size);
+    let mut coefs = Vec::with_capacity(found.len());
+    let mut bases = Vec::with_capacity(found.len());
+    for one in found {
+        coefs.push(items_at(&one.betas, &places));
+        bases.push(one.base);
+    }
+    Machine { kernel, width, supports: rows_at(rows, &places), owns: items_at(own, &places), coefs, bases }
+}
+
+// ---- Two classes
+
+/// Whether a label is one of two classes.
+pub fn is_member(label: usize, a: usize, b: usize) -> bool
+    ensures { result ≡ specs.is_member a b label }
+{
+    label == a || label == b
+}
+
+/// The places of the rows of two classes.
+pub fn members(labels: &[usize], a: usize, b: usize) -> Vec<usize>
+    ensures { result ≡ specs.members a b labels.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < labels.len() {
+        if is_member(labels[i], a, b) {
+            out.push(i);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// One number for the places of a class, and another one for the others.
+pub fn sided(labels: &[usize], places: &[usize], class: usize, own: F, other: F) -> Vec<F>
+    ensures { result ≡ specs.sided labels.now class own other places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(if label_at(labels, place) == class { own } else { other });
+    }
+    out
+}
+
+/// Numbers put back to their places among so many. The others are 0.
+pub fn spread(places: &[usize], xs: &[F], size: usize) -> Vec<F>
+    ensures { result ≡ specs.spread places.now xs.now size }
+{
+    let mut out = zeros(size);
+    let mut k = 0;
+    while k < places.len() {
+        let place = places[k];
+        if place < size {
+            out[place] = item(xs, k);
+        }
+        k += 1;
+    }
+    out
+}
+
+/// How to solve any problem.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    pub kernel: Kernel,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub megabytes: usize,
+}
+
+/// What tells class `b` from class `a`: it is over 0 for `b`. There is a beta for each row, which is 0 if the row is of another
+/// class.
+pub fn fit_pair(plan: &Plan, rows: &[Vec<F>], own: &[F], labels: &[usize], caps: &[F], a: usize, b: usize) -> Option<Solved>
+    ensures { result ≡ specs.fit_pair plan.now rows.now own.now labels.now caps.now a b }
+{
+    let places = members(labels, a, b);
+    let some = rows_at(rows, &places);
+    let some_own = items_at(own, &places);
+    let some_caps = items_at(caps, &places);
+    let lows = sided(labels, &places, b, 1.0, F::new(f64::NEG_INFINITY));
+    let highs = sided(labels, &places, b, F::new(f64::INFINITY), -1.0);
+    match solve(&problem(plan.kernel, &some, &some_own, lows, highs, &some_caps, plan.tolerance), plan.rounds, plan.megabytes) {
+        None => None,
+        Some(solved) => Some(Solved { betas: spread(&places, &solved.betas, labels.len()), base: solved.base }),
+    }
+}
+
+/// All pairs of classes, the lesser one first.
+pub fn pairs(classes: usize) -> Vec<(usize, usize)>
+    ensures { result ≡ specs.pairs classes }
+{
+    let mut out = Vec::new();
+    let mut a = 0;
+    while a < classes {
+        let mut b = a + 1;
+        while b < classes {
+            out.push((a, b));
+            b += 1;
+        }
+        a += 1;
+    }
+    out
+}
+
+pub fn pair_at(pairs: &[(usize, usize)], p: usize) -> (usize, usize)
+    ensures { result ≡ specs.pair_at p pairs.now }
+{
+    if p < pairs.len() { pairs[p] } else { (0, 0) }
+}
+
+/// The work of fitting all pairs.
+#[derive(Drop)]
+struct Pairing<'a> {
+    plan: &'a Plan,
+    rows: &'a [Vec<F>],
+    own: &'a [F],
+    labels: &'a [usize],
+    caps: &'a [F],
+    pairs: &'a [(usize, usize)],
+}
+
+impl Job for Pairing<'_> {
+    type Out = Option<Solved>;
+
+    ghost made = {
+        λ it p. specs.fit_pair_at it.plan.now it.rows.now it.own.now it.labels.now it.caps.now (specs.pair_at p it.pairs.now)
+    };
+
+    #[partial]
+    fn make(&self, p: usize) -> Option<Solved> {
+        let (a, b) = pair_at(self.pairs, p);
+        fit_pair(self.plan, self.rows, self.own, self.labels, self.caps, a, b)
+    }
+}
+
+/// All solutions, or nothing if one is missing.
+fn all_there(found: Vec<Option<Solved>>) -> Option<Vec<Solved>>
+    ensures { result ≡ specs.all_there found }
+{
+    let mut out = Vec::with_capacity(found.len());
+    for one in found {
+        match one {
+            None => return None,
+            Some(solved) => out.push(solved),
+        }
+    }
+    Some(out)
+}
+
+/// Fits a function for each of these pairs of classes. It gives `None` if one of them isn't good enough.
+pub fn fit_classes(plan: &Plan, rows: &[Vec<F>], labels: &[usize], width: usize, caps: &[F], pairs: &[(usize, usize)], threads: usize) -> Option<Machine>
+    ensures { result ≡ specs.fit_classes plan.now rows.now labels.now width caps.now pairs.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let rows = fronts(rows, width);
+    let own = owns(&rows);
+    let job = Pairing { plan, rows: &rows, own: &own, labels, caps, pairs };
+    match all_there(parallel::run(&job, pairs.len(), threads)) {
+        None => None,
+        Some(found) => Some(assembled(plan.kernel, width, &rows, &own, &found, labels.len())),
+    }
+}
+
+// ---- Numbers
+
+/// Fits one function to numbers. `epsilon` says how far off a prediction may be at no cost. All targets must be finite: an infinite one
+/// would still have a best answer, which only hides a mistake.
+pub fn fit_numbers(plan: &Plan, rows: &[Vec<F>], targets: &[F], width: usize, epsilon: F, caps: &[F]) -> Option<Machine>
+    ensures { result ≡ specs.fit_numbers plan.now rows.now targets.now width epsilon caps.now }
+{
+    if !(load(targets) < F::new(f64::INFINITY)) {
+        return None;
+    }
+    let rows = fronts(rows, width);
+    let own = owns(&rows);
+    let lows = lowered(targets, epsilon);
+    let highs = lowered(targets, F::new(0.0) - epsilon);
+    match solve(&problem(plan.kernel, &rows, &own, lows, highs, caps, plan.tolerance), plan.rounds, plan.megabytes) {
+        None => None,
+        Some(solved) => {
+            let size = rows.len();
+            let mut found = Vec::new();
+            found.push(solved);
+            Some(assembled(plan.kernel, width, &rows, &own, &found, size))
+        }
+    }
+}
+
+// ---- Votes
+
+/// The sum at a place, with something more.
+fn add_at(xs: &mut [F], i: usize, x: F)
+    ensures { xs.new ≡ specs.add_at xs.old i x }
+{
+    let sum = item(xs, i) + x;
+    if i < xs.len() {
+        xs[i] = sum;
+    }
+}
+
+/// How many pairs each class wins. Of a pair whose function is 0, that is the second class, as in LIBSVM.
+pub fn votes(decisions: &[F], pairs: &[(usize, usize)], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.votes decisions.now pairs.now classes }
+{
+    let mut out = zeros(classes);
+    let mut p = 0;
+    while p < pairs.len() {
+        let (a, b) = pairs[p];
+        add_at(&mut out, if item(decisions, p) < 0.0 { a } else { b }, F::new(1.0));
+        p += 1;
+    }
+    out
+}
+
+/// The sum of what the functions say for each class.
+pub fn leanings(decisions: &[F], pairs: &[(usize, usize)], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.leanings decisions.now pairs.now classes }
+{
+    let mut out = zeros(classes);
+    let mut p = 0;
+    while p < pairs.len() {
+        let (a, b) = pairs[p];
+        add_at(&mut out, a, F::new(0.0) - item(decisions, p));
+        add_at(&mut out, b, item(decisions, p));
+        p += 1;
+    }
+    out
+}
+
+/// The votes of each class, plus less than half a vote that depends on its leaning.
+pub fn heights(votes: &[F], leanings: &[F]) -> Vec<F>
+    ensures { result ≡ specs.heights votes.now leanings.now }
+{
+    let mut out = Vec::with_capacity(votes.len());
+    let mut i = 0;
+    while i < votes.len() {
+        let leaning = item(leanings, i);
+        out.push(votes[i] + leaning / (F::new(3.0) * (leaning.abs() + F::new(1.0))));
+        i += 1;
+    }
+    out
+}
+
+// ---- The estimators
+
+/// `SVC`. The classes are 0 to `classes - 1`.
+///
+/// `c` and `tolerance` are as there. There is no model if no search ends with all rows in place, up to the tolerance. Each can
+/// take `rounds` steps, and there is no reason for a low limit: 10 million are fine. `megabytes` is how much room each thread
+/// has for kernels, which is about time alone. scikit-learn has 200.
+#[derive(Clone, Copy)]
+pub struct SVC {
+    pub classes: usize,
+    pub kernel: Kernel,
+    pub c: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub megabytes: usize,
+    pub threads: usize,
+}
+
+/// What `SVC` learns. The machine has a function for each of the pairs of classes, which is over 0 for the second one.
+#[derive(Drop)]
+pub struct Voters {
+    pub machine: Machine,
+    pub classes: usize,
+    pub pairs: Vec<(usize, usize)>,
+    pub threads: usize,
+}
+
+impl Voters {
+    /// A number for each class, which is higher the more the row is like it. These are the votes, and then how clear they are.
+    pub fn heights(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.class_heights self.now row.now }
+    {
+        let decisions = self.machine.decisions(row);
+        heights(&votes(&decisions, &self.pairs, self.classes), &leanings(&decisions, &self.pairs, self.classes))
+    }
+
+    /// `heights` for each row.
+    pub fn heights_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.class_heights self.now) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Weighers { model: self }, rows, self.threads)
+    }
+
+    /// The value of the function of each pair, for each row. For two classes that is one number, which suits a ROC curve.
+    pub fn decisions_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.decisions self.now.machine) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Deciders { machine: &self.machine }, rows, self.threads)
+    }
+}
+
+#[derive(Drop)]
+struct Weighers<'a> {
+    model: &'a Voters,
+}
+
+impl Rowwise for Weighers<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.class_heights it.model.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.model.heights(row));
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Deciders<'a> {
+    machine: &'a Machine,
+}
+
+impl Rowwise for Deciders<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.decisions it.machine.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.machine.decisions(row));
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Choosers<'a> {
+    model: &'a Voters,
+}
+
+impl Rowwise for Choosers<'_> {
+    type Out = usize;
+
+    ghost answered = { λ it row. specs.class_of it.model.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(argmax(&votes(&self.model.machine.decisions(row), &self.model.pairs, self.model.classes)));
+        }
+        out
+    }
+}
+
+impl Predictor for Voters {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.class_of it row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Choosers { model: self }, rows, self.threads)
+    }
+}
+
+impl SVC {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[usize], caps: &[F], width: usize) -> Option<Voters>
+        ensures { result ≡ specs.voters self.now caps.now rows.now targets.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let plan = Plan { kernel: self.kernel, rounds: self.rounds, tolerance: self.tolerance, megabytes: self.megabytes };
+        let classes = self.classes.max(2);
+        let pairs = pairs(classes);
+        match fit_classes(&plan, rows, targets, width, caps, &pairs, self.threads) {
+            None => None,
+            Some(machine) => Some(Voters { machine, classes, pairs, threads: self.threads }),
+        }
+    }
+}
+
+impl Estimator for SVC {
+    type Item = F;
+    type Target = usize;
+    type Model = Voters;
+
+    ghost learned = { λ it rows targets width. specs.voters it (of_linear.constant it.c (length targets)) rows targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Voters>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &constant(self.c, targets.len()), width)
+    }
+}
+
+impl Weighted for SVC {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets)) (specs.voters it (of_linear.grown it.c weights) rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Voters>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &grown(self.c, weights), width)
+    }
+}
+
+/// `SVR`. A prediction that is off by at most `epsilon` costs nothing. The rest is as for `SVC`.
+#[derive(Clone, Copy)]
+pub struct SVR {
+    pub kernel: Kernel,
+    pub c: F,
+    pub epsilon: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub megabytes: usize,
+    pub threads: usize,
+}
+
+/// What `SVR` learns. The machine has one function.
+#[derive(Drop)]
+pub struct SupportCurve {
+    pub machine: Machine,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+struct Drawing<'a> {
+    machine: &'a Machine,
+}
+
+impl Rowwise for Drawing<'_> {
+    type Out = F;
+
+    ghost answered = { λ it row. specs.curve_at it.machine.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(item(&self.machine.decisions(row), 0));
+        }
+        out
+    }
+}
+
+impl Predictor for SupportCurve {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. specs.curve_at it.machine row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Drawing { machine: &self.machine }, rows, self.threads)
+    }
+}
+
+impl SVR {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], caps: &[F], width: usize) -> Option<SupportCurve>
+        ensures { result ≡ specs.curve self.now caps.now rows.now targets.now width }
+    {
+        let plan = Plan { kernel: self.kernel, rounds: self.rounds, tolerance: self.tolerance, megabytes: self.megabytes };
+        match fit_numbers(&plan, rows, targets, width, self.epsilon, caps) {
+            None => None,
+            Some(machine) => Some(SupportCurve { machine, threads: self.threads }),
+        }
+    }
+}
+
+impl Estimator for SVR {
+    type Item = F;
+    type Target = F;
+    type Model = SupportCurve;
+
+    ghost learned = { λ it rows targets width. specs.curve it (of_linear.constant it.c (length targets)) rows targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<SupportCurve> {
+        self.fit_by(rows, targets, &constant(self.c, targets.len()), width)
+    }
+}
+
+impl Weighted for SVR {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets)) (specs.curve it (of_linear.grown it.c weights) rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<SupportCurve> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &grown(self.c, weights), width)
+    }
+}

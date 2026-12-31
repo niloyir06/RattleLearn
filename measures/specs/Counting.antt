@@ -1,0 +1,95 @@
+-- One pass over some labels counts all classes at once.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set, drop_next
+from Rattle.math.specs.Tables use over
+from Rattle.measures.specs use agreed
+from Rattle.metrics.specs use confused, one_if, tally
+from native.Bool use eqb
+from native.List use drop, drop_of_length-le, get_elem?, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Each count so far, and how many the rest still adds.
+abbrev pub Counted : (out rest labels : List ℕ) → Type 0
+Counted out rest labels = (class n : ℕ) → get_elem? out class ≡ some n → n + tally class rest ≡ tally class labels
+
+pub zeros_count : (start count : ℕ) (labels : List ℕ) → Counted (over (λ _. 0) start count) labels labels
+zeros_count start zero labels class n at = absurd grind_qf
+zeros_count start (suc count) labels zero n at = (let e : n ≡ 0 = grind_qf only (at) in ap (λ n. n + tally 0 labels) e ∙ omega)
+zeros_count start (suc count) labels (suc class) n at = zeros_at (start + 1) count class n at (tally (suc class) labels)
+  where
+    zeros_at : (start count class n : ℕ) → get_elem? (over (λ _. 0) start count) class ≡ some n → (more : ℕ) → n + more ≡ more
+    zeros_at start zero class n at more = absurd grind_qf
+    zeros_at start (suc count) zero n at more = (let e : n ≡ 0 = grind_qf only (at) in omega only (e))
+    zeros_at start (suc count) (suc class) n at more = zeros_at (start + 1) count class n at more
+
+pub tally_fits : (class : ℕ) (labels : List ℕ) → tally class labels ≤ length labels
+tally_fits class [] = omega
+tally_fits class (x ∷ labels) = go (tally_fits class labels) (eqb x class)
+  where
+    go : tally class labels ≤ length labels → (t : _) → one_if t + tally class labels ≤ suc (length labels)
+    go rest true = omega only (rest)
+    go rest false = omega only (rest)
+
+-- A label within reach adds one to its count.
+pub count_next : (out rest labels : List ℕ) (label n : ℕ) → get_elem? out label ≡ some n → Counted out (label ∷ rest) labels →
+  Counted (set out label (n + 1)) rest labels
+count_next out rest labels label n there counted class m at = elim (at_set out label class (n + 1) at) [
+      inl hit ↦
+        let counts : n + (one_if (eqb label class) + tally class rest) ≡ tally class labels = counted class n (ap (get_elem? out) hit.0 ∙ there) in
+        let is : eqb label class ≡ true = grind only (hit.0) in
+        let after : n + (1 + tally class rest) ≡ tally class labels = sym (ap (λ t. n + (one_if t + tally class rest)) is) ∙ counts in
+        omega only (hit.1, after)
+    | inr other ↦ (let is : eqb label class ≡ false = go (eqb label class) refl other.0 in missed (counted class m other.1) is)
+    ]
+  where
+    go : (t : Bool) → eqb label class ≡ t → class ≢ label → eqb label class ≡ false
+    go false is differs = is
+    go true is differs = absurd (differs (grind only (is)))
+    missed : m + (one_if (eqb label class) + tally class rest) ≡ tally class labels → eqb label class ≡ false → m + tally class rest ≡ tally class labels
+    missed counts is = let after : m + (0 + tally class rest) ≡ tally class labels = sym (ap (λ t. m + (one_if t + tally class rest)) is) ∙ counts in omega only (after)
+
+-- One past the end adds nothing.
+pub count_past : (out rest labels : List ℕ) (label : ℕ) → length out ≤ label → Counted out (label ∷ rest) labels → Counted out rest labels
+count_past out rest labels label past counted class m at =
+  let inside : class < length out = at_bound out class at in
+  let miss : eqb label class ≡ false = grind only (inside, past) in
+  let after : m + (0 + tally class rest) ≡ tally class labels = sym (ap (λ t. m + (one_if t + tally class rest)) miss) ∙ counted class m at in
+  omega only (after)
+
+pub is_over : (f : ℕ → ℕ) (xs : List ℕ) (start count : ℕ) → length xs ≡ count →
+  ((i x : ℕ) → get_elem? xs i ≡ some x → x ≡ f (start + i)) → xs ≡ over f start count
+is_over f [] start zero size each = refl
+is_over f [] start (suc count) size each = absurd omega
+is_over f (x ∷ xs) start zero size each = absurd omega
+is_over f (x ∷ xs) start (suc count) size each =
+  λ k. (each 0 x refl ∙ ap f (let e : start + 0 ≡ start = omega in e)) k
+    ∷ is_over f xs (start + 1) count (omega only (size))
+        (λ i y at. each (suc i) y at ∙ ap f (let e : start + suc i ≡ start + 1 + i = omega in e)) k
+
+-- ---- The right answers
+
+pub agreed_next : (truth guess : List ℕ) (i : ℕ) {t g : ℕ} → get_elem? truth i ≡ some t → get_elem? guess i ≡ some g →
+  agreed (drop i truth) (drop i guess) ≡ cond (eqb t g) [ t ] [] ++ agreed (drop (i + 1) truth) (drop (i + 1) guess)
+agreed_next truth guess i at_t at_g = λ k. agreed (drop_next truth i at_t k) (drop_next guess i at_g k)
+
+agreed_none : (truth : List ℕ) → agreed truth [] ≡ []
+agreed_none [] = refl
+agreed_none (_ ∷ _) = refl
+
+pub agreed_done : (truth guess : List ℕ) (i : ℕ) → (length truth ≤ i) ⊎ (length guess ≤ i) → agreed (drop i truth) (drop i guess) ≡ []
+agreed_done truth guess i (inl past) = ap (λ l. agreed l (drop i guess)) (drop_of_length-le truth past)
+agreed_done truth guess i (inr past) = ap (agreed (drop i truth)) (drop_of_length-le guess past) ∙ agreed_none (drop i truth)
+
+-- So these counts are the diagonal of the confusion matrix.
+pub agreed_is : (class : ℕ) (truth guess : List ℕ) → tally class (agreed truth guess) ≡ confused class class truth guess
+agreed_is class [] guess = refl
+agreed_is class (t ∷ truth) [] = refl
+agreed_is class (t ∷ truth) (g ∷ guess) =
+  let rest = agreed_is class truth guess in
+  let cases : (t ≡ g) ⊎ ((t < g) ⊎ (g < t)) = omega in
+  elim cases [ inl same ↦ grind only (rest, same) | inr other ↦ grind only (rest, other) ]

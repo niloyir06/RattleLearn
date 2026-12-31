@@ -1,0 +1,82 @@
+-- The pieces of a curve rise: each is higher than the one before.
+
+from Prim.Native.Nat use min, suc, zero as none_left, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use of_key
+from Rattle.isotonic.specs use item, level_at, merged, point, pooled, pooled_by, pooled_from, put_behind, put_if_any, totals
+from Rattle.isotonic.types use Level
+from Rattle.math.specs use zero
+from Rattle.weighing.specs use times
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float
+from native.List use length, length-take, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The pieces rise, and the first of them is higher than `last`, if there is one.
+abbrev pub RisesAfter : Option Level → List Level → Type 0
+RisesAfter last [] = Unit {0}
+RisesAfter none (level ∷ levels) = RisesAfter (some level) levels
+RisesAfter (some last) (level ∷ levels) = (lt last.value level.value ≡ true) × RisesAfter (some level) levels
+
+abbrev pub Rises : List Level → Type 0
+Rises = RisesAfter none
+
+-- The last piece, or what came before if there is none.
+abbrev pub end_of : (before : Option Level) → List Level → Option Level
+end_of before [] = before
+end_of before (level ∷ levels) = end_of (some level) levels
+
+abbrev pub Below : Option Level → Level → Type 0
+Below none now = Unit {0}
+Below (some last) now = lt last.value now.value ≡ true
+
+one_behind : (before : Option Level) (levels : List Level) (now : Level) → RisesAfter before levels → Below (end_of before levels) now →
+  RisesAfter before (levels ++ [ now ])
+one_behind none [] now rises below = tt
+one_behind (some last) [] now rises below = (below, tt)
+one_behind none (level ∷ levels) now rises below = one_behind (some level) levels now rises below
+one_behind (some last) (level ∷ levels) now rises below = (rises.0, one_behind (some level) levels now rises.1 below)
+
+first_ones : (before : Option Level) (count : ℕ) (levels : List Level) → RisesAfter before levels → RisesAfter before (take count levels)
+first_ones before none_left levels rises = tt
+first_ones before (suc count) [] rises = tt
+first_ones none (suc count) (level ∷ levels) rises = first_ones (some level) count levels rises
+first_ones (some last) (suc count) (level ∷ levels) rises = (rises.0, first_ones (some level) count levels rises.1)
+
+the_end : (before : Option Level) (count : ℕ) (levels : List Level) → length levels ≡ suc count → end_of before levels ≡ some (level_at count levels)
+the_end before count [] long = absurd (omega only (long))
+the_end before none_left (level ∷ []) long = refl
+the_end before none_left (level ∷ next ∷ levels) long = absurd (omega only (long))
+the_end before (suc count) (level ∷ levels) long = the_end (some level) count levels (omega only (long))
+
+pub put_rises : (count : ℕ) (levels : List Level) (now : Level) → length levels ≡ count → Rises levels → Rises (put_behind count levels now)
+put_rises none_left [] now long rises = tt
+put_rises none_left (level ∷ levels) now long rises = absurd (omega only (long))
+put_rises (suc count) levels now long rises =
+  go (lt (level_at count levels).value now.value) refl
+    (put_rises count (take count levels) (merged (level_at count levels) now) (length-take count levels ∙ (let e : min count (length levels) ≡ count = omega only (long) in e))
+      (first_ones none count levels rises))
+  where
+    go : (is_lower : Bool) → lt (level_at count levels).value now.value ≡ is_lower → Rises (put_behind count (take count levels) (merged (level_at count levels) now)) →
+      Rises (cond is_lower (levels ++ [ now ]) (put_behind count (take count levels) (merged (level_at count levels) now)))
+    go true is merged_rises = one_behind none levels now rises (subst (λ last. Below last now) (sym (the_end none count levels long)) is)
+    go false is merged_rises = merged_rises
+
+if_any_rises : (out : List Level) (one : Level) → Rises out → Rises (put_if_any out one)
+if_any_rises out one rises = go (lt zero one.weight)
+  where
+    go : (weighs : Bool) → Rises (cond weighs (put_behind (length out) out one) out)
+    go true = put_rises (length out) out one refl rises
+    go false = rises
+
+from_rises : (keys : List ℕ) (heavy sums : List Float) (k : ℕ) (rest : List ℕ) (out : List Level) → Rises out → Rises (pooled_from keys heavy sums k rest out)
+from_rises keys heavy sums k [] out rises = rises
+from_rises keys heavy sums k (key ∷ rest) out rises =
+  from_rises keys heavy sums (k + 1) rest (put_if_any out (point (of_key key) (item k heavy) (item k sums)))
+    (if_any_rises out (point (of_key key) (item k heavy) (item k sums)) rises)
+
+-- Whatever the points are, each piece of the curve is higher than the one before.
+pub pooled_rises : (keys own : List ℕ) (ys weights : List Float) → Rises (pooled_by keys own ys weights)
+pooled_rises keys own ys weights = from_rises keys (totals own weights (length keys)) (totals own (times weights ys) (length keys)) 0 keys [] tt

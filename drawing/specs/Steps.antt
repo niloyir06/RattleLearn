@@ -1,0 +1,84 @@
+-- Steps of the loops.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.drawing.specs use first, goes_before, is_last, kept, kept_from, mean_at, or_nan, rank, rank_from, round_of, rounds_from
+from Rattle.drawing.types use Round
+from Rattle.splits.specs use capped
+from RattleIeee.Float use Float, canonical_nan
+from native.Bool use ltb
+from native.List use drop, drop_of_length-le, get_elem?, get_elem?-eq-none, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Taking one more item.
+pub first_next : (count i next x : ℕ) (out new xs all : List ℕ) → next ≡ i + 1 → i < count → get_elem? xs i ≡ some x → new ≡ out ++ [ x ] →
+  out ++ first (count - i) (drop i xs) ≡ all → new ++ first (count - next) (drop next xs) ≡ all
+first_next count i next x out new xs all step inside at_i pushed so_far =
+  (λ k. pushed k ++ first (count - step k) (drop (step k) xs)) ∙ append_assoc out [ x ] _
+    ∙ ap (λ n. out ++ first n (x ∷ drop (i + 1) xs)) (let e : suc (count - (i + 1)) ≡ count - i = omega in e)
+    ∙ sym (ap (λ l. out ++ first (count - i) l) (drop_next xs i at_i)) ∙ so_far
+
+first_nothing : (xs : List ℕ) → first 0 xs ≡ []
+first_nothing [] = refl
+first_nothing (_ ∷ _) = refl
+
+pub first_done : (count i : ℕ) (out xs : List ℕ) → (count ≤ i) ⊎ (length xs ≤ i) → out ++ first (count - i) (drop i xs) ≡ out
+first_done count i out xs (inl past) =
+  ap (λ n. out ++ first n (drop i xs)) (let e : count - i ≡ 0 = omega in e) ∙ ap (λ l. out ++ l) (first_nothing (drop i xs)) ∙ append-nil out
+first_done count i out xs (inr past) = ap (λ l. out ++ first (count - i) l) (drop_of_length-le xs past) ∙ append-nil out
+
+-- Counting one more score.
+pub rank_next : (is_loss : Bool) (own x : Float) (at i next before after : ℕ) (means : List Float) (all : ℕ) → next ≡ i + 1 → get_elem? means i ≡ some x →
+  after ≡ before + cond (goes_before is_loss own at i x) 1 0 → before + rank_from is_loss own at i (drop i means) ≡ all →
+  after + rank_from is_loss own at next (drop next means) ≡ all
+rank_next is_loss own x at i next before after means all step at_i counted so_far =
+  let one : ℕ = cond (goes_before is_loss own at i x) 1 0 in
+  let rest : ℕ = rank_from is_loss own at (i + 1) (drop (i + 1) means) in
+  let whole : before + (one + rest) ≡ all = sym (ap (λ l. before + rank_from is_loss own at i l) (drop_next means i at_i)) ∙ so_far in
+  ap (λ n. after + rank_from is_loss own at n (drop n means)) step ∙ (let e : after + rest ≡ all = omega only (counted, whole) in e)
+
+-- Keeping a place, or not.
+pub kept_step : (is_loss : Bool) (means : List Float) (most i next place : ℕ) (out new places all : List ℕ) (keeps : Bool) → next ≡ i + 1 →
+  get_elem? places i ≡ some place → keeps ≡ ltb (rank is_loss means i) most →
+  ((keeps ≡ true) × (new ≡ out ++ [ place ])) ⊎ ((keeps ≡ false) × (new ≡ out)) →
+  out ++ kept_from is_loss means most i (drop i places) ≡ all → new ++ kept_from is_loss means most next (drop next places) ≡ all
+kept_step is_loss means most i next place out new places all keeps step at_i is way so_far =
+  ap (λ n. new ++ kept_from is_loss means most n (drop n places)) step ∙ go way
+    ∙ ap (λ b. out ++ (cond b [ place ] [] ++ rest)) is ∙ sym (ap (λ l. out ++ kept_from is_loss means most i l) (drop_next places i at_i)) ∙ so_far
+  where
+    rest : List ℕ
+    rest = kept_from is_loss means most (i + 1) (drop (i + 1) places)
+    go : ((keeps ≡ true) × (new ≡ out ++ [ place ])) ⊎ ((keeps ≡ false) × (new ≡ out)) → new ++ rest ≡ out ++ (cond keeps [ place ] [] ++ rest)
+    go (inl (is_kept, pushed)) = ap (λ l. l ++ rest) pushed ∙ append_assoc out [ place ] rest ∙ sym (ap (λ b. out ++ (cond b [ place ] [] ++ rest)) is_kept)
+    go (inr (is_left, same)) = ap (λ l. l ++ rest) same ∙ sym (ap (λ b. out ++ (cond b [ place ] [] ++ rest)) is_left)
+
+pub mean_there : {E : Type 0} (mean : E → Float) (candidates : List E) (place : ℕ) (one : E) → get_elem? candidates place ≡ some one →
+  mean_at mean candidates place ≡ mean one
+mean_there mean candidates place one is = ap (or_nan mean) is
+
+pub mean_past : {E : Type 0} (mean : E → Float) (candidates : List E) (place : ℕ) → length candidates ≤ place → mean_at mean candidates place ≡ canonical_nan
+mean_past mean candidates place past = ap (or_nan mean) (get_elem?-eq-none candidates past)
+
+-- One more round.
+pub rounds_next : (means : ℕ → List ℕ → List Float) (is_loss : Bool) (all factor left less size next_left next_size : ℕ) (places next_places : List ℕ)
+  (out new : List Round) (round : Round) (stops : Bool) → left ≡ suc less → round ≡ round_of means all size places → new ≡ out ++ [ round ] →
+  next_places ≡ kept is_loss factor round → next_size ≡ capped (size * factor) → stops ≡ is_last all size places →
+  ((stops ≡ true) × (next_left ≡ 0)) ⊎ ((stops ≡ false) × (next_left ≡ less)) →
+  new ++ rounds_from means is_loss all factor next_left next_size next_places ≡ out ++ rounds_from means is_loss all factor left size places
+rounds_next means is_loss all factor left less size next_left next_size places next_places out new round stops step round_is pushed kept_is size_is stops_is way =
+  ap (λ l. l ++ rounds_from means is_loss all factor next_left next_size next_places) pushed ∙ append_assoc out [ round ] _
+    ∙ (λ k. out ++ (round_is k ∷ go way k)) ∙ sym (ap (λ n. out ++ rounds_from means is_loss all factor n size places) step)
+  where
+    rest : List Round
+    rest = rounds_from means is_loss all factor less (capped (size * factor)) (kept is_loss factor (round_of means all size places))
+    go : ((stops ≡ true) × (next_left ≡ 0)) ⊎ ((stops ≡ false) × (next_left ≡ less)) →
+      rounds_from means is_loss all factor next_left next_size next_places ≡ cond (is_last all size places) [] rest
+    go (inl (ended, none_left)) = ap (λ n. rounds_from means is_loss all factor n next_size next_places) none_left
+      ∙ sym (ap (λ b. cond b [] rest) (sym stops_is ∙ ended))
+    go (inr (goes_on, some_left)) =
+      (λ k. rounds_from means is_loss all factor (some_left k) (size_is k) ((kept_is ∙ ap (kept is_loss factor) round_is) k))
+        ∙ sym (ap (λ b. cond b [] rest) (sym stops_is ∙ goes_on))

@@ -1,0 +1,324 @@
+-- The directions that say the most about rows that are mostly zeros.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use add_scaled, is_flat, line, product, scale_all, zeros
+from Rattle.core.specs.Numbers.F64 use abs
+pub from Rattle.linear.specs use constant
+from Rattle.linear.specs use grown
+from Rattle.linear.types use Linear
+pub from Rattle.math.specs use one
+from Rattle.math.specs use argmax, count, dot, item, sum, zero
+from Rattle.math.specs.Tables use every, table
+from Rattle.random.specs use fraction, mix
+from Rattle.reduction.specs use greatest, turned, upright
+from Rattle.reduction.types use Turning
+from Rattle.spot_lines.specs use heights
+use Rattle.spots.specs as spots
+from Rattle.spots.types use Spot
+from Rattle.spot_reduction.types use Basis, Found, SpotDirections, SpotProjection
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length, set
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ◌≡◌
+
+-- The greatest size of an item.
+abbrev pub wider : Float → List Spot → Float
+wider best [] = best
+wider best (spot ∷ row) = wider (cond (lt best (abs spot.value)) (abs spot.value) best) row
+
+abbrev pub widest : Float → List (List Spot) → Float
+widest best [] = best
+widest best (row ∷ rows) = widest (wider best row) rows
+
+abbrev pub grade : List (List Spot) → Float
+grade rows = cond (lt zero (widest zero rows)) (widest zero rows) one
+
+abbrev pub dots : (rows : List (List Spot)) → List Float → List Float
+dots rows along = map (λ row. spots.dot row along) rows
+
+abbrev pub spots_in : ℕ → List (List Spot) → List Spot
+spots_in _ [] = []
+spots_in none (col ∷ _) = col
+spots_in (suc at) (_ ∷ cols) = spots_in at cols
+
+-- The turned table. An item in a column past the last one is left out.
+abbrev pub put : List (List Spot) → (at : ℕ) → Spot → List (List Spot)
+put cols at spot = cond (ltb at (length cols)) (set cols at (spots_in at cols ++ [ spot ])) cols
+
+abbrev pub row_put : List (List Spot) → List Spot → ℕ → List (List Spot)
+row_put cols [] i = cols
+row_put cols (spot ∷ row) i = row_put (put cols spot.at (record { at = i; value = spot.value })) row i
+
+abbrev pub rows_put : List (List Spot) → (i : ℕ) → List (List Spot) → List (List Spot)
+rows_put cols i [] = cols
+rows_put cols i (row ∷ rows) = rows_put (row_put cols row i) (i + 1) rows
+
+abbrev pub no_spots : ℕ → List Spot
+no_spots _ = []
+
+abbrev pub columns_of : (rows : List (List Spot)) → (width : ℕ) → List (List Spot)
+columns_of rows width = rows_put (table no_spots width) 0 rows
+
+abbrev pub moved : (rows cols : List (List Spot)) → (grade : Float) → List Float → List Float
+moved rows cols grade along =
+  grown (div binary64 one grade) (dots cols (grown (div binary64 one grade) (dots rows along)))
+
+-- ---- The lines
+
+abbrev pub noise_at : (seed : ℕ) → ℕ → Float
+noise_at seed j = sub binary64 (fraction (mix ((seed + j) % 18446744073709551616))) (fin false 1 (negsuc 0))
+
+abbrev pub noise : (width seed : ℕ) → List Float
+noise width seed = table (noise_at seed) width
+
+abbrev pub length_of : List Float → Float
+length_of xs = sqrt binary64 (dot xs xs)
+
+abbrev pub one_long : List Float → List Float
+one_long xs = grown (div binary64 one (length_of xs)) xs
+
+abbrev pub squared : List Float → List (List Float) → List Float
+squared xs lines = scale_all xs (grown (fin true 1 (pos 0)) (product lines xs)) lines
+
+abbrev pub fresh : List (List Float) → (width seed : ℕ) → List Float
+fresh lines width seed = one_long (squared (one_long (squared (noise width seed) lines)) lines)
+
+abbrev pub near_of : (product : List Float) → List (List Float) → (height side : Float) → List Float
+near_of product lines height side =
+  add_scaled (add_scaled product (sub binary64 zero height) (line (length lines - 1) lines)) (sub binary64 zero side) (line (length lines - 2) lines)
+
+abbrev pub least_of : (product : List Float) → Float
+least_of product = mul binary64 (fin false 7737125245533627 (negsuc 85)) (length_of product)
+
+abbrev pub follow_twice : (least : Float) → (twice : List Float) → List (List Float) → (width seed : ℕ) → List Float × Float
+follow_twice least twice lines width seed = cond (lt least (length_of twice)) (one_long twice, length_of twice) (fresh lines width seed, zero)
+
+abbrev pub follow_once : (least : Float) → (near once : List Float) → List (List Float) → (width seed : ℕ) → List Float × Float
+follow_once least near once lines width seed =
+  cond (lt (mul binary64 (fin false 1 (negsuc 0)) (length_of near)) (length_of once) && lt least (length_of once))
+    (one_long once, length_of once) (follow_twice least (squared once lines) lines width seed)
+
+abbrev pub follow_near : (least : Float) → (near : List Float) → List (List Float) → (width seed : ℕ) → List Float × Float
+follow_near least near lines width seed = follow_once least near (squared near lines) lines width seed
+
+abbrev pub follow : (product : List Float) → List (List Float) → (height side : Float) → (width seed : ℕ) → List Float × Float
+follow product lines height side width seed = follow_near (least_of product) (near_of product lines height side) lines width seed
+
+abbrev pub longer_with : Basis → (height : Float) → List Float × Float → Basis
+longer_with basis height next = record {
+  lines = basis.lines ++ [ basis.next ]; heights = basis.heights ++ [ height ]; sides = basis.sides ++ [ next.1 ]; next = next.0;
+}
+
+abbrev pub longer_by : (width seed : ℕ) → Basis → (product : List Float) → Basis
+longer_by width seed basis product = longer_with basis (dot basis.next product)
+  (follow product (basis.lines ++ [ basis.next ]) (dot basis.next product) (item (length basis.sides - 1) basis.sides) width
+    (mix ((seed + length (basis.lines ++ [ basis.next ])) % 18446744073709551616)))
+
+abbrev pub longer : (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → (seed : ℕ) → Basis → Basis
+longer rows cols width grade seed basis = longer_by width seed basis (moved rows cols grade basis.next)
+
+abbrev pub lengthened : (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → (seed count : ℕ) → Basis → Basis
+lengthened rows cols width grade seed none basis = basis
+lengthened rows cols width grade seed (suc count) basis = lengthened rows cols width grade seed count (longer rows cols width grade seed basis)
+
+-- ---- The directions
+
+abbrev pub lesser : (a b : ℕ) → ℕ
+lesser a b = cond (ltb a b) a b
+
+abbrev pub capped : ℕ → ℕ
+capped n = lesser n 18446744073709551615
+
+abbrev pub ribbon_at : (heights sides : List Float) → (i j : ℕ) → Float
+ribbon_at heights sides i j = cond (eqb i j) (item i heights)
+  (cond (eqb (capped (i + 1)) j) (item i sides) (cond (eqb (capped (j + 1)) i) (item j sides) zero))
+
+abbrev pub ribbon_line : (heights sides : List Float) → ℕ → List Float
+ribbon_line heights sides i = table (ribbon_at heights sides i) (length heights)
+
+abbrev pub ribbon : (heights sides : List Float) → List (List Float)
+ribbon heights sides = table (ribbon_line heights sides) (length heights)
+
+abbrev pub all_near : (turns : List (List Float)) → (last : ℕ) → (side bound : Float) → List ℕ → Bool
+all_near turns last side bound [] = true
+all_near turns last side bound (place ∷ places) =
+  cond (le (abs (mul binary64 side (item last (line place turns)))) bound) (all_near turns last side bound places) false
+
+abbrev pub combined : (factors : List Float) → List (List Float) → (width : ℕ) → List Float
+combined factors lines width = upright (scale_all (zeros width) factors lines)
+
+abbrev pub direction : (turns lines : List (List Float)) → (width place : ℕ) → List Float
+direction turns lines width place = combined (line place turns) lines width
+
+abbrev pub pair_dot : (lines products : List (List Float)) → ℕ → Float
+pair_dot lines products i = dot (line i lines) (line i products)
+
+abbrev pub pair_dots : (lines products : List (List Float)) → List Float
+pair_dots lines products = table (pair_dot lines products) (length lines)
+
+abbrev pub found_by : (rows cols : List (List Spot)) → (grade : Float) → List (List Float) → Found
+found_by rows cols grade lines = record {
+  lines = lines; products = map (moved rows cols grade) lines; lengths = pair_dots lines (map (moved rows cols grade) lines);
+}
+
+-- ---- The proof that they are ones
+
+abbrev pub rest_of : Found → ℕ → List Float
+rest_of found i = add_scaled (line i found.products) (sub binary64 zero (item i found.lengths)) (line i found.lines)
+
+abbrev pub is_kept : Found → (bound : Float) → ℕ → Bool
+is_kept found bound i = le (dot (rest_of found i) (rest_of found i)) (mul binary64 bound bound)
+
+abbrev pub less_own : (product : Float) → (is_own : Bool) → Float
+less_own product is_own = sub binary64 product (cond is_own one zero)
+
+abbrev pub overlap : List (List Float) → (i j : ℕ) → Float
+overlap lines i j = less_own (item j (product lines (line i lines))) (eqb i j)
+
+abbrev pub overlaps : List (List Float) → ℕ → List Float
+overlaps lines i = table (overlap lines i) (length lines)
+
+abbrev pub is_good : (tolerance bound : Float) → Found → ℕ → Bool
+is_good tolerance bound found i = is_kept found bound i && is_flat (overlaps found.lines i) (constant tolerance (length found.lines))
+
+abbrev pub is_sure : (tolerance : Float) → Found → Bool
+is_sure tolerance found =
+  every (is_good tolerance (mul binary64 tolerance (item (argmax found.lengths) found.lengths)) found) (length found.lines)
+
+-- The certificate: the products and lengths are those of the lines, and each line is a direction up to the tolerance.
+abbrev pub Sure : (rows cols : List (List Spot)) → (grade tolerance : Float) → Found → Type 0
+Sure rows cols grade tolerance found = (found ≡ found_by rows cols grade found.lines) × (is_sure tolerance found ≡ true)
+
+abbrev pub if_sure : (tolerance : Float) → Found → Option Found
+if_sure tolerance found = cond (is_sure tolerance found) (some found) nothing
+
+abbrev pub tried_at : (rows cols : List (List Spot)) → (width : ℕ) → (grade tolerance : Float) → Basis → (turns : List (List Float)) → List ℕ → Option Found
+tried_at rows cols width grade tolerance basis turns places =
+  if_sure tolerance (found_by rows cols grade (map (direction turns basis.lines width) places))
+
+abbrev pub bound_for : (tolerance : Float) → (lengths : List Float) → Float
+bound_for tolerance lengths = mul binary64 (mul binary64 (fin false 1 (negsuc 0)) tolerance) (item (argmax lengths) lengths)
+
+abbrev pub tried_by : (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → SpotDirections → Basis → Turning → Option Found
+tried_by rows cols width grade by basis turning =
+  cond (all_near turning.turns (length basis.sides - 1) (item (length basis.sides - 1) basis.sides) (bound_for by.tolerance turning.lengths)
+      (greatest by.count turning.lengths))
+    (tried_at rows cols width grade by.tolerance basis turning.turns (greatest by.count turning.lengths)) nothing
+
+abbrev pub tried : (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → SpotDirections → Basis → Option Found
+tried rows cols width grade by basis = tried_by rows cols width grade by basis (turned (ribbon basis.heights basis.sides) (length basis.lines))
+
+abbrev pub more_lines : (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → (seed : ℕ) → Basis → Basis
+more_lines rows cols width grade seed basis =
+  lengthened rows cols width grade seed (lesser (length basis.lines / 4 + 1) (width - length basis.lines)) basis
+
+abbrev pub first_of : Option Found → Option Found → Option Found
+first_of (some found) other = some found
+first_of nothing other = other
+
+abbrev pub settle : (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → SpotDirections → (rounds : ℕ) → Basis → Option Found
+settle rows cols width grade by none basis = nothing
+settle rows cols width grade by (suc left) basis = first_of (tried rows cols width grade by basis)
+  (cond (not (le zero (sum basis.heights))) nothing (settle rows cols width grade by left (more_lines rows cols width grade by.seed basis)))
+
+-- ---- The model
+
+abbrev pub column_means : (rows : List (List Spot)) → (width : ℕ) → List Float
+column_means rows width =
+  grown (div binary64 one (count (length rows))) (spots.gathered rows (constant one (length rows)) width)
+
+abbrev pub column_squares : (rows : List (List Spot)) → (width : ℕ) → List Float
+column_squares rows width = spots.all_squares_added (zeros width) (constant one (length rows)) rows
+
+abbrev pub total : (rows : List (List Spot)) → (means : List Float) → (width : ℕ) → Float
+total rows means width = sub binary64 (div binary64 (sum (column_squares rows width)) (count (length rows))) (dot means means)
+
+abbrev pub variance_by : (length mean grade size : Float) → Float
+variance_by length mean grade size = sub binary64 (div binary64 (mul binary64 length (mul binary64 grade grade)) size) (mul binary64 mean mean)
+
+abbrev pub variance_at : Found → (means : List Float) → (grade size : Float) → ℕ → Float
+variance_at found means grade size i = variance_by (item i found.lengths) (dot (line i found.lines) means) grade size
+
+abbrev pub variances : Found → (means : List Float) → (grade size : Float) → List Float
+variances found means grade size = table (variance_at found means grade size) (length found.lines)
+
+abbrev pub root : (grade x : Float) → Float
+root grade x = cond (lt zero x) (mul binary64 (sqrt binary64 x) grade) zero
+
+abbrev pub through_zero_one : List Float → Linear
+through_zero_one weights = record { weights = weights; intercept = zero }
+
+abbrev pub model_by : SpotDirections → (rows : List (List Spot)) → (width : ℕ) → (grade : Float) → (means : List Float) → Found → SpotProjection
+model_by it rows width grade means found = record {
+  lines = map through_zero_one found.lines;
+  lengths = map (root grade) found.lengths;
+  variances = variances found means grade (count (length rows));
+  total = total rows means width;
+  threads = it.threads;
+}
+
+abbrev pub model_of : SpotDirections → (rows : List (List Spot)) → (width : ℕ) → (grade : Float) → Option Found → Option SpotProjection
+model_of it rows width grade nothing = nothing
+model_of it rows width grade (some found) = some (model_by it rows width grade (column_means rows width) found)
+
+abbrev pub first_count : (count width : ℕ) → ℕ
+first_count count width = lesser (capped (capped (count * 2) + 20)) width
+
+abbrev pub begun : (width seed : ℕ) → Basis
+begun width seed = record { lines = []; heights = []; sides = []; next = fresh [] width seed }
+
+abbrev pub fit_on : SpotDirections → (rows cols : List (List Spot)) → (width : ℕ) → (grade : Float) → Option SpotProjection
+fit_on it rows cols width grade = model_of it rows width grade
+  (settle rows cols width grade it it.rounds
+    (lengthened rows cols width grade it.seed (first_count it.count width) (begun width it.seed)))
+
+abbrev pub fit_by : SpotDirections → (rows : List (List Spot)) → (width : ℕ) → (grade : Float) → Option SpotProjection
+fit_by it rows width grade = fit_on it rows (columns_of rows width) width grade
+
+abbrev pub fit : SpotDirections → (rows : List (List Spot)) → (width : ℕ) → Option SpotProjection
+fit it [] width = nothing
+fit it (row ∷ rows) width = fit_by it (row ∷ rows) width (grade (row ∷ rows))
+
+-- ---- The rows by the weights of all lines for a column
+
+abbrev pub weight_at : ℕ → Linear → Float
+weight_at at by = item at by.weights
+
+abbrev pub column_of : List Linear → ℕ → List Float
+column_of lines at = map (weight_at at) lines
+
+abbrev pub turned_lines : List Linear → (width : ℕ) → List (List Float)
+turned_lines lines width = table (column_of lines) width
+
+abbrev pub raised_at : List Linear → (sums : List Float) → (i : ℕ) → List Float
+raised_at [] sums i = []
+raised_at (by ∷ lines) sums i = add binary64 by.intercept (item i sums) ∷ raised_at lines sums (i + 1)
+
+abbrev pub raised : List Linear → (sums : List Float) → List Float
+raised lines sums = raised_at lines sums 0
+
+abbrev pub no_sum : Linear → Float
+no_sum _ = zero
+
+abbrev pub column_by : List Linear → (turned : List (List Float)) → ℕ → List Float
+column_by lines turned at = cond (ltb at (length turned)) (line at turned) (column_of lines at)
+
+abbrev pub sums_by : List Linear → (turned : List (List Float)) → (sums : List Float) → List Spot → List Float
+sums_by lines turned sums [] = sums
+sums_by lines turned sums (spot ∷ row) = sums_by lines turned (add_scaled sums spot.value (column_by lines turned spot.at)) row
+
+abbrev pub heights_by : List Linear → (turned : List (List Float)) → List Spot → List Float
+heights_by lines turned row = raised lines (sums_by lines turned (map no_sum lines) row)
+
+abbrev pub projected : SpotProjection → List Spot → List Float
+projected model row = heights model.lines row
+
+abbrev pub fitted : (rows : List (List Spot)) → Option SpotProjection → Option (SpotProjection × List (List Float))
+fitted rows nothing = nothing
+fitted rows (some model) = some (model, map (projected model) rows)

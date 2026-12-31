@@ -1,0 +1,216 @@
+-- How rare rows are, by random cuts and by the density around them.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌≤◌
+from Rattle.algebra.specs use columns, line
+from Rattle.extra_trees.specs use bounds, side, value_within
+from Rattle.flat.specs use flatten
+from Rattle.flat.types use Flat
+pub from Rattle.forest.specs use number
+from Rattle.forest.specs use tree_key
+from Rattle.forest.types use Forest
+from Rattle.grower.types use Sample
+from Rattle.math.specs use count, exp, item, ln, mean, one, squared_distance, two, zero
+from Rattle.math.specs.Tables use table
+from Rattle.neighbors.specs use items_at, label_at, nearest_all
+from Rattle.outliers.types use Bar, IsolationForest, Isolated, Line, Local, LocalOutlierFactor, Rarest, Usual
+from Rattle.preparing.specs use ordered
+from Rattle.random.specs use drawn_at, fraction, key_after
+from Rattle.tree.specs use order_at, places
+from Rattle.tree.types use Leaf, Split, Tree
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none as nothing, some
+
+-- ---- Where the line is
+
+abbrev pub is_over : Bar → Float → Bool
+is_over bar x = cond bar.closed (le bar.at x) (lt bar.at x)
+
+abbrev pub rarest_bar : (most : ℕ) → (sorted : List Float) → Bar
+rarest_bar most sorted =
+  cond (eqb most 0 || eqb (length sorted) 0) (record { at = inf false; closed = false })
+    (record { at = item (length sorted - most) sorted; closed = true })
+
+abbrev pub bar_for : Line → (usual : Float) → List Float → Bar
+bar_for Usual usual xs = record { at = usual; closed = false }
+bar_for (Rarest most) usual xs = rarest_bar most (ordered xs)
+
+-- ---- Isolation forests
+
+abbrev pub many_cuts : (less size : Float) → Float
+many_cuts less size =
+  sub binary64 (mul binary64 two (add binary64 (ln less) (fin false 5199096506725913 (negsuc 52)))) (div binary64 (mul binary64 two less) size)
+
+abbrev pub cuts_for : ℕ → Float
+cuts_for size = cond (ltb size 2) zero (cond (eqb size 2) one (many_cuts (count (size - 1)) (count size)))
+
+abbrev pub sample_at : ℕ → Sample
+sample_at place = record { place = place; slot = 0; pull = 1; weight = 1 }
+
+abbrev pub drawn : (base left i : ℕ) → (order : List ℕ) → List Sample
+drawn base none i order = []
+drawn base (suc left) i order = sample_at (label_at i (drawn_at base i order)) ∷ drawn base left (i + 1) (drawn_at base i order)
+
+abbrev pub cut_within : (feature key : ℕ) → (ends : Float × Float) → Option (ℕ × Float)
+cut_within feature key ends = cond (lt ends.0 ends.1) (some (feature, value_within ends.0 ends.1 (fraction (key_after key feature)))) nothing
+
+abbrev pub cut_by : (cols : List (List Float)) → List Sample → (key feature : ℕ) → Option (ℕ × Float)
+cut_by cols samples key feature = cut_within feature key (bounds (line feature cols) samples)
+
+abbrev pub or_else : Option (ℕ × Float) → Option (ℕ × Float) → Option (ℕ × Float)
+or_else nothing next = next
+or_else (some found) next = some found
+
+abbrev pub cut_from : (cut_of : ℕ → Option (ℕ × Float)) → (base left i : ℕ) → (order : List ℕ) → Option (ℕ × Float)
+cut_from cut_of base none i order = nothing
+cut_from cut_of base (suc left) i order =
+  or_else (cut_of (label_at i (drawn_at base i order))) (cut_from cut_of base left (i + 1) (drawn_at base i order))
+
+abbrev pub first_cut : (cols : List (List Float)) → List Sample → (key : ℕ) → Option (ℕ × Float)
+first_cut cols samples key = cut_from (cut_by cols samples (key_after key 4)) (key_after key 3) (length cols) 0 (places (length cols))
+
+abbrev pub ending : (level : Float) → (size : ℕ) → (whole : Float) → Tree
+ending level size whole = Leaf [ cond (eq whole zero) one (div binary64 (add binary64 level (cuts_for size)) whole) ]
+
+abbrev pub branched : (cols : List (List Float)) → List Sample → (left right : List Sample → Tree) → (otherwise : Tree) → Option (ℕ × Float) → Tree
+branched cols samples left right otherwise nothing = otherwise
+branched cols samples left right otherwise (some cut) =
+  Split cut.0 cut.1 (left (side (line cut.0 cols) cut.1 true samples)) (right (side (line cut.0 cols) cut.1 false samples))
+
+abbrev pub grow : (cols : List (List Float)) → (whole : Float) → (depth : ℕ) → (level : Float) → (key : ℕ) → List Sample → Tree
+grow cols whole none level key samples = ending level (length samples) whole
+grow cols whole (suc depth) level key samples =
+  cond (ltb (length samples) 2) (ending level (length samples) whole)
+    (branched cols samples (grow cols whole depth (add binary64 level one) (key_after key 1)) (grow cols whole depth (add binary64 level one) (key_after key 2))
+      (ending level (length samples) whole) (first_cut cols samples key))
+
+abbrev pub depth_from : (size left depth room : ℕ) → ℕ
+depth_from size none depth room = depth
+depth_from size (suc left) depth room = cond (not (ltb room size)) depth (depth_from size left (depth + 1) (room * 2 % 18446744073709551616))
+
+abbrev pub flat_tree : (cols : List (List Float)) → (rows size depth : ℕ) → (whole : Float) → (seed i : ℕ) → Flat
+flat_tree cols rows size depth whole seed i =
+  flatten 1 (grow cols whole depth zero (tree_key seed i) (drawn (key_after (tree_key seed i) 5) size 0 (places rows)))
+
+abbrev pub forest_of : (rows : List (List Float)) → (width size trees seed : ℕ) → Forest
+forest_of rows width size trees seed = record {
+  base = zero;
+  slots = 1;
+  trees = table (flat_tree (columns rows width) (length rows) size (depth_from size 64 0 1) (cuts_for size) seed) trees;
+}
+
+abbrev pub negated : Float → Float
+negated x = sub binary64 zero x
+
+abbrev pub power : Float → Float
+power x = exp (mul binary64 (fin false 6243314768165359 (negsuc 52)) x)
+
+abbrev pub rarity : Forest → (row : List Float) → Float
+rarity forest row = negated (number forest row)
+
+abbrev pub isolation_score : Forest → (row : List Float) → Float
+isolation_score forest row = power (rarity forest row)
+
+-- What a usual row has.
+abbrev pub usual : Float
+usual = fin true 1 (pos 0)
+
+abbrev pub isolated_by : IsolationForest → (rows : List (List Float)) → Forest → Isolated
+isolated_by it rows forest =
+  record { forest = forest; bar = bar_for it.line usual (map (rarity forest) rows); threads = it.threads }
+
+abbrev pub smaller : (a b : ℕ) → ℕ
+smaller a b = cond (ltb a b) a b
+
+abbrev pub isolated : IsolationForest → (rows : List (List Float)) → (width : ℕ) → Option Isolated
+isolated it rows width = cond (eqb (smaller it.sample (length rows)) 0 || eqb it.trees 0) nothing
+  (some (isolated_by it rows (forest_of rows width (smaller it.sample (length rows)) it.trees it.seed)))
+
+-- ---- Local outlier factors
+
+abbrev pub others : (own k : ℕ) → List ℕ → List ℕ
+others own none near = []
+others own (suc k) [] = []
+others own (suc k) (at ∷ near) = cond (eqb at own) (others own (suc k) near) (at ∷ others own k near)
+
+abbrev pub others_at : (near : List (List ℕ)) → (k i : ℕ) → List ℕ
+others_at near k i = others i k (order_at i near)
+
+abbrev pub all_others : (near : List (List ℕ)) → (k : ℕ) → List (List ℕ)
+all_others near k = table (others_at near k) (length near)
+
+abbrev pub gap_to : (rows : List (List Float)) → (row : List Float) → ℕ → Float
+gap_to rows row at = sqrt binary64 (squared_distance row (line at rows))
+
+abbrev pub gaps_at : (rows points : List (List Float)) → (near : List (List ℕ)) → ℕ → List Float
+gaps_at rows points near i = map (gap_to rows (line i points)) (order_at i near)
+
+abbrev pub all_gaps : (rows points : List (List Float)) → (near : List (List ℕ)) → List (List Float)
+all_gaps rows points near = table (gaps_at rows points near) (length points)
+
+abbrev pub last_item : List Float → Float
+last_item xs = item (length xs - 1) xs
+
+abbrev pub greater : (x y : Float) → Float
+greater x y = cond (lt x y) y x
+
+abbrev pub reach_at : (gaps : List Float) → (near : List ℕ) → (ends : List Float) → ℕ → Float
+reach_at gaps near ends i = greater (item i gaps) (item (label_at i near) ends)
+
+abbrev pub reaches : (gaps : List Float) → (near : List ℕ) → (ends : List Float) → List Float
+reaches gaps near ends = table (reach_at gaps near ends) (length gaps)
+
+abbrev pub density : List Float → Float
+density reaches = div binary64 one (add binary64 (mean reaches) (fin false 7737125245533627 (negsuc 85)))
+
+abbrev pub density_of : (gaps : List Float) → (near : List ℕ) → (ends : List Float) → Float
+density_of gaps near ends = density (reaches gaps near ends)
+
+abbrev pub density_at : (gaps : List (List Float)) → (near : List (List ℕ)) → (ends : List Float) → ℕ → Float
+density_at gaps near ends i = density_of (line i gaps) (order_at i near) ends
+
+abbrev pub densities : (gaps : List (List Float)) → (near : List (List ℕ)) → (ends : List Float) → List Float
+densities gaps near ends = table (density_at gaps near ends) (length gaps)
+
+abbrev pub factor_of : (own : Float) → (near : List ℕ) → (densities : List Float) → Float
+factor_of own near densities = div binary64 (mean (items_at densities near)) own
+
+abbrev pub factor_at : (own : List Float) → (near : List (List ℕ)) → (densities : List Float) → ℕ → Float
+factor_at own near densities i = factor_of (item i own) (order_at i near) densities
+
+abbrev pub factors : (own : List Float) → (near : List (List ℕ)) → (densities : List Float) → List Float
+factors own near densities = table (factor_at own near densities) (length own)
+
+abbrev pub useful : (k rows : ℕ) → ℕ
+useful k rows = cond (eqb k 0) 1 (cond (ltb (rows - 1) k) (rows - 1) k)
+
+abbrev pub local_by : LocalOutlierFactor → (rows : List (List Float)) → (k : ℕ) → (ends densities factors : List Float) → Local
+local_by it rows k ends densities factors = record {
+  rows = rows; ends = ends; densities = densities; factors = factors; bar = bar_for it.line (fin false 3 (negsuc 0)) factors; k = k; threads = it.threads;
+}
+
+abbrev pub local_dense : LocalOutlierFactor → (rows : List (List Float)) → (k : ℕ) → (near : List (List ℕ)) → (ends densities : List Float) → Local
+local_dense it rows k near ends densities = local_by it rows k ends densities (factors densities near densities)
+
+abbrev pub local_near : LocalOutlierFactor → (rows : List (List Float)) → (k : ℕ) → (near : List (List ℕ)) → (gaps : List (List Float)) → Local
+local_near it rows k near gaps = local_dense it rows k near (map last_item gaps) (densities gaps near (map last_item gaps))
+
+abbrev pub local_from : LocalOutlierFactor → (rows : List (List Float)) → (k : ℕ) → (near : List (List ℕ)) → Local
+local_from it rows k near = local_near it rows k near (all_gaps rows rows near)
+
+abbrev pub local : LocalOutlierFactor → (rows : List (List Float)) → Option Local
+local it rows = cond (ltb (length rows) 2) nothing
+  (some (local_from it rows (useful it.k (length rows))
+    (all_others (nearest_all rows rows (useful it.k (length rows) + 1)) (useful it.k (length rows)))))
+
+abbrev pub factors_near : Local → (points : List (List Float)) → (near : List (List ℕ)) → List Float
+factors_near it points near = factors (densities (all_gaps it.rows points near) near it.ends) near it.densities
+
+abbrev pub factors_of : Local → (points : List (List Float)) → List Float
+factors_of it points = factors_near it points (nearest_all it.rows points it.k)

@@ -1,0 +1,62 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.splits.crate.needs use gathered-loop-place-preserved-goal, gathered_rows-loop-place-preserved-goal, put-returns-goal, put_row-returns-goal, tallies-loop-i-preserved-goal, turned-loop-i-preserved-goal
+from Rattle.algebra.specs use line
+use Rattle.splits.specs as specs
+from Rattle.splits.specs.Steps use backward_next, gathered_next, tallied_next
+from RattleGenerated.Prelude use inl, inr, length, ◌++◌, ◌≡◌, ◌∷◌, ◌≤◌, ℕ
+from native.List use set_of_length-le
+from std.List use List, [], append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub put-returns {𝓁} : put-returns-goal {𝓁}
+put-returns known = known.end-xs ∙ elim known.if-at-len.branch [
+    inl way ↦ way.xs-is
+  | inr way ↦ way.xs-is ∙ sym (set_of_length-le known.args.xs.old known.args.at known.args.x (omega only (way.if-at-len.is, known.len.ensures.value)))
+  ]
+
+pub turned-loop-i-preserved {𝓁} : turned-loop-i-preserved-goal {𝓁}
+turned-loop-i-preserved known =
+  (omega only (known.i.is, known.loop-i.invariant.0),
+   backward_next known.loop-i.out known.borrow-push.new known.args.xs.now known.loop-i.i known.i.result known.element-xs.value (omega only (known.i.is, known.loop-i-test.is))
+     known.element-xs.is known.push.ensures.value ∙ known.loop-i.invariant.1)
+
+pub gathered-loop-place-preserved {𝓁} : gathered-loop-place-preserved-goal {𝓁}
+gathered-loop-place-preserved generics known =
+  let place : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let split : known.loop-place.place-iterator ≡ place ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  gathered_next known.loop-place.out known.if-place-len.out known.args.items.now place rest (elim known.if-place-len.branch [
+      inl way ↦ inl (way.element-items.value, way.element-items.is, way.out-is ∙ way.push.ensures.value)
+    | inr way ↦ inr (grind only (way.if-place-len.is, known.len-2.ensures.value), way.out-is)
+    ]) ∙ sym (ap (λ l. known.loop-place.out ++ specs.gathered known.args.items.now l) split) ∙ known.loop-place.invariant
+
+pub gathered_rows-loop-place-preserved {𝓁} : gathered_rows-loop-place-preserved-goal {𝓁}
+gathered_rows-loop-place-preserved generics known =
+  let place : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let split : known.loop-place.place-iterator ≡ place ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  gathered_next known.loop-place.out known.if-place-len.out known.args.rows.now place rest (elim known.if-place-len.branch [
+      inl way ↦ inl (way.element-rows.value, way.element-rows.is, way.out-is ∙ way.push.ensures.value ∙ ap (λ x. known.loop-place.out ++ (x ∷ [])) (way.copied.ensures.value ∙ way.deref.ensures.value))
+    | inr way ↦ inr (grind only (way.if-place-len.is, known.len-2.ensures.value), way.out-is)
+    ]) ∙ sym (ap (λ l. known.loop-place.out ++ specs.gathered known.args.rows.now l) split) ∙ known.loop-place.invariant
+
+pub put_row-returns {𝓁} : put_row-returns-goal {𝓁}
+put_row-returns known = elim known.if-at-len.branch [
+    inl way ↦ sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. specs.set l known.args.at known.args.row) way.deref_mut.ensures.before
+  | inr way ↦ way.end-rows ∙ sym (set_of_length-le known.args.rows.old known.args.at known.args.row (omega only (way.if-at-len.is, known.len.ensures.value)))
+  ]
+
+pub tallies-loop-i-preserved {𝓁} : tallies-loop-i-preserved-goal {𝓁}
+tallies-loop-i-preserved known =
+  let out = known.loop-i.out in
+  let group = known.element-groups.value in
+  let label = known.element-labels.value in
+  tallied_next known.args.groups.now known.args.labels.now out known.borrow-put_row.new _ known.loop-i.i known.i.result group label known.i.is known.element-groups.is
+    known.element-labels.is
+    (known.put_row.ensures.value ∙ ap (specs.set out group) (known.raised-row.ensures.value ∙ ap (λ l. specs.raised l label) (known.line.ensures.value ∙ ap (line group) known.deref.ensures.value)))
+    known.loop-i.invariant

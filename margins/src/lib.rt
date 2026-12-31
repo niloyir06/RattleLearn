@@ -1,0 +1,620 @@
+//! Linear support vector machines, as `LinearSVC` and `LinearSVR` of scikit-learn with their squared losses.
+//!
+//! Both are one problem here. Each row has a band that its score should lie in: at least 1 for a row of the class, at most -1
+//! for the others, and within `epsilon` of the target for a regression. A score outside costs the square of how far off it is,
+//! times the row's number in `scales` and a half. To that comes half the sum of the squared weights. The intercept has no
+//! penalty, unlike in scikit-learn, so shifted columns give the same model.
+//!
+//! This is a convex problem with a slope everywhere, so Newton's method solves it: only the rows outside of their bands
+//! count for a step, and a search along the step finds its best length. A fit is returned only if the slope there, computed
+//! from the rows, is next to nothing in comparison to the terms that it is the sum of, or to what rounding does to those of the
+//! first step.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.linear.specs as of_linear };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::{add_combination, add_moments, equations, is_flat, plus_scaled, product, solution, times, zeros};
+use linear::{Linear, constant, front, grown, lines, lowered, penalized};
+use math::{F, argmax, count, dot, item, mean, sum};
+use model::{Estimator, Predictor, Weighted};
+use parallel::{Job, Rowwise};
+use weighing::usable;
+
+/// How often the search along a step tries another length, at most.
+pub const TRIES: usize = 40;
+
+/// What a fit is about.
+#[derive(Drop)]
+pub struct Problem<'a> {
+    /// The rows, each with a 1 for the intercept after its items.
+    pub rows: &'a [Vec<F>],
+    /// The greatest size of an item in each column.
+    pub reach: &'a [F],
+    /// Where the band of each row starts and ends.
+    pub lows: Vec<F>,
+    pub highs: Vec<F>,
+    /// How much each row counts. This is twice what scikit-learn calls `C`, times the row's weight.
+    pub scales: &'a [F],
+    pub penalties: Vec<F>,
+    /// What the diagonal of Newton's equations gets. For the intercept that is a little, or there would be no answer when no
+    /// row is outside of its band.
+    pub props: Vec<F>,
+    pub tolerance: F,
+    /// A slope of this times a column's `reach` is only rounding, whatever the tolerance is.
+    pub grain: F,
+}
+
+/// Some weights, and what follows from them. The last weight is the intercept.
+#[derive(Drop)]
+pub struct Place {
+    pub weights: Vec<F>,
+    /// The score of each row.
+    pub points: Vec<F>,
+    pub slopes: Vec<F>,
+    /// Whether the slope is small enough.
+    pub flat: bool,
+    /// Whether there is nowhere to go from here, since the slope is small enough or isn't a number.
+    pub ended: bool,
+}
+
+// ---- One place
+
+/// Whether a score is in its band. A NaN never is.
+pub fn is_in(low: F, high: F, x: F) -> bool
+    ensures { result ≡ specs.is_in low high x }
+{
+    low <= x && x <= high
+}
+
+/// How far a score is from its band, upwards. It is 0 inside.
+pub fn off(low: F, high: F, x: F) -> F
+    ensures { result ≡ specs.off low high x }
+{
+    if is_in(low, high, x) {
+        F::new(0.0)
+    } else if x < low {
+        low - x
+    } else {
+        high - x
+    }
+}
+
+/// How far each row is off, as often as it counts.
+pub fn lefts(lows: &[F], highs: &[F], scales: &[F], points: &[F]) -> Vec<F>
+    ensures { result ≡ specs.lefts lows.now highs.now scales.now points.now }
+{
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while i < points.len() {
+        out.push(item(scales, i) * off(item(lows, i), item(highs, i), points[i]));
+        i += 1;
+    }
+    out
+}
+
+/// How fast each of these changes with the score.
+pub fn bends(problem: &Problem<'_>, points: &[F]) -> Vec<F>
+    ensures { result ≡ specs.bends problem.now points.now }
+{
+    let mut out = Vec::with_capacity(points.len());
+    let mut i = 0;
+    while i < points.len() {
+        let inside = is_in(item(&problem.lows, i), item(&problem.highs, i), points[i]);
+        out.push(if inside { F::new(0.0) } else { item(problem.scales, i) });
+        i += 1;
+    }
+    out
+}
+
+/// The sum of the sizes.
+pub fn load(xs: &[F]) -> F
+    ensures { result ≡ specs.load xs.now }
+{
+    let mut total: F = 0.0;
+    for &x in xs {
+        total = total + x.abs();
+    }
+    total
+}
+
+/// The largest slope that is as good as none along each column: that part of what the terms in it come to.
+pub fn bounds(problem: &Problem<'_>, load: F, weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.bounds problem.now load weights.now }
+{
+    let mut out = Vec::with_capacity(problem.penalties.len());
+    let mut j = 0;
+    while j < problem.penalties.len() {
+        let top = item(problem.reach, j);
+        out.push(problem.tolerance * (top * load + item(&problem.penalties, j) * item(weights, j).abs()) + problem.grain * top);
+        j += 1;
+    }
+    out
+}
+
+/// The slope at some weights along each column, from how far the rows are off.
+pub fn slopes(problem: &Problem<'_>, left: &[F], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.slopes problem.now left.now weights.now }
+{
+    let mut sums = zeros(problem.penalties.len());
+    add_combination(&mut sums, left, problem.rows);
+    penalized(&sums, &problem.penalties, weights)
+}
+
+/// The place that these weights are at.
+pub fn place(problem: &Problem<'_>, weights: Vec<F>) -> Place
+    ensures { result ≡ specs.place problem.now weights }
+{
+    let points = product(problem.rows, &weights);
+    let left = lefts(&problem.lows, &problem.highs, problem.scales, &points);
+    let slopes = slopes(problem, &left, &weights);
+    let bounds = bounds(problem, load(&left), &weights);
+    let sound = sum(&bounds) < F::new(f64::INFINITY);
+    let flat = if sound { is_flat(&slopes, &bounds) } else { false };
+    Place { weights, points, slopes, flat, ended: if sound { flat } else { true } }
+}
+
+// ---- One step
+
+/// The slope along a step at some length of it, and how fast that changes. `along` has what the step adds to each score.
+pub fn along_at(problem: &Problem<'_>, at: &Place, step: &[F], along: &[F], far: F) -> (F, F)
+    ensures { result ≡ specs.along_at problem.now at.now step.now along.now far }
+{
+    let points = plus_scaled(&at.points, far, along);
+    let weights = plus_scaled(&at.weights, far, step);
+    let still = dot(along, &lefts(&problem.lows, &problem.highs, problem.scales, &points)) - dot(&times(&problem.penalties, &weights), step);
+    let pull = dot(&times(&bends(problem, &points), along), along) + dot(&times(&problem.penalties, step), step);
+    (still, pull)
+}
+
+/// Where to look next for the best length, between `low` and `high`, and those two as the slope at `far` changes them.
+pub fn closer(low: F, high: F, far: F, still: F, pull: F) -> (F, F, F)
+    ensures { result ≡ specs.closer low high far still pull }
+{
+    let zero: F = 0.0;
+    let (low, high) = if zero < still { (far, high) } else { (low, far) };
+    let next = far + still / pull;
+    (low, high, if low < next && next < high { next } else { (low + high) / F::new(2.0) })
+}
+
+/// How far to go along a step. It stops where the slope along the step is a thousandth of what it was.
+pub fn search(problem: &Problem<'_>, at: &Place, step: &[F], along: &[F]) -> F
+    ensures { result ≡ specs.search problem.now at.now step.now along.now }
+{
+    let first = dot(&at.slopes, step);
+    let mut low: F = 0.0;
+    let mut high: F = F::new(f64::INFINITY);
+    let mut far: F = 1.0;
+    let mut tried = 0;
+    while tried < TRIES {
+        let (still, pull) = along_at(problem, at, step, along, far);
+        if count(1000) * still.abs() <= first {
+            return far;
+        }
+        (low, high, far) = closer(low, high, far, still, pull);
+        tried += 1;
+    }
+    far
+}
+
+/// The weights after one step of Newton's method.
+pub fn stepped(problem: &Problem<'_>, at: &Place) -> Vec<F>
+    ensures { result ≡ specs.stepped problem.now at.now }
+{
+    let size = problem.penalties.len();
+    let mut moments = lines(size, size);
+    add_moments(&mut moments, size, &bends(problem, &at.points), problem.rows);
+    let step = solution(equations(&moments, &problem.props, &at.slopes));
+    let along = product(problem.rows, &step);
+    let far = search(problem, at, &step, &along);
+    plus_scaled(&at.weights, far, &step)
+}
+
+// ---- The fit
+
+/// Fits the weights, and then the intercept, in at most this many steps. It gives `None` if the slope isn't small enough then.
+pub fn fit(problem: &Problem<'_>, rounds: usize) -> Option<Vec<F>>
+    ensures value { result ≡ specs.fit problem.now rounds }
+    ensures optimal { (weights : _) → result ≡ Some weights → specs.is_optimal problem.now weights ≡ true }
+{
+    let mut at = place(problem, constant(0.0, problem.penalties.len()));
+    let mut round = 0;
+    while (round < rounds) && !at.ended {
+        at = place(problem, stepped(problem, &at));
+        round += 1;
+    }
+    if at.flat { Some(at.weights) } else { None }
+}
+
+/// The rows, cut or filled up to one width, each with a 1 after that.
+pub fn with_ones(rows: &[Vec<F>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ of_linear.with_ones rows.now width }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut one = front(row, width);
+        one.push(1.0);
+        out.push(one);
+    }
+    out
+}
+
+/// The size of each item, or what is there already if that is greater.
+pub fn raise(tops: &mut [F], row: &[F])
+    ensures { tops.new ≡ specs.raised tops.old row.now }
+{
+    let mut j = 0;
+    while j < tops.len() {
+        let top = item(row, j).abs().max(tops[j]);
+        tops[j] = top;
+        j += 1;
+    }
+}
+
+/// The greatest size of an item in each column, and in the one after them.
+pub fn reach(rows: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.reach rows.now width }
+{
+    let mut tops = zeros(width);
+    tops.push(0.0);
+    for row in rows {
+        raise(&mut tops, row);
+    }
+    tops
+}
+
+/// The problem with these bands.
+pub fn problem<'a>(rows: &'a [Vec<F>], reach: &'a [F], width: usize, lows: Vec<F>, highs: Vec<F>, scales: &'a [F], tolerance: F) -> Problem<'a>
+    ensures { result ≡ specs.problem rows reach width lows highs scales tolerance }
+{
+    let mut penalties = constant(1.0, width);
+    penalties.push(0.0);
+    let mut props = constant(1.0, width);
+    props.push(sum(scales) / count(1073741824));
+    let grain = load(&lefts(&lows, &highs, scales, &constant(0.0, lows.len()))) / count(1125899906842624);
+    Problem { rows, reach, lows, highs, scales, penalties, props, tolerance, grain }
+}
+
+/// The line with these weights and the last one as its intercept, moved up.
+pub fn line_of(weights: &[F], width: usize, height: F) -> Linear
+    ensures { result ≡ specs.line_of width height weights.now }
+{
+    Linear { weights: front(weights, width), intercept: item(weights, width) + height }
+}
+
+/// One number for the rows of a class, and another one for the others.
+pub fn told(labels: &[usize], class: usize, own: F, other: F) -> Vec<F>
+    ensures { result ≡ specs.told class own other labels.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(if label == class { own } else { other });
+    }
+    out
+}
+
+/// The work of fitting the line of each class.
+#[derive(Drop)]
+struct Against<'a> {
+    rows: &'a [Vec<F>],
+    reach: &'a [F],
+    labels: &'a [usize],
+    width: usize,
+    scales: &'a [F],
+    rounds: usize,
+    tolerance: F,
+}
+
+impl Job for Against<'_> {
+    type Out = Option<Linear>;
+
+    ghost made = {
+        λ it class. specs.against it.rows it.reach it.labels.now it.width it.scales it.rounds it.tolerance class
+    };
+
+    #[partial]
+    fn make(&self, class: usize) -> Option<Linear> {
+        against(self.rows, self.reach, self.labels, self.width, self.scales, self.rounds, self.tolerance, class)
+    }
+}
+
+/// The line that tells a class from all others.
+pub fn against(
+    rows: &[Vec<F>],
+    reach: &[F],
+    labels: &[usize],
+    width: usize,
+    scales: &[F],
+    rounds: usize,
+    tolerance: F,
+    class: usize,
+) -> Option<Linear>
+    ensures { result ≡ specs.against rows reach labels.now width scales rounds tolerance class }
+{
+    let lows = told(labels, class, 1.0, F::new(f64::NEG_INFINITY));
+    let highs = told(labels, class, F::new(f64::INFINITY), -1.0);
+    match fit(&problem(rows, reach, width, lows, highs, scales, tolerance), rounds) {
+        None => None,
+        Some(weights) => Some(line_of(&weights, width, 0.0)),
+    }
+}
+
+/// All lines, or nothing if one is missing.
+fn all_there(found: Vec<Option<Linear>>) -> Option<Vec<Linear>>
+    ensures { result ≡ specs.all_there found }
+{
+    let mut out = Vec::with_capacity(found.len());
+    for one in found {
+        match one {
+            None => return None,
+            Some(line) => out.push(line),
+        }
+    }
+    Some(out)
+}
+
+/// Fits the lines that tell classes apart. For one or two classes that is a single line, which is above 0 for class 1.
+/// Otherwise each class has one, which tells it from all others. It gives `None` if one of them isn't good enough.
+pub fn fit_classes(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    width: usize,
+    classes: usize,
+    scales: &[F],
+    rounds: usize,
+    tolerance: F,
+    threads: usize,
+) -> Option<Vec<Linear>>
+    ensures { result ≡ specs.fit_classes rows.now labels.now width classes scales rounds tolerance }
+    total_if { 2 < this-call.lock_limit }
+{
+    let wide = with_ones(rows, width);
+    let reach = reach(&wide, width);
+    if classes <= 2 {
+        let mut found = Vec::new();
+        found.push(against(&wide, &reach, labels, width, scales, rounds, tolerance, 1));
+        return all_there(found);
+    }
+    let job = Against { rows: &wide, reach: &reach, labels, width, scales, rounds, tolerance };
+    all_there(parallel::run(&job, classes, threads))
+}
+
+/// Fits a line to numbers. `epsilon` says how far off a prediction may be at no cost.
+pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], width: usize, epsilon: F, scales: &[F], rounds: usize, tolerance: F) -> Option<Linear>
+    ensures { result ≡ specs.fit_numbers rows.now targets.now width epsilon scales rounds tolerance }
+{
+    let height = mean(targets);
+    if !(height.abs() < F::new(f64::INFINITY)) {
+        return None;
+    }
+    let wide = with_ones(rows, width);
+    let reach = reach(&wide, width);
+    let lows = lowered(targets, height + epsilon);
+    let highs = lowered(targets, height - epsilon);
+    match fit(&problem(&wide, &reach, width, lows, highs, scales, tolerance), rounds) {
+        None => None,
+        Some(weights) => Some(line_of(&weights, width, height)),
+    }
+}
+
+// ---- The estimators
+
+/// `LinearSVC` with its usual penalty and loss, but that the intercept has no penalty. The classes are 0 to `classes - 1`.
+///
+/// There is no model if the slope of a line isn't small enough after `rounds` steps. Some 10 to 30 are usual, but a `c`
+/// of 1000 or more can take hundreds.
+/// `tolerance` is relative: 1e-6 means that the terms of the slope cancel out but for a millionth.
+#[derive(Clone, Copy)]
+pub struct LinearSVC {
+    pub classes: usize,
+    pub c: F,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// What `LinearSVC` learns. For one or two classes there is one line, which is above 0 for class 1. Otherwise there is a line
+/// for each class, and the highest one wins, and the first of them if there are several.
+#[derive(Drop)]
+pub struct Margins {
+    pub lines: Vec<Linear>,
+    pub threads: usize,
+}
+
+impl Margins {
+    /// How high each line is at a row, which is what scikit-learn calls the decision function.
+    pub fn heights(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.heights self.now.lines row.now }
+    {
+        let mut out = Vec::with_capacity(self.lines.len());
+        for line in &self.lines {
+            out.push(line.predict(row));
+        }
+        out
+    }
+
+    /// `heights` for each row.
+    pub fn heights_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.heights self.now.lines) rows.now }
+    {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.heights(row));
+        }
+        out
+    }
+}
+
+/// The class that these heights speak for.
+pub fn class_of(heights: &[F]) -> usize
+    ensures { result ≡ specs.class_of heights.now }
+{
+    if heights.len() == 1 {
+        return if F::new(0.0) < item(heights, 0) { 1 } else { 0 };
+    }
+    argmax(heights)
+}
+
+/// The class that each height speaks for, if there is just one line.
+pub fn sides(heights: &[F]) -> Vec<usize>
+    ensures { result ≡ map specs.side heights.now }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    for &height in heights {
+        out.push(if F::new(0.0) < height { 1 } else { 0 });
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Deciding<'a> {
+    model: &'a Margins,
+}
+
+impl Rowwise for Deciding<'_> {
+    type Out = usize;
+
+    ghost answered = { λ it row. specs.class_of (specs.heights it.model.now.lines row) };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        if self.model.lines.len() == 1 {
+            return sides(&self.model.lines[0].predict_all(rows));
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(class_of(&self.model.heights(row)));
+        }
+        out
+    }
+}
+
+impl Predictor for Margins {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.class_of (specs.heights it.lines row) };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Deciding { model: self }, rows, self.threads)
+    }
+}
+
+impl LinearSVC {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[usize], scales: &[F], width: usize) -> Option<Margins>
+        ensures { result ≡ specs.margins self.now scales rows.now targets.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match fit_classes(rows, targets, width, self.classes, scales, self.rounds, self.tolerance, self.threads) {
+            None => None,
+            Some(lines) => Some(Margins { lines, threads: self.threads }),
+        }
+    }
+}
+
+impl Estimator for LinearSVC {
+    type Item = F;
+    type Target = usize;
+    type Model = Margins;
+
+    ghost learned = {
+        λ it rows targets width. specs.margins it (record { now = of_linear.constant (specs.twice it.c) (length targets) }) rows targets width
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Margins>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &constant(self.c + self.c, targets.len()), width)
+    }
+}
+
+impl Weighted for LinearSVC {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets))
+            (specs.margins it (record { now = of_linear.grown (specs.twice it.c) weights }) rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Margins>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &grown(self.c + self.c, weights), width)
+    }
+}
+
+/// `LinearSVR` with `loss="squared_epsilon_insensitive"`, but that the intercept has no penalty.
+///
+/// A prediction that is off by at most `epsilon` costs nothing. Only the rest of the distance counts, squared.
+#[derive(Clone, Copy)]
+pub struct LinearSVR {
+    pub c: F,
+    pub epsilon: F,
+    pub rounds: usize,
+    pub tolerance: F,
+}
+
+/// What `LinearSVR` learns.
+#[derive(Drop)]
+pub struct Tube {
+    pub line: Linear,
+}
+
+impl Predictor for Tube {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. of_linear.prediction it.line.weights it.line.intercept row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        self.line.predict_all(rows)
+    }
+}
+
+impl LinearSVR {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], scales: &[F], width: usize) -> Option<Tube>
+        ensures { result ≡ specs.tube self.now scales rows.now targets.now width }
+    {
+        match fit_numbers(rows, targets, width, self.epsilon, scales, self.rounds, self.tolerance) {
+            None => None,
+            Some(line) => Some(Tube { line }),
+        }
+    }
+}
+
+impl Estimator for LinearSVR {
+    type Item = F;
+    type Target = F;
+    type Model = Tube;
+
+    ghost learned = {
+        λ it rows targets width. specs.tube it (record { now = of_linear.constant (specs.twice it.c) (length targets) }) rows targets width
+    };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<Tube> {
+        self.fit_by(rows, targets, &constant(self.c + self.c, targets.len()), width)
+    }
+}
+
+impl Weighted for LinearSVR {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets))
+            (specs.tube it (record { now = of_linear.grown (specs.twice it.c) weights }) rows targets width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<Tube> {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, &grown(self.c + self.c, weights), width)
+    }
+}

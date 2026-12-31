@@ -1,0 +1,383 @@
+-- What a solution is, and the search for one.
+
+pub mod Holding
+pub mod Jumping
+pub mod Lanes
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.algebra.specs use add_scaled, cleared_from, zeros
+pub from Rattle.algebra.specs use line
+pub from Rattle.math.specs use items_from, plain_items
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.kernels.specs use line_with, value
+from Rattle.kernels.types use Kernel
+from Rattle.math.specs use column, count, item, maximum, mean, minimum, one, sum, two, zero
+from Rattle.math.specs.Tables use every, table
+from Rattle.supports.types use Lines, Problem, Solved, Walk
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Bits use of_bits
+pub from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, inf
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, set
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none as nothing, some
+from std.Path use ◌≡◌
+
+-- ---- One row
+
+abbrev pub up_edge : (low high cap beta : Float) → Float
+up_edge low high cap beta = cond (lt beta cap) (cond (lt beta zero) high low) (inf true)
+
+abbrev pub down_edge : (low high cap beta : Float) → Float
+down_edge low high cap beta = cond (lt (sub binary64 zero cap) beta) (cond (lt zero beta) low high) (inf false)
+
+abbrev pub up_edge_at : Problem → (betas : List Float) → ℕ → Float
+up_edge_at problem betas i = up_edge (item i problem.lows) (item i problem.highs) (item i problem.caps.now) (item i betas)
+
+abbrev pub down_edge_at : Problem → (betas : List Float) → ℕ → Float
+down_edge_at problem betas i = down_edge (item i problem.lows) (item i problem.highs) (item i problem.caps.now) (item i betas)
+
+abbrev pub up_edges : Problem → (betas : List Float) → List Float
+up_edges problem betas = table (up_edge_at problem betas) (length betas)
+
+abbrev pub down_edges : Problem → (betas : List Float) → List Float
+down_edges problem betas = table (down_edge_at problem betas) (length betas)
+
+abbrev pub resumed : Problem → (betas heights : List Float) → Walk
+resumed problem betas heights = record { betas = betas; heights = heights; ups = up_edges problem betas; downs = down_edges problem betas }
+
+-- ---- The two rows of a step
+
+-- The greatest number and its place, once so many more are looked at. Of equal ones it is the first. A NaN is never taken.
+abbrev pub best_from : (ℕ → Float) → (best : Float) → (at i count : ℕ) → Float × ℕ
+best_from f best at i none = (best, at)
+best_from f best at i (suc rest) = cond (lt best (f i)) (best_from f (f i) i (i + 1) rest) (best_from f best at (i + 1) rest)
+
+-- The place of the greatest number, or `count` if there is nothing over minus infinity.
+abbrev pub greatest : (ℕ → Float) → (count : ℕ) → ℕ
+greatest f count = (best_from f (inf true) count 0 count).1
+
+abbrev pub gap_at : (edges heights : List Float) → ℕ → Float
+gap_at edges heights i = sub binary64 (item i edges) (item i heights)
+
+abbrev pub riser : (ups heights : List Float) → ℕ
+riser ups heights = greatest (gap_at ups heights) (length ups)
+
+abbrev pub curve : (both own other : Float) → Float
+curve both own other =
+  let curve = sub binary64 (add binary64 own other) (add binary64 both both) in cond (lt zero curve) curve (of_bits binary64 4427486594234968593)
+
+abbrev pub promise : (limit gap curve : Float) → Float
+promise limit gap curve = cond (lt limit gap) (div binary64 (mul binary64 gap gap) curve) (inf true)
+
+abbrev pub gain_at : (limit top own : Float) → (line peaks downs heights : List Float) → ℕ → Float
+gain_at limit top own line peaks downs heights i =
+  promise limit (sub binary64 top (gap_at downs heights i)) (curve (item i line) own (item i peaks))
+
+abbrev pub faller : (limit top own : Float) → (line peaks downs heights : List Float) → ℕ
+faller limit top own line peaks downs heights = greatest (gain_at limit top own line peaks downs heights) (length downs)
+
+-- ---- One step
+
+abbrev pub to_end : (room end moved far : Float) → Float
+to_end room end moved far = cond (le room far) end moved
+
+abbrev pub risen : (beta cap far : Float) → Float
+risen beta cap far =
+  cond (lt beta zero) (to_end (sub binary64 zero beta) zero (add binary64 beta far) far) (to_end (sub binary64 cap beta) cap (add binary64 beta far) far)
+
+abbrev pub fallen : (beta cap far : Float) → Float
+fallen beta cap far =
+  cond (lt zero beta) (to_end beta zero (sub binary64 beta far) far)
+    (to_end (add binary64 beta cap) (sub binary64 zero cap) (sub binary64 beta far) far)
+
+abbrev pub lesser : (a b : Float) → Float
+lesser a b = cond (lt a b) a b
+
+abbrev pub distance : (wanted rises rises_cap falls falls_cap : Float) → Float
+distance wanted rises rises_cap falls falls_cap =
+  lesser wanted
+    (lesser (cond (lt rises zero) (sub binary64 zero rises) (sub binary64 rises_cap rises)) (cond (lt zero falls) falls (add binary64 falls falls_cap)))
+
+abbrev pub has : Walk → ℕ → Bool
+has walk i = ltb i (length walk.betas) && ltb i (length walk.ups) && ltb i (length walk.downs)
+
+abbrev pub put : Problem → Walk → ℕ → (beta : Float) → Walk
+put problem walk i beta =
+  cond (has walk i)
+    (record {
+      betas = set walk.betas i beta;
+      heights = walk.heights;
+      ups = set walk.ups i (up_edge (item i problem.lows) (item i problem.highs) (item i problem.caps.now) beta);
+      downs = set walk.downs i (down_edge (item i problem.lows) (item i problem.highs) (item i problem.caps.now) beta);
+    })
+    walk
+
+-- How far a step goes, where the lines are the kernels of the rows `i` and `j` with all rows.
+abbrev pub far : Problem → Walk → (i j : ℕ) → (up : List Float) → Float
+far problem walk i j up =
+  distance (div binary64 (sub binary64 (gap_at walk.ups walk.heights i) (gap_at walk.downs walk.heights j)) (curve (item j up) (item i problem.peaks) (item j problem.peaks)))
+    (item i walk.betas) (item i problem.caps.now) (item j walk.betas) (item j problem.caps.now)
+
+abbrev pub shifted : Walk → (far : Float) → (up down : List Float) → Walk
+shifted walk far up down =
+  record { betas = walk.betas; heights = add_scaled (add_scaled walk.heights far up) (sub binary64 zero far) down; ups = walk.ups; downs = walk.downs }
+
+abbrev pub step_by : Problem → Walk → (i j : ℕ) → (up down : List Float) → (far : Float) → Walk
+step_by problem walk i j up down far =
+  put problem (put problem (shifted walk far up down) i (risen (item i walk.betas) (item i problem.caps.now) far)) j
+    (fallen (item j walk.betas) (item j problem.caps.now) far)
+
+abbrev pub step : Problem → Walk → (i j : ℕ) → (up down : List Float) → Walk
+step problem walk i j up down = step_by problem walk i j up down (far problem walk i j up)
+
+-- ---- A search
+
+-- The kernels of one row with all rows.
+abbrev pub row_line : Problem → ℕ → List Float
+row_line problem i = line_with problem.kernel problem.rows.now problem.owns.now (line i problem.rows.now) (item i problem.owns.now)
+
+abbrev pub Holds : Problem → Lines → Type 0
+Holds problem lines = (i : ℕ) → (line i lines.kept ≡ []) ⊎ (line i lines.kept ≡ row_line problem i)
+
+abbrev pub faller_for : Problem → Walk → ℕ → ℕ
+faller_for problem walk i =
+  faller problem.limit (gap_at walk.ups walk.heights i) (item i problem.peaks) (row_line problem i) problem.peaks walk.downs walk.heights
+
+-- A search needs lines that hold kernels, and as many of everything as there are lines.
+abbrev pub Ready : Problem → Walk → Lines → Type 0
+Ready problem walk lines =
+  Holds problem lines × (length walk.betas ≡ length lines.kept) × (length walk.ups ≡ length lines.kept) × (length walk.downs ≡ length lines.kept)
+
+-- So many steps, and whether no step is left.
+abbrev pub climbed : Problem → (rounds : ℕ) → Walk → Walk × Bool
+climbed problem none walk = (walk, false)
+climbed problem (suc rounds) walk =
+  let i = riser walk.ups walk.heights in
+  let j = faller_for problem walk i in
+  cond (ltb i (length walk.ups))
+    (cond (ltb j (length walk.downs)) (climbed problem rounds (step problem walk i j (row_line problem i) (row_line problem j))) (walk, true))
+    (walk, true)
+
+-- ---- The end of it
+
+abbrev pub counts : Float → Bool
+counts beta = lt beta zero || lt zero beta
+
+abbrev pub add_line : Problem → (sums : List Float) → (beta : Float) → ℕ → List Float
+add_line problem sums beta i = cond (counts beta) (add_scaled sums beta (row_line problem i)) sums
+
+abbrev pub scores_from : Problem → (betas sums : List Float) → (i count : ℕ) → List Float
+scores_from problem betas sums i none = sums
+scores_from problem betas sums i (suc rest) = scores_from problem betas (add_line problem sums (item i betas) i) (i + 1) rest
+
+abbrev pub scores : Problem → (betas : List Float) → List Float
+scores problem betas = scores_from problem betas (zeros (length betas)) 0 (length betas)
+
+abbrev pub gaps : (edges heights : List Float) → List Float
+gaps edges heights = table (gap_at edges heights) (length edges)
+
+abbrev pub is_free : Problem → Walk → ℕ → Bool
+is_free problem walk i = lt zero (abs (item i walk.betas)) && lt (abs (item i walk.betas)) (item i problem.caps.now)
+
+abbrev pub free_from : Problem → Walk → (i count : ℕ) → List Float
+free_from problem walk i none = []
+free_from problem walk i (suc rest) =
+  cond (is_free problem walk i) (gap_at walk.ups walk.heights i ∷ free_from problem walk (i + 1) rest) (free_from problem walk (i + 1) rest)
+
+abbrev pub free_gaps : Problem → Walk → List Float
+free_gaps problem walk = free_from problem walk 0 (length walk.betas)
+
+abbrev pub middle : (top bottom : Float) → Float
+middle top bottom =
+  cond (lt (inf true) top) (cond (lt bottom (inf false)) (div binary64 (add binary64 top bottom) two) top)
+    (cond (lt bottom (inf false)) bottom zero)
+
+abbrev pub base_by : Walk → (free : List Float) → Float
+base_by walk [] = middle (maximum (gaps walk.ups walk.heights)) (minimum (gaps walk.downs walk.heights))
+base_by walk (x ∷ xs) = mean (x ∷ xs)
+
+abbrev pub base : Problem → Walk → Float
+base problem walk = base_by walk (free_gaps problem walk)
+
+abbrev pub is_placed : Problem → Walk → (base : Float) → ℕ → Bool
+is_placed problem walk base i =
+  le (abs (item i walk.betas)) (item i problem.caps.now)
+    && le (gap_at walk.ups walk.heights i) (add binary64 base problem.tolerance)
+    && le (sub binary64 base problem.tolerance) (gap_at walk.downs walk.heights i)
+
+abbrev pub load_from : Float → List Float → Float
+load_from total [] = total
+load_from total (x ∷ xs) = load_from (add binary64 total (abs x)) xs
+
+abbrev pub load : List Float → Float
+load xs = load_from zero xs
+
+abbrev pub is_solved : Problem → Walk → (base : Float) → Bool
+is_solved problem walk base =
+  cond (le (abs (sum walk.betas)) (div binary64 (load walk.betas) (count 1048576))) (every (is_placed problem walk base) (length walk.betas)) false
+
+-- ---- A jump of all free betas
+
+abbrev pub free_rows_from : Problem → Walk → (i count : ℕ) → List ℕ
+free_rows_from problem walk i none = []
+free_rows_from problem walk i (suc rest) =
+  cond (is_free problem walk i) (i ∷ free_rows_from problem walk (i + 1) rest) (free_rows_from problem walk (i + 1) rest)
+
+abbrev pub free_rows : Problem → Walk → List ℕ
+free_rows problem walk = free_rows_from problem walk 0 (length walk.betas)
+
+-- All of these rows exist.
+abbrev pub Under : (size : ℕ) → List ℕ → Type 0
+Under size [] = Unit {0}
+Under size (row ∷ rows) = (row < size) × Under size rows
+
+abbrev pub AllUnder : (size : ℕ) → List (ℕ × Float) → Type 0
+AllUnder size [] = Unit {0}
+AllUnder size (move ∷ moves) = (move.0 < size) × AllUnder size moves
+
+abbrev pub entry : (line : List Float) → (own row : ℕ) → Float
+entry line own row =
+  cond (eqb row own) (add binary64 (item row line) (mul binary64 (item row line) (of_bits binary64 4457293557087583675))) (item row line)
+
+abbrev pub equation : (line : List Float) → (rows : List ℕ) → (own : ℕ) → (gap : Float) → List Float
+equation line rows own gap = (map (entry line own) rows ++ [ gap ]) ++ [ one ]
+
+abbrev pub equation_of : Problem → Walk → (rows : List ℕ) → ℕ → List Float
+equation_of problem walk rows row = equation (row_line problem row) rows row (gap_at walk.ups walk.heights row)
+
+abbrev pub system : Problem → Walk → (rows : List ℕ) → List (List Float)
+system problem walk rows = map (equation_of problem walk rows) rows
+
+abbrev pub reduced : List (List Float) → List (List Float)
+reduced system = cleared_from 0 (length system) system
+
+abbrev pub leveled : List Float → List Float
+leveled xs = map (λ x. sub binary64 x (mean xs)) xs
+
+abbrev pub moves : List (List Float) → List Float
+moves solved =
+  let wanted = column (length solved) solved in
+  let shares = column (length solved + 1) solved in
+  leveled (add_scaled wanted (sub binary64 zero (div binary64 (sum wanted) (sum shares))) shares)
+
+abbrev pub row_at : ℕ → List ℕ → ℕ
+row_at i [] = 0
+row_at none (row ∷ rows) = row
+row_at (suc i) (row ∷ rows) = row_at i rows
+
+abbrev pub paired : (rows : List ℕ) → (moves : List Float) → List (ℕ × Float)
+paired rows moves = table (λ k. (row_at k rows, item k moves)) (length rows)
+
+abbrev pub share : (beta cap way : Float) → Float
+share beta cap way =
+  mul binary64
+    (div binary64
+      (cond (lt zero way) (cond (lt beta zero) (sub binary64 zero beta) (sub binary64 cap beta)) (cond (lt zero beta) beta (add binary64 beta cap)))
+      (abs way))
+    (of_bits binary64 4607182418800021504)
+
+abbrev pub reach_from : Problem → (betas : List Float) → (most : Float) → List (ℕ × Float) → Float
+reach_from problem betas most [] = most
+reach_from problem betas most (move ∷ moves) =
+  reach_from problem betas (lesser (share (item move.0 betas) (item move.0 problem.caps.now) move.1) most) moves
+
+abbrev pub reach : Problem → (betas : List Float) → List (ℕ × Float) → Float
+reach problem betas jump = reach_from problem betas one jump
+
+abbrev pub moved : (beta cap far : Float) → Float
+moved beta cap far = cond (lt far zero) (fallen beta cap (sub binary64 zero far)) (risen beta cap far)
+
+abbrev pub shifted_by : Problem → (heights : List Float) → List (ℕ × Float) → (far : Float) → List Float
+shifted_by problem heights [] far = heights
+shifted_by problem heights (move ∷ moves) far = shifted_by problem (add_scaled heights (mul binary64 far move.1) (row_line problem move.0)) moves far
+
+abbrev pub landed : Problem → Walk → List (ℕ × Float) → (far : Float) → Walk
+landed problem walk [] far = walk
+landed problem walk (move ∷ moves) far =
+  landed problem (put problem walk move.0 (moved (item move.0 walk.betas) (item move.0 problem.caps.now) (mul binary64 far move.1))) moves far
+
+abbrev pub raised : Walk → (heights : List Float) → Walk
+raised walk heights = record { betas = walk.betas; heights = heights; ups = walk.ups; downs = walk.downs }
+
+abbrev pub leapt_by : Problem → Walk → (ways : List Float) → (jump : List (ℕ × Float)) → (far : Float) → Walk × Bool
+leapt_by problem walk ways jump far =
+  cond (lt zero far && lt (load ways) (inf false)) (landed problem (raised walk (shifted_by problem walk.heights jump far)) jump far, le one far)
+    (walk, true)
+
+abbrev pub leapt_with : Problem → Walk → (rows : List ℕ) → (ways : List Float) → Walk × Bool
+leapt_with problem walk rows ways = leapt_by problem walk ways (paired rows ways) (reach problem walk.betas (paired rows ways))
+
+abbrev pub leapt : Problem → Walk → (rows : List ℕ) → Walk × Bool
+leapt problem walk rows = leapt_with problem walk rows (moves (reduced (system problem walk rows)))
+
+abbrev pub price : Problem → (rows : ℕ) → Float
+price problem rows =
+  add binary64 (div binary64 (mul binary64 (mul binary64 (count rows) (count rows)) (count rows)) two) (mul binary64 (count rows) (count (length problem.rows.now)))
+
+abbrev pub is_worth : Problem → (rows : List ℕ) → (room : Float) → Bool
+is_worth problem rows room = ltb 1 (length rows) && le (price problem (length rows)) room
+
+abbrev pub leaps_from : Problem → (goes : ℕ) → Walk → (room : Float) → Walk
+leaps_from problem none walk room = walk
+leaps_from problem (suc goes) walk room =
+  let rows = free_rows problem walk in
+  let next = leapt problem walk rows in
+  cond (is_worth problem rows room) (cond next.1 next.0 (leaps_from problem goes next.0 (sub binary64 room (price problem (length rows))))) walk
+
+abbrev pub leaps : Problem → Walk → (room : Float) → Walk
+leaps problem walk room = leaps_from problem 10 walk room
+
+abbrev pub room : Problem → (laps : ℕ) → Float
+room problem laps = mul binary64 (mul binary64 (count laps) (count 100)) (count (length problem.rows.now))
+
+-- Laps of 100 steps. `waited` is how many there were since the last jumps.
+abbrev pub march : Problem → (laps waited : ℕ) → Walk → Walk
+march problem none waited walk = walk
+march problem (suc laps) waited walk =
+  let next = climbed problem 100 walk in
+  let space = room problem (waited + 1) in
+  cond next.1 next.0
+    (cond (is_worth problem (free_rows problem next.0) space) (march problem laps 0 (leaps problem next.0 space)) (march problem laps (waited + 1) next.0))
+
+abbrev pub search : Problem → (rounds : ℕ) → Walk → Walk
+search problem rounds walk = (climbed problem (rounds % 100) (march problem (rounds / 100) 0 walk)).0
+
+-- ---- All of it
+
+-- The place that follows from some betas alone, and whether they and a base are a solution.
+abbrev pub renewed : Problem → (betas : List Float) → Walk
+renewed problem betas = resumed problem betas (scores problem betas)
+
+abbrev pub is_optimal : Problem → Solved → Bool
+is_optimal problem solved = is_solved problem (renewed problem solved.betas) solved.base
+
+abbrev pub solve_from : Problem → (rounds goes : ℕ) → Walk → Option Solved
+solve_from problem rounds none walk = nothing
+solve_from problem rounds (suc goes) walk =
+  let next = renewed problem (search problem rounds walk).betas in
+  cond (is_solved problem next (base problem next)) (some (record { betas = next.betas; base = base problem next })) (solve_from problem rounds goes next)
+
+abbrev pub solve : Problem → (rounds : ℕ) → Option Solved
+solve problem rounds = solve_from problem rounds 5 (resumed problem (zeros (length problem.rows.now)) (zeros (length problem.rows.now)))
+
+abbrev pub peak : Kernel → Float → Float
+peak kernel own = value kernel own own own
+
+abbrev pub problem : Kernel → (rows : RefValue (List (List Float))) → (owns : RefValue (List Float)) → (lows highs : List Float) → (caps : RefValue (List Float)) →
+  (tolerance : Float) → Problem
+problem kernel rows owns lows highs caps tolerance = record {
+  kernel = kernel;
+  rows = rows;
+  owns = owns;
+  peaks = map (peak kernel) owns.now;
+  lows = lows;
+  highs = highs;
+  caps = caps;
+  tolerance = tolerance;
+  limit = mul binary64 tolerance (of_bits binary64 4606056518893174784);
+}

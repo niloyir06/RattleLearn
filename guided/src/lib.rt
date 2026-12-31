@@ -1,0 +1,100 @@
+//! Changes of rows that are learned from the targets too, such as a choice of the columns that say the most about them.
+//!
+//! A `Transformer` never sees the targets. A `GuidedTransformer` does, so it must not see those of rows that a model is
+//! tested on. `Guided` makes sure of that: it is an estimator that fits such a transformer and a model to the same rows. So
+//! in a cross-validation or a grid search both learn only from the rows of the other folds.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+
+use math::F;
+use model::{Estimator, Piped, Transform, Weighted};
+
+/// The settings of something that learns from rows and their targets how to change the rows.
+pub trait GuidedTransformer {
+    /// What a row is made of, before and after.
+    type Input: Copy;
+    type Target: Copy;
+    type Output: Copy;
+    type Fitted: Transform<Input = Self::Input, Output = Self::Output> + Drop;
+
+    ghost guided: {
+        Self → List (List Self-Input) → List Self-Target → ℕ → Option (Self-Fitted × List (List Self-Output))
+    };
+
+    /// What is learned from these rows of `width` columns, and the rows as a model should see them while it learns.
+    ///
+    /// Those may differ from what the learned change makes of the same rows. If a row's own target has a say in how it is
+    /// changed, a model would trust the changed row too much. It is `None` if nothing good can be learned.
+    fn fit_transform(
+        &self,
+        rows: &[Vec<Self::Input>],
+        targets: &[Self::Target],
+        width: usize,
+    ) -> Option<(Self::Fitted, Vec<Vec<Self::Output>>)>
+        ensures { result ≡ guided self.now rows.now targets.now width };
+}
+
+/// An estimator that sees only what a transformer makes of the rows, where the transformer goes by the targets too.
+#[derive(Clone, Copy, Drop)]
+pub struct Guided<T: Drop, E: Drop> {
+    pub transformer: T,
+    pub estimator: E,
+}
+
+impl<T: GuidedTransformer + Drop, E: Estimator<Item = T::Output, Target = T::Target> + Drop> Estimator for Guided<T, E> {
+    type Item = T::Input;
+    type Target = T::Target;
+    type Model = Piped<T::Fitted, E::Model>;
+
+    ghost learned = {
+        λ it rows targets width.
+          specs.followed
+            (λ transform model. record { transform = transform; model = model })
+            T-Fitted-Transform.new_width
+            (T-GuidedTransformer.guided it.transformer rows targets width)
+            (E-Estimator.learned it.estimator) targets width
+    };
+
+    fn fit(&self, rows: &[Vec<T::Input>], targets: &[T::Target], width: usize) -> Option<Piped<T::Fitted, E::Model>> {
+        match self.transformer.fit_transform(rows, targets, width) {
+            None => None,
+            Some((transform, changed)) => match self.estimator.fit(&changed, targets, transform.width_after(width)) {
+                None => None,
+                Some(model) => Some(Piped { transform, model }),
+            },
+        }
+    }
+}
+
+/// The weights go to the estimator. The transformer learns from all rows alike.
+impl<T: GuidedTransformer + Drop, E: Weighted<Item = T::Output, Target = T::Target> + Drop> Weighted for Guided<T, E> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          specs.followed
+            (λ transform model. record { transform = transform; model = model })
+            T-Fitted-Transform.new_width
+            (T-GuidedTransformer.guided it.transformer rows targets width)
+            (λ rows targets width. E-Weighted.learned_weighted it.estimator rows targets weights width) targets width
+    };
+
+    fn fit_weighted(
+        &self,
+        rows: &[Vec<T::Input>],
+        targets: &[T::Target],
+        weights: &[F],
+        width: usize,
+    ) -> Option<Piped<T::Fitted, E::Model>> {
+        match self.transformer.fit_transform(rows, targets, width) {
+            None => None,
+            Some((transform, changed)) => {
+                match self.estimator.fit_weighted(&changed, targets, weights, transform.width_after(width)) {
+                    None => None,
+                    Some(model) => Some(Piped { transform, model }),
+                }
+            }
+        }
+    }
+}

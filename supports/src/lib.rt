@@ -1,0 +1,874 @@
+//! The problem behind support vector machines with kernels, and its solution as in LIBSVM.
+//!
+//! Each row has a band that its score should lie in, and a number, its `beta`. The score of a row is the sum of all rows'
+//! betas times their kernels with it, plus a base. A beta is above 0 only if the row's score is at the lower end of its band
+//! or under it, and below 0 only if it is at the upper end or over it. It can't be greater than the row's cap. If all of that
+//! holds up to a tolerance, the betas are the best ones. So this is what a solution is checked for in the end, with scores that
+//! are computed anew.
+//!
+//! Until then, each step moves two betas by the same amount, one up and one down. The first is that of the row which is
+//! furthest out of place in one direction, and the second is that with which the step promises the most.
+//!
+//! When rows are nearly alike to the kernel, such steps are many and small. So from time to time a jump moves all betas that
+//! are free, that is neither 0 nor at a cap, straight to where they would be best if the others stay. LIBSVM has no such jumps.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float, inf };
+ghost { from Rattle.math.specs.Tables use over };
+ghost { from std.List use map };
+
+use algebra::{add_both, add_scaled, clear, line, plus_scaled, zeros};
+use kernels::{Kernel, line_with, value};
+use math::{F, column, count, item, maximum, mean, minimum, plain, sum};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{Select, Simd};
+
+/// How often the scores are computed anew, at most.
+pub const GOES: usize = 5;
+
+/// How many steps are taken between two looks at whether a jump is worth it.
+pub const LAP: usize = 100;
+
+/// How many jumps follow each other, at most.
+pub const JUMPS: usize = 10;
+
+/// What there is to solve.
+#[derive(Drop)]
+pub struct Problem<'a> {
+    pub kernel: Kernel,
+    pub rows: &'a [Vec<F>],
+    /// The product of each row with itself.
+    pub owns: &'a [F],
+    /// The kernel of each row with itself.
+    pub peaks: Vec<F>,
+    /// Where the band of each row starts and ends.
+    pub lows: Vec<F>,
+    pub highs: Vec<F>,
+    /// The greatest size of each row's beta.
+    pub caps: &'a [F],
+    /// How far from its place a score may be in the end.
+    pub tolerance: F,
+    /// Where a search stops. This is a little less, since the scores that it works with gather rounding errors.
+    pub limit: F,
+}
+
+/// Where a search is.
+#[derive(Drop)]
+pub struct Walk {
+    pub betas: Vec<F>,
+    /// The score of each row, without the base.
+    pub heights: Vec<F>,
+    /// The end of the band that holds a beta back from rising, and the one that holds it back from falling. A beta that
+    /// can't move that way has an infinity here.
+    pub ups: Vec<F>,
+    pub downs: Vec<F>,
+}
+
+/// The betas, and the base.
+#[derive(Drop)]
+pub struct Solved {
+    pub betas: Vec<F>,
+    pub base: F,
+}
+
+// ---- One row
+
+/// What the score of a row has to be under for its beta to rise.
+pub fn up_edge(low: F, high: F, cap: F, beta: F) -> F
+    ensures { result ≡ specs.up_edge low high cap beta }
+{
+    if beta < cap {
+        if beta < 0.0 { high } else { low }
+    } else {
+        F::new(f64::NEG_INFINITY)
+    }
+}
+
+/// What the score of a row has to be over for its beta to fall.
+pub fn down_edge(low: F, high: F, cap: F, beta: F) -> F
+    ensures { result ≡ specs.down_edge low high cap beta }
+{
+    if F::new(0.0) - cap < beta {
+        if F::new(0.0) < beta { low } else { high }
+    } else {
+        F::new(f64::INFINITY)
+    }
+}
+
+pub fn up_edges(problem: &Problem<'_>, betas: &[F]) -> Vec<F>
+    ensures { result ≡ specs.up_edges problem.now betas.now }
+{
+    let mut out = Vec::with_capacity(betas.len());
+    let mut i = 0;
+    while i < betas.len() {
+        out.push(up_edge(item(&problem.lows, i), item(&problem.highs, i), item(problem.caps, i), betas[i]));
+        i += 1;
+    }
+    out
+}
+
+pub fn down_edges(problem: &Problem<'_>, betas: &[F]) -> Vec<F>
+    ensures { result ≡ specs.down_edges problem.now betas.now }
+{
+    let mut out = Vec::with_capacity(betas.len());
+    let mut i = 0;
+    while i < betas.len() {
+        out.push(down_edge(item(&problem.lows, i), item(&problem.highs, i), item(problem.caps, i), betas[i]));
+        i += 1;
+    }
+    out
+}
+
+/// The search from these betas on, whose scores are known.
+pub fn resumed(problem: &Problem<'_>, betas: Vec<F>, heights: Vec<F>) -> Walk
+    ensures { result ≡ specs.resumed problem.now betas heights }
+{
+    let ups = up_edges(problem, &betas);
+    let downs = down_edges(problem, &betas);
+    Walk { betas, heights, ups, downs }
+}
+
+// ---- The two rows of a step
+
+/// Whether any of 8 numbers is greater than another one.
+#[inline(always)]
+fn has_over(most: F, next: Simd<f64, 8>) -> bool
+    ensures { (f : ℕ → Float) (at : ℕ) → specs.plain_items next ≡ over f at 8 → result ≡ false → (t : ℕ) → t < 8 → specs.lt most (f (at + t)) ≡ false }
+{
+    Simd::splat(plain(most)).simd_lt(next).any()
+}
+
+/// `math::lanes` for 8 items that are all there. With no other case, the optimizer can keep a loop around it in registers.
+#[inline(always)]
+fn eight(xs: &[F], at: usize) -> Simd<f64, 8>
+    requires { at + 8 ≤ length xs.now }
+    ensures { specs.plain_items result ≡ specs.items_from xs.now at 8 }
+{
+    let mut out = [0.0; 8];
+    let mut i = 0;
+    while i < 8 {
+        out[i] = plain(xs[at + i]);
+        i += 1;
+    }
+    Simd::from_array(out)
+}
+
+/// The distances of 8 rows from their scores up to their edges.
+#[inline(always)]
+fn eight_gaps(edges: &[F], heights: &[F], at: usize) -> Simd<f64, 8>
+    requires { at + 8 ≤ length edges.now × at + 8 ≤ length heights.now }
+    ensures { specs.plain_items result ≡ over (specs.gap_at edges.now heights.now) at 8 }
+{
+    eight(edges, at) - eight(heights, at)
+}
+
+/// The greatest distance from a score up to its edge, and its place, once some more rows are looked at.
+#[inline(never)]
+fn risers(ups: &[F], heights: &[F], most: F, place: usize, from: usize, to: usize) -> (F, usize)
+    ensures { from ≤ to → result ≡ specs.best_from (specs.gap_at ups.now heights.now) most place from (to - from) }
+{
+    let mut best = most;
+    let mut at = place;
+    let mut i = from;
+    while i < to {
+        let gap = item(ups, i) - item(heights, i);
+        if best < gap {
+            best = gap;
+            at = i;
+        }
+        i += 1;
+    }
+    (best, at)
+}
+
+/// The row with the greatest distance from its score up to its edge, or the number of rows if all are minus infinity.
+///
+/// Most groups of 8 rows have nothing that is better than what was found before, and one test of all 8 shows it.
+#[inline(never)]
+pub fn riser(ups: &[F], heights: &[F]) -> usize
+    ensures { result ≡ specs.riser ups.now heights.now }
+{
+    let size = ups.len();
+    let mut best = (F::new(f64::NEG_INFINITY), size);
+    if heights.len() < size {
+        return risers(ups, heights, best.0, best.1, 0, size).1;
+    }
+    let mut i = 0;
+    while 8 <= size - i {
+        if has_over(best.0, eight_gaps(ups, heights, i)) {
+            best = risers(ups, heights, best.0, best.1, i, i + 8);
+        }
+        i += 8;
+    }
+    risers(ups, heights, best.0, best.1, i, size).1
+}
+
+/// How much the slope along a step changes on the way.
+pub fn curve(both: F, own: F, other: F) -> F
+    ensures { result ≡ specs.curve both own other }
+{
+    let curve = (own + other) - (both + both);
+    if F::new(0.0) < curve { curve } else { F::new(1e-12) }
+}
+
+/// What a step with this row promises, or minus infinity if the two rows are as good as in place.
+pub fn promise(limit: F, gap: F, curve: F) -> F
+    ensures { result ≡ specs.promise limit gap curve }
+{
+    if limit < gap { gap * gap / curve } else { F::new(f64::NEG_INFINITY) }
+}
+
+/// `promise` for 8 rows.
+#[inline(always)]
+fn eight_gains(limit: F, top: F, own: F, line: &[F], peaks: &[F], downs: &[F], heights: &[F], at: usize) -> Simd<f64, 8>
+    requires { at + 8 ≤ length line.now × at + 8 ≤ length peaks.now × at + 8 ≤ length downs.now × at + 8 ≤ length heights.now }
+    ensures { specs.plain_items result ≡ over (specs.gain_at limit top own line.now peaks.now downs.now heights.now) at 8 }
+{
+    let gap = Simd::splat(plain(top)) - eight_gaps(downs, heights, at);
+    let both = eight(line, at);
+    let bend = (Simd::splat(plain(own)) + eight(peaks, at)) - (both + both);
+    let curve = Simd::splat(0.0).simd_lt(bend).select(bend, Simd::splat(1e-12));
+    Simd::splat(plain(limit)).simd_lt(gap).select(gap * gap / curve, Simd::splat(f64::NEG_INFINITY))
+}
+
+/// The greatest promise of a row, and its place, once some more rows are looked at.
+#[inline(never)]
+fn fallers(limit: F, top: F, own: F, line: &[F], peaks: &[F], downs: &[F], heights: &[F], most: F, place: usize, from: usize, to: usize) -> (F, usize)
+    ensures { from ≤ to → result ≡ specs.best_from (specs.gain_at limit top own line.now peaks.now downs.now heights.now) most place from (to - from) }
+{
+    let mut best = most;
+    let mut at = place;
+    let mut i = from;
+    while i < to {
+        let gap = top - (item(downs, i) - item(heights, i));
+        let gain = promise(limit, gap, curve(item(line, i), own, item(peaks, i)));
+        if best < gain {
+            best = gain;
+            at = i;
+        }
+        i += 1;
+    }
+    (best, at)
+}
+
+/// The row whose beta falls while that of another one rises, or the number of rows if there is nothing to gain. `top` is
+/// the distance of the other one, `line` has its kernels, and `own` is the one with itself.
+#[inline(never)]
+pub fn faller(limit: F, top: F, own: F, line: &[F], peaks: &[F], downs: &[F], heights: &[F]) -> usize
+    ensures { result ≡ specs.faller limit top own line.now peaks.now downs.now heights.now }
+{
+    let size = downs.len();
+    let mut best = (F::new(f64::NEG_INFINITY), size);
+    if (line.len() < size) | (peaks.len() < size) | (heights.len() < size) {
+        return fallers(limit, top, own, line, peaks, downs, heights, best.0, best.1, 0, size).1;
+    }
+    let mut i = 0;
+    while 8 <= size - i {
+        if has_over(best.0, eight_gains(limit, top, own, line, peaks, downs, heights, i)) {
+            best = fallers(limit, top, own, line, peaks, downs, heights, best.0, best.1, i, i + 8);
+        }
+        i += 8;
+    }
+    fallers(limit, top, own, line, peaks, downs, heights, best.0, best.1, i, size).1
+}
+
+// ---- One step
+
+/// A beta after it rose. If it got to 0 or to its cap, it is exactly that.
+pub fn risen(beta: F, cap: F, far: F) -> F
+    ensures { result ≡ specs.risen beta cap far }
+{
+    let (room, end) = if beta < 0.0 { (F::new(0.0) - beta, F::new(0.0)) } else { (cap - beta, cap) };
+    if room <= far { end } else { beta + far }
+}
+
+/// A beta after it fell.
+pub fn fallen(beta: F, cap: F, far: F) -> F
+    ensures { result ≡ specs.fallen beta cap far }
+{
+    let (room, end) = if F::new(0.0) < beta { (beta, F::new(0.0)) } else { (beta + cap, F::new(0.0) - cap) };
+    if room <= far { end } else { beta - far }
+}
+
+pub fn lesser(a: F, b: F) -> F
+    ensures { result ≡ specs.lesser a b }
+{
+    if a < b { a } else { b }
+}
+
+/// How far two betas move: to the best place, but not past 0 or a cap.
+pub fn distance(wanted: F, rises: F, rises_cap: F, falls: F, falls_cap: F) -> F
+    ensures { result ≡ specs.distance wanted rises rises_cap falls falls_cap }
+{
+    let up = if rises < 0.0 { F::new(0.0) - rises } else { rises_cap - rises };
+    let down = if F::new(0.0) < falls { falls } else { falls + falls_cap };
+    lesser(wanted, lesser(up, down))
+}
+
+/// Gives a row this beta, and the edges that follow from it.
+pub fn put(problem: &Problem<'_>, walk: &mut Walk, i: usize, beta: F)
+    ensures { walk.new ≡ specs.put problem.now walk.old i beta }
+{
+    let (low, high, cap) = (item(&problem.lows, i), item(&problem.highs, i), item(problem.caps, i));
+    if i < walk.betas.len() && i < walk.ups.len() && i < walk.downs.len() {
+        walk.betas[i] = beta;
+        walk.ups[i] = up_edge(low, high, cap, beta);
+        walk.downs[i] = down_edge(low, high, cap, beta);
+    }
+}
+
+/// Moves the beta of row `i` up and that of row `j` down. The lines have their kernels with all rows.
+pub fn step(problem: &Problem<'_>, walk: &mut Walk, i: usize, j: usize, up: &[F], down: &[F])
+    ensures { walk.new ≡ specs.step problem.now walk.old i j up.now down.now }
+{
+    let gap = (item(&walk.ups, i) - item(&walk.heights, i)) - (item(&walk.downs, j) - item(&walk.heights, j));
+    let wanted = gap / curve(item(up, j), item(&problem.peaks, i), item(&problem.peaks, j));
+    let (rises, falls) = (item(&walk.betas, i), item(&walk.betas, j));
+    let (rises_cap, falls_cap) = (item(problem.caps, i), item(problem.caps, j));
+    let far = distance(wanted, rises, rises_cap, falls, falls_cap);
+    add_both(&mut walk.heights, far, up, F::new(0.0) - far, down);
+    put(problem, walk, i, risen(rises, rises_cap, far));
+    put(problem, walk, j, fallen(falls, falls_cap, far));
+}
+
+// ---- Kernels that are kept
+
+/// The kernels of some rows with all rows. What is in here changes nothing but the time that a search takes.
+#[derive(Drop)]
+pub struct Lines {
+    /// The line of each row, or nothing.
+    pub kept: Vec<Vec<F>>,
+    /// When each line was last of use.
+    pub stamps: Vec<usize>,
+    pub clock: usize,
+    pub count: usize,
+    pub most: usize,
+}
+
+/// Room for so many megabytes of lines, and for at least two of them.
+pub fn no_lines(rows: usize, megabytes: usize) -> Lines
+    ensures { (problem : _) → specs.Holds problem result }
+    ensures length { length result.kept ≡ rows }
+{
+    let mut kept = Vec::with_capacity(rows);
+    let mut stamps = Vec::with_capacity(rows);
+    let mut i = 0;
+    while i < rows {
+        kept.push(Vec::new());
+        stamps.push(0);
+        i += 1;
+    }
+    let most = megabytes.saturating_mul(131072) / rows.max(1);
+    Lines { kept, stamps, clock: 1, count: 0, most: most.max(2) }
+}
+
+/// The line that was of no use for the longest time, other than one. It doesn't matter for any result which one that is, so
+/// there is no contract.
+fn oldest(lines: &Lines, keep: usize) -> usize {
+    let mut best = usize::MAX;
+    let mut at = lines.kept.len();
+    let mut i = 0;
+    while i < lines.kept.len() && i < lines.stamps.len() {
+        if lines.stamps[i] < best && i != keep && lines.kept[i].len() != 0 {
+            best = lines.stamps[i];
+            at = i;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// The kernels of one row with all rows.
+pub fn row_line(problem: &Problem<'_>, i: usize) -> Vec<F>
+    ensures { result ≡ specs.row_line problem.now i }
+{
+    line_with(problem.kernel, problem.rows, problem.owns, line(problem.rows, i), item(problem.owns, i))
+}
+
+/// Drops a line if there are too many, but not that of `keep`.
+pub fn make_room(lines: &mut Lines, keep: usize)
+    ensures holds { (problem : _) → specs.Holds problem lines.old → specs.Holds problem lines.new }
+    ensures other { specs.line keep lines.new.kept ≡ specs.line keep lines.old.kept }
+    ensures length { length lines.new.kept ≡ length lines.old.kept }
+{
+    let old = if lines.most <= lines.count { oldest(lines, keep) } else { keep };
+    if old != keep && old < lines.kept.len() {
+        lines.kept[old] = Vec::new();
+        lines.count = lines.count.saturating_sub(1);
+    }
+}
+
+/// Makes sure that the line of row `i` is there. That of `keep` stays.
+pub fn fill(problem: &Problem<'_>, lines: &mut Lines, i: usize, keep: usize)
+    ensures holds { specs.Holds problem.now lines.old → specs.Holds problem.now lines.new }
+    ensures there { specs.Holds problem.now lines.old → i < length lines.old.kept → specs.line i lines.new.kept ≡ specs.row_line problem.now i }
+    ensures other {
+        specs.Holds problem.now lines.old → specs.line keep lines.old.kept ≡ specs.row_line problem.now keep →
+          specs.line keep lines.new.kept ≡ specs.row_line problem.now keep
+    }
+    ensures length { length lines.new.kept ≡ length lines.old.kept }
+{
+    lines.clock = lines.clock.saturating_add(1);
+    if i < lines.stamps.len() {
+        lines.stamps[i] = lines.clock;
+    }
+    if i < lines.kept.len() && lines.kept[i].len() == 0 {
+        make_room(lines, keep);
+        lines.kept[i] = row_line(problem, i);
+        lines.count = lines.count.saturating_add(1);
+    }
+}
+
+// ---- A search
+
+/// Takes steps until no two rows are out of place by more than the limit, or for so many rounds. It says whether no step is
+/// left.
+pub fn climb(problem: &Problem<'_>, walk: &mut Walk, lines: &mut Lines, rounds: usize) -> bool
+    ensures value { specs.Ready problem.now walk.old lines.old → (walk.new, result) ≡ specs.climbed problem.now rounds walk.old }
+    ensures ready { specs.Ready problem.now walk.old lines.old → specs.Ready problem.now walk.new lines.new }
+{
+    let mut over = false;
+    let mut round = 0;
+    while round < rounds {
+        let i = riser(&walk.ups, &walk.heights);
+        if walk.ups.len() <= i {
+            over = true;
+            break;
+        }
+        fill(problem, lines, i, i);
+        let top = item(&walk.ups, i) - item(&walk.heights, i);
+        let j = faller(problem.limit, top, item(&problem.peaks, i), line(&lines.kept, i), &problem.peaks, &walk.downs, &walk.heights);
+        if walk.downs.len() <= j {
+            over = true;
+            break;
+        }
+        fill(problem, lines, j, i);
+        step(problem, walk, i, j, line(&lines.kept, i), line(&lines.kept, j));
+        round += 1;
+    }
+    over
+}
+
+// ---- The end of it
+
+/// Whether a beta is anything but 0.
+pub fn counts(beta: F) -> bool
+    ensures { result ≡ specs.counts beta }
+{
+    beta < 0.0 || F::new(0.0) < beta
+}
+
+/// The scores that follow from these betas alone, without the base.
+pub fn scores(problem: &Problem<'_>, betas: &[F], lines: &mut Lines) -> Vec<F>
+    ensures value { specs.Holds problem.now lines.old → length betas.now ≡ length lines.old.kept → result ≡ specs.scores problem.now betas.now }
+    ensures holds { specs.Holds problem.now lines.old → specs.Holds problem.now lines.new }
+    ensures length { length lines.new.kept ≡ length lines.old.kept }
+{
+    let mut sums = zeros(betas.len());
+    let mut i = 0;
+    while i < betas.len() {
+        let beta = betas[i];
+        if counts(beta) {
+            fill(problem, lines, i, i);
+            add_scaled(&mut sums, beta, line(&lines.kept, i));
+        }
+        i += 1;
+    }
+    sums
+}
+
+/// How far each score is from its edge.
+pub fn gaps(edges: &[F], heights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.gaps edges.now heights.now }
+{
+    let mut out = Vec::with_capacity(edges.len());
+    let mut i = 0;
+    while i < edges.len() {
+        out.push(edges[i] - item(heights, i));
+        i += 1;
+    }
+    out
+}
+
+/// Whether a row's beta can both rise and fall.
+pub fn is_free(problem: &Problem<'_>, walk: &Walk, i: usize) -> bool
+    ensures { result ≡ specs.is_free problem.now walk.now i }
+{
+    let size = item(&walk.betas, i).abs();
+    F::new(0.0) < size && size < item(problem.caps, i)
+}
+
+/// The gaps of the rows whose betas can both rise and fall. The base has to be all of these.
+pub fn free_gaps(problem: &Problem<'_>, walk: &Walk) -> Vec<F>
+    ensures { result ≡ specs.free_gaps problem.now walk.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < walk.betas.len() {
+        if is_free(problem, walk, i) {
+            out.push(item(&walk.ups, i) - item(&walk.heights, i));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The middle of two numbers. If only one of them is finite, it is that one, and 0 if none is.
+pub fn middle(top: F, bottom: F) -> F
+    ensures { result ≡ specs.middle top bottom }
+{
+    let has_top = F::new(f64::NEG_INFINITY) < top;
+    let has_bottom = bottom < F::new(f64::INFINITY);
+    if has_top {
+        if has_bottom { (top + bottom) / F::new(2.0) } else { top }
+    } else if has_bottom {
+        bottom
+    } else {
+        F::new(0.0)
+    }
+}
+
+/// The base: the mean of the free gaps, or else the middle of what the other rows allow.
+pub fn base(problem: &Problem<'_>, walk: &Walk) -> F
+    ensures { result ≡ specs.base problem.now walk.now }
+{
+    let free = free_gaps(problem, walk);
+    if free.len() == 0 {
+        middle(maximum(&gaps(&walk.ups, &walk.heights)), minimum(&gaps(&walk.downs, &walk.heights)))
+    } else {
+        mean(&free)
+    }
+}
+
+/// Whether a row is in place.
+pub fn is_placed(problem: &Problem<'_>, walk: &Walk, base: F, i: usize) -> bool
+    ensures { result ≡ specs.is_placed problem.now walk.now base i }
+{
+    let height = item(&walk.heights, i);
+    item(&walk.betas, i).abs() <= item(problem.caps, i)
+        && item(&walk.ups, i) - height <= base + problem.tolerance
+        && base - problem.tolerance <= item(&walk.downs, i) - height
+}
+
+/// The sum of the sizes.
+pub fn load(xs: &[F]) -> F
+    ensures { result ≡ specs.load xs.now }
+{
+    let mut total: F = 0.0;
+    for &x in xs {
+        total = total + x.abs();
+    }
+    total
+}
+
+/// Whether all rows are in place, and the betas add up to next to nothing.
+pub fn is_solved(problem: &Problem<'_>, walk: &Walk, base: F) -> bool
+    ensures { result ≡ specs.is_solved problem.now walk.now base }
+{
+    if !(sum(&walk.betas).abs() <= load(&walk.betas) / count(1048576)) {
+        return false;
+    }
+    let mut i = 0;
+    while i < walk.betas.len() {
+        if !is_placed(problem, walk, base, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// ---- A jump of all free betas
+
+/// The rows whose betas can both rise and fall.
+pub fn free_rows(problem: &Problem<'_>, walk: &Walk) -> Vec<usize>
+    ensures { result ≡ specs.free_rows problem.now walk.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < walk.betas.len() {
+        if is_free(problem, walk, i) {
+            out.push(i);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The kernel of two rows. That of a row with itself gets a little more, so that there is an answer if rows are alike.
+pub fn entry(line: &[F], own: usize, row: usize) -> F
+    ensures { result ≡ specs.entry line.now own row }
+{
+    let both = item(line, row);
+    if row == own { both + both * F::new(1e-10) } else { both }
+}
+
+/// What the moves of all free betas have to add up to at one of the rows: its gap, less the base. So there are two right sides,
+/// the gap and a 1.
+pub fn equation(line: &[F], rows: &[usize], own: usize, gap: F) -> Vec<F>
+    ensures { result ≡ specs.equation line.now rows.now own gap }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for &row in rows {
+        out.push(entry(line, own, row));
+    }
+    out.push(gap);
+    out.push(F::new(1.0));
+    out
+}
+
+/// The equations of all these rows.
+pub fn system(problem: &Problem<'_>, walk: &Walk, lines: &mut Lines, rows: &[usize]) -> Vec<Vec<F>>
+    ensures value { specs.Holds problem.now lines.old → specs.Under (length lines.old.kept) rows.now → result ≡ specs.system problem.now walk.now rows.now }
+    ensures holds { specs.Holds problem.now lines.old → specs.Holds problem.now lines.new }
+    ensures length { length lines.new.kept ≡ length lines.old.kept }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for &row in rows {
+        fill(problem, lines, row, row);
+        out.push(equation(line(&lines.kept, row), rows, row, item(&walk.ups, row) - item(&walk.heights, row)));
+    }
+    out
+}
+
+/// Solves equations with several right sides.
+pub fn reduced(system: Vec<Vec<F>>) -> Vec<Vec<F>>
+    ensures { result ≡ specs.reduced system }
+{
+    let height = system.len();
+    let mut rows = system;
+    let mut k = 0;
+    while k < height {
+        clear(&mut rows, k);
+        k += 1;
+    }
+    rows
+}
+
+/// The numbers less their mean.
+pub fn leveled(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.leveled xs.now }
+{
+    let middle = mean(xs);
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x - middle);
+    }
+    out
+}
+
+/// The moves from solved equations. They add up to 0, which the base sees to. What rounding leaves of the sum is taken out.
+pub fn moves(solved: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.moves solved.now }
+{
+    let wanted = column(solved, solved.len());
+    let shares = column(solved, solved.len() + 1);
+    let base = sum(&wanted) / sum(&shares);
+    leveled(&plus_scaled(&wanted, F::new(0.0) - base, &shares))
+}
+
+/// Each row with its move.
+pub fn paired(rows: &[usize], moves: &[F]) -> Vec<(usize, F)>
+    ensures { result ≡ specs.paired rows.now moves.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut k = 0;
+    while k < rows.len() {
+        out.push((rows[k], item(moves, k)));
+        k += 1;
+    }
+    out
+}
+
+/// How much of its move a beta can take before it is at 0 or at its cap. This is a hair too much, so that the beta gets there.
+pub fn share(beta: F, cap: F, way: F) -> F
+    ensures { result ≡ specs.share beta cap way }
+{
+    let room = if F::new(0.0) < way {
+        if beta < 0.0 { F::new(0.0) - beta } else { cap - beta }
+    } else {
+        if F::new(0.0) < beta { beta } else { beta + cap }
+    };
+    room / way.abs() * F::new(1.0000000000009095)
+}
+
+/// How much of the jump all betas can take, at most 1.
+pub fn reach(problem: &Problem<'_>, betas: &[F], jump: &[(usize, F)]) -> F
+    ensures { result ≡ specs.reach problem.now betas.now jump.now }
+{
+    let mut most: F = 1.0;
+    for &(row, way) in jump {
+        most = lesser(share(item(betas, row), item(problem.caps, row), way), most);
+    }
+    most
+}
+
+/// A beta after a move. If it got to 0 or to its cap, it is exactly that.
+pub fn moved(beta: F, cap: F, far: F) -> F
+    ensures { result ≡ specs.moved beta cap far }
+{
+    if far < 0.0 { fallen(beta, cap, F::new(0.0) - far) } else { risen(beta, cap, far) }
+}
+
+/// Changes the scores by what a part of the jump does to them.
+pub fn shift(problem: &Problem<'_>, heights: &mut Vec<F>, lines: &mut Lines, jump: &[(usize, F)], far: F)
+    ensures value {
+        specs.Holds problem.now lines.old → specs.AllUnder (length lines.old.kept) jump.now → heights.new ≡ specs.shifted_by problem.now heights.old jump.now far
+    }
+    ensures holds { specs.Holds problem.now lines.old → specs.Holds problem.now lines.new }
+    ensures length { length lines.new.kept ≡ length lines.old.kept }
+{
+    for &(row, way) in jump {
+        fill(problem, lines, row, row);
+        add_scaled(heights, far * way, line(&lines.kept, row));
+    }
+}
+
+/// Gives all rows of the jump their new betas.
+pub fn land(problem: &Problem<'_>, walk: &mut Walk, jump: &[(usize, F)], far: F)
+    ensures { walk.new ≡ specs.landed problem.now walk.old jump.now far }
+{
+    for &(row, way) in jump {
+        let beta = moved(item(&walk.betas, row), item(problem.caps, row), far * way);
+        put(problem, walk, row, beta);
+    }
+}
+
+/// Moves the betas of these rows towards where they would be best if the others stay, until one of them is at 0 or at its cap.
+/// It says whether there is no more to gain from these rows.
+pub fn leap(problem: &Problem<'_>, walk: &mut Walk, lines: &mut Lines, rows: &[usize]) -> bool
+    ensures value {
+        specs.Ready problem.now walk.old lines.old → specs.Under (length lines.old.kept) rows.now →
+          (walk.new, result) ≡ specs.leapt problem.now walk.old rows.now
+    }
+    ensures ready { specs.Ready problem.now walk.old lines.old → specs.Ready problem.now walk.new lines.new }
+{
+    let ways = moves(&reduced(system(problem, walk, lines, rows)));
+    let jump = paired(rows, &ways);
+    let far = reach(problem, &walk.betas, &jump);
+    if !(F::new(0.0) < far) || !(load(&ways) < F::new(f64::INFINITY)) {
+        return true;
+    }
+    shift(problem, &mut walk.heights, lines, &jump, far);
+    land(problem, walk, &jump, far);
+    F::new(1.0) <= far
+}
+
+/// About how many numbers a jump of so many rows goes through.
+pub fn price(problem: &Problem<'_>, rows: usize) -> F
+    ensures { result ≡ specs.price problem.now rows }
+{
+    let size = count(rows);
+    size * size * size / F::new(2.0) + size * count(problem.rows.len())
+}
+
+/// Whether a jump of these rows costs no more than this. One row alone can't move.
+pub fn is_worth(problem: &Problem<'_>, rows: &[usize], room: F) -> bool
+    ensures { result ≡ specs.is_worth problem.now rows.now room }
+{
+    1 < rows.len() && price(problem, rows.len()) <= room
+}
+
+/// Jumps until the free betas are where they are best, or there is no room for more.
+pub fn leaps(problem: &Problem<'_>, walk: &mut Walk, lines: &mut Lines, room: F)
+    ensures value { specs.Ready problem.now walk.old lines.old → walk.new ≡ specs.leaps problem.now walk.old room }
+    ensures ready { specs.Ready problem.now walk.old lines.old → specs.Ready problem.now walk.new lines.new }
+{
+    let mut left = room;
+    let mut go = 0;
+    while go < JUMPS {
+        let rows = free_rows(problem, walk);
+        if !is_worth(problem, &rows, left) {
+            break;
+        }
+        left = left - price(problem, rows.len());
+        if leap(problem, walk, lines, &rows) {
+            break;
+        }
+        go += 1;
+    }
+}
+
+/// How many numbers one of the lists of a search has, times the steps of so many laps. A step goes through about five of them, so
+/// jumps that take no more than one don't make a search much slower if they are of no use.
+pub fn room(problem: &Problem<'_>, laps: usize) -> F
+    ensures { result ≡ specs.room problem.now laps }
+{
+    count(laps) * count(LAP) * count(problem.rows.len())
+}
+
+/// Takes so many laps of steps, with jumps between them.
+pub fn march(problem: &Problem<'_>, walk: &mut Walk, lines: &mut Lines, laps: usize)
+    ensures value { specs.Ready problem.now walk.old lines.old → walk.new ≡ specs.march problem.now laps 0 walk.old }
+    ensures ready { specs.Ready problem.now walk.old lines.old → specs.Ready problem.now walk.new lines.new }
+{
+    let mut waited = 0;
+    let mut lap = 0;
+    while lap < laps {
+        if climb(problem, walk, lines, LAP) {
+            break;
+        }
+        waited += 1;
+        let room = room(problem, waited);
+        if is_worth(problem, &free_rows(problem, walk), room) {
+            leaps(problem, walk, lines, room);
+            waited = 0;
+        }
+        lap += 1;
+    }
+}
+
+/// Searches from where the walk is, in at most so many steps.
+pub fn search(problem: &Problem<'_>, walk: &mut Walk, lines: &mut Lines, rounds: usize)
+    ensures value { specs.Ready problem.now walk.old lines.old → walk.new ≡ specs.search problem.now rounds walk.old }
+    ensures ready { specs.Ready problem.now walk.old lines.old → specs.Ready problem.now walk.new lines.new }
+{
+    march(problem, walk, lines, rounds / LAP);
+    climb(problem, walk, lines, rounds % LAP);
+}
+
+// ---- All of it
+
+/// Solves a problem. It gives `None` if no search ends with all rows in place. `megabytes` is how much room there is for
+/// kernels, which changes only how long this takes.
+pub fn solve(problem: &Problem<'_>, rounds: usize, megabytes: usize) -> Option<Solved>
+    ensures value { result ≡ specs.solve problem.now rounds }
+    ensures optimal { (solved : _) → result ≡ Some solved → specs.is_optimal problem.now solved ≡ true }
+{
+    let size = problem.rows.len();
+    let mut lines = no_lines(size, megabytes);
+    let mut walk = resumed(problem, zeros(size), zeros(size));
+    let mut go = 0;
+    while go < GOES {
+        search(problem, &mut walk, &mut lines, rounds);
+        let betas = walk.betas;
+        let heights = scores(problem, &betas, &mut lines);
+        walk = resumed(problem, betas, heights);
+        let base = base(problem, &walk);
+        if is_solved(problem, &walk, base) {
+            return Some(Solved { betas: walk.betas, base });
+        }
+        go += 1;
+    }
+    None
+}
+
+/// The kernel of each row with itself.
+pub fn peaks(kernel: Kernel, owns: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.peak kernel) owns.now }
+{
+    let mut out = Vec::with_capacity(owns.len());
+    for &own in owns {
+        out.push(value(kernel, own, own, own));
+    }
+    out
+}
+
+/// The problem with these bands.
+pub fn problem<'a>(kernel: Kernel, rows: &'a [Vec<F>], owns: &'a [F], lows: Vec<F>, highs: Vec<F>, caps: &'a [F], tolerance: F) -> Problem<'a>
+    ensures { result ≡ specs.problem kernel rows owns lows highs caps tolerance }
+{
+    Problem { kernel, rows, owns, peaks: peaks(kernel, owns), lows, highs, caps, tolerance, limit: tolerance * F::new(0.875) }
+}

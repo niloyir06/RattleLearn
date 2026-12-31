@@ -1,0 +1,146 @@
+-- Curves that turn scores into chances, and classifiers with such curves.
+
+pub mod Steps
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.calibration.types use Corrected, Fitted, Method, SigmoidCurve
+from Rattle.chances.specs use chance_of
+from Rattle.curves.specs use marked
+use Rattle.isotonic.specs as of_isotonic
+from Rattle.linear.specs use constant, indicators, sigmoid
+from Rattle.math.specs use count, maximum, minimum, zero
+from Rattle.math.specs.Tables use over
+from Rattle.splits.specs use range
+from Rattle.teams.specs use all_say, all_there
+from Rattle.teams.types use All
+from Rattle.weighing.specs use usable
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, fin
+from native.Bool use eqb, leb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+pub from Rattle.algebra.specs use times
+pub from Rattle.linear.specs use front, grown, is_logistic_optimal, logistic_fit
+pub from Rattle.math.specs use argmax, item, one, sum
+pub from Rattle.math.specs.Tables use table
+pub from Rattle.selection.specs use picked
+pub from Rattle.teams.specs use mapped
+
+-- ---- One curve
+
+abbrev pub higher : (high low : Float) → Float
+higher high low = cond (lt high low) low high
+
+abbrev pub or_one : Float → Float
+or_one most = cond (lt zero most) most one
+
+abbrev pub reach : List Float → Float
+reach scores = or_one (higher (maximum scores) (sub binary64 zero (minimum scores)))
+
+abbrev pub alone : (reach score : Float) → List Float
+alone reach score = [ div binary64 score reach ]
+
+abbrev pub two : Float
+two = add binary64 one one
+
+abbrev pub goal : (ups downs : Float) → (is_one : Float) → Float
+goal ups downs is_one = cond (lt zero is_one) (div binary64 (add binary64 ups one) (add binary64 ups two)) (div binary64 one (add binary64 downs two))
+
+-- What the rows of the class weigh, and all others.
+abbrev pub sides : (ones weights : List Float) → Float × Float
+sides ones weights = (sum (times weights ones), sub binary64 (sum weights) (sum (times weights ones)))
+
+abbrev pub goals_of : (weights : List Float) → (ones : List Float) → List Float
+goals_of weights ones = map (goal (sides ones weights).0 (sides ones weights).1) ones
+
+-- 10 ^ 8.
+abbrev pub strength : Float
+strength = count 100000000
+
+-- The curve that was found for scores divided by `reach`, if it is the best one.
+abbrev pub sigmoid_from : (rows : List (List Float)) → (goals scales : List Float) → (tolerance reach : Float) → (found : List Float) → Option SigmoidCurve
+sigmoid_from rows goals scales tolerance reach found =
+  cond (is_logistic_optimal rows goals 1 scales tolerance (front found 1) (item 1 found))
+    (some (record { slope = div binary64 (item 0 (front found 1)) reach; intercept = item 1 found })) none
+
+abbrev pub sigmoid_by : (rows : List (List Float)) → (goals scales : List Float) → (tolerance reach : Float) → Option SigmoidCurve
+sigmoid_by rows goals scales tolerance reach = sigmoid_from rows goals scales tolerance reach (logistic_fit rows goals 1 scales 200 tolerance)
+
+abbrev pub is_usable : (scores : List Float) → (truth : List ℕ) → (weights : List Float) → Bool
+is_usable scores truth weights = usable weights (length truth) && eqb (length scores) (length truth)
+
+abbrev pub sigmoid_of : (scores : List Float) → (truth : List ℕ) → (weights : List Float) → Option SigmoidCurve
+sigmoid_of scores truth weights =
+  sigmoid_by (map (alone (reach scores)) scores) (goals_of weights (indicators 1 truth)) (grown strength weights) one (reach scores)
+
+abbrev pub fit_sigmoid : (scores : List Float) → (truth : List ℕ) → (weights : List Float) → Option SigmoidCurve
+fit_sigmoid scores truth weights = cond (is_usable scores truth weights) (sigmoid_of scores truth weights) none
+
+abbrev pub on_sigmoid : SigmoidCurve → (score : Float) → Float
+on_sigmoid it score = sigmoid (add binary64 (mul binary64 it.slope score) it.intercept)
+
+abbrev pub fit_curve : Method → (scores : List Float) → (truth : List ℕ) → (weights : List Float) → Option Fitted
+fit_curve Method.Sigmoid scores truth weights = mapped Fitted.Sigmoid (fit_sigmoid scores truth weights)
+fit_curve Method.Isotonic scores truth weights =
+  mapped Fitted.Isotonic (of_isotonic.curve (record { falls = false; goes_on = true }) scores (indicators 1 truth) weights)
+
+abbrev pub on_curve : Fitted → (score : Float) → Float
+on_curve (Fitted.Sigmoid curve) score = on_sigmoid curve score
+on_curve (Fitted.Isotonic curve) score = of_isotonic.height curve score
+
+-- ---- All classes
+
+abbrev pub corrected : Corrected → (chances : List Float) → List Float
+corrected it chances = [ on_curve it.curve (chance_of it.class chances) ]
+
+abbrev pub evened : (total even chance : Float) → Float
+evened total even chance = cond (lt zero total) (div binary64 chance total) even
+
+abbrev pub settled : List Float → List Float
+settled chances =
+  cond (eqb (length chances) 1) (sub binary64 one (item 0 chances) ∷ [ item 0 chances ])
+    (map (evened (sum chances) (div binary64 one (count (length chances)))) chances)
+
+abbrev pub corrected_chances : All Corrected → (chances : List Float) → List Float
+corrected_chances curves chances = settled (all_say corrected curves.models chances)
+
+abbrev pub fit_class : Method → (chances : List (List Float)) → (labels : List ℕ) → (weights : List Float) → (class : ℕ) → Option Corrected
+fit_class method chances labels weights class =
+  mapped (λ curve. record { class = class; curve = curve })
+    (fit_curve method (map (chance_of class) chances) (marked class labels) weights)
+
+abbrev pub classes_used : (classes : ℕ) → List ℕ
+classes_used classes = range (cond (leb classes 2) 1 0) (cond (leb classes 2) 2 classes)
+
+abbrev pub fit_curves : Method → (classes : ℕ) → (chances : List (List Float)) → (labels : List ℕ) → (weights : List Float) → Option (All Corrected)
+fit_curves method classes chances labels weights =
+  mapped (λ models. record { models = models }) (all_there (map (fit_class method chances labels weights) (classes_used classes)))
+
+-- A weight of 1 for each row.
+abbrev pub evenly : (labels : List ℕ) → List Float
+evenly labels = constant one (length labels)
+
+-- What a model that is there is made of, with curves from other rows.
+abbrev pub with_curves : {Item M P : Type 0} → (made : M → All Corrected → P) → (chances : M → List Item → List Float) → Method → (classes : ℕ) →
+  (rows : List (List Item)) → (labels : List ℕ) → (weights : List Float) → Option M → Option P
+with_curves made chances method classes rows labels weights none = none
+with_curves made chances method classes rows labels weights (some model) = mapped (made model) (fit_curves method classes (map (chances model) rows) labels weights)
+
+-- A model from all folds but one, with curves from that one.
+abbrev pub fit_fold : {Item M P : Type 0} → (made : M → All Corrected → P) → (learned : List (List Item) → List ℕ → ℕ → Option M) →
+  (chances : M → List Item → List Float) → Method → (classes : ℕ) → List (List Item) → List ℕ → ℕ → (folds : List ℕ) → (fold : ℕ) → Option P
+fit_fold made learned chances method classes rows labels width folds fold =
+  with_curves made chances method classes (picked fold true folds rows) (picked fold true folds labels) (evenly (picked fold true folds labels))
+    (learned (picked fold false folds rows) (picked fold false folds labels) width)
+
+-- The same, where the model and its curves count each row by its weight.
+abbrev pub fit_weighted_fold : {Item M P : Type 0} → (made : M → All Corrected → P) → (learned : List (List Item) → List ℕ → List Float → ℕ → Option M) →
+  (chances : M → List Item → List Float) → Method → (classes : ℕ) → List (List Item) → List ℕ → (weights : List Float) → ℕ → (folds : List ℕ) → (fold : ℕ) →
+  Option P
+fit_weighted_fold made learned chances method classes rows labels weights width folds fold =
+  with_curves made chances method classes (picked fold true folds rows) (picked fold true folds labels) (picked fold true folds weights)
+    (learned (picked fold false folds rows) (picked fold false folds labels) (picked fold false folds weights) width)

@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use item
+from Rattle.math.specs.Reading use map_at
+from Rattle.model.specs use map_twice
+from Rattle.undoing.crate.needs use impl-Undo-for-Chained-A-B-undo_all-returns-goal, unranked-loop-j-preserved-goal
+use Rattle.undoing.specs as specs
+from RattleGenerated.Prelude use Some, drop, inl, inr, ◌+◌, ◌++◌, ◌∷◌, ◌≡◌, []
+from RattleIeee.Float use Float
+from native.List use get_elem?, get_elem?-eq-none
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub unranked-loop-j-preserved {𝓁} : unranked-loop-j-preserved-goal {𝓁}
+unranked-loop-j-preserved known = λ given.
+  let it = known.args.by.now in
+  let row : List Float = known.args.row.now in
+  let j : ℕ = known.loop-j.j in
+  let curve = known.element-value.value in
+  let done : List Float = known.loop-j.out in
+  let found : get_elem? it.curves j ≡ Some curve = ap (λ l. get_elem? l j) (sym known.deref.ensures.value) ∙ known.element-value.is in
+  let at_quick : get_elem? known.args.quick.now j ≡ Some (specs.lows_rise curve) =
+    ap (λ l. get_elem? l j) given ∙ map_at specs.lows_rise it.curves j found in
+  let quick_is : known.if-j-len.value ≡ specs.lows_rise curve = elim known.if-j-len.branch [
+      inl way ↦ grind only (way.value-is, way.element-quick.is, at_quick)
+    | inr way ↦ grind only (at_quick, get_elem?-eq-none known.args.quick.now {n = j} (grind only (way.if-j-len.is, known.len-3.ensures.value)))
+    ] in
+  let one : Float = specs.value_at curve (specs.share_of it.normal (item j row)) in
+  let value : known.value_at.result ≡ one =
+    known.value_at.ensures.value quick_is ∙ ap (specs.value_at curve) (known.share_of-share.ensures.value ∙ ap (specs.share_of it.normal) known.item.ensures.value) in
+  (λ i. (known.push.ensures.value ∙ ap (λ y. done ++ [ y ]) value) i ++ specs.unranked_from it.normal (known.j.is i) (drop (known.j.is i) it.curves) row)
+    ∙ append_assoc done [ one ] (specs.unranked_from it.normal (j + 1) (drop (j + 1) it.curves) row)
+    ∙ sym (ap (λ l. done ++ specs.unranked_from it.normal j l row) (drop_next it.curves j found)) ∙ known.loop-j.invariant given
+
+pub impl-Undo-for-Chained-A-B-undo_all-returns {𝓁} : impl-Undo-for-Chained-A-B-undo_all-returns-goal {𝓁}
+impl-Undo-for-Chained-A-B-undo_all-returns generics known =
+  let last = generics.B-Undo.undone known.args.self.now.second in
+  let first = generics.A-Undo.undone known.args.self.now.first in
+  let made : known.deref.result.now ≡ map last known.args.rows.now = grind_qf only (known.deref.ensures.value, known.undo_all.ensures.value) in
+  known.undo_all-2.ensures.value ∙ ap (map first) made ∙ map_twice last first known.args.rows.now

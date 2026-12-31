@@ -1,0 +1,139 @@
+-- What stands for a category, by the targets of its rows.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌
+pub from Rattle.algebra.specs use line
+from Rattle.algebra.specs use columns, zeros
+from Rattle.binning.specs use bin_of, key_of, levels, of_key, sorted
+pub from Rattle.binning.specs use is_rising
+from Rattle.choosing.specs use class_sums, over_each
+from Rattle.encoding.types use Auto, Both, Encoded, Encoder, Rows, Smoothing
+from Rattle.linear.specs use constant
+pub from Rattle.math.specs use item
+from Rattle.math.specs use mean, one, variance, zero
+pub from Rattle.math.specs.Tables use over
+from Rattle.math.specs.Tables use table
+from Rattle.neighbors.specs use label_at
+from Rattle.preparing.specs use present
+from Rattle.random.specs use seeded
+from Rattle.selection.specs use shuffled_folds, shuffled_stratified_folds
+pub from Rattle.selection.specs use picked
+from Rattle.tree.specs use tidied
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary64, is_nan
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+
+abbrev pub values_of : List Float → List Float
+values_of col = map of_key (levels (sorted (map key_of (tidied (present col)))))
+
+abbrev pub code_at : (values : List Float) → (x : Float) → ℕ → ℕ
+code_at values x i = cond (ltb i (length values) && eq x (item i values)) i (length values + 1)
+
+abbrev pub code_of : (values : List Float) → Float → ℕ
+code_of values x = cond (is_nan x) (length values) (code_at values x (bin_of x values))
+
+abbrev pub square : Float → Float
+square x = mul binary64 x x
+
+abbrev pub gaps : (means : List Float) → (codes : List ℕ) → (i : ℕ) → (ys : List Float) → List Float
+gaps means codes i [] = []
+gaps means codes i (y ∷ ys) = square (sub binary64 y (item (label_at i codes) means)) ∷ gaps means codes (i + 1) ys
+
+-- What is left of a category's mean if the mean of all is trusted this much less.
+abbrev pub mixed : (trust own middle : Float) → Float
+mixed trust own middle = cond (is_nan trust) middle (add binary64 (mul binary64 trust own) (mul binary64 (sub binary64 one trust) middle))
+
+abbrev pub worth : Smoothing → (middle spread size sum gap : Float) → Float
+worth (Rows more) middle spread size sum gap =
+  cond (eq (add binary64 more size) zero) middle (div binary64 (add binary64 (mul binary64 more middle) sum) (add binary64 more size))
+worth Auto middle spread size sum gap =
+  mixed (div binary64 (mul binary64 spread size) (add binary64 (mul binary64 spread size) (div binary64 gap size))) (div binary64 sum size) middle
+
+abbrev pub summed : (codes : List ℕ) → (xs : List Float) → ℕ → List Float
+summed codes xs size = class_sums zero codes 0 (zeros size) xs
+
+abbrev pub worth_at : Smoothing → (sizes sums gaps : List Float) → (middle spread : Float) → ℕ → Float
+worth_at smoothing sizes sums gaps middle spread k = worth smoothing middle spread (item k sizes) (item k sums) (item k gaps)
+
+abbrev pub table_from : Smoothing → (codes : List ℕ) → (ys sizes sums : List Float) → ℕ → List Float
+table_from smoothing codes ys sizes sums size =
+  table (worth_at smoothing sizes sums (summed codes (gaps (over_each sums sizes) codes 0 ys) size) (mean ys) (variance ys)) size ++ [ mean ys ]
+
+abbrev pub table_of : Smoothing → (codes : List ℕ) → (ys : List Float) → ℕ → List Float
+table_of smoothing codes ys size = table_from smoothing codes ys (summed codes (constant one (length ys)) size) (summed codes ys size) size
+
+abbrev pub table_by : Smoothing → (codes : List ℕ) → ℕ → (ys : List Float) → List Float
+table_by smoothing codes size ys = table_of smoothing codes ys size
+
+abbrev pub crossed : (tables : List (List Float)) → (folds : List ℕ) → (i : ℕ) → (codes : List ℕ) → List Float
+crossed tables folds i [] = []
+crossed tables folds i (code ∷ codes) = item code (line (label_at i folds) tables) ∷ crossed tables folds (i + 1) codes
+
+abbrev pub fold_table : Smoothing → (codes : List ℕ) → (ys : List Float) → ℕ → (folds : List ℕ) → (fold : ℕ) → List Float
+fold_table smoothing codes ys size folds fold = table_of smoothing (picked fold false folds codes) (picked fold false folds ys) size
+
+abbrev pub fold_tables : Smoothing → (codes : List ℕ) → (ys : List Float) → ℕ → (folds : List ℕ) → (most : ℕ) → List (List Float)
+fold_tables smoothing codes ys size folds most = table (fold_table smoothing codes ys size folds) most
+
+abbrev pub crossed_by : Smoothing → (codes : List ℕ) → ℕ → (folds : List ℕ) → (most : ℕ) → (ys : List Float) → List Float
+crossed_by smoothing codes size folds most ys = crossed (fold_tables smoothing codes ys size folds most) folds 0 codes
+
+abbrev pub both_by : Smoothing → (values : List Float) → (codes : List ℕ) → List (List Float) → (folds : List ℕ) → ℕ → Both
+both_by smoothing values codes aims folds most = record {
+  encoder = record { values = values; tables = map (table_by smoothing codes (length values + 1)) aims };
+  there = map (crossed_by smoothing codes (length values + 1) folds most) aims;
+}
+
+abbrev pub both : Smoothing → List Float → List (List Float) → (folds : List ℕ) → ℕ → Both
+both smoothing col aims folds most = both_by smoothing (values_of col) (map (code_of (values_of col)) col) aims folds most
+
+abbrev pub encoder_rises : Encoder → Bool
+encoder_rises encoder = is_rising encoder.values
+
+abbrev pub encoded : (j : ℕ) → List Encoder → List Float → List Float
+encoded j [] row = []
+encoded j (encoder ∷ encoders) row = map (item (code_of encoder.values (item j row))) encoder.tables ++ encoded (j + 1) encoders row
+
+abbrev pub new_width : (slots width : ℕ) → ℕ
+new_width slots width = width * slots % 18446744073709551616
+
+abbrev pub encoder_in : Both → Encoder
+encoder_in both = both.encoder
+
+abbrev pub all_there : List Both → List (List Float)
+all_there [] = []
+all_there (both ∷ all) = both.there ++ all_there all
+
+abbrev pub encode_from : List Both → (slots size : ℕ) → Encoded × List (List Float)
+encode_from all slots size = (record { encoders = map encoder_in all; slots = slots }, columns (all_there all) size)
+
+abbrev pub encode : List (List Float) → List (List Float) → (folds : List ℕ) → (width most : ℕ) → Smoothing → Encoded × List (List Float)
+encode rows aims folds width most smoothing =
+  encode_from (table (λ j. both smoothing (line j (columns rows width)) aims folds most) width) (length aims) (length rows)
+
+abbrev pub is_enough : (rows targets folds : ℕ) → Bool
+is_enough rows targets folds = eqb rows targets && (ltb 1 folds && not (ltb rows folds))
+
+abbrev pub by_numbers : Smoothing → (folds seed : ℕ) → List (List Float) → List Float → ℕ → Option (Encoded × List (List Float))
+by_numbers smoothing folds seed rows targets width =
+  cond (is_enough (length rows) (length targets) folds)
+    (some (encode rows [ targets ] (shuffled_folds (length rows) folds (seeded seed)).0 width folds smoothing)) nothing
+
+abbrev pub mark : (class label : ℕ) → Float
+mark class label = cond (eqb label class) one zero
+
+abbrev pub marks : List ℕ → (class : ℕ) → List Float
+marks labels class = map (mark class) labels
+
+abbrev pub first_class : ℕ → ℕ
+first_class classes = cond (eqb classes 2) 1 0
+
+abbrev pub by_classes : (classes : ℕ) → Smoothing → (folds seed : ℕ) → List (List Float) → List ℕ → ℕ → Option (Encoded × List (List Float))
+by_classes classes smoothing folds seed rows labels width =
+  cond (is_enough (length rows) (length labels) folds)
+    (some (encode rows (over (marks labels) (first_class classes) (classes - first_class classes)) (shuffled_stratified_folds labels folds (seeded seed)).0 width folds smoothing))
+    nothing

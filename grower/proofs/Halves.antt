@@ -3,11 +3,11 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
 from Rattle.grower.crate.proofs.Sums use every_same, get_or_table
 from Rattle.grower.specs use
-    NONE, all_less, all_sums, best_cut, better, bin_sums, bins_at, cell_at, code_at, cut_by, cut_worth, drawn, first_from, gathered, heft, is_empty, is_enough, is_in, is_none, key_after, weigh, worth,
+    NONE, all_less, all_sums, best_cut, better, bin_sums, bins_at, cell_at, code_at, cut_by, cut_worth, best_split, known_cut, known_split, no_cut, gathered, heft, is_empty, is_enough, is_in, is_none, key_after, weigh, worth,
     less, load, minus, nones, one_cut, plus, scan, search, side, total_from, value, with_bin, without_bin
 from Rattle.grower.types use Cell, Cut, Limits, Sample
 from Rattle.math.specs.Tables use every_from, length-over, over, table, table_same
-from Rattle.random.specs use swapped
+from Rattle.grower.crate.proofs.Scan use places_within, search_same
 from Rattle.tree.specs use places
 from RattleIeee.Arithmetic use add, div, mul
 from RattleIeee.Compare use lt
@@ -179,27 +179,16 @@ cut_same limits codes samples all j =
       get_or_table (λ bin. gathered NONE (bins_at j codes) 0 bin samples) 256 b NONE in_bin
         ∙ ap (λ slot. gathered NONE (bins_at j codes) slot b samples) (let e : 0 ≡ slot = omega only in_slot in e))
 
-unshuffled : (tries base i : ℕ) (order : List ℕ) → length order ≤ tries → drawn tries base i order ≡ order
-unshuffled tries base i order enough =
-  ap (λ t. cond t (swapped order i (i + key_after base i % (length order - i))) order) (let e : ltb tries (length order) ≡ false = grind only (enough) in e)
-
-pub search_is_first : (limits : Limits) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (base left i : ℕ) (best : Cut) →
-  left + i ≡ length codes → length codes ≤ limits.tries →
-  first_from limits all i (over (λ j. bin_sums (bins_at j codes) samples) i left) best
-    ≡ search limits (cut_by limits codes samples [ all ]) base left i (places (length codes)) best
-search_is_first limits codes samples all base zero i best size enough = refl
-search_is_first limits codes samples all base (suc left) i best size enough =
-  let order : List ℕ = places (length codes) in
-  let same : drawn limits.tries base i order ≡ order =
-    unshuffled limits.tries base i order (subst (λ n. n ≤ limits.tries) (sym (length-over (λ i. i) 0 (length codes))) enough) in
-  let here : get_or (drawn limits.tries base i order) i 0 ≡ i = ap (λ l. get_or l i 0) same ∙ get_or_table (λ i. i) (length codes) i 0 (omega only size) in
-  ap (λ found. first_from limits all (i + 1) (over (λ j. bin_sums (bins_at j codes) samples) (i + 1) left) (better best i found)) (cut_same limits codes samples all i)
-    ∙ search_is_first limits codes samples all base left (i + 1) (better best i (cut_by limits codes samples [ all ] i)) (omega only size) enough
-    ∙ (λ k. search limits (cut_by limits codes samples [ all ]) base left (i + 1) (sym same k)
-          (better best (sym here k) (cut_by limits codes samples [ all ] (sym here k))))
-    ∙ ap (λ t. cond t (search limits (cut_by limits codes samples [ all ]) base left (i + 1) (drawn limits.tries base i order)
-        (better best (get_or (drawn limits.tries base i order) i 0) (cut_by limits codes samples [ all ] (get_or (drawn limits.tries base i order) i 0)))) best)
-        (let e : true ≡ (ltb i limits.tries || not (lt (inf true) best.score)) = ap (λ t. t || not (lt (inf true) best.score)) (let e : true ≡ ltb i limits.tries = grind only (size, enough) in e) in e)
+-- With the sums of all features at hand, the search finds the same cut.
+pub known_is_best : (limits : Limits) (codes : List (List ℕ)) (samples : List Sample) (all : Cell) (key : ℕ) →
+  known_split limits all (all_sums codes samples) key ≡ best_split limits codes samples [ all ] key
+known_is_best limits codes samples all key =
+  let sums : List (List Cell) = all_sums codes samples in
+  let size : length sums ≡ length codes = length-over (λ j. bin_sums (bins_at j codes) samples) 0 (length codes) in
+  (λ k. search limits (known_cut limits all sums) (key_after key 3) (size k) 0 (places (size k)) no_cut)
+    ∙ search_same limits (known_cut limits all sums) (cut_by limits codes samples [ all ]) (length codes)
+        (λ j inside. ap (one_cut limits all) (get_or_table (λ j. bin_sums (bins_at j codes) samples) (length codes) j [] inside) ∙ cut_same limits codes samples all j)
+        (key_after key 3) (length codes) 0 (places (length codes)) no_cut omega (length-over (λ i. i) 0 (length codes)) (places_within (length codes))
 
 -- ---- The sweep over the sums of one feature
 

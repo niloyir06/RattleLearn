@@ -125,7 +125,7 @@ def best_split(samples, slots, limits, width, key):
     for i in range(width):
         if i >= limits["tries"] and best[0] > -math.inf:
             break
-        if limits["tries"] < width:
+        if limits["mixed"] or limits["tries"] < width:
             j = i + key_after(base, i) % (width - i)
             order[i], order[j] = order[j], order[i]
         feature = order[i]
@@ -190,7 +190,7 @@ def tree_key(seed, i):
 def forest(x, marks, slots, rate, plan):
     """`marks` has the slot, the pull and the weight of each row. A row counts once, however often it was drawn."""
     cuts, codes = binned(x, plan["bins"])
-    limits = dict(least=1, rows=plan["least"], tries=plan["tries"], ridge=0.0, gain=-math.inf, rate=rate)
+    limits = dict(least=1, rows=plan["least"], tries=plan["tries"], mixed=True, ridge=0.0, gain=-math.inf, rate=rate)
     trees = []
     for i in range(plan["trees"]):
         key, counts = tree_key(plan["seed"], i), [1] * len(x)
@@ -312,7 +312,7 @@ def next_tree(codes, cuts, pulls, weights, plan, key):
     room = 2 ** len(pulls).bit_length() if plan["rows"] else 1
     limits = dict(
         rows=plan["rows"],
-        least=whole(plan["least"], unit) if plan["least"] > 0 else 0, tries=plan["tries"], ridge=plan["ridge"] * unit,
+        least=whole(plan["least"], unit) if plan["least"] > 0 else 0, tries=plan["tries"], mixed=False, ridge=plan["ridge"] * unit,
         gain=plan["gain"] * scale / unit * scale, rate=plan["rate"] * unit / scale,
     )
     samples = [

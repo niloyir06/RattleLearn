@@ -1,0 +1,30 @@
+-- How a row looks to a tree that may put missing values on either side of a cut.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.gaps.types use Sided
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use table
+from RattleIeee.Float use Float, inf, is_nan
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+abbrev pub known_or : (x other : Float) → Float
+known_or x other = cond (is_nan x) other x
+
+abbrev pub has_gap : ℕ → List (List Float) → Bool
+has_gap j [] = false
+has_gap j (row ∷ rows) = is_nan (item j row) || has_gap j rows
+
+-- Those of the columns from `start` on that have a gap.
+abbrev pub gapped : List (List Float) → (start count : ℕ) → List ℕ
+gapped rows start zero = []
+gapped rows start (suc count) = cond (has_gap start rows) [ start ] [] ++ gapped rows (start + 1) count
+
+abbrev pub low_item : List Float → ℕ → Float
+low_item row j = known_or (item j row) (inf true)
+
+abbrev pub high_item : List Float → ℕ → Float
+high_item row j = known_or (item j row) (inf false)
+
+abbrev pub sided : Sided → List Float → List Float
+sided it row = table (low_item row) it.width ++ map (high_item row) it.twice

@@ -1,0 +1,242 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use count, exp, item, maximum, one, two, zero
+from Rattle.math.specs.Reading use item_found, map_at
+from Rattle.math.specs.Tables use table_push, table_push_four
+from Rattle.shaping.crate.needs use
+    best_power-returns-goal, borders-loop-k-preserved-goal, curve_of-loop-k-preserved-goal, grown_all-fours-preserved-goal,
+    grown_all-ones-preserved-goal, impl-Ranked-change-loop-j-preserved-goal, power_within-returns-goal, settled-loop-left-preserved-goal,
+    settled-returns-then-abs-limit-goal, shape_of-returns-goal
+use Rattle.shaping.specs as specs
+from RattleGenerated.Prelude use Bool, None, Some, cond, eqb, drop, false, inl, inr, length, true, ◌%◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, []
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64
+from native.List use get_elem?, get_elem?-eq-none
+from std.Bool use not, ◌&&◌, ◌||◌
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub curve_of-loop-k-preserved {𝓁} : curve_of-loop-k-preserved-goal {𝓁}
+curve_of-loop-k-preserved known =
+  let xs : List Float = known.args.xs.now in
+  let parts : ℕ = known.if-size-lt2.parts in
+  let n : ℕ = known.args.size in
+  let k : ℕ = known.loop-k.k in
+  let curve = known.loop-k.curve in
+  let made : known.with_knot-curve.result ≡ specs.with_knot curve (specs.portion xs k parts) (div binary64 (count k) (count parts)) =
+    known.with_knot-curve.ensures.value
+      ∙ (λ i. specs.with_knot curve (known.portion.ensures.value i) (div binary64 (known.count.ensures.value i) (known.count-2.ensures.value i))) in
+  let less : n - k ≡ suc (n - (k + 1)) = omega only (known.loop-k-test.is) in
+  (λ i. specs.curve_from xs parts (made i) (known.k.is i) (n - known.k.is i))
+    ∙ sym (ap (specs.curve_from xs parts curve k) less) ∙ known.loop-k.invariant
+
+pub impl-Ranked-change-loop-j-preserved {𝓁} : impl-Ranked-change-loop-j-preserved-goal {𝓁}
+impl-Ranked-change-loop-j-preserved known = λ given.
+  let it = known.args.self.now in
+  let row : List Float = known.args.row.now in
+  let j : ℕ = known.loop-j.j in
+  let curve = known.element-value.value in
+  let done : List Float = known.loop-j.out in
+  let found : get_elem? it.curves j ≡ Some curve = ap (λ l. get_elem? l j) (sym known.deref.ensures.value) ∙ known.element-value.is in
+  let at_quick : get_elem? known.args.quick.now j ≡ Some (specs.curve_rises curve) =
+    ap (λ l. get_elem? l j) given ∙ map_at specs.curve_rises it.curves j found in
+  let quick_is : known.if-j-len.value ≡ specs.curve_rises curve = elim known.if-j-len.branch [
+      inl way ↦ grind only (way.value-is, way.element-quick.is, at_quick)
+    | inr way ↦ grind only (at_quick, get_elem?-eq-none known.args.quick.now {n = j} (grind only (way.if-j-len.is, known.len-3.ensures.value)))
+    ] in
+  let share : known.share_below-share.result ≡ specs.share_below curve (item j row) =
+    known.share_below-share.ensures.value quick_is ∙ ap (specs.share_below curve) known.item.ensures.value in
+  let value : known.if-normal.value ≡ specs.ranked_item it.normal curve (item j row) = elim known.if-normal.branch [
+      inl way ↦ way.value-is ∙ way.normal_quantile.ensures.value ∙ ap specs.normal_quantile share
+        ∙ sym (ap (λ test. cond test (specs.normal_quantile (specs.share_below curve (item j row))) (specs.share_below curve (item j row))) way.if-normal.is)
+    | inr way ↦ way.value-is ∙ share
+        ∙ sym (ap (λ test. cond test (specs.normal_quantile (specs.share_below curve (item j row))) (specs.share_below curve (item j row))) way.if-normal.is)
+    ] in
+  (λ i. (known.push.ensures.value ∙ ap (λ y. done ++ [ y ]) value) i ++ specs.ranked_from it.normal (known.j.is i) (drop (known.j.is i) it.curves) row)
+    ∙ append_assoc done [ specs.ranked_item it.normal curve (item j row) ] (specs.ranked_from it.normal (j + 1) (drop (j + 1) it.curves) row)
+    ∙ sym (ap (λ l. done ++ specs.ranked_from it.normal j l row) (drop_next it.curves j found)) ∙ known.loop-j.invariant given
+
+-- One border on.
+border_kept : (next : ℕ → Float) (high last : Float) (k n : ℕ) → k < n → (lt last (next k) && lt (next k) high) ≡ true →
+  specs.borders_from next high last k (n - k) ≡ next k ∷ specs.borders_from next high (next k) (k + 1) (n - (k + 1))
+border_kept next high last k n inside kept =
+  let less : n - k ≡ suc (n - (k + 1)) = omega only (inside) in
+  ap (specs.borders_from next high last k) less
+    ∙ ap (λ test. cond test (next k ∷ specs.borders_from next high (next k) (k + 1) (n - (k + 1))) (specs.borders_from next high last (k + 1) (n - (k + 1)))) kept
+
+border_left : (next : ℕ → Float) (high last : Float) (k n : ℕ) → k < n → (lt last (next k) && lt (next k) high) ≡ false →
+  specs.borders_from next high last k (n - k) ≡ specs.borders_from next high last (k + 1) (n - (k + 1))
+border_left next high last k n inside left =
+  let less : n - k ≡ suc (n - (k + 1)) = omega only (inside) in
+  ap (specs.borders_from next high last k) less
+    ∙ ap (λ test. cond test (next k ∷ specs.borders_from next high (next k) (k + 1) (n - (k + 1))) (specs.borders_from next high last (k + 1) (n - (k + 1)))) left
+
+pub borders-loop-k-preserved {𝓁} : borders-loop-k-preserved-goal {𝓁}
+borders-loop-k-preserved known =
+  let next : ℕ → Float = specs.next_border known.args.xs.now known.args.parts known.args.by_count known.item-low.result known.step.result in
+  let high : Float = known.item-high.result in
+  let last : Float = known.loop-k.last in
+  let k : ℕ = known.loop-k.k in
+  let n : ℕ = known.args.parts in
+  let done : List Float = known.loop-k.out in
+  let this : known.next_border-next.result ≡ next k = known.next_border-next.ensures.value in
+  elim known.after-if-last-next.branch [
+      inl way ↦
+        let kept : (lt last (next k) && lt (next k) high) ≡ true =
+          (λ i. lt last (sym this i) && lt (sym this i) high) ∙ (λ i. way.if-last-next.is i && way.if-next-high.is i) in
+        (λ i. (way.out-is ∙ way.push.ensures.value ∙ ap (λ y. done ++ [ y ]) this) i
+            ++ specs.borders_from next high ((way.last-is ∙ this) i) (known.k.is i) (n - known.k.is i))
+          ∙ append_assoc done [ next k ] (specs.borders_from next high (next k) (k + 1) (n - (k + 1)))
+          ∙ sym (ap (λ l. done ++ l) (border_kept next high last k n known.loop-k-test.is kept)) ∙ known.loop-k.invariant
+    | inr way ↦
+        let left : (lt last (next k) && lt (next k) high) ≡ false = elim way.not-then-last-next.branch [
+            inl gone ↦ (λ i. lt last (sym this i) && lt (sym this i) high) ∙ (λ i. gone.if-last-next.is i && lt known.next_border-next.result high)
+          | inr gone ↦ (λ i. lt last (sym this i) && lt (sym this i) high) ∙ (λ i. gone.if-last-next.is i && gone.if-next-high.is i)
+          ] in
+        (λ i. way.out-is i ++ specs.borders_from next high (way.last-is i) (known.k.is i) (n - known.k.is i))
+          ∙ sym (ap (λ l. done ++ l) (border_left next high last k n known.loop-k-test.is left)) ∙ known.loop-k.invariant
+    ]
+
+pub grown_all-fours-preserved {𝓁} : grown_all-fours-preserved-goal {𝓁}
+grown_all-fours-preserved known =
+  let xs : List Float = known.args.xs.now in
+  let factor : Float = known.args.factor in
+  let room : 4 ≤ length xs - known.fours.i = grind_qf only (known.fours-test.is, known.len-2.ensures.value) in
+  let grown : (a x : Float) (i : ℕ) → a ≡ exp (mul binary64 factor x) → x ≡ item i xs → a ≡ specs.grown_at factor xs i =
+    λ a x i a_is x_is. a_is ∙ ap (λ x. exp (mul binary64 factor x)) x_is in
+  (omega only (known.i.is, room),
+   table_push_four (specs.grown_at factor xs) known.fours.out known.borrow-push.new known.borrow-push-2.new known.borrow-push-3.new known.borrow-push-4.new
+     known.fours.i known.i.result (length xs) _ _ _ _ room known.i.is
+     known.push.ensures.value known.push-2.ensures.value known.push-3.ensures.value known.push-4.ensures.value
+     (grown _ _ known.fours.i known.four_exps-a.ensures.first (item_found xs known.fours.i known.element-xs.is))
+     (grown _ _ (known.fours.i + 1) known.four_exps-a.ensures.second (item_found xs (known.fours.i + 1) known.element-xs-2.is))
+     (grown _ _ (known.fours.i + 2) known.four_exps-a.ensures.third (item_found xs (known.fours.i + 2) known.element-xs-3.is))
+     (grown _ _ (known.fours.i + 3) known.four_exps-a.ensures.fourth (item_found xs (known.fours.i + 3) known.element-xs-4.is))
+     known.fours.invariant.1)
+
+pub grown_all-ones-preserved {𝓁} : grown_all-ones-preserved-goal {𝓁}
+grown_all-ones-preserved known =
+  let xs : List Float = known.args.xs.now in
+  let inside : known.ones.i < length xs = grind_qf only (known.ones-test.is, known.len-3.ensures.value) in
+  (omega only (known.i.is, inside),
+   table_push (specs.grown_at known.args.factor xs) known.ones.out known.borrow-push-5.new known.ones.i known.i.result (length xs) known.exp.result inside known.i.is
+     known.push-5.ensures.value (known.exp.ensures.value ∙ ap (λ x. exp (mul binary64 known.args.factor x)) known.item.ensures.value) known.ones.invariant.1)
+
+settled_stops : (slope_at : Float → Float) (limit : Float) (left : ℕ) (low high at before last : Float) → 0 < left → le (abs (slope_at at)) limit ≡ true →
+  specs.settled_from slope_at limit left low high at before last ≡ at
+settled_stops slope_at limit none low high at before last some stops = absurd (omega only (some))
+settled_stops slope_at limit (suc left) low high at before last some stops =
+  let slope = slope_at at in
+  let low = cond (lt zero slope) at low in
+  let high = cond (lt zero slope) high at in
+  ap (λ test. cond test at (specs.settled_from slope_at limit left low high (specs.power_after (eqb left 99) low high at slope before last) at slope)) stops
+
+settled_goes : (slope_at : Float → Float) (limit : Float) (left : ℕ) (low high at before last lower higher : Float) → le (abs (slope_at at)) limit ≡ false →
+  lower ≡ cond (lt zero (slope_at at)) at low → higher ≡ cond (lt zero (slope_at at)) high at →
+  specs.settled_from slope_at limit (suc left) low high at before last
+    ≡ specs.settled_from slope_at limit left lower higher (specs.power_after (eqb left 99) lower higher at (slope_at at) before last) at (slope_at at)
+settled_goes slope_at limit left low high at before last lower higher goes low_is high_is =
+  let slope = slope_at at in
+  (λ i. cond (goes i) at
+    (specs.settled_from slope_at limit left (sym low_is i) (sym high_is i) (specs.power_after (eqb left 99) (sym low_is i) (sym high_is i) at slope before last) at slope))
+
+pub settled-returns-then-abs-limit {𝓁} : settled-returns-then-abs-limit-goal {𝓁}
+settled-returns-then-abs-limit known =
+  let now = known.loop-left in
+  let stops : le (abs (specs.lean known.args.ups.now known.args.downs.now now.at)) known.limit.result ≡ true =
+    ap (λ x. le x known.limit.result) (sym (known.abs.ensures.value ∙ ap abs known.lean-slope.ensures.value)) ∙ known.if-abs-limit.is in
+  sym (settled_stops (specs.lean known.args.ups.now known.args.downs.now) known.limit.result now.left now.low now.high now.at now.before now.last known.loop-left-test.is stops)
+    ∙ now.invariant
+
+pub settled-loop-left-preserved {𝓁} : settled-loop-left-preserved-goal {𝓁}
+settled-loop-left-preserved known =
+  let now = known.loop-left in
+  let slope_at : Float → Float = specs.lean known.args.ups.now known.args.downs.now in
+  let limit : Float = known.limit.result in
+  let left : ℕ = known.left.result in
+  let slope_is : known.lean-slope.result ≡ slope_at now.at = known.lean-slope.ensures.value in
+  let goes : le (abs (slope_at now.at)) limit ≡ false =
+    ap (λ x. le x limit) (sym (known.abs.ensures.value ∙ ap abs slope_is)) ∙ known.if-abs-limit.is in
+  let low : Float = known.if-new-slope.low in
+  let high : Float = known.if-new-slope.high in
+  let low_is : low ≡ cond (lt zero (slope_at now.at)) now.at now.low = elim known.if-new-slope.branch [
+      inl way ↦ way.low-is ∙ sym (ap (λ test. cond test now.at now.low) ((λ i. lt (sym known.new-4.ensures.value i) (sym slope_is i)) ∙ way.if-new-slope.is))
+    | inr way ↦ way.low-is ∙ sym (ap (λ test. cond test now.at now.low) ((λ i. lt (sym known.new-4.ensures.value i) (sym slope_is i)) ∙ way.if-new-slope.is))
+    ] in
+  let high_is : high ≡ cond (lt zero (slope_at now.at)) now.high now.at = elim known.if-new-slope.branch [
+      inl way ↦ way.high-is ∙ sym (ap (λ test. cond test now.high now.at) ((λ i. lt (sym known.new-4.ensures.value i) (sym slope_is i)) ∙ way.if-new-slope.is))
+    | inr way ↦ way.high-is ∙ sym (ap (λ test. cond test now.high now.at) ((λ i. lt (sym known.new-4.ensures.value i) (sym slope_is i)) ∙ way.if-new-slope.is))
+    ] in
+  let left_is : now.left ≡ suc left = omega only (known.left.is, known.loop-left-test.is) in
+  (λ i. specs.settled_from slope_at limit left low high
+      ((known.power_after-next.ensures.value ∙ ap (λ slope. specs.power_after (eqb left 99) low high now.at slope now.before now.last) slope_is) i) now.at (slope_is i))
+    ∙ sym (settled_goes slope_at limit left now.low now.high now.at now.before now.last low high goes low_is high_is)
+    ∙ sym (ap (λ n. specs.settled_from slope_at limit n now.low now.high now.at now.before now.last) left_is) ∙ now.invariant
+
+picked : (n : ℕ) (a b : Float) → n ≡ 0 → a ≡ cond (eqb n 0) a b
+picked n a b is = sym (ap (λ n. cond (eqb n 0) a b) is)
+
+left_out : (n : ℕ) (a b : Float) → ¬ (n ≡ 0) → b ≡ cond (eqb n 0) a b
+left_out n a b is = let no : eqb n 0 ≡ false = grind only (is) in sym (ap (λ test. cond test a b) no)
+
+pub power_within-returns {𝓁} : power_within-returns-goal {𝓁}
+power_within-returns known =
+  let ups : List Float = known.args.ups.now in
+  let downs : List Float = known.args.downs.now in
+  let bound : Float = known.args.bound in
+  let low_is : known.if-len-eq0.low ≡ cond (eqb (length downs) 0) (sub binary64 zero bound) (sub binary64 two bound) =
+    elim known.if-len-eq0.branch [
+        inl way ↦ way.low-is ∙ way.low.is ∙ (λ i. sub binary64 (way.new.ensures.value i) bound)
+          ∙ picked (length downs) (sub binary64 zero bound) (sub binary64 two bound) (sym known.len.ensures.value ∙ way.if-len-eq0.is)
+      | inr way ↦ way.low-is ∙ way.low.is ∙ (λ i. sub binary64 (known.new-two.ensures.value i) bound)
+          ∙ left_out (length downs) (sub binary64 zero bound) (sub binary64 two bound) (grind only (way.if-len-eq0.is, known.len.ensures.value))
+      ] in
+  let high_is : known.if-len-eq0-2.high ≡ cond (eqb (length ups) 0) (add binary64 two bound) bound =
+    elim known.if-len-eq0-2.branch [
+        inl way ↦ way.high-is ∙ way.high.is ∙ (λ i. add binary64 (known.new-two.ensures.value i) bound)
+          ∙ picked (length ups) (add binary64 two bound) bound (sym known.len-2.ensures.value ∙ way.if-len-eq0-2.is)
+      | inr way ↦ way.high-is ∙ left_out (length ups) (add binary64 two bound) bound (grind only (way.if-len-eq0-2.is, known.len-2.ensures.value))
+      ] in
+  known.settled.ensures.value ∙ (λ i. specs.settled ups downs (low_is i) (high_is i))
+
+pub best_power-returns {𝓁} : best_power-returns-goal {𝓁}
+best_power-returns known =
+  let xs : List Float = known.args.xs.now in
+  let test = λ (t : Bool). cond t one
+    (specs.power_within (specs.logs false xs) (specs.logs true xs)
+      (div binary64 specs.widest (specs.log_above (mul binary64 specs.twenty (maximum (map abs xs)))))) in
+  let changes : specs.is_constant (specs.variance xs) (specs.mean xs) (count (length xs)) ≡ false =
+    (λ i. specs.is_constant (sym known.variance.ensures.value i) (sym known.mean.ensures.value i) (sym (known.count.ensures.value ∙ ap count known.len.ensures.value) i))
+      ∙ sym known.is_constant.ensures.value ∙ known.if-is_constant.is in
+  let greatest : known.maximum.result ≡ maximum (map abs xs) =
+    known.maximum.ensures.value ∙ ap maximum (known.deref.ensures.value ∙ known.sizes.ensures.value) in
+  let bound : known.bound.result ≡ div binary64 specs.widest (specs.log_above (mul binary64 specs.twenty (maximum (map abs xs)))) =
+    known.bound.is ∙ (λ i. div binary64 (known.new-2.ensures.value i)
+      ((known.log_above.ensures.value ∙ (λ i. specs.log_above (mul binary64 (known.new-3.ensures.value i) (greatest i)))) i)) in
+  known.power_within.ensures.value
+    ∙ (λ i. specs.power_within ((known.deref-2.ensures.value ∙ known.logs.ensures.value) i) ((known.deref-3.ensures.value ∙ known.logs-2.ensures.value) i) (bound i))
+    ∙ sym (ap test changes)
+
+pub shape_of-returns {𝓁} : shape_of-returns-goal {𝓁}
+shape_of-returns known =
+  let col : List Float = known.args.col.now in
+  let xs_is : known.present-xs.result ≡ specs.present col = known.present-xs.ensures.value in
+  let power_is : known.best_power-power.result ≡ specs.best_power (specs.present col) =
+    known.best_power-power.ensures.value ∙ ap specs.best_power (known.deref.ensures.value ∙ xs_is) in
+  let filled : eqb (length (specs.present col)) 0 ≡ false =
+    ap (λ xs. eqb (length xs) 0) (sym xs_is) ∙ grind only (known.if-len-eq0.is, known.len.ensures.value) in
+  let changed : known.deref-3.result.now ≡ map (specs.reshaped (specs.best_power (specs.present col))) (specs.present col) =
+    known.deref-3.ensures.value ∙ known.all_reshaped.ensures.value
+      ∙ (λ i. map (specs.reshaped (power_is i)) ((known.deref-2.ensures.value ∙ xs_is) i)) in
+  let picked = λ (test : Bool). cond test (record { power = specs.best_power (specs.present col); middle = zero; scale = one })
+    (specs.shape_by (specs.best_power (specs.present col)) (map (specs.reshaped (specs.best_power (specs.present col))) (specs.present col))) in
+  known.shape_by.ensures.value ∙ (λ i. specs.shape_by (power_is i) (changed i))
+    ∙ sym (ap picked (λ i. not (known.if-not-scales.is i) || filled i))

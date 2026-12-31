@@ -1,0 +1,67 @@
+-- One round of each loop.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.machines.specs use add_at, is_member, leanings_from, members_from, pair_at, spread_from, votes_from, winner
+from Rattle.math.specs use item, one, zero
+from Rattle.neighbors.specs use label_at
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
+from native.List use get_elem?, length, set
+from std.Bool use cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub set_past : (xs : List Float) (i : ℕ) (x : Float) → length xs ≤ i → set xs i x ≡ xs
+set_past [] i x past = refl
+set_past (y ∷ xs) none x past = absurd omega
+set_past (y ∷ xs) (suc i) x past = ap (λ rest. y ∷ rest) (set_past xs i x omega)
+
+pub label_found : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x → x ≡ label_at i xs
+label_found [] i found = absurd grind_qf
+label_found (y ∷ xs) none found = grind_qf only (found)
+label_found (y ∷ xs) (suc i) found = label_found xs i found
+
+pub pair_found : (xs : List (ℕ × ℕ)) (i : ℕ) {x : ℕ × ℕ} → get_elem? xs i ≡ some x → x ≡ pair_at i xs
+pair_found [] i found = absurd grind_qf
+pair_found (y ∷ xs) none found = grind_qf only (found)
+pair_found (y ∷ xs) (suc i) found = pair_found xs i found
+
+pub pair_past : (xs : List (ℕ × ℕ)) (i : ℕ) → length xs ≤ i → pair_at i xs ≡ (0, 0)
+pair_past [] i past = refl
+pair_past (y ∷ xs) none past = absurd omega
+pair_past (y ∷ xs) (suc i) past = pair_past xs i omega
+
+pub members_yes : (a b : ℕ) (labels out new : List ℕ) (i next count : ℕ) → i < count → next ≡ i + 1 → is_member a b (label_at i labels) ≡ true →
+  new ≡ out ++ [ i ] → new ++ members_from a b labels next (count - next) ≡ out ++ members_from a b labels i (count - i)
+members_yes a b labels out new i next count inside next_is belongs pushed =
+  (λ k. pushed k ++ members_from a b labels (next_is k) (count - next_is k))
+    ∙ append_assoc out [ i ] (members_from a b labels (i + 1) (count - (i + 1)))
+    ∙ sym (ap (λ rest. out ++ rest) (ap (members_from a b labels i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more)
+        ∙ ap (λ test. cond test (i ∷ members_from a b labels (i + 1) (count - (i + 1))) (members_from a b labels (i + 1) (count - (i + 1)))) belongs))
+
+pub members_no : (a b : ℕ) (labels out : List ℕ) (i next count : ℕ) → i < count → next ≡ i + 1 → is_member a b (label_at i labels) ≡ false →
+  out ++ members_from a b labels next (count - next) ≡ out ++ members_from a b labels i (count - i)
+members_no a b labels out i next count inside next_is belongs =
+  (λ k. out ++ members_from a b labels (next_is k) (count - next_is k))
+    ∙ sym (ap (λ rest. out ++ rest) (ap (members_from a b labels i) (let more : count - i ≡ suc (count - (i + 1)) = omega in more)
+        ∙ ap (λ test. cond test (i ∷ members_from a b labels (i + 1) (count - (i + 1))) (members_from a b labels (i + 1) (count - (i + 1)))) belongs))
+
+pub spread_next : (places : List ℕ) (xs out new : List Float) (k next count : ℕ) → k < count → next ≡ k + 1 → new ≡ set out (label_at k places) (item k xs) →
+  spread_from places xs new next (count - next) ≡ spread_from places xs out k (count - k)
+spread_next places xs out new k next count inside next_is new_is =
+  (λ i. spread_from places xs (new_is i) (next_is i) (count - next_is i))
+    ∙ sym (ap (spread_from places xs out k) (let more : count - k ≡ suc (count - (k + 1)) = omega in more))
+
+pub votes_next : (decisions : List Float) (pairs : List (ℕ × ℕ)) (out new : List Float) (p next count : ℕ) → p < count → next ≡ p + 1 →
+  new ≡ add_at out (winner (item p decisions) (pair_at p pairs)) one → votes_from decisions pairs new next (count - next) ≡ votes_from decisions pairs out p (count - p)
+votes_next decisions pairs out new p next count inside next_is new_is =
+  (λ i. votes_from decisions pairs (new_is i) (next_is i) (count - next_is i))
+    ∙ sym (ap (votes_from decisions pairs out p) (let more : count - p ≡ suc (count - (p + 1)) = omega in more))
+
+pub leanings_next : (decisions : List Float) (pairs : List (ℕ × ℕ)) (out new : List Float) (p next count : ℕ) → p < count → next ≡ p + 1 →
+  new ≡ add_at (add_at out (pair_at p pairs).0 (sub binary64 zero (item p decisions))) (pair_at p pairs).1 (item p decisions) →
+  leanings_from decisions pairs new next (count - next) ≡ leanings_from decisions pairs out p (count - p)
+leanings_next decisions pairs out new p next count inside next_is new_is =
+  (λ i. leanings_from decisions pairs (new_is i) (next_is i) (count - next_is i))
+    ∙ sym (ap (leanings_from decisions pairs out p) (let more : count - p ≡ suc (count - (p + 1)) = omega in more))

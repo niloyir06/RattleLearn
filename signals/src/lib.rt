@@ -1,0 +1,239 @@
+//! How much a classifier takes a row for one of each class, in whatever numbers it has.
+//!
+//! Such numbers need not be chances. A support vector machine has none, but it has heights. `calibration` makes chances of them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { from Rattle.estimators.specs use vote_shares };
+
+use algebra::copied;
+use chances::Chances;
+use estimators::{BoostedClasses, Booster, ClassForest, Grown, Highest, Likeliest, Side, Softmaxed, Votes};
+use machines::Voters;
+use margins::Margins;
+use math::{F, item};
+use model::{Piped, Transform};
+use spot_lines::SpotLines;
+use spots::Spot;
+use teams::Voted;
+
+/// A model with a number for each class, which is higher the more a row is like that class.
+///
+/// These are the numbers from which `CalibratedClassifierCV` learns: the heights of a model that has some, which scikit-learn calls the
+/// decision function, and else its chances. For two classes that is one number there. Here it is the one of class 1.
+pub trait Signals {
+    /// What a row is made of.
+    type Item: Copy;
+
+    ghost signals: { Self → List Self-Item → List Float };
+
+    /// The numbers of all classes for each row, from class 0 on.
+    fn signals_all(&self, rows: &[Vec<Self::Item>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (signals self.now) rows.now };
+}
+
+fn pair(a: F, b: F) -> Vec<F>
+    ensures { result ≡ [ a, b ] }
+{
+    let mut out = Vec::with_capacity(2);
+    out.push(a);
+    out.push(b);
+    out
+}
+
+/// A number for each class, from the heights that a model has. If there is just one, it speaks for class 1 and against class 0.
+/// Of two heights only the difference tells the classes apart.
+pub fn told(heights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.told heights.now }
+{
+    if heights.len() == 1 {
+        return pair(F::new(0.0) - item(heights, 0), item(heights, 0));
+    }
+    if heights.len() == 2 {
+        return pair(item(heights, 0) - item(heights, 1), item(heights, 1) - item(heights, 0));
+    }
+    copied(heights)
+}
+
+/// `told` for each row.
+pub fn told_all(rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.told rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(told(row));
+    }
+    out
+}
+
+/// The numbers of class 0 and class 1, if there is one height for each row.
+pub fn faced(heights: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.faced heights.now }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    for &height in heights {
+        out.push(pair(F::new(0.0) - height, height));
+    }
+    out
+}
+
+// ---- Models with heights
+
+/// For two classes that is the function of the machine. For more it is the votes, and then how clear they are.
+impl Signals for Voters {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.voters_signals it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if self.classes == 2 {
+            return told_all(&self.decisions_all(rows));
+        }
+        self.heights_all(rows)
+    }
+}
+
+impl Signals for Margins {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.margins_signals it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        told_all(&self.heights_all(rows))
+    }
+}
+
+impl Signals for Side {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.side_signals it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        faced(&self.line.predict_all(rows))
+    }
+}
+
+impl Signals for Highest {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.highest_signals it.lines row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(told(&self.heights(row)));
+        }
+        out
+    }
+}
+
+impl Signals for Softmaxed {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.highest_signals it.highest.lines row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.highest.signals_all(rows)
+    }
+}
+
+impl Signals for SpotLines {
+    type Item = Spot;
+
+    ghost signals = { λ it row. specs.spot_signals it.lines row };
+
+    fn signals_all(&self, rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        told_all(&spot_lines::heights_all(&self.lines, rows, self.threads))
+    }
+}
+
+/// The sums of the trees.
+impl Signals for BoostedClasses {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.boosted_signals it.model row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        match &self.model {
+            Booster::Two(model) => faced(&model.answers(rows, self.threads)),
+            Booster::Many(model) => told_all(&model.answers(rows, self.threads)),
+        }
+    }
+}
+
+// ---- Models that have only chances
+
+impl Signals for Votes {
+    type Item = F;
+
+    ghost signals = { vote_shares };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.chances_all(rows)
+    }
+}
+
+impl Signals for Likeliest {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.likeliest_chances it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.chances_all(rows)
+    }
+}
+
+impl Signals for Grown {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.grown_chances it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        self.chances_all(rows)
+    }
+}
+
+impl Signals for ClassForest {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.forest_chances it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.chances_all(rows)
+    }
+}
+
+impl<T: Transform<Output = F> + Drop> Signals for Voted<T> {
+    type Item = T::Input;
+
+    ghost signals = { λ it row. specs.shares it.weights it.classes (T-Transform.changed it.members row) };
+
+    fn signals_all(&self, rows: &[Vec<T::Input>]) -> Vec<Vec<F>> {
+        self.chances_all(rows)
+    }
+}
+
+// ---- Pipelines
+
+impl<T: Transform + Drop, M: Signals<Item = T::Output> + Drop> Signals for Piped<T, M> {
+    type Item = T::Input;
+
+    ghost signals = { λ it row. M-Signals.signals it.model (T-Transform.changed it.transform row) };
+
+    fn signals_all(&self, rows: &[Vec<T::Input>]) -> Vec<Vec<F>> {
+        self.model.signals_all(&self.transform.transform_all(rows))
+    }
+}

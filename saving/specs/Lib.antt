@@ -3,6 +3,7 @@
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.bayes.types use Gaussian
 from Rattle.boosting.types use Boosted, ManyBoosted
+from Rattle.calibration.types use Corrected, Fitted, SigmoidCurve
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits
 from Rattle.estimators.types use
@@ -10,15 +11,31 @@ from Rattle.estimators.types use
     Likeliest, Many, Means, NumberForest, NumberTree, Regression, Rescaled, Side, Softmaxed, Standardized, Two, Votes
 from Rattle.flat.types use Flat, Node
 from Rattle.forest.types use Forest
+use Rattle.kernels.types as of_kernels
+from Rattle.isotonic.types use Curve, Level
 from Rattle.linear.types use Linear
+from Rattle.gaps.types use Sided
+from Rattle.machines.types use Machine, SupportCurve, Voters
+from Rattle.margins.types use Margins, Tube
 from Rattle.preparing.types use Filled, Greatest, Marked, Normalize, Ordered, Polynomial, Sizes, Squares, Threshold
 from Rattle.preprocessing.types use MinMaxScaler, StandardScaler
+from Rattle.outliers.types use Bar, Isolated, Local
 from Rattle.reduction.types use Projection
 from Rattle.sheets.types use Raw
 from Rattle.spot_lines.types use SpotLines
+from Rattle.teams.types use All
 from Rattle.tfidf.types use Weights
 from Rattle.words.types use Counter, Dictionary, Reading
 from Rattle.tree.types use Leaf, Split, Tree
+from Rattle.choosing.types use Chosen
+from Rattle.shaping.types use Binning, PowerShape, Powered, RankCurve, Ranked
+from Rattle.encoding.types use Encoded, Encoder
+from Rattle.near_filling.types use FillByNearest, FilledByNearest
+from Rattle.mixtures.types use Mixture, Part
+from Rattle.generalized.types use LogLine, Steady
+from Rattle.quantiles.types use QuantileLine
+from Rattle.spot_reduction.types use SpotProjection
+use Rattle.mixtures.types as of_mixtures
 from RattleIeee.Float use Float
 from native.List use get_elem?, length
 from std.Bool use Bool, cond
@@ -128,11 +145,35 @@ abbrev pub IsBooster : List ℕ → Booster → Type 0
 IsBooster words (Two one) = (rest : List ℕ) × (words ≡ 0 ∷ rest) × IsBoosted rest one
 IsBooster words (Many many) = (rest : List ℕ) × (words ≡ 1 ∷ rest) × IsManyBoosted rest many
 
+-- Models made of others, and chances that are corrected.
+
+abbrev pub IsLevel : List ℕ → Level → Type 0
+IsLevel words value = Both IsFloat (Pair IsFloat (Pair IsFloat IsFloat)) words value.low (value.high, (value.value, value.weight))
+
+abbrev pub IsCurve : List ℕ → Curve → Type 0
+IsCurve words value = Both (Listed IsLevel) IsBool words value.levels value.goes_on
+
+abbrev pub IsSigmoidCurve : List ℕ → SigmoidCurve → Type 0
+IsSigmoidCurve words value = Both IsFloat IsFloat words value.slope value.intercept
+
+abbrev pub IsFitted : List ℕ → Fitted → Type 0
+IsFitted words (Fitted.Sigmoid curve) = (rest : List ℕ) × (words ≡ 0 ∷ rest) × IsSigmoidCurve rest curve
+IsFitted words (Fitted.Isotonic curve) = (rest : List ℕ) × (words ≡ 1 ∷ rest) × IsCurve rest curve
+
+abbrev pub IsCorrected : List ℕ → Corrected → Type 0
+IsCorrected words value = Both IsNumber IsFitted words value.class value.curve
+
+abbrev pub IsAllCorrected : List ℕ → All Corrected → Type 0
+IsAllCorrected words value = Listed IsCorrected words value.models
+
 abbrev pub IsFilled : List ℕ → Filled → Type 0
 IsFilled words value = (Listed IsFloat) words value.fills
 
 abbrev pub IsOrdered : List ℕ → Ordered → Type 0
 IsOrdered words value = (Listed (Listed IsNumber)) words value.keys
+
+abbrev pub IsSided : List ℕ → Sided → Type 0
+IsSided words value = Both IsNumber (Listed IsNumber) words value.width value.twice
 
 abbrev pub IsMarked : List ℕ → Marked → Type 0
 IsMarked words value = (Listed (Listed IsNumber)) words value.keys
@@ -217,3 +258,104 @@ IsCounter words value = Both IsDictionary IsNumber words value.dictionary value.
 
 abbrev pub IsWeights : List ℕ → Weights → Type 0
 IsWeights words value = Both (Listed IsFloat) (Pair IsBool IsBool) words value.factors (value.sublinear, value.unit)
+
+-- ---- Support vector machines
+
+-- Which kernel it is, and its numbers.
+abbrev pub IsKernel : List ℕ → of_kernels.Kernel → Type 0
+IsKernel words of_kernels.Linear = words ≡ [ 0 ]
+IsKernel words (of_kernels.Rbf gamma) = (rest : List ℕ) × (words ≡ 1 ∷ rest) × IsFloat rest gamma
+IsKernel words (of_kernels.Polynomial gamma shift degree) =
+  (rest : List ℕ) × (words ≡ 2 ∷ rest) × Both IsFloat (Pair IsFloat IsNumber) rest gamma (shift, degree)
+
+abbrev pub IsMachine : List ℕ → Machine → Type 0
+IsMachine words value =
+  Both IsKernel (Pair IsNumber (Pair (Listed (Listed IsFloat)) (Pair (Listed IsFloat) (Pair (Listed (Listed IsFloat)) (Listed IsFloat))))) words
+    value.kernel (value.width, (value.supports, (value.owns, (value.coefs, value.bases))))
+
+abbrev pub IsVoters : List ℕ → Voters → Type 0
+IsVoters words value =
+  Both IsMachine (Pair IsNumber (Pair (Listed (Pair IsNumber IsNumber)) IsNumber)) words value.machine (value.classes, (value.pairs, value.threads))
+
+abbrev pub IsSupportCurve : List ℕ → SupportCurve → Type 0
+IsSupportCurve words value = Both IsMachine IsNumber words value.machine value.threads
+
+abbrev pub IsMargins : List ℕ → Margins → Type 0
+IsMargins words value = Both (Listed IsLinear) IsNumber words value.lines value.threads
+
+abbrev pub IsTube : List ℕ → Tube → Type 0
+IsTube words value = IsLinear words value.line
+
+-- ---- Changes learned from targets or ranks, mixtures, outliers and other lines
+
+abbrev pub IsChosen : List ℕ → Chosen → Type 0
+IsChosen words value = Listed IsNumber words value.places
+
+abbrev pub IsRankCurve : List ℕ → RankCurve → Type 0
+IsRankCurve words value =
+  Both (Listed IsFloat) (Pair (Listed IsFloat) (Listed IsFloat)) words
+    value.values (value.lows, value.highs)
+
+abbrev pub IsRanked : List ℕ → Ranked → Type 0
+IsRanked words value = Both (Listed IsRankCurve) (Pair IsBool IsNumber) words value.curves (value.normal, value.threads)
+
+abbrev pub IsBinning : List ℕ → Binning → Type 0
+IsBinning words value = Both (Listed (Listed IsFloat)) IsBool words value.borders value.marks
+
+abbrev pub IsPowerShape : List ℕ → PowerShape → Type 0
+IsPowerShape words value = Both IsFloat (Pair IsFloat IsFloat) words value.power (value.middle, value.scale)
+
+abbrev pub IsPowered : List ℕ → Powered → Type 0
+IsPowered words value = Both (Listed IsPowerShape) IsNumber words value.shapes value.threads
+
+abbrev pub IsEncoder : List ℕ → Encoder → Type 0
+IsEncoder words value = Both (Listed IsFloat) (Listed (Listed IsFloat)) words value.values value.tables
+
+abbrev pub IsEncoded : List ℕ → Encoded → Type 0
+IsEncoded words value = Both (Listed IsEncoder) IsNumber words value.encoders value.slots
+
+abbrev pub IsFillByNearest : List ℕ → FillByNearest → Type 0
+IsFillByNearest words value = Both IsNumber (Pair IsBool IsNumber) words value.k (value.by_distance, value.threads)
+
+abbrev pub IsFilledByNearest : List ℕ → FilledByNearest → Type 0
+IsFilledByNearest words value =
+  Both (Listed (Listed IsFloat)) (Pair (Listed (Listed IsFloat)) (Pair (Listed IsFloat) (Pair IsNumber IsFillByNearest))) words
+    value.cols (value.marks, (value.means, (value.size, value.by)))
+
+abbrev pub IsPart : List ℕ → Part → Type 0
+IsPart words value =
+  Both IsFloat (Pair (Listed IsFloat) (Pair (Listed (Listed IsFloat)) (Pair (Listed (Listed IsFloat)) IsFloat))) words
+    value.share (value.center, (value.covariance, (value.whitening, value.height)))
+
+abbrev pub IsShape : List ℕ → of_mixtures.Shape → Type 0
+IsShape words value = words ≡ [ elim value [ of_mixtures.Full ↦ 0 | of_mixtures.Diagonal ↦ 1 ] ]
+
+abbrev pub IsMixture : List ℕ → Mixture → Type 0
+IsMixture words value =
+  Both (Listed IsPart) (Pair IsShape (Pair IsNumber (Pair IsFloat IsNumber))) words
+    value.parts (value.shape, (value.width, (value.measure, value.threads)))
+
+abbrev pub IsBar : List ℕ → Bar → Type 0
+IsBar words value = Both IsFloat IsBool words value.at value.closed
+
+abbrev pub IsIsolated : List ℕ → Isolated → Type 0
+IsIsolated words value = Both IsForest (Pair IsBar IsNumber) words value.forest (value.bar, value.threads)
+
+abbrev pub IsLocal : List ℕ → Local → Type 0
+IsLocal words value =
+  Both (Listed (Listed IsFloat)) (Pair (Listed IsFloat) (Pair (Listed IsFloat) (Pair (Listed IsFloat) (Pair IsBar (Pair IsNumber IsNumber))))) words
+    value.rows (value.ends, (value.densities, (value.factors, (value.bar, (value.k, value.threads)))))
+
+abbrev pub IsLogLine : List ℕ → LogLine → Type 0
+IsLogLine words value = IsLinear words value.line
+
+abbrev pub IsSteady : List ℕ → Steady → Type 0
+IsSteady words value = Both IsLinear IsFloat words value.line value.scale
+
+abbrev pub IsQuantileLine : List ℕ → QuantileLine → Type 0
+IsQuantileLine words value = IsLinear words value.line
+
+abbrev pub IsSpotProjection : List ℕ → SpotProjection → Type 0
+IsSpotProjection words value =
+  Both (Listed IsLinear) (Pair (Listed IsFloat) (Pair (Listed IsFloat) (Pair IsFloat IsNumber))) words
+    value.lines (value.lengths, (value.variances, (value.total, value.threads)))

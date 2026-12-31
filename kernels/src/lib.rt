@@ -1,0 +1,136 @@
+//! Kernels: how alike two rows are, as their product in some other space that is never computed.
+//!
+//! Each follows from the product of the two rows and from that of each row with itself, as in LIBSVM. So one row's kernels
+//! with many others take little more than a matrix product.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use algebra::product;
+use linear::front;
+use math::{F, count, dot, exp, four_exps, item, variance};
+
+/// Which kernel, with the names that scikit-learn has for them.
+#[derive(Clone, Copy)]
+pub enum Kernel {
+    /// The product itself: `linear`.
+    Linear,
+    /// `exp(-gamma * distance²)`: `rbf`. The number is `gamma`.
+    Rbf(F),
+    /// `(gamma * product + shift)^degree`: `poly`. The numbers are `gamma`, `shift`, which scikit-learn calls `coef0`, and `degree`.
+    Polynomial(F, F, usize),
+}
+
+/// A number multiplied by itself, so many times.
+pub fn power(x: F, degree: usize) -> F
+    ensures { result ≡ specs.power x degree }
+{
+    let mut out: F = 1.0;
+    let mut done = 0;
+    while done < degree {
+        out = out * x;
+        done += 1;
+    }
+    out
+}
+
+/// What the exponential is taken of: minus the squared distance times `gamma`.
+fn nearness(gamma: F, both: F, own: F, other: F) -> F
+    ensures { result ≡ specs.nearness gamma both own other }
+{
+    gamma * ((both + both) - (own + other))
+}
+
+/// The kernel of two rows, from their product and from that of each with itself.
+pub fn value(kernel: Kernel, both: F, own: F, other: F) -> F
+    ensures { result ≡ specs.value kernel both own other }
+{
+    match kernel {
+        Kernel::Linear => both,
+        Kernel::Rbf(gamma) => exp(nearness(gamma, both, own, other)),
+        Kernel::Polynomial(gamma, shift, degree) => power(gamma * both + shift, degree),
+    }
+}
+
+/// The kernels of a row with some others, from the products with them. `owns` has the product of each of these with itself.
+pub fn values(kernel: Kernel, boths: Vec<F>, owns: &[F], other: F) -> Vec<F>
+    ensures { result ≡ specs.values kernel boths owns.now other }
+{
+    let mut out = Vec::with_capacity(boths.len());
+    let mut i = 0;
+    match kernel {
+        Kernel::Linear => return boths,
+        Kernel::Rbf(gamma) => {
+            'fours: while 4 <= boths.len() - i {
+                let a = nearness(gamma, boths[i], item(owns, i), other);
+                let b = nearness(gamma, boths[i + 1], item(owns, i + 1), other);
+                let c = nearness(gamma, boths[i + 2], item(owns, i + 2), other);
+                let d = nearness(gamma, boths[i + 3], item(owns, i + 3), other);
+                let (a, b, c, d) = four_exps(a, b, c, d);
+                out.push(a);
+                out.push(b);
+                out.push(c);
+                out.push(d);
+                i += 4;
+            }
+        }
+        Kernel::Polynomial(_, _, _) => {}
+    }
+    'ones: while i < boths.len() {
+        out.push(value(kernel, boths[i], item(owns, i), other));
+        i += 1;
+    }
+    out
+}
+
+/// The product of each row with itself.
+pub fn owns(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map specs.own rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(dot(row, row));
+    }
+    out
+}
+
+/// The kernels of a point with some rows. `own` is the product of the point with itself.
+pub fn line_with(kernel: Kernel, rows: &[Vec<F>], owns: &[F], point: &[F], own: F) -> Vec<F>
+    ensures { result ≡ specs.line_with kernel rows.now owns.now point.now own }
+{
+    values(kernel, product(rows, point), owns, own)
+}
+
+/// The rows, cut or filled up to one width.
+pub fn fronts(rows: &[Vec<F>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.fronts width rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(front(row, width));
+    }
+    out
+}
+
+/// All items in one list, row by row.
+pub fn joined(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.joined rows.now }
+{
+    let mut out = Vec::new();
+    for row in rows {
+        for &x in row {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// A good `gamma` to start with, which scikit-learn calls "scale": 1 over the width times the variance of all items.
+pub fn scale_gamma(rows: &[Vec<F>], width: usize) -> F
+    ensures { result ≡ specs.scale_gamma rows.now width }
+{
+    let spread = variance(&joined(&fronts(rows, width)));
+    if F::new(0.0) < spread { F::new(1.0) / (count(width) * spread) } else { F::new(1.0) }
+}

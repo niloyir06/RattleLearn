@@ -1,0 +1,426 @@
+//! Puts numbers in the place of categories by what the targets are like there, as scikit-learn's `TargetEncoder` does.
+//!
+//! A category gets about the mean target of its rows. If it has few rows, that mean says little, so it is moved towards the
+//! mean of all. A model that learns from rows whose own targets are in these means would trust them too much. So the rows
+//! that a model learns from are changed by what the other folds of them say. `guided::Guided` puts such a model together.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{columns, line, zeros};
+use binning::{is_rising, levels, of_key, quick_bin, slow_bin, sorted_keys};
+use choosing::{class_sums, over_each};
+use guided::GuidedTransformer;
+use linear::constant;
+use math::{F, item, mean, variance};
+use model::Transform;
+use neighbors::label_at;
+use parallel::Job;
+use preparing::present;
+use random::Random;
+use selection::{picked, shuffled_folds, shuffled_stratified_folds};
+use tree::tidied;
+
+// ---- Categories
+
+/// The numbers that occur in a column, from the least to the greatest.
+pub fn values_of(col: &[F]) -> Vec<F>
+    ensures { result ≡ specs.values_of col.now }
+{
+    let keys = levels(&sorted_keys(&tidied(&present(col))));
+    let mut out = Vec::with_capacity(keys.len());
+    for &key in &keys {
+        out.push(of_key(key));
+    }
+    out
+}
+
+/// The place of a number among the values. A NaN is a category too, whose place is after them. A number that isn't there has
+/// the place after that. `quick` says that the values rise.
+fn code_of(values: &[F], quick: bool, x: F) -> usize
+    ensures { quick ≡ specs.is_rising values.now → result ≡ specs.code_of values.now x }
+{
+    if x.is_nan() {
+        return values.len();
+    }
+    let i = if quick { quick_bin(values, x) } else { slow_bin(values, x) };
+    if i < values.len() && x == item(values, i) { i } else { values.len() + 1 }
+}
+
+/// `code_of` for each number.
+pub fn codes_of(values: &[F], xs: &[F]) -> Vec<usize>
+    ensures { result ≡ map (specs.code_of values.now) xs.now }
+{
+    let quick = is_rising(values);
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(code_of(values, quick, x));
+    }
+    out
+}
+
+// ---- What a category is worth
+
+/// How far the mean of a category moves towards that of all rows.
+#[derive(Clone, Copy)]
+pub enum Smoothing {
+    /// By how much the targets vary within the category, compared with all targets.
+    Auto,
+    /// As if so many more rows of the category had the mean target of all rows.
+    Rows(F),
+}
+
+/// The square of how far each target is from the mean of its category.
+fn gaps(ys: &[F], codes: &[usize], means: &[F]) -> Vec<F>
+    ensures { result ≡ specs.gaps means.now codes.now 0 ys.now }
+{
+    let mut out = Vec::with_capacity(ys.len());
+    let mut i = 0;
+    for &y in ys {
+        let gap = y - item(means, label_at(codes, i));
+        out.push(gap * gap);
+        i += 1;
+    }
+    out
+}
+
+/// What stands for a category: `size` is how many rows it has, and `spread` how much all targets vary.
+fn worth(smoothing: Smoothing, size: F, sum: F, gap: F, middle: F, spread: F) -> F
+    ensures { result ≡ specs.worth smoothing middle spread size sum gap }
+{
+    match smoothing {
+        Smoothing::Rows(more) => {
+            let all = more + size;
+            if all == F::new(0.0) { middle } else { (more * middle + sum) / all }
+        }
+        Smoothing::Auto => {
+            // Without rows, or if no target differs from any other, the trust is a NaN.
+            let trust = spread * size / (spread * size + gap / size);
+            if trust.is_nan() { middle } else { trust * (sum / size) + (F::new(1.0) - trust) * middle }
+        }
+    }
+}
+
+/// What stands for each of `count` categories in some rows, and after them, the mean of all targets for a category that no
+/// row has.
+pub fn table_of(smoothing: Smoothing, codes: &[usize], ys: &[F], count: usize) -> Vec<F>
+    ensures { result ≡ specs.table_of smoothing codes.now ys.now count }
+{
+    let zero = F::new(0.0);
+    let (middle, spread) = (mean(ys), variance(ys));
+    let sizes = class_sums(&constant(F::new(1.0), ys.len()), zero, codes, count);
+    let sums = class_sums(ys, zero, codes, count);
+    let gaps = class_sums(&gaps(ys, codes, &over_each(&sums, &sizes)), zero, codes, count);
+    let mut out = Vec::with_capacity(count.saturating_add(1));
+    let mut k = 0;
+    while k < count {
+        out.push(worth(smoothing, item(&sizes, k), item(&sums, k), item(&gaps, k), middle, spread));
+        k += 1;
+    }
+    out.push(middle);
+    out
+}
+
+/// What stands for each row's category, where that comes from the rows of the other folds.
+fn crossed(codes: &[usize], folds: &[usize], tables: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.crossed tables.now folds.now 0 codes.now }
+{
+    let mut out = Vec::with_capacity(codes.len());
+    let mut i = 0;
+    for &code in codes {
+        out.push(item(line(tables, label_at(folds, i)), code));
+        i += 1;
+    }
+    out
+}
+
+/// `table_of` for the rows that aren't in a fold, for each of `folds` folds.
+fn fold_tables(smoothing: Smoothing, codes: &[usize], ys: &[F], count: usize, folds: &[usize], most: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.fold_tables smoothing codes.now ys.now count folds.now most }
+{
+    let mut out = Vec::with_capacity(most);
+    let mut fold = 0;
+    while fold < most {
+        out.push(table_of(smoothing, &picked(codes, folds, fold, false), &picked(ys, folds, fold, false), count));
+        fold += 1;
+    }
+    out
+}
+
+/// What a column becomes: one column for each list of targets.
+#[derive(Drop)]
+pub struct Encoder {
+    pub values: Vec<F>,
+    pub tables: Vec<Vec<F>>,
+}
+
+/// What a column becomes for new rows, and for those that it learned from.
+#[derive(Drop)]
+struct Both {
+    encoder: Encoder,
+    there: Vec<Vec<F>>,
+}
+
+/// The work of encoding, a column at a time.
+#[derive(Drop)]
+struct Encoding<'a> {
+    cols: &'a [Vec<F>],
+    aims: &'a [Vec<F>],
+    folds: &'a [usize],
+    most: usize,
+    smoothing: Smoothing,
+}
+
+/// The tables of a column for each list of targets.
+fn tables(smoothing: Smoothing, codes: &[usize], aims: &[Vec<F>], count: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.table_by smoothing codes.now count) aims.now }
+{
+    let mut out = Vec::with_capacity(aims.len());
+    for ys in aims {
+        out.push(table_of(smoothing, codes, ys, count));
+    }
+    out
+}
+
+/// What the rows get for each list of targets.
+fn crossed_all(
+    smoothing: Smoothing,
+    codes: &[usize],
+    aims: &[Vec<F>],
+    count: usize,
+    folds: &[usize],
+    most: usize,
+) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.crossed_by smoothing codes.now count folds.now most) aims.now }
+{
+    let mut out = Vec::with_capacity(aims.len());
+    for ys in aims {
+        out.push(crossed(codes, folds, &fold_tables(smoothing, codes, ys, count, folds, most)));
+    }
+    out
+}
+
+impl Job for Encoding<'_> {
+    type Out = Both;
+
+    ghost made = { λ it j. specs.both it.smoothing (specs.line j it.cols.now) it.aims.now it.folds.now it.most };
+
+    #[partial]
+    fn make(&self, j: usize) -> Both {
+        let col = line(self.cols, j);
+        let values = values_of(col);
+        let count = values.len() + 1;
+        let codes = codes_of(&values, col);
+        let tables = tables(self.smoothing, &codes, self.aims, count);
+        let there = crossed_all(self.smoothing, &codes, self.aims, count, self.folds, self.most);
+        Both { encoder: Encoder { values, tables }, there }
+    }
+}
+
+// ---- Rows
+
+/// Puts numbers in the place of categories.
+#[derive(Drop)]
+pub struct Encoded {
+    pub encoders: Vec<Encoder>,
+    /// How many columns each column becomes.
+    pub slots: usize,
+}
+
+/// Adds the item at a place of each table.
+fn add_items(out: &mut Vec<F>, tables: &[Vec<F>], at: usize)
+    ensures { out.new ≡ out.old ++ map (specs.item at) tables.now }
+{
+    for table in tables {
+        out.push(item(table, at));
+    }
+}
+
+/// Whether the values of each column rise.
+fn all_rising(encoders: &[Encoder]) -> Vec<bool>
+    ensures { result ≡ map specs.encoder_rises encoders.now }
+{
+    let mut out = Vec::with_capacity(encoders.len());
+    for encoder in encoders {
+        out.push(is_rising(&encoder.values));
+    }
+    out
+}
+
+impl Encoded {
+    /// What becomes of a row. `quick` says of each column whether its values rise.
+    fn change(&self, quick: &[bool], row: &[F]) -> Vec<F>
+        ensures { quick.now ≡ map specs.encoder_rises self.now.encoders → result ≡ specs.encoded 0 self.now.encoders row.now }
+    {
+        let mut out = Vec::with_capacity(self.encoders.len());
+        let mut j = 0;
+        while j < self.encoders.len() {
+            let encoder = &self.encoders[j];
+            let code = code_of(&encoder.values, if j < quick.len() { quick[j] } else { false }, item(row, j));
+            add_items(&mut out, &encoder.tables, code);
+            j += 1;
+        }
+        out
+    }
+}
+
+impl Transform for Encoded {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it row. specs.encoded 0 it.encoders row };
+    ghost new_width = { λ it _. specs.new_width it.slots (length it.encoders) };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let quick = all_rising(&self.encoders);
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(&quick, row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.encoders.len().wrapping_mul(self.slots)
+    }
+}
+
+/// Takes the results of the columns apart: first what changes new rows, and then the columns of the rows that were given.
+fn parted(all: Vec<Both>) -> (Vec<Encoder>, Vec<Vec<F>>)
+    ensures encoders { result.0 ≡ map specs.encoder_in all }
+    ensures there { result.1 ≡ specs.all_there all }
+{
+    let (mut encoders, mut there) = (Vec::with_capacity(all.len()), Vec::new());
+    for both in all {
+        let Both { encoder, there: mut some } = both;
+        encoders.push(encoder);
+        there.append(&mut some);
+    }
+    (encoders, there)
+}
+
+/// Learns the encoding, and changes the rows by what the other folds say.
+fn encode(
+    rows: &[Vec<F>],
+    aims: &[Vec<F>],
+    folds: &[usize],
+    width: usize,
+    most: usize,
+    smoothing: Smoothing,
+    threads: usize,
+) -> (Encoded, Vec<Vec<F>>)
+    ensures { result ≡ specs.encode rows.now aims.now folds.now width most smoothing }
+    total_if { 2 < this-call.lock_limit }
+{
+    let cols = columns(rows, width);
+    let all = parallel::run(&Encoding { cols: &cols, aims, folds, most, smoothing }, width, threads);
+    let (encoders, there) = parted(all);
+    (Encoded { encoders, slots: aims.len() }, columns(&there, rows.len()))
+}
+
+/// `TargetEncoder` for targets that are numbers.
+///
+/// The rows are dealt out to `folds` random folds, the same ones as those of `KFold` with `shuffle` for the same seed. There
+/// have to be at least two folds, and as many rows and targets as folds.
+#[derive(Clone, Copy)]
+pub struct EncodeByNumbers {
+    pub smoothing: Smoothing,
+    pub folds: usize,
+    pub seed: u32,
+    pub threads: usize,
+}
+
+/// Whether the rows can be dealt out to the folds.
+fn is_enough(rows: usize, targets: usize, folds: usize) -> bool
+    ensures { result ≡ specs.is_enough rows targets folds }
+{
+    rows == targets && 1 < folds && folds <= rows
+}
+
+/// A copy of a list, as the only one of its kind.
+fn alone(xs: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ [ xs.now ] }
+{
+    let mut out = Vec::with_capacity(1);
+    out.push(algebra::copied(xs));
+    out
+}
+
+impl GuidedTransformer for EncodeByNumbers {
+    type Input = F;
+    type Target = F;
+    type Output = F;
+    type Fitted = Encoded;
+
+    ghost guided = { λ it rows targets width. specs.by_numbers it.smoothing it.folds it.seed rows targets width };
+
+    fn fit_transform(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<(Encoded, Vec<Vec<F>>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_enough(rows.len(), targets.len(), self.folds) {
+            return None;
+        }
+        let folds = shuffled_folds(rows.len(), self.folds, &mut Random::new(self.seed));
+        Some(encode(rows, &alone(targets), &folds, width, self.folds, self.smoothing, self.threads))
+    }
+}
+
+/// `TargetEncoder` for classes, which are numbers below `classes`.
+///
+/// A column becomes one column for each class, with about the share of the class in each category. For two classes, that of
+/// the second one is enough. The folds have about the same share of each class, and are those of `StratifiedKFold` with
+/// `shuffle` for the same seed.
+#[derive(Clone, Copy)]
+pub struct EncodeByClasses {
+    pub classes: usize,
+    pub smoothing: Smoothing,
+    pub folds: usize,
+    pub seed: u32,
+    pub threads: usize,
+}
+
+/// 1 for each row of a class, and 0 for each other one.
+fn marks(labels: &[usize], class: usize) -> Vec<F>
+    ensures { result ≡ map (specs.mark class) labels.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(if label == class { F::new(1.0) } else { F::new(0.0) });
+    }
+    out
+}
+
+/// `marks` for each class from `first` on.
+fn marks_from(labels: &[usize], first: usize, classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.over (specs.marks labels.now) first (classes - first) }
+{
+    let mut out = Vec::new();
+    let mut class = first;
+    while class < classes {
+        out.push(marks(labels, class));
+        class += 1;
+    }
+    out
+}
+
+impl GuidedTransformer for EncodeByClasses {
+    type Input = F;
+    type Target = usize;
+    type Output = F;
+    type Fitted = Encoded;
+
+    ghost guided = { λ it rows labels width. specs.by_classes it.classes it.smoothing it.folds it.seed rows labels width };
+
+    fn fit_transform(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<(Encoded, Vec<Vec<F>>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_enough(rows.len(), targets.len(), self.folds) {
+            return None;
+        }
+        let aims = marks_from(targets, if self.classes == 2 { 1 } else { 0 }, self.classes);
+        let folds = shuffled_stratified_folds(targets, self.folds, &mut Random::new(self.seed));
+        Some(encode(rows, &aims, &folds, width, self.folds, self.smoothing, self.threads))
+    }
+}

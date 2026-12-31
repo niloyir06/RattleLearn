@@ -1,0 +1,194 @@
+-- The scores by their definitions.
+
+pub mod Counting
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.binning.specs use key_of, of_key, sorted
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.core.specs.Numbers.F64.Plain use greatest
+from Rattle.math.specs use count, dot, item, ln, maximum, mean, one, sum, two, variance, zero
+from Rattle.math.specs.Tables use table
+from Rattle.measures.types use
+    Average, Cost, Counts, ExplainedVariance, Fbeta, Jaccard, Linear, Macro, MaxError, MeanAbsolutePercentageError, MeanSquaredLogError,
+    MedianAbsoluteError, Micro, NumberScore, Only, Pinball, Precision, Quadratic, Rate, Recall, RootMeanSquaredError, Same, Weighted
+from Rattle.metrics.specs use constant, mean_squared_error, tally
+from Rattle.neighbors.specs use label_at
+from Rattle.scores.specs use epsilon
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le
+from RattleIeee.Float use Float, binary64, canonical_nan, inf, is_nan
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+
+-- ---- Classes
+
+abbrev pub shorter : ℕ → ℕ → ℕ
+shorter a b = cond (ltb a b) a b
+
+abbrev pub tallies : List ℕ → ℕ → List ℕ
+tallies labels classes = table (λ class. tally class labels) classes
+
+abbrev pub agreed : (truth guess : List ℕ) → List ℕ
+agreed [] _ = []
+agreed (_ ∷ _) [] = []
+agreed (t ∷ truth) (g ∷ guess) = cond (eqb t g) [ t ] [] ++ agreed truth guess
+
+abbrev pub floats : List ℕ → List Float
+floats sizes = map count sizes
+
+abbrev pub counts_of : (truth guess : List ℕ) → ℕ → Counts
+counts_of truth guess classes = record {
+  hits = floats (tallies (agreed truth guess) classes);
+  taken = floats (tallies guess classes);
+  actual = floats (tallies truth classes);
+}
+
+abbrev pub ratio : (part whole : Float) → Float
+ratio part whole = cond (eq whole zero) zero (div binary64 part whole)
+
+abbrev pub fbeta : (square hits taken actual : Float) → Float
+fbeta square hits taken actual =
+  cond (eq square (inf false)) (ratio hits actual)
+    (ratio (mul binary64 (add binary64 one square) hits) (add binary64 (mul binary64 square actual) taken))
+
+abbrev pub rate_of : Rate → (hits taken actual : Float) → Float
+rate_of Precision hits taken actual = ratio hits taken
+rate_of Recall hits taken actual = ratio hits actual
+rate_of (Fbeta beta) hits taken actual = fbeta (mul binary64 beta beta) hits taken actual
+rate_of Jaccard hits taken actual = ratio hits (sub binary64 (add binary64 taken actual) hits)
+
+abbrev pub class_rate : Rate → Counts → ℕ → Float
+class_rate rate counts class = rate_of rate (item class counts.hits) (item class counts.taken) (item class counts.actual)
+
+abbrev pub rates : Rate → Counts → List Float
+rates rate counts = table (class_rate rate counts) (length counts.hits)
+
+abbrev pub averaged : Average → Rate → Counts → Float
+averaged Macro rate counts = mean (rates rate counts)
+averaged Weighted rate counts = ratio (dot counts.actual (rates rate counts)) (sum counts.actual)
+averaged Micro rate counts = rate_of rate (sum counts.hits) (sum counts.taken) (sum counts.actual)
+averaged (Only class) rate counts = item class (rates rate counts)
+
+abbrev pub rate_score : (truth guess : List ℕ) → ℕ → Rate → Average → Float
+rate_score truth guess classes rate average = averaged average rate (counts_of truth guess classes)
+
+-- The square of the number of samples, without the products of these counts.
+abbrev pub apart : (size : Float) → (xs ys : List Float) → Float
+apart size xs ys = sub binary64 (mul binary64 size size) (dot xs ys)
+
+abbrev pub correlation : Counts → Float
+correlation counts =
+  ratio (sub binary64 (mul binary64 (sum counts.hits) (sum counts.actual)) (dot counts.taken counts.actual))
+    (sqrt binary64 (mul binary64 (apart (sum counts.actual) counts.taken counts.taken) (apart (sum counts.actual) counts.actual counts.actual)))
+
+abbrev pub matthews : (truth guess : List ℕ) → ℕ → Float
+matthews truth guess classes = correlation (counts_of truth guess classes)
+
+abbrev pub cost_of : Cost → ℕ → ℕ → Float
+cost_of Same a b = cond (eqb a b) zero one
+cost_of Linear a b = abs (sub binary64 (count a) (count b))
+cost_of Quadratic a b = mul binary64 (sub binary64 (count a) (count b)) (sub binary64 (count a) (count b))
+
+abbrev pub costs : Cost → (other classes : ℕ) → List Float
+costs cost other classes = table (λ class. cost_of cost class other) classes
+
+abbrev pub paid : Cost → (truth guess : List ℕ) → List Float
+paid cost truth guess = table (λ i. cost_of cost (label_at i truth) (label_at i guess)) (shorter (length truth) (length guess))
+
+abbrev pub dues : Cost → Counts → List Float
+dues cost counts = table (λ other. dot (costs cost other (length counts.actual)) counts.actual) (length counts.taken)
+
+abbrev pub kappa_of : Cost → (paid : List Float) → Counts → Float
+kappa_of cost paid counts = sub binary64 one (div binary64 (mul binary64 (sum paid) (sum counts.actual)) (dot (dues cost counts) counts.taken))
+
+abbrev pub kappa : (truth guess : List ℕ) → ℕ → Cost → Float
+kappa truth guess classes cost = kappa_of cost (paid cost truth guess) (counts_of truth guess classes)
+
+-- ---- Numbers
+
+abbrev pub gaps : (truth guess : List Float) → List Float
+gaps truth guess = table (λ i. sub binary64 (item i truth) (item i guess)) (shorter (length truth) (length guess))
+
+abbrev pub sizes : List Float → List Float
+sizes xs = map abs xs
+
+abbrev pub in_order : List Float → List Float
+in_order xs = map of_key (sorted (map key_of xs))
+
+abbrev pub middle : List Float → Float
+middle xs =
+  cond (eqb (length xs % 2) 1) (item (length xs / 2) xs) (div binary64 (add binary64 (item (length xs / 2 - 1) xs) (item (length xs / 2) xs)) two)
+
+abbrev pub middle_of : List Float → Float
+middle_of xs =
+  cond (eqb (length xs) 0) canonical_nan (cond (is_nan (item (length xs - 1) xs)) (item (length xs - 1) xs) (middle xs))
+
+abbrev pub median : List Float → Float
+median xs = middle_of (in_order xs)
+
+abbrev pub median_absolute_error : (truth guess : List Float) → Float
+median_absolute_error truth guess = median (sizes (gaps truth guess))
+
+abbrev pub root_mean_squared_error : (truth guess : List Float) → Float
+root_mean_squared_error truth guess = sqrt binary64 (mean_squared_error truth guess)
+
+abbrev pub share_off : (x guess : Float) → Float
+share_off x guess = div binary64 (abs (sub binary64 x guess)) (greatest (abs x) epsilon)
+
+abbrev pub relative : (truth guess : List Float) → List Float
+relative truth guess = table (λ i. share_off (item i truth) (item i guess)) (shorter (length truth) (length guess))
+
+abbrev pub mean_absolute_percentage_error : (truth guess : List Float) → Float
+mean_absolute_percentage_error truth guess = mean (relative truth guess)
+
+abbrev pub worst : List Float → Float
+worst xs = cond (is_nan (mean xs)) (mean xs) (maximum xs)
+
+abbrev pub max_error : (truth guess : List Float) → Float
+max_error truth guess = worst (sizes (gaps truth guess))
+
+abbrev pub explained_by : (truth gaps : List Float) → Float
+explained_by truth gaps =
+  cond (constant truth || eq (variance truth) zero) (cond (constant gaps || eq (variance gaps) zero) one zero)
+    (sub binary64 one (div binary64 (variance gaps) (variance truth)))
+
+abbrev pub explained_variance : (truth guess : List Float) → Float
+explained_variance truth guess = explained_by truth (gaps truth guess)
+
+abbrev pub pinball : (share gap : Float) → Float
+pinball share gap = cond (le zero gap) (mul binary64 share gap) (mul binary64 (sub binary64 share one) gap)
+
+abbrev pub pinballs : (share : Float) → List Float → List Float
+pinballs share gaps = map (pinball share) gaps
+
+abbrev pub mean_pinball_loss : (truth guess : List Float) → (share : Float) → Float
+mean_pinball_loss truth guess share = mean (pinballs share (gaps truth guess))
+
+abbrev pub logarithm : Float → Float
+logarithm x = ln (add binary64 one x)
+
+abbrev pub logarithms : List Float → List Float
+logarithms xs = map logarithm xs
+
+abbrev pub mean_squared_log_error : (truth guess : List Float) → Float
+mean_squared_log_error truth guess = mean_squared_error (logarithms truth) (logarithms guess)
+
+abbrev pub number_score : NumberScore → (truth guess : List Float) → Float
+number_score MedianAbsoluteError truth guess = median_absolute_error truth guess
+number_score RootMeanSquaredError truth guess = root_mean_squared_error truth guess
+number_score MeanAbsolutePercentageError truth guess = mean_absolute_percentage_error truth guess
+number_score MeanSquaredLogError truth guess = mean_squared_log_error truth guess
+number_score MaxError truth guess = max_error truth guess
+number_score (Pinball share) truth guess = mean_pinball_loss truth guess share
+number_score ExplainedVariance truth guess = explained_variance truth guess
+
+abbrev pub is_error : NumberScore → Bool
+is_error MedianAbsoluteError = true
+is_error RootMeanSquaredError = true
+is_error MeanAbsolutePercentageError = true
+is_error MeanSquaredLogError = true
+is_error MaxError = true
+is_error (Pinball share) = true
+is_error ExplainedVariance = false

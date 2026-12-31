@@ -1,0 +1,68 @@
+-- That a place in some keys in order is the number of keys below another, and steps of loops.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use InOrder
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.curves.specs use kept, no_step, step_at
+from Rattle.curves.types use Step
+from Rattle.metrics.specs use one_if
+from Rattle.scores.specs use below
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+count_is : (key : ℕ) (keys : List ℕ) (n : ℕ) → n ≤ length keys →
+  ((i k : ℕ) → i < n → get_elem? keys i ≡ some k → k < key) → ((i k : ℕ) → n ≤ i → get_elem? keys i ≡ some k → key ≤ k) →
+  n ≡ below false key keys
+count_is key [] n inside front back = omega only (inside)
+count_is key (k ∷ keys) zero inside front back =
+  let rest = count_is key keys zero omega (λ i x less. absurd omega) (λ i x _ at. back (suc i) x omega at) in
+  let over : ltb k key ≡ false = grind only (back 0 k omega refl) in
+  let sum : one_if false + below false key keys ≡ one_if (ltb k key) + below false key keys = sym (ap (λ t. one_if t + below false key keys) over) in
+  omega only (rest, sum)
+count_is key (k ∷ keys) (suc n) inside front back =
+  let rest = count_is key keys n (omega only (inside)) (λ i x less at. front (suc i) x (omega only (less)) at) (λ i x past at. back (suc i) x (omega only (past)) at) in
+  let under : ltb k key ≡ true = grind only (front 0 k omega refl) in
+  let sum : one_if true + below false key keys ≡ one_if (ltb k key) + below false key keys = sym (ap (λ t. one_if t + below false key keys) under) in
+  omega only (rest, sum)
+
+-- All keys before `n` are below, and the one there isn't, or there is none.
+pub place_is : (key : ℕ) (keys : List ℕ) (n : ℕ) → InOrder keys → n ≤ length keys →
+  ((i k : ℕ) → i < n → get_elem? keys i ≡ some k → k < key) →
+  (length keys ≤ n) ⊎ ((k : ℕ) × (get_elem? keys n ≡ some k) × (key ≤ k)) → n ≡ below false key keys
+place_is key keys n order inside front (inl past) =
+  count_is key keys n inside front (λ i k at_least at. absurd (grind only (past, at_least, at, at_bound keys i at)))
+place_is key keys n order inside front (inr (stop, there, above)) =
+  count_is key keys n inside front (λ i k at_least at.
+    let cases : (n < i) ⊎ (n ≡ i) = omega only (at_least) in
+    elim cases [
+        inl beyond ↦ omega only (order n i stop k beyond there at, above)
+      | inr same ↦ (let equal : stop ≡ k = cc only (there, at, same) in omega only (equal, above))
+      ])
+
+pub step_found : (steps : List Step) (i : ℕ) {step : Step} → get_elem? steps i ≡ some step → step ≡ step_at i steps
+step_found [] i found = absurd grind_qf
+step_found (y ∷ steps) zero found = grind_qf only (found)
+step_found (y ∷ steps) (suc i) found = step_found steps i found
+
+pub step_past : (steps : List Step) (i : ℕ) → length steps ≤ i → step_at i steps ≡ no_step
+step_past [] i past = refl
+step_past (y ∷ steps) zero past = absurd omega
+step_past (y ∷ steps) (suc i) past = step_past steps i (omega only (past))
+
+-- The step of a loop that pushes what passes a test.
+pub kept_next : {A : Type 0} (test : ℕ → Bool) (make : ℕ → A) (out new : List A) (i next n : ℕ) {all : List A} → i < n → next ≡ i + 1 →
+  ((test i ≡ true) × (new ≡ out ++ [ make i ])) ⊎ ((test i ≡ false) × (new ≡ out)) →
+  out ++ kept test make i (n - i) ≡ all → new ++ kept test make next (n - next) ≡ all
+kept_next test make out new i next n inside step (inl (passes, pushed)) so_far =
+  (λ k. pushed k ++ kept test make (step k) (n - step k)) ∙ append_assoc out [ make i ] (kept test make (i + 1) (n - (i + 1)))
+    ∙ sym (ap (λ t. out ++ (cond t [ make i ] [] ++ kept test make (i + 1) (n - (i + 1)))) passes)
+    ∙ sym (ap (λ m. out ++ kept test make i m) (let e : n - i ≡ suc (n - (i + 1)) = omega in e)) ∙ so_far
+kept_next test make out new i next n inside step (inr (fails, same)) so_far =
+  (λ k. same k ++ kept test make (step k) (n - step k))
+    ∙ sym (ap (λ t. out ++ (cond t [ make i ] [] ++ kept test make (i + 1) (n - (i + 1)))) fails)
+    ∙ sym (ap (λ m. out ++ kept test make i m) (let e : n - i ≡ suc (n - (i + 1)) = omega in e)) ∙ so_far

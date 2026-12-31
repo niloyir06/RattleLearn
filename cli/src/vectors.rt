@@ -1,0 +1,168 @@
+//! Support vector machines.
+
+use calibration::{CalibratedClassifier, Method};
+use chances::Chances;
+use estimators::{BoostingClassifier, ExtraTreesClassifier, Logistic, Multinomial, OneVsRest, Standardize};
+use kernels::{Kernel, scale_gamma};
+use machines::{Machine, SVC, SVR};
+use margins::{LinearSVC, LinearSVR};
+use math::F;
+use model::{Estimator, Pipeline, Predictor, Weighted};
+use saving::Saved;
+use signals::Signals;
+use super::{Words, fit_maybe, show_all, show_counts, unpack_again};
+
+/// 0 for a linear kernel, 1 and gamma, or 2 and gamma, what is added, and the degree.
+fn kernel(words: &mut Words) -> Kernel {
+    match words.count() {
+        0 => Kernel::Linear,
+        1 => Kernel::Rbf(words.float()),
+        _ => Kernel::Polynomial(words.float(), words.float(), words.count()),
+    }
+}
+
+/// How many rows were kept, the rows, and the coefficients and the base of each function.
+fn show_machine(out: &mut Vec<String>, machine: &Machine) {
+    out.push(machine.supports.len().to_string());
+    out.extend(machine.supports.iter().map(|row| show_all(row)));
+    out.extend(machine.coefs.iter().map(|coefs| show_all(coefs)));
+    out.push(show_all(&machine.bases));
+}
+
+/// What a request for corrected chances has besides the estimator.
+struct Asked<'a> {
+    method: &'a str,
+    classes: usize,
+    count: usize,
+    width: usize,
+    rows: Vec<Vec<F>>,
+    labels: Vec<usize>,
+    weights: Vec<F>,
+    points: Vec<Vec<F>>,
+}
+
+/// The classes and the corrected chances of the points, or what the curves would learn from if there is no method.
+fn corrected<E: Weighted<Item = F, Target = usize>>(estimator: E, asked: &Asked<'_>) -> String
+where
+    E::Model: Signals<Item = F> + Saved,
+{
+    let Asked { classes, count, width, rows, labels, weights, points, .. } = asked;
+    if asked.method == "none" {
+        return match fit_maybe(&estimator, rows, labels, weights, *width) {
+            None => "none".to_string(),
+            Some(model) => show_all(&unpack_again(&model).signals_all(points).concat()),
+        };
+    }
+    let method = if asked.method == "sigmoid" { Method::Sigmoid } else { Method::Isotonic };
+    match fit_maybe(&CalibratedClassifier { estimator, method, classes: *classes, count: *count }, rows, labels, weights, *width) {
+        None => "none".to_string(),
+        Some(model) => {
+            let model = unpack_again(&model);
+            format!("{} | {}", show_counts(&model.predict_all(points)), show_all(&model.chances_all(points).concat()))
+        }
+    }
+}
+
+/// The answer to a request whose name starts with `vector-`. Each model is packed and unpacked before it is used.
+pub fn answer(name: &str, words: &mut Words) -> String {
+    match name {
+        "vector-lines" => {
+            let (classes, c, rounds, tolerance, threads) = (words.count(), words.float(), words.count(), words.float(), words.count());
+            let (width, rows, labels, weights, points) = (words.count(), words.matrix(), words.counts(), words.floats(), words.matrix());
+            let settings = LinearSVC { classes, c, rounds, tolerance, threads };
+            match fit_maybe(&settings, &rows, &labels, &weights, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let model = unpack_again(&model);
+                    let mut out = vec![model.lines.len().to_string()];
+                    for line in &model.lines {
+                        out.push(show_all(&line.weights));
+                        out.push(show_all(&[line.intercept]));
+                    }
+                    out.push(show_counts(&model.predict_all(&points)));
+                    out.extend(model.heights_all(&points).iter().map(|heights| show_all(heights)));
+                    out.join(" ")
+                }
+            }
+        }
+        "vector-tube" => {
+            let (c, epsilon, rounds, tolerance) = (words.float(), words.float(), words.count(), words.float());
+            let (width, rows, targets, weights, points) = (words.count(), words.matrix(), words.floats(), words.floats(), words.matrix());
+            let settings = LinearSVR { c, epsilon, rounds, tolerance };
+            match fit_maybe(&settings, &rows, &targets, &weights, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let model = unpack_again(&model);
+                    let line = &model.line;
+                    format!("{} {} {}", show_all(&line.weights), show_all(&[line.intercept]), show_all(&model.predict_all(&points)))
+                }
+            }
+        }
+        "vector-gamma" => {
+            let (width, rows) = (words.count(), words.matrix());
+            show_all(&[scale_gamma(&rows, width)])
+        }
+        "vector-classes" => {
+            let (classes, kernel, c, rounds, tolerance) = (words.count(), kernel(words), words.float(), words.count(), words.float());
+            let (megabytes, threads) = (words.count(), words.count());
+            let (width, rows, labels, weights, points) = (words.count(), words.matrix(), words.counts(), words.floats(), words.matrix());
+            let settings = SVC { classes, kernel, c, rounds, tolerance, megabytes, threads };
+            match fit_maybe(&settings, &rows, &labels, &weights, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let model = unpack_again(&model);
+                    let mut out = Vec::new();
+                    show_machine(&mut out, &model.machine);
+                    out.push(show_counts(&model.predict_all(&points)));
+                    out.extend(model.decisions_all(&points).iter().map(|decisions| show_all(decisions)));
+                    out.extend(model.heights_all(&points).iter().map(|heights| show_all(heights)));
+                    out.retain(|words| !words.is_empty());
+                    out.join(" ")
+                }
+            }
+        }
+        "vector-numbers" => {
+            let (kernel, c, epsilon, rounds, tolerance) = (kernel(words), words.float(), words.float(), words.count(), words.float());
+            let (megabytes, threads) = (words.count(), words.count());
+            let (width, rows, targets, weights, points) = (words.count(), words.matrix(), words.floats(), words.floats(), words.matrix());
+            let settings = SVR { kernel, c, epsilon, rounds, tolerance, megabytes, threads };
+            match fit_maybe(&settings, &rows, &targets, &weights, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let model = unpack_again(&model);
+                    let mut out = Vec::new();
+                    show_machine(&mut out, &model.machine);
+                    out.push(show_all(&model.predict_all(&points)));
+                    out.retain(|words| !words.is_empty());
+                    out.join(" ")
+                }
+            }
+        }
+        "vector-chances" => {
+            let (kind, kernel, c, rounds, threads) = (words.text(), kernel(words), words.float(), words.count(), words.count());
+            let (method, classes, count, width) = (words.text(), words.count(), words.count(), words.count());
+            let (rows, labels, weights, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let asked = Asked { method, classes, count, width, rows, labels, weights, points };
+            let line = Logistic { c, rounds, tolerance: F::new(1e-11) };
+            let machine = SVC { classes, kernel, c, rounds, tolerance: F::new(1e-8), megabytes: 100, threads };
+            match kind {
+                "machine" => corrected(machine, &asked),
+                "scaled" => corrected(Pipeline { transformer: Standardize, estimator: machine }, &asked),
+                "lines" => corrected(LinearSVC { classes, c, rounds, tolerance: F::new(1e-9), threads }, &asked),
+                "logistic" => corrected(line, &asked),
+                "each" => corrected(OneVsRest { classes, line, threads }, &asked),
+                "softmax" => corrected(Multinomial { classes, c, rounds, tolerance: F::new(1e-9), threads }, &asked),
+                "boosted" => {
+                    let (least, ridge, gain, rate) = (F::new(1e-3), F::new(0.0), F::new(0.0), F::new(0.1));
+                    let plan = boosting::Plan { rounds: 20, depth: 3, least, rows: 5, tries: usize::MAX, ridge, gain, rate, bins: 255, seed: 0 };
+                    corrected(BoostingClassifier { classes, plan, threads }, &asked)
+                }
+                _ => {
+                    let plan = extra_trees::Plan { trees: 20, depth: 4, least: 1, split: 2, tries: 3, seed: 1, bootstrap: false };
+                    corrected(ExtraTreesClassifier { classes, plan, threads }, &asked)
+                }
+            }
+        }
+        name => format!("unknown {}", name),
+    }
+}

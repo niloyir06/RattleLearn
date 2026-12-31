@@ -1,0 +1,109 @@
+-- The search for the greatest of many numbers, 8 at a time.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.F64 use forget_nan_bits
+from Rattle.core.specs.Numbers.Simd use any, floats
+from Rattle.math.specs.Lanes use clean_lt
+from Rattle.math.specs.Tables use over
+from Rattle.supports.specs use best_from
+from RattleIeee.Arithmetic use div
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, canonicalize, fin, inf, nan
+from RattleOwnership.Slice.Masks use select_lanes
+from native.List use replicate
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], zip_with, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub clean_div : (a b : Float) → div binary64 (canonicalize a) (canonicalize b) ≡ div binary64 a b
+clean_div (nan _ _ _) b = refl
+clean_div (inf s) (nan _ _ _) = refl
+clean_div (inf s) (inf t) = refl
+clean_div (inf s) (fin t n d) = refl
+clean_div (fin s m e) (nan _ _ _) = refl
+clean_div (fin s m e) (inf t) = refl
+clean_div (fin s m e) (fin t n d) = refl
+
+pub select_over : {A : Type 0} (m : ℕ → Bool) (f g : ℕ → A) (j n : ℕ) → select_lanes (over m j n) (over f j n) (over g j n) ≡ over (λ t. cond (m t) (f t) (g t)) j n
+unfolding select_lanes
+select_over m f g j none = refl
+select_over m f g j (suc n) = ap (λ l. cond (m j) (f j) (g j) ∷ l) (select_over m f g (j + 1) n)
+
+floats_select : (mask : List Bool) (p q : List Float) → floats (select_lanes mask p q) ≡ select_lanes mask (floats p) (floats q)
+unfolding select_lanes
+floats_select [] p q = refl
+floats_select (_ ∷ _) [] q = refl
+floats_select (_ ∷ _) (_ ∷ _) [] = refl
+floats_select (true ∷ mask) (x ∷ p) (y ∷ q) = ap (λ l. forget_nan_bits x ∷ l) (floats_select mask p q)
+floats_select (false ∷ mask) (x ∷ p) (y ∷ q) = ap (λ l. forget_nan_bits y ∷ l) (floats_select mask p q)
+
+pub less_over : (f g : ℕ → Float) (j n : ℕ) (p q : List Float) → floats p ≡ over f j n → floats q ≡ over g j n → zip_with lt p q ≡ over (λ t. lt (f t) (g t)) j n
+unfolding zip_with
+less_over f g j n p q p_is q_is = sym (clean p q) ∙ (λ i. zip_with lt (p_is i) (q_is i)) ∙ zipped j n
+  where
+    clean : (p q : List Float) → zip_with lt (floats p) (floats q) ≡ zip_with lt p q
+    clean [] q = refl
+    clean (a ∷ p) [] = refl
+    clean (a ∷ p) (b ∷ q) = λ i. clean_lt a b i ∷ clean p q i
+    zipped : (j n : ℕ) → zip_with lt (over f j n) (over g j n) ≡ over (λ t. lt (f t) (g t)) j n
+    zipped j none = refl
+    zipped j (suc n) = ap (λ l. lt (f j) (g j) ∷ l) (zipped (j + 1) n)
+
+-- A choice in all lanes of two vectors.
+pub picked : (m : ℕ → Bool) (f g : ℕ → Float) (j n : ℕ) (mask : List Bool) (p q r : List Float) → mask ≡ over m j n → floats p ≡ over f j n → floats q ≡ over g j n →
+  r ≡ select_lanes mask p q → floats r ≡ over (λ t. cond (m t) (f t) (g t)) j n
+picked m f g j n mask p q r mask_is p_is q_is r_is =
+  ap floats r_is ∙ floats_select mask p q ∙ (λ k. select_lanes (mask_is k) (p_is k) (q_is k)) ∙ select_over m f g j n
+
+either_false : (a b : Bool) → a || b ≡ false → (a ≡ false) × (b ≡ false)
+either_false true b clear = absurd grind_qf
+either_false false b clear = (refl, clear)
+
+-- ---- Rows that are skipped
+
+pub none_over : (f : ℕ → Bool) (start count t : ℕ) → t < count → any (over f start count) ≡ false → f (start + t) ≡ false
+none_over f start none t inside clear = absurd omega
+none_over f start (suc count) none inside clear = ap f (let e : start + 0 ≡ start = omega in e) ∙ (either_false (f start) (any (over f (start + 1) count)) clear).0
+none_over f start (suc count) (suc t) inside clear =
+  ap f (let e : start + suc t ≡ start + 1 + t = omega in e) ∙ none_over f (start + 1) count t omega (either_false (f start) (any (over f (start + 1) count)) clear).1
+
+-- Nothing changes over rows that have nothing better.
+pub skip : (f : ℕ → Float) (best : Float) (at i some rest : ℕ) → ((t : ℕ) → t < some → lt best (f (i + t)) ≡ false) →
+  best_from f best at i (some + rest) ≡ best_from f best at (i + some) rest
+skip f best at i none rest worse = λ k. best_from f best at ((let e : i ≡ i + 0 = omega in e) k) ((let e : 0 + rest ≡ rest = omega in e) k)
+skip f best at i (suc some) rest worse =
+  ap (best_from f best at i) (let e : suc some + rest ≡ suc (some + rest) = omega in e)
+    ∙ ap (λ test. cond test (best_from f (f i) i (i + 1) (some + rest)) (best_from f best at (i + 1) (some + rest)))
+      (ap (λ n. lt best (f n)) (let e : i ≡ i + 0 = omega in e) ∙ worse 0 omega)
+    ∙ skip f best at (i + 1) some rest (λ t inside. ap (λ n. lt best (f n)) (let e : i + 1 + t ≡ i + suc t = omega in e) ∙ worse (suc t) omega)
+    ∙ ap (λ n. best_from f best at n rest) (let e : i + 1 + some ≡ i + suc some = omega in e)
+
+-- Some rows, and then the others.
+pub parted : (f : ℕ → Float) (best : Float) (at i some rest : ℕ) →
+  best_from f best at i (some + rest) ≡ (let so_far = best_from f best at i some in best_from f so_far.0 so_far.1 (i + some) rest)
+parted f best at i none rest = λ k. best_from f best at ((let e : i ≡ i + 0 = omega in e) k) ((let e : 0 + rest ≡ rest = omega in e) k)
+parted f best at i (suc some) rest = ap (best_from f best at i) (let e : suc some + rest ≡ suc (some + rest) = omega in e) ∙ go (lt best (f i)) (parted f (f i) i (i + 1) some rest) (parted f best at (i + 1) some rest)
+  where
+    After : Float × ℕ → Float × ℕ
+    After so_far = best_from f so_far.0 so_far.1 (i + suc some) rest
+    move : (so_far : Float × ℕ) → best_from f so_far.0 so_far.1 (i + 1 + some) rest ≡ After so_far
+    move so_far = ap (λ n. best_from f so_far.0 so_far.1 n rest) (let e : i + 1 + some ≡ i + suc some = omega in e)
+    go : (test : Bool) →
+      best_from f (f i) i (i + 1) (some + rest) ≡ best_from f (best_from f (f i) i (i + 1) some).0 (best_from f (f i) i (i + 1) some).1 (i + 1 + some) rest →
+      best_from f best at (i + 1) (some + rest) ≡ best_from f (best_from f best at (i + 1) some).0 (best_from f best at (i + 1) some).1 (i + 1 + some) rest →
+      cond test (best_from f (f i) i (i + 1) (some + rest)) (best_from f best at (i + 1) (some + rest))
+        ≡ After (cond test (best_from f (f i) i (i + 1) some) (best_from f best at (i + 1) some))
+    go true more less = more ∙ move (best_from f (f i) i (i + 1) some)
+    go false more less = less ∙ move (best_from f best at (i + 1) some)
+
+-- A step over 8 rows, which either looks at them or skips them.
+pub eight_on : (f : ℕ → Float) (best best' : Float × ℕ) (i next size : ℕ) → next ≡ i + 8 → 8 ≤ size - i →
+  (best' ≡ best_from f best.0 best.1 i 8) ⊎ ((best' ≡ best) × ((t : ℕ) → t < 8 → lt best.0 (f (i + t)) ≡ false)) →
+  best_from f best'.0 best'.1 next (size - next) ≡ best_from f best.0 best.1 i (size - i)
+eight_on f best best' i next size next_is room (inl looked) =
+  (λ k. best_from f (looked k).0 (looked k).1 (next_is k) (size - next_is k)) ∙ sym (parted f best.0 best.1 i 8 (size - (i + 8)))
+    ∙ ap (best_from f best.0 best.1 i) (let e : 8 + (size - (i + 8)) ≡ size - i = omega in e)
+eight_on f best best' i next size next_is room (inr (same, worse)) =
+  (λ k. best_from f (same k).0 (same k).1 (next_is k) (size - next_is k)) ∙ sym (skip f best.0 best.1 i 8 (size - (i + 8)) worse)
+    ∙ ap (best_from f best.0 best.1 i) (let e : 8 + (size - (i + 8)) ≡ size - i = omega in e)

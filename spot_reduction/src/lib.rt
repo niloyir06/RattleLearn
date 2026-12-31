@@ -1,0 +1,698 @@
+//! The few directions that say the most about rows that are mostly zeros, as `TruncatedSVD` finds them. For the weights of
+//! words in texts this is called latent semantic analysis.
+//!
+//! The columns aren't centered, since that would fill the zeros. A direction is one that the product of the turned table and
+//! the table only makes longer. The learning collects what that product makes of a random line, over and over, made square to
+//! all lines so far (the method of Lanczos). What the product does to such lines is told by two numbers for each, and the best
+//! directions among a few dozen of them are soon as good as exact.
+//!
+//! Before the directions are returned, the product is computed anew for each, to see that it is only longer, and that all
+//! are square to each other. That can't show that no longer direction was missed, but a random start makes that unlikely.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.spot_lines.specs use heights };
+ghost { from std.List use map };
+
+use algebra::{add_combination, add_scaled, copied, is_flat, line, plus_scaled, product, zeros};
+use guided::GuidedTransformer;
+use linear::{Linear, constant, grown};
+use math::{F, argmax, count, dot, item, sum};
+use model::Transform;
+use random::{fraction, mix};
+use reduction::{greatest, turned, upright};
+use spot_lines::heights;
+use spots::{Spot, add_all_squares, dots, gathered};
+
+/// `TruncatedSVD`.
+///
+/// There is no model without rows, or if after `rounds` rounds a direction still changes by more than `tolerance` times the
+/// greatest length. Each round makes the number of lines a quarter larger.
+#[derive(Clone, Copy)]
+pub struct SpotDirections {
+    /// How many directions. There are never more than columns.
+    pub count: usize,
+    pub rounds: usize,
+    pub tolerance: F,
+    pub seed: u64,
+    /// On how many threads the work is done. The answers don't depend on it.
+    pub threads: usize,
+}
+
+/// The directions, from the longest to the shortest.
+#[derive(Drop)]
+pub struct SpotProjection {
+    pub lines: Vec<Linear>,
+    /// The length of the table along each direction: its singular values.
+    pub lengths: Vec<F>,
+    /// The variance of the rows along each direction.
+    pub variances: Vec<F>,
+    /// The sum of the variances of all columns, if no row has a column twice.
+    pub total: F,
+    pub threads: usize,
+}
+
+/// Lines that are square to each other and 1 long, and the one to add next.
+///
+/// The product makes of a line its height times itself, its side times the next one, and the last side times the one before.
+#[derive(Drop)]
+struct Basis {
+    lines: Vec<Vec<F>>,
+    heights: Vec<F>,
+    sides: Vec<F>,
+    next: Vec<F>,
+}
+
+/// Directions, what the product makes of each, and how much longer that is.
+#[derive(Drop)]
+struct Found {
+    lines: Vec<Vec<F>>,
+    products: Vec<Vec<F>>,
+    lengths: Vec<F>,
+}
+
+/// The greatest size of an item, by which all are divided so that no square is too large or too small.
+fn grade(rows: &[Vec<Spot>]) -> F
+    ensures { result ≡ specs.grade rows.now }
+{
+    let mut best = F::new(0.0);
+    for row in rows {
+        for spot in row {
+            best = if best < spot.value.abs() { spot.value.abs() } else { best };
+        }
+    }
+    if F::new(0.0) < best { best } else { F::new(1.0) }
+}
+
+/// `dots` on several threads.
+fn dots_on(rows: &[Vec<Spot>], line: &[F], threads: usize) -> Vec<F>
+    ensures { result ≡ specs.dots rows.now line.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return dots(rows, line);
+    }
+    let (front, back) = rows.split_at(rows.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || dots(front, line),
+        move || total_if { 2 < this-call.lock_limit } { dots_on(back, line, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+/// Adds an item to the column it is in. One past the width is left out.
+fn put(cols: &mut [Vec<Spot>], at: usize, spot: Spot)
+    ensures { cols.new ≡ specs.put cols.old at spot }
+{
+    if at < cols.len() {
+        cols[at].push(spot);
+    }
+}
+
+fn put_row(cols: &mut [Vec<Spot>], row: &[Spot], i: usize)
+    ensures { cols.new ≡ specs.row_put cols.old row.now i }
+{
+    for spot in row {
+        put(cols, spot.at, Spot { at: i, value: spot.value });
+    }
+}
+
+/// The turned table: the items of each column.
+fn columns_of(rows: &[Vec<Spot>], width: usize) -> Vec<Vec<Spot>>
+    ensures { result ≡ specs.columns_of rows.now width }
+{
+    let mut cols: Vec<Vec<Spot>> = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        cols.push(Vec::new());
+        j += 1;
+    }
+    let mut i = 0;
+    while i < rows.len() {
+        put_row(&mut cols, &rows[i], i);
+        i += 1;
+    }
+    cols
+}
+
+/// What the product of the turned table and the table makes of a line.
+fn moved(rows: &[Vec<Spot>], cols: &[Vec<Spot>], grade: F, line: &[F], threads: usize) -> Vec<F>
+    ensures { result ≡ specs.moved rows.now cols.now grade line.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let by = F::new(1.0) / grade;
+    grown(by, &dots_on(cols, &grown(by, &dots_on(rows, line, threads)), threads))
+}
+
+fn noise_at(seed: u64, j: usize) -> F
+    ensures { result ≡ specs.noise_at seed j }
+{
+    fraction(mix(seed.wrapping_add(j as u64))) - F::new(0.5)
+}
+
+/// Numbers from -0.5 to 0.5.
+fn noise(width: usize, seed: u64) -> Vec<F>
+    ensures { result ≡ specs.noise width seed }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(noise_at(seed, j));
+        j += 1;
+    }
+    out
+}
+
+fn length(line: &[F]) -> F
+    ensures { result ≡ specs.length_of line.now }
+{
+    dot(line, line).sqrt()
+}
+
+/// A line made 1 long.
+fn one_long(line: &[F]) -> Vec<F>
+    ensures { result ≡ specs.one_long line.now }
+{
+    grown(F::new(1.0) / length(line), line)
+}
+
+/// A line without its parts along others.
+fn squared(line: &[F], lines: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.squared line.now lines.now }
+{
+    let mut out = copied(line);
+    add_combination(&mut out, &grown(F::new(-1.0), &product(lines, line)), lines);
+    out
+}
+
+/// A random line that is square to others. Rounding leaves something along them, so they are taken off twice.
+fn fresh(lines: &[Vec<F>], width: usize, seed: u64) -> Vec<F>
+    ensures { result ≡ specs.fresh lines.now width seed }
+{
+    one_long(&squared(&one_long(&squared(&noise(width, seed), lines)), lines))
+}
+
+/// What is left of the product of the last line, without what goes along the lines.
+///
+/// By the theory that is only the last two. Taking those off first leaves little of the others, so once is enough for them,
+/// unless most of the line goes. If next to nothing is left, that is what rounding left, and a random line takes its place.
+fn follow(product: &[F], lines: &[Vec<F>], height: F, side: F, width: usize, seed: u64) -> (Vec<F>, F)
+    ensures { result ≡ specs.follow product.now lines.now height side width seed }
+{
+    let last = plus_scaled(product, F::new(0.0) - height, line(lines, lines.len().saturating_sub(1)));
+    let near = plus_scaled(&last, F::new(0.0) - side, line(lines, lines.len().saturating_sub(2)));
+    let least = F::new(1e-10) * length(product);
+    let once = squared(&near, lines);
+    if (F::new(0.5) * length(&near) < length(&once)) & (least < length(&once)) {
+        return (one_long(&once), length(&once));
+    }
+    let twice = squared(&once, lines);
+    if least < length(&twice) { (one_long(&twice), length(&twice)) } else { (fresh(lines, width, seed), 0.0) }
+}
+
+/// Adds the next line, and finds the one after it.
+fn longer(basis: Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, grade: F, seed: u64, threads: usize) -> Basis
+    ensures { result ≡ specs.longer rows.now cols.now width grade seed basis }
+    total_if { 2 < this-call.lock_limit }
+{
+    let product = moved(rows, cols, grade, &basis.next, threads);
+    let height = dot(&basis.next, &product);
+    let side = item(&basis.sides, basis.sides.len().saturating_sub(1));
+    let (mut lines, mut heights, mut sides) = (basis.lines, basis.heights, basis.sides);
+    lines.push(basis.next);
+    let (next, new_side) = follow(&product, &lines, height, side, width, mix(seed.wrapping_add(lines.len() as u64)));
+    heights.push(height);
+    sides.push(new_side);
+    Basis { lines, heights, sides, next }
+}
+
+fn lengthened(
+    start: Basis,
+    rows: &[Vec<Spot>],
+    cols: &[Vec<Spot>],
+    width: usize,
+    grade: F,
+    seed: u64,
+    count: usize,
+    threads: usize,
+) -> Basis
+    ensures { result ≡ specs.lengthened rows.now cols.now width grade seed count start }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut basis = start;
+    let mut left = count;
+    while 0 < left {
+        basis = longer(basis, rows, cols, width, grade, seed, threads);
+        left -= 1;
+    }
+    basis
+}
+
+fn ribbon_at(heights: &[F], sides: &[F], i: usize, j: usize) -> F
+    ensures { result ≡ specs.ribbon_at heights.now sides.now i j }
+{
+    if i == j {
+        item(heights, i)
+    } else if i.saturating_add(1) == j {
+        item(sides, i)
+    } else if j.saturating_add(1) == i {
+        item(sides, j)
+    } else {
+        0.0
+    }
+}
+
+fn ribbon_line(heights: &[F], sides: &[F], i: usize) -> Vec<F>
+    ensures { result ≡ specs.ribbon_line heights.now sides.now i }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    let mut j = 0;
+    while j < heights.len() {
+        out.push(ribbon_at(heights, sides, i, j));
+        j += 1;
+    }
+    out
+}
+
+/// What the product does to the lines: the heights on the diagonal, and the sides next to it.
+fn ribbon(heights: &[F], sides: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.ribbon heights.now sides.now }
+{
+    let mut out = Vec::with_capacity(heights.len());
+    let mut i = 0;
+    while i < heights.len() {
+        out.push(ribbon_line(heights, sides, i));
+        i += 1;
+    }
+    out
+}
+
+/// Whether the product leads out of the lines by at most `bound` from each of the best directions.
+fn all_near(turns: &[Vec<F>], places: &[usize], last: usize, side: F, bound: F) -> bool
+    ensures { result ≡ specs.all_near turns.now last side bound places.now }
+{
+    for &place in places {
+        if !((side * item(line(turns, place), last)).abs() <= bound) {
+            return false;
+        }
+    }
+    true
+}
+
+fn combined(factors: &[F], lines: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.combined factors.now lines.now width }
+{
+    let mut out = zeros(width);
+    add_combination(&mut out, factors, lines);
+    upright(&out)
+}
+
+/// The directions at some places among those that the lines can be combined to.
+fn directions(turns: &[Vec<F>], places: &[usize], lines: &[Vec<F>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.direction turns.now lines.now width) places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(combined(line(turns, place), lines, width));
+    }
+    out
+}
+
+fn moved_all(rows: &[Vec<Spot>], cols: &[Vec<Spot>], grade: F, lines: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.moved rows.now cols.now grade) lines.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(moved(rows, cols, grade, line, threads));
+    }
+    out
+}
+
+fn pair_dots(lines: &[Vec<F>], products: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.pair_dots lines.now products.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        out.push(dot(line(lines, i), line(products, i)));
+        i += 1;
+    }
+    out
+}
+
+fn found_by(rows: &[Vec<Spot>], cols: &[Vec<Spot>], grade: F, lines: Vec<Vec<F>>, threads: usize) -> Found
+    ensures { result ≡ specs.found_by rows.now cols.now grade lines }
+    total_if { 2 < this-call.lock_limit }
+{
+    let products = moved_all(rows, cols, grade, &lines, threads);
+    let lengths = pair_dots(&lines, &products);
+    Found { lines, products, lengths }
+}
+
+/// Whether the product only makes the direction at a place longer.
+fn is_kept(found: &Found, bound: F, i: usize) -> bool
+    ensures { result ≡ specs.is_kept found.now bound i }
+{
+    let rest = plus_scaled(line(&found.products, i), F::new(0.0) - item(&found.lengths, i), line(&found.lines, i));
+    dot(&rest, &rest) <= bound * bound
+}
+
+fn less_own(product: F, is_own: bool) -> F
+    ensures { result ≡ specs.less_own product is_own }
+{
+    product - if is_own { F::new(1.0) } else { F::new(0.0) }
+}
+
+/// The products of a direction with all, less 1 at its own place.
+fn overlaps(lines: &[Vec<F>], i: usize) -> Vec<F>
+    ensures { result ≡ specs.overlaps lines.now i }
+{
+    let products = product(lines, line(lines, i));
+    let mut out = Vec::with_capacity(lines.len());
+    let mut j = 0;
+    while j < lines.len() {
+        out.push(less_own(item(&products, j), i == j));
+        j += 1;
+    }
+    out
+}
+
+/// Whether the direction at a place is kept, 1 long, and square to the others.
+fn is_good(found: &Found, tolerance: F, bound: F, i: usize) -> bool
+    ensures { result ≡ specs.is_good tolerance bound found.now i }
+{
+    is_kept(found, bound, i) & is_flat(&overlaps(&found.lines, i), &constant(tolerance, found.lines.len()))
+}
+
+/// Whether the product only makes each direction longer, and all are 1 long and square to each other.
+fn is_sure(found: &Found, tolerance: F) -> bool
+    ensures { result ≡ specs.is_sure tolerance found.now }
+{
+    let bound = tolerance * item(&found.lengths, argmax(&found.lengths));
+    let mut i = 0;
+    while i < found.lines.len() {
+        if !is_good(found, tolerance, bound, i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The best directions, if they are sure. They are only made and looked at if the small matrix says that they are near.
+fn tried(basis: &Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, grade: F, by: &SpotDirections, threads: usize) -> Option<Found>
+    ensures { result ≡ specs.tried rows.now cols.now width grade by.now basis.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let turning = turned(&ribbon(&basis.heights, &basis.sides), basis.lines.len());
+    let places = greatest(&turning.lengths, by.count);
+    let last = basis.sides.len().saturating_sub(1);
+    let bound = F::new(0.5) * by.tolerance * item(&turning.lengths, argmax(&turning.lengths));
+    if !all_near(&turning.turns, &places, last, item(&basis.sides, last), bound) {
+        return None;
+    }
+    let found = found_by(rows, cols, grade, directions(&turning.turns, &places, &basis.lines, width), threads);
+    if is_sure(&found, by.tolerance) { Some(found) } else { None }
+}
+
+/// Adds lines until the directions are sure. There are none if a height isn't a number.
+fn settle(
+    start: Basis,
+    rows: &[Vec<Spot>],
+    cols: &[Vec<Spot>],
+    width: usize,
+    grade: F,
+    by: &SpotDirections,
+    threads: usize,
+) -> Option<Found>
+    ensures { result ≡ specs.settle rows.now cols.now width grade by.now by.now.rounds start }
+    ensures sure { (found : _) → result ≡ Some found → specs.Sure rows.now cols.now grade by.now.tolerance found }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut basis = start;
+    let mut left = by.rounds;
+    while 0 < left {
+        if let Some(found) = tried(&basis, rows, cols, width, grade, by, threads) {
+            return Some(found);
+        }
+        if !(F::new(0.0) <= sum(&basis.heights)) {
+            return None;
+        }
+        let size = basis.lines.len();
+        let more = lesser(size / 4 + 1, width.saturating_sub(size));
+        basis = lengthened(basis, rows, cols, width, grade, by.seed, more, threads);
+        left -= 1;
+    }
+    None
+}
+
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+{
+    if a < b { a } else { b }
+}
+
+fn all_ones(count: usize) -> Vec<F>
+    ensures { result ≡ specs.constant specs.one count }
+{
+    constant(F::new(1.0), count)
+}
+
+fn column_means(rows: &[Vec<Spot>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.column_means rows.now width }
+{
+    grown(F::new(1.0) / count(rows.len()), &gathered(rows, &all_ones(rows.len()), width))
+}
+
+fn column_squares(rows: &[Vec<Spot>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.column_squares rows.now width }
+{
+    let mut out = zeros(width);
+    add_all_squares(&mut out, &all_ones(rows.len()), rows);
+    out
+}
+
+/// The sum of the variances of all columns.
+fn total(rows: &[Vec<Spot>], means: &[F], width: usize) -> F
+    ensures { result ≡ specs.total rows.now means.now width }
+{
+    sum(&column_squares(rows, width)) / count(rows.len()) - dot(means, means)
+}
+
+fn variance_at(found: &Found, means: &[F], grade: F, size: F, i: usize) -> F
+    ensures { result ≡ specs.variance_at found.now means.now grade size i }
+{
+    let mean = dot(line(&found.lines, i), means);
+    item(&found.lengths, i) * (grade * grade) / size - mean * mean
+}
+
+fn variances(found: &Found, means: &[F], grade: F, size: F) -> Vec<F>
+    ensures { result ≡ specs.variances found.now means.now grade size }
+{
+    let mut out = Vec::with_capacity(found.lines.len());
+    let mut i = 0;
+    while i < found.lines.len() {
+        out.push(variance_at(found, means, grade, size, i));
+        i += 1;
+    }
+    out
+}
+
+/// The roots. Rounding can make a length of 0 a little less than that.
+fn roots(lengths: &[F], grade: F) -> Vec<F>
+    ensures { result ≡ map (specs.root grade) lengths.now }
+{
+    let mut out = Vec::with_capacity(lengths.len());
+    for &x in lengths {
+        out.push(if F::new(0.0) < x { x.sqrt() * grade } else { F::new(0.0) });
+    }
+    out
+}
+
+/// Lines through the row of zeros.
+fn through_zero(lines: Vec<Vec<F>>) -> Vec<Linear>
+    ensures { result ≡ map specs.through_zero_one lines }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for weights in lines {
+        out.push(Linear { weights, intercept: 0.0 });
+    }
+    out
+}
+
+/// The weights of all lines for a column.
+fn column_of(lines: &[Linear], at: usize) -> Vec<F>
+    ensures { result ≡ map (specs.weight_at at) lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(item(&line.weights, at));
+    }
+    out
+}
+
+fn turned_lines(lines: &[Linear], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.turned_lines lines.now width }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(column_of(lines, j));
+        j += 1;
+    }
+    out
+}
+
+/// How high each line is, by what it has without its intercept.
+fn raised(lines: &[Linear], sums: &[F]) -> Vec<F>
+    ensures { result ≡ specs.raised lines.now sums.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        out.push(lines[i].intercept + item(sums, i));
+        i += 1;
+    }
+    out
+}
+
+fn no_sums(lines: &[Linear]) -> Vec<F>
+    ensures { result ≡ map specs.no_sum lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for _line in lines {
+        out.push(F::new(0.0));
+    }
+    out
+}
+
+/// `heights` of a row, by the weights of all lines for each column, which stand together in memory.
+fn heights_by(lines: &[Linear], turned: &[Vec<F>], row: &[Spot]) -> Vec<F>
+    ensures { result ≡ specs.heights_by lines.now turned.now row.now }
+{
+    let mut sums = no_sums(lines);
+    for spot in row {
+        if spot.at < turned.len() {
+            add_scaled(&mut sums, spot.value, line(turned, spot.at));
+        } else {
+            add_scaled(&mut sums, spot.value, &column_of(lines, spot.at));
+        }
+    }
+    raised(lines, &sums)
+}
+
+fn heights_turned(lines: &[Linear], turned: &[Vec<F>], rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.heights_by lines.now turned.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(heights_by(lines, turned, row));
+    }
+    out
+}
+
+fn heights_each(lines: &[Linear], rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (heights lines.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(heights(lines, row));
+    }
+    out
+}
+
+/// `heights` of each row. For many rows it pays to turn the weights first.
+fn heights_here(lines: &[Linear], rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (heights lines.now) rows.now }
+{
+    if (rows.len() < 256) || lines.is_empty() {
+        return heights_each(lines, rows);
+    }
+    heights_turned(lines, &turned_lines(lines, lines[0].weights.len()), rows)
+}
+
+fn heights_on(lines: &[Linear], rows: &[Vec<Spot>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (heights lines.now) rows.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return heights_here(lines, rows);
+    }
+    let (front, back) = rows.split_at(rows.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || heights_here(lines, front),
+        move || total_if { 2 < this-call.lock_limit } { heights_on(lines, back, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+impl SpotDirections {
+    pub fn fit(&self, rows: &[Vec<Spot>], width: usize) -> Option<SpotProjection>
+        ensures { result ≡ specs.fit self.now rows.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.is_empty() {
+            return None;
+        }
+        let grade = grade(rows);
+        let cols = columns_of(rows, width);
+        let threads = lesser(self.threads, 1 + rows.len() / 2048);
+        let start = Basis { lines: Vec::new(), heights: Vec::new(), sides: Vec::new(), next: fresh(&[], width, self.seed) };
+        let first = lesser(self.count.saturating_mul(2).saturating_add(20), width);
+        let basis = lengthened(start, rows, &cols, width, grade, self.seed, first, threads);
+        match settle(basis, rows, &cols, width, grade, self, threads) {
+            None => None,
+            Some(found) => {
+                let means = column_means(rows, width);
+                let variances = variances(&found, &means, grade, count(rows.len()));
+                let (lengths, total) = (roots(&found.lengths, grade), total(rows, &means, width));
+                Some(SpotProjection { lines: through_zero(found.lines), lengths, variances, total, threads: self.threads })
+            }
+        }
+    }
+}
+
+impl Transform for SpotProjection {
+    type Input = Spot;
+    type Output = F;
+    ghost changed = { λ it row. specs.projected it row };
+    ghost new_width = { λ it _. length it.lines };
+
+    fn transform_all(&self, rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        heights_on(&self.lines, rows, lesser(self.threads, 1 + rows.len() / 256))
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.lines.len()
+    }
+}
+
+/// The classes have no say. This is so that a classifier can learn from the changed rows, by `guided::Guided`.
+impl GuidedTransformer for SpotDirections {
+    type Input = Spot;
+    type Target = usize;
+    type Output = F;
+    type Fitted = SpotProjection;
+
+    ghost guided = { λ it rows labels width. specs.fitted rows (specs.fit it rows width) };
+
+    fn fit_transform(&self, rows: &[Vec<Spot>], targets: &[usize], width: usize) -> Option<(SpotProjection, Vec<Vec<F>>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self.fit(rows, width) {
+            None => None,
+            Some(model) => {
+                let changed = model.transform_all(rows);
+                Some((model, changed))
+            }
+        }
+    }
+}

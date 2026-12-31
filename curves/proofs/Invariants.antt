@@ -1,0 +1,112 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.binning.specs use InOrder
+use Rattle.curves.crate.given as given
+use Rattle.curves.specs as specs
+from Rattle.math.specs use count, zero
+from Rattle.math.specs.Tables use over
+from RattleGenerated.Prelude use Some, length, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ℕ
+from native.List use get_elem?
+from std.List use map, ◌∷◌
+
+abbrev pub place {𝓁} : given.place-given {𝓁, _}
+place = record {
+  loop-i = λ now. (now.i ≤ length now.keys.now) × (InOrder now.keys.now → (j k : ℕ) → j < now.i → get_elem? now.keys.now j ≡ Some k → k < now.key);
+  loop-i-measure = λ now. length now.keys - now.i;
+}
+
+abbrev pub steps_of {𝓁} : given.steps_of-given {𝓁, _}
+steps_of = record { loop-key = λ now. now.steps ++ map (specs.step_of now.ups now.downs) now.key-iterator ≡ map (specs.step_of now.ups now.downs) now.keys }
+
+abbrev pub turned {𝓁} : given.turned-given {𝓁, _}
+turned = record {
+  loop-i = λ now. now.out ++ specs.backward now.steps.now now.i ≡ specs.turned now.steps.now;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub corners {𝓁} : given.corners-given {𝓁, _}
+corners = record {
+  loop-i = λ now. now.out ++ specs.kept (specs.is_corner now.steps.now) (specs.the_step now.steps.now) now.i (length now.steps.now - now.i) ≡ specs.corners now.steps.now;
+  loop-i-measure = λ now. length now.steps - now.i;
+}
+
+abbrev pub roc_curve {𝓁} : given.roc_curve-given {𝓁, _}
+roc_curve = record {
+  loop-step = λ now. now.out ++ map (specs.roc_point now.all) now.step-iterator ≡ specs.roc_point now.all specs.roc_start ∷ map (specs.roc_point now.all) now.steps;
+}
+
+abbrev pub precision_recall_curve {𝓁} : given.precision_recall_curve-given {𝓁, _}
+precision_recall_curve = record { loop-step = λ now. now.out ++ map (specs.point_of now.all.ups) now.step-iterator ≡ map (specs.point_of now.all.ups) now.all.steps }
+
+abbrev pub average_precision_score {𝓁} : given.average_precision_score-given {𝓁, _}
+average_precision_score = record { loop-step = λ now. specs.gained now.all.ups now.total now.before now.step-iterator ≡ specs.gained now.all.ups zero zero now.steps }
+
+abbrev pub best_threshold {𝓁} : given.best_threshold-given {𝓁, _}
+best_threshold = record { loop-step = λ now. now.worth ++ map (specs.worth_of now.all.ups now.beta) now.step-iterator ≡ map (specs.worth_of now.all.ups now.beta) now.all.steps }
+
+abbrev pub threshold_for_precision {𝓁} : given.threshold_for_precision-given {𝓁, _}
+threshold_for_precision = record { loop-step = λ now. specs.first_precise now.all.ups now.precision now.step-iterator ≡ specs.precise_in now.all now.precision }
+
+abbrev pub threshold_for_recall {𝓁} : given.threshold_for_recall-given {𝓁, _}
+threshold_for_recall = record { loop-step = λ now. specs.first_full now.all.ups now.recall now.step-iterator ≡ specs.first_full now.all.ups now.recall now.steps }
+
+abbrev pub at_least {𝓁} : given.at_least-given {𝓁, _}
+at_least = record { loop-x = λ now. now.out ++ map (specs.answer_at now.threshold) now.x-iterator ≡ map (specs.answer_at now.threshold) now.scores.now }
+
+abbrev pub even_bounds {𝓁} : given.even_bounds-given {𝓁, _}
+even_bounds = record {
+  loop-i = λ now. (1 ≤ now.i) × (now.out ++ over (specs.even_bound now.bins) now.i (now.bins - now.i) ≡ specs.even_bounds now.bins);
+  loop-i-measure = λ now. now.bins - now.i;
+}
+
+abbrev pub marked {𝓁} : given.marked-given {𝓁, _}
+marked = record { loop-label = λ now. now.out ++ map (specs.mark now.class) now.label-iterator ≡ map (specs.mark now.class) now.truth.now }
+
+abbrev pub floats {𝓁} : given.floats-given {𝓁, _}
+floats = record { loop-mark = λ now. now.out ++ map count now.mark-iterator ≡ map count now.marks.now }
+
+abbrev pub bins_of {𝓁} : given.bins_of-given {𝓁, _}
+bins_of = record { loop-x = λ now. now.out ++ map (specs.bin_of now.keys) now.x-iterator ≡ map (specs.bin_of now.keys) now.chances.now }
+
+abbrev pub calibration_curve {𝓁} : given.calibration_curve-given {𝓁, _}
+calibration_curve = record {
+  loop-i = λ now.
+    now.out ++ specs.kept (specs.has_some now.sizes) (specs.bin now.sizes now.sums now.ups) now.i (now.groups - now.i)
+      ≡ specs.kept (specs.has_some now.sizes) (specs.bin now.sizes now.sums now.ups) 0 now.groups;
+  loop-i-measure = λ now. now.groups - now.i;
+}
+
+abbrev pub miss {𝓁} : given.miss-given {𝓁, _}
+miss = record {
+  loop-other = λ now.
+    now.all ++ over (specs.gap_at now.chances.now now.class) now.other (length now.chances.now - now.other) ≡ over (specs.gap_at now.chances.now now.class) 0 (length now.chances.now);
+  loop-other-measure = λ now. length now.chances - now.other;
+}
+
+abbrev pub full_brier_score_loss {𝓁} : given.full_brier_score_loss-given {𝓁, _}
+full_brier_score_loss = record {
+  loop-i = λ now.
+    now.all ++ over (specs.miss_of now.truth.now now.chances.now) now.i (length now.truth.now - now.i) ≡ over (specs.miss_of now.truth.now now.chances.now) 0 (length now.truth.now);
+  loop-i-measure = λ now. length now.truth - now.i;
+}
+
+abbrev pub rank {𝓁} : given.rank-given {𝓁, _}
+rank = record {
+  loop-x = λ now.
+    (now.other + length now.x-iterator ≡ length now.chances.now) × (now.ahead ≤ now.other)
+    × (now.ahead + specs.rank now.own now.class now.other now.x-iterator ≡ specs.rank now.own now.class 0 now.chances.now);
+}
+
+abbrev pub top_k_accuracy_score {𝓁} : given.top_k_accuracy_score-given {𝓁, _}
+top_k_accuracy_score = record {
+  loop-i = λ now.
+    now.all ++ over (specs.among now.truth.now now.chances.now now.k) now.i (length now.truth.now - now.i) ≡ over (specs.among now.truth.now now.chances.now now.k) 0 (length now.truth.now);
+  loop-i-measure = λ now. length now.truth - now.i;
+}
+
+abbrev pub macro_roc_auc_score {𝓁} : given.macro_roc_auc_score-given {𝓁, _}
+macro_roc_auc_score = record {
+  loop-class = λ now. now.all ++ over (specs.area_of now.truth.now now.chances.now) now.class (now.classes - now.class) ≡ over (specs.area_of now.truth.now now.chances.now) 0 now.classes;
+  loop-class-measure = λ now. now.classes - now.class;
+}

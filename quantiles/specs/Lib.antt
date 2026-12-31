@@ -1,0 +1,298 @@
+-- Lines that a given share of the targets lies below.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use add_scaled, inverse, is_flat, line, plus, product, times, zeros
+from Rattle.batches.specs use add_products, all_products, block_count, sums_along
+pub from Rattle.core.specs.Numbers.F64 use abs
+pub from Rattle.linear.specs use constant, prediction
+from Rattle.linear.specs use front, grown, lines, scores
+pub from Rattle.math.specs use one
+from Rattle.math.specs use count, dot, item, part, sum, two, zero
+from Rattle.math.specs.Tables use table
+from Rattle.neighbors.specs use items_at
+from Rattle.quantiles.types use Bounds, Frame, Place, QuantileLine, QuantileRegressor, Rooms
+pub from Rattle.weighing.specs use usable
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ◌≡◌
+
+abbrev pub minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+-- ---- Lists of numbers
+
+abbrev pub less_at : (xs ys : List Float) → ℕ → Float
+less_at xs ys i = sub binary64 (item i xs) (item i ys)
+
+abbrev pub less : (xs ys : List Float) → List Float
+less xs ys = table (less_at xs ys) (length xs)
+
+abbrev pub sizes : List Float → List Float
+sizes xs = map abs xs
+
+abbrev pub least : Float → List Float → Float
+least best [] = best
+least best (x ∷ xs) = least (cond (lt x best) x best) xs
+
+-- ---- The rows
+
+abbrev pub heights : Frame → (rows : List (List Float)) → (weights : List Float) → List Float
+heights frame rows weights = scores rows weights frame.width ++ front weights frame.more
+
+abbrev pub balance_to : Frame → (rows : List (List Float)) → (pulls : List Float) → ℕ → List Float
+balance_to frame rows pulls end = plus (sums_along rows frame.width (part 0 (length rows) pulls)) (part (length rows) end pulls)
+
+abbrev pub balance : Frame → (rows : List (List Float)) → (pulls : List Float) → List Float
+balance frame rows pulls = balance_to frame rows pulls ((length rows + frame.more) % 18446744073709551616)
+
+abbrev pub products_in : (rows : List (List Float)) → (width : ℕ) → (factors : List Float) → (start end : ℕ) → List (List Float)
+products_in rows width factors start end = all_products (part start end rows) width (part start end factors)
+
+abbrev pub products_from : (rows : List (List Float)) → (width : ℕ) → (factors : List Float) → (start : ℕ) → List (List Float)
+products_from rows width factors start = products_in rows width factors start ((start + 256) % 18446744073709551616)
+
+abbrev pub products_at : (rows : List (List Float)) → (width : ℕ) → (factors : List Float) → ℕ → List (List Float)
+products_at rows width factors b = products_from rows width factors (b * 256 % 18446744073709551616)
+
+abbrev pub firm_at : (products : List (List Float)) → (factors : List Float) → ℕ → Float
+firm_at products factors j =
+  add binary64 (item j factors) (add binary64 (mul binary64 (item j (line j products)) (fin false 4951760157141521 (negsuc 91))) (fin false 6032057205060441 (negsuc 1048)))
+
+abbrev pub firm : (products : List (List Float)) → (factors : List Float) → List Float
+firm products factors = table (firm_at products factors) (length products)
+
+abbrev pub firm_inverse : (products : List (List Float)) → (factors : List Float) → List (List Float)
+firm_inverse products factors = inverse products (firm products factors)
+
+abbrev pub inverse_of : Frame → (rows : List (List Float)) → (factors : List Float) → (size : ℕ) → List (List Float)
+inverse_of frame rows factors size =
+  firm_inverse
+    (add_products (lines size size) (table (products_at rows frame.width (part 0 (length rows) factors)) (block_count (length rows))))
+    (part (length rows) ((length rows + frame.more) % 18446744073709551616) factors)
+
+abbrev pub inverse_by : Frame → (rows : List (List Float)) → (factors : List Float) → List (List Float)
+inverse_by frame rows factors = inverse_of frame rows factors ((frame.width + 1) % 18446744073709551616)
+
+-- ---- One round
+
+abbrev pub factor_at : (above below ups downs : List Float) → ℕ → Float
+factor_at above below ups downs i =
+  div binary64 one (add binary64 (div binary64 (item i above) (item i ups)) (div binary64 (item i below) (item i downs)))
+
+abbrev pub factors : (above below ups downs : List Float) → List Float
+factors above below ups downs = table (factor_at above below ups downs) (length ups)
+
+abbrev pub gaps_at : Frame → (rows : List (List Float)) → (weights : List Float) → List Float
+gaps_at frame rows weights = less frame.targets (heights frame rows weights)
+
+abbrev pub rooms_by : Frame → (rows : List (List Float)) → Place → (factors : List Float) → Rooms
+rooms_by frame rows place factors = record { gaps = gaps_at frame rows place.weights; factors = factors; inverse = inverse_by frame rows factors }
+
+abbrev pub rooms : Frame → (rows : List (List Float)) → Place → Rooms
+rooms frame rows place = rooms_by frame rows place (factors place.above place.below place.ups place.downs)
+
+abbrev pub aim : (goal : Float) → (cross rooms : List Float) → ℕ → Float
+aim goal cross rooms i = div binary64 (sub binary64 goal (item i cross)) (item i rooms)
+
+abbrev pub aims : (goal : Float) → (cross rooms : List Float) → List Float
+aims goal cross rooms = table (aim goal cross rooms) (length rooms)
+
+abbrev pub turn : (aims distances rooms steps : List Float) → ℕ → Float
+turn aims distances rooms steps i =
+  add binary64 (sub binary64 (item i aims) (item i distances)) (mul binary64 (div binary64 (item i distances) (item i rooms)) (item i steps))
+
+abbrev pub turns : (aims distances rooms steps : List Float) → List Float
+turns aims distances rooms steps = table (turn aims distances rooms steps) (length aims)
+
+abbrev pub direction_with : Place → (high low weights pulls : List Float) → Place
+direction_with place high low weights pulls = record {
+  weights = weights; pulls = pulls; ups = grown minus_one pulls; downs = pulls;
+  above = turns high place.above place.ups pulls;
+  below = turns low place.below place.downs (grown minus_one pulls);
+}
+
+abbrev pub direction_by : Frame → (rows : List (List Float)) → Place → Rooms → (high low missing weights : List Float) → Place
+direction_by frame rows place rooms high low missing weights =
+  direction_with place high low weights (times (less missing (heights frame rows weights)) rooms.factors)
+
+abbrev pub direction_from : Frame → (rows : List (List Float)) → Place → Rooms → (high low missing : List Float) → Place
+direction_from frame rows place rooms high low missing =
+  direction_by frame rows place rooms high low missing (product rooms.inverse (balance frame rows (plus place.pulls (times missing rooms.factors))))
+
+abbrev pub direction_to : Frame → (rows : List (List Float)) → Place → Rooms → (high low : List Float) → Place
+direction_to frame rows place rooms high low = direction_from frame rows place rooms high low (plus (less rooms.gaps high) low)
+
+abbrev pub direction : Frame → (rows : List (List Float)) → Place → Rooms → (goal : Float) → (over under : List Float) → Place
+direction frame rows place rooms goal over under = direction_to frame rows place rooms (aims goal over place.ups) (aims goal under place.downs)
+
+abbrev pub limit_by : (x step : Float) → Float
+limit_by x step = cond (lt step zero) (mul binary64 (fin false 4501347827556811 (negsuc 51)) (div binary64 x (sub binary64 zero step))) one
+
+abbrev pub limit_at : (xs steps : List Float) → ℕ → Float
+limit_at xs steps i = limit_by (item i xs) (item i steps)
+
+abbrev pub limits : (xs steps : List Float) → List Float
+limits xs steps = table (limit_at xs steps) (length xs)
+
+abbrev pub reach : (xs steps ys others : List Float) → Float
+reach xs steps ys others = least (least one (limits xs steps)) (limits ys others)
+
+abbrev pub held : (low high x : Float) → Float
+held low high x = cond (lt high x) high (cond (lt x low) low x)
+
+abbrev pub held_at : Frame → (pulls : List Float) → ℕ → Float
+held_at frame pulls i = held (item i frame.lows) (item i frame.highs) (item i pulls)
+
+abbrev pub within : Frame → (pulls : List Float) → List Float
+within frame pulls = table (held_at frame pulls) (length pulls)
+
+abbrev pub moved : Frame → (place step : Place) → (pulling moving : Float) → Place
+moved frame place step pulling moving = record {
+  weights = add_scaled place.weights moving step.weights;
+  pulls = within frame (add_scaled place.pulls pulling step.pulls);
+  ups = add_scaled place.ups pulling step.ups;
+  downs = add_scaled place.downs pulling step.downs;
+  above = add_scaled place.above moving step.above;
+  below = add_scaled place.below moving step.below;
+}
+
+abbrev pub followed_step : Frame → (place step : Place) → Place
+followed_step frame place step =
+  moved frame place step (reach place.ups step.ups place.downs step.downs) (reach place.above step.above place.below step.below)
+
+abbrev pub slack : Place → Float
+slack place = add binary64 (dot place.above place.ups) (dot place.below place.downs)
+
+abbrev pub goal_by : (share before : Float) → ℕ → Float
+goal_by share before size =
+  div binary64 (mul binary64 (mul binary64 (mul binary64 share share) share) before) (mul binary64 two (count size))
+
+abbrev pub goal_for : (left before : Float) → ℕ → Float
+goal_for left before size = goal_by (div binary64 left before) before size
+
+abbrev pub advanced_by : Frame → (rows : List (List Float)) → Place → Rooms → (first : Place) → Place
+advanced_by frame rows place rooms first = followed_step frame place
+  (direction frame rows place rooms (goal_for (slack (followed_step frame place first)) (slack place) (length place.pulls))
+    (times first.above first.ups) (times first.below first.downs))
+
+abbrev pub advanced_from : Frame → (rows : List (List Float)) → Place → Rooms → Place
+advanced_from frame rows place rooms = advanced_by frame rows place rooms
+  (direction frame rows place rooms zero (zeros (length place.pulls)) (zeros (length place.pulls)))
+
+abbrev pub advanced : Frame → (rows : List (List Float)) → Place → Place
+advanced frame rows place = advanced_from frame rows place (rooms frame rows place)
+
+-- ---- The proof that a line is good
+
+abbrev pub cost_by : (high low gap : Float) → Float
+cost_by high low gap = cond (lt zero gap) (mul binary64 high gap) (mul binary64 low gap)
+
+abbrev pub cost_at : Frame → (gaps : List Float) → ℕ → Float
+cost_at frame gaps i = cost_by (item i frame.highs) (item i frame.lows) (item i gaps)
+
+abbrev pub costs : Frame → (gaps : List Float) → List Float
+costs frame gaps = table (cost_at frame gaps) (length gaps)
+
+abbrev pub loss : Frame → (rows : List (List Float)) → (weights : List Float) → Float
+loss frame rows weights = sum (costs frame (gaps_at frame rows weights))
+
+abbrev pub all_possible : Frame → (pulls : List Float) → Bool
+all_possible frame pulls = le zero (least zero (less frame.highs pulls)) && le zero (least zero (less pulls frame.lows))
+
+abbrev pub worth : Frame → (rows : List (List Float)) → (weights pulls : List Float) → Float
+worth frame rows weights pulls = sub binary64 (dot pulls frame.targets) (dot (sizes (balance frame rows pulls)) (sizes weights))
+
+abbrev pub doubt : Frame → (rows : List (List Float)) → (weights pulls : List Float) → Float
+doubt frame rows weights pulls = sub binary64 (loss frame rows weights) (worth frame rows weights pulls)
+
+abbrev pub bounds : Frame → (rows : List (List Float)) → (weights : List Float) → (tolerance : Float) → Bounds
+bounds frame rows weights tolerance = record {
+  doubt = mul binary64 tolerance (loss frame rows weights);
+  balance = grown tolerance (sums_along (map sizes rows) frame.width (part 0 (length rows) (less frame.highs frame.lows)));
+}
+
+abbrev pub is_sure : Frame → (rows : List (List Float)) → Bounds → Place → Bool
+is_sure frame rows bounds place =
+  (le (doubt frame rows place.weights place.pulls) bounds.doubt && all_possible frame place.pulls)
+    && is_flat (balance frame rows place.pulls) bounds.balance
+
+-- The certificate: by the rows and the pulls themselves, no line can be better by more than the bounds allow.
+abbrev pub Sure : Frame → (rows : List (List Float)) → Bounds → Place → Type 0
+Sure frame rows bounds place = is_sure frame rows bounds place ≡ true
+
+abbrev pub settle : Frame → (rows : List (List Float)) → Bounds → (rounds : ℕ) → Place → Option Place
+settle frame rows bounds none place = nothing
+settle frame rows bounds (suc left) place =
+  cond (is_sure frame rows bounds place) (some place) (settle frame rows bounds left (advanced frame rows place))
+
+-- ---- The model
+
+abbrev pub places : ℕ → (shares : List Float) → List ℕ
+places i [] = []
+places i (share ∷ shares) = cond (lt zero share) (i ∷ places ((i + 1) % 18446744073709551616) shares) (places ((i + 1) % 18446744073709551616) shares)
+
+abbrev pub line_at : (rows : List (List Float)) → ℕ → List Float
+line_at rows i = line i rows
+
+abbrev pub above : (more x : Float) → Float
+above more x = cond (lt zero x) (add binary64 x more) more
+
+abbrev pub start_by : Frame → (weights gaps : List Float) → (more : Float) → Place
+start_by frame weights gaps more = record {
+  weights = weights; pulls = zeros (length gaps); ups = frame.highs; downs = grown minus_one frame.lows;
+  above = map (above more) gaps; below = map (above more) (grown minus_one gaps);
+}
+
+abbrev pub start_from : Frame → (weights gaps : List Float) → (size : ℕ) → Place
+start_from frame weights gaps size = start_by frame weights gaps (div binary64 (sum (sizes gaps)) (count size))
+
+abbrev pub start : Frame → (rows : List (List Float)) → (mean : Float) → Place
+start frame rows mean = start_from frame (constant zero frame.width ++ [ mean ]) (gaps_at frame rows (constant zero frame.width ++ [ mean ])) (length rows)
+
+abbrev pub work_threads : (threads size : ℕ) → ℕ
+work_threads threads size = cond (ltb (1 + size / 2048) threads) (1 + size / 2048) threads
+
+abbrev pub frame_by : QuantileRegressor → (targets shares : List Float) → (width : ℕ) → (cost : Float) → (more : ℕ) → Frame
+frame_by it targets shares width cost more = record {
+  width = width; more = more;
+  targets = targets ++ zeros more;
+  lows = grown (sub binary64 it.quantile one) shares ++ constant (sub binary64 zero cost) more;
+  highs = grown it.quantile shares ++ constant cost more;
+  threads = work_threads it.threads (length targets);
+}
+
+abbrev pub frame_from : QuantileRegressor → (targets shares : List Float) → (width : ℕ) → (cost : Float) → Frame
+frame_from it targets shares width cost = frame_by it targets shares width cost (cond (eq cost zero) 0 width)
+
+abbrev pub frame : QuantileRegressor → (targets shares : List Float) → (width : ℕ) → Frame
+frame it targets shares width = frame_from it targets shares width (mul binary64 it.alpha (sum shares))
+
+abbrev pub model_of : ℕ → Option Place → Option QuantileLine
+model_of width nothing = nothing
+model_of width (some found) = some (record { line = record { weights = front found.weights width; intercept = item width found.weights } })
+
+abbrev pub fit_from : QuantileRegressor → Frame → (rows : List (List Float)) → ℕ → (first : Place) → Option QuantileLine
+fit_from it frame rows width first =
+  model_of width (settle frame rows (bounds frame rows first.weights it.tolerance) it.rounds first)
+
+abbrev pub mean_by : (shares targets : List Float) → Float
+mean_by shares targets = div binary64 (dot shares targets) (sum shares)
+
+abbrev pub fit_all : QuantileRegressor → (rows : List (List Float)) → (targets shares : List Float) → ℕ → Option QuantileLine
+fit_all it rows targets shares width =
+  fit_from it (frame it targets shares width) rows width (start (frame it targets shares width) rows (mean_by shares targets))
+
+abbrev pub fit_at : QuantileRegressor → (rows : List (List Float)) → (targets shares : List Float) → ℕ → List ℕ → Option QuantileLine
+fit_at it rows targets shares width places = cond (eqb (length places) (length rows)) (fit_all it rows targets shares width)
+  (fit_all it (map (line_at rows) places) (items_at targets places) (items_at shares places) width)
+
+abbrev pub fit_by : QuantileRegressor → (rows : List (List Float)) → (targets shares : List Float) → ℕ → Option QuantileLine
+fit_by it rows targets shares width =
+  cond (eqb (length targets) (length rows)) (fit_at it rows targets shares width (places 0 shares)) nothing

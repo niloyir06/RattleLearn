@@ -1,0 +1,201 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.machines.crate.needs use
+    members-loop-i-preserved-goal, spread-loop-k-init-goal, spread-loop-k-preserved-goal, fit_pair-returns-goal, pair_at-returns-goal,
+    fit_numbers-returns-goal, add_at-returns-goal, votes-loop-p-preserved-goal, leanings-loop-p-preserved-goal, heights-loop-i-preserved-goal,
+    impl-Estimator-for-SVR-fit-returns-goal, impl-Weighted-for-SVR-fit_weighted-returns-goal
+use Rattle.machines.specs as specs
+from Rattle.algebra.specs use zeros
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.kernels.specs use fronts, own
+from Rattle.linear.specs use constant, grown, lowered, minus_one
+from Rattle.machines.specs.Rounds use label_found, leanings_next, members_no, members_yes, pair_found, pair_past, set_past, spread_next, votes_next
+from Rattle.math.specs use item, one, zero
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use length-over, table_push
+from Rattle.neighbors.specs use items_at, label_at
+from Rattle.supports.specs use load, problem, solve
+from Rattle.supports.types use Solved
+from Rattle.weighing.specs use usable
+from RattleGenerated.Prelude use List, [], None, Option, Some, cond, inl, inr, length, ℕ, ◌∷◌, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64
+from native.List use length-set, set
+from std.Path use ap, subst, sym, ◌∙◌
+from std.List use append-nil, append_assoc, map
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub members-loop-i-preserved {𝓁} : members-loop-i-preserved-goal {𝓁}
+members-loop-i-preserved known =
+  let labels = known.args.labels.now in
+  let a = known.args.a in
+  let b = known.args.b in
+  let i = known.loop-i.i in
+  let inside : i < length labels = omega only (known.loop-i-test.is, known.len.ensures.value) in
+  let test_is : known.is_member.result ≡ specs.is_member a b (label_at i labels) =
+    known.is_member.ensures.value ∙ ap (specs.is_member a b) (label_found labels i known.element-labels.is) in
+  elim known.if-is_member.branch [
+      inl way ↦
+        members_yes a b labels known.loop-i.out known.if-is_member.out i known.i.result (length labels) inside known.i.is (sym test_is ∙ way.if-is_member.is)
+            (way.out-is ∙ way.push.ensures.value)
+          ∙ known.loop-i.invariant
+    | inr way ↦
+        ap (λ out. out ++ specs.members_from a b labels known.i.result (length labels - known.i.result)) way.out-is
+          ∙ members_no a b labels known.loop-i.out i known.i.result (length labels) inside known.i.is (sym test_is ∙ way.if-is_member.is)
+          ∙ known.loop-i.invariant
+    ]
+
+pub spread-loop-k-init {𝓁} : spread-loop-k-init-goal {𝓁}
+spread-loop-k-init known =
+  let start = known.zeros-out.ensures.value in
+  (ap length start ∙ length-over (λ _. zero) 0 known.args.size, ap (λ out. specs.spread_from known.args.places.now known.args.xs.now out 0 (length known.args.places.now - 0)) start
+    ∙ ap (specs.spread_from known.args.places.now known.args.xs.now (zeros known.args.size) 0) (let whole : length known.args.places.now - 0 ≡ length known.args.places.now = omega in whole))
+
+pub spread-loop-k-preserved {𝓁} : spread-loop-k-preserved-goal {𝓁}
+spread-loop-k-preserved known =
+  let places = known.args.places.now in
+  let xs = known.args.xs.now in
+  let out : List Float = known.loop-k.out in
+  let k = known.loop-k.k in
+  let was = known.loop-k.invariant in
+  let inside : k < length places = omega only (known.loop-k-test.is, known.len.ensures.value) in
+  let place_is : known.element-places.value ≡ label_at k places = label_found places k known.element-places.is in
+  let new_is : known.if-place-size.out ≡ set out (label_at k places) (item k xs) = elim known.if-place-size.branch [
+      inl way ↦
+        way.out-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value
+          ∙ (λ i. set (way.deref_mut.ensures.before i) (place_is i) (way.item-deref_mut.ensures.value i))
+    | inr way ↦
+        way.out-is ∙ sym (set_past out (label_at k places) (item k xs) (subst (λ place. length out ≤ place) place_is (omega only (way.if-place-size.is, was.0))))
+    ] in
+  (ap length new_is ∙ length-set out (label_at k places) (item k xs) ∙ was.0,
+   spread_next places xs out known.if-place-size.out k known.k.result (length places) inside known.k.is new_is ∙ was.1)
+
+pub fit_pair-returns {𝓁} : fit_pair-returns-goal {𝓁}
+fit_pair-returns known =
+  let plan = known.args.plan.now in
+  let rows = known.args.rows.now in
+  let owns = known.args.own.now in
+  let labels = known.args.labels.now in
+  let caps = known.args.caps.now in
+  let b = known.args.b in
+  let places = specs.members known.args.a b labels in
+  let places_are : known.members-places.result ≡ places = known.members-places.ensures.value in
+  let problem_is = known.problem.ensures.value
+    ∙ (λ k. problem plan.kernel
+        (record { now = (known.deref-6.ensures.value ∙ known.rows_at-some.ensures.value ∙ ap (specs.rows_at rows) (known.deref.ensures.value ∙ places_are)) k })
+        (record { now = (known.deref-7.ensures.value ∙ known.items_at-some_own.ensures.value ∙ ap (items_at owns) (known.deref-2.ensures.value ∙ places_are)) k })
+        ((known.sided-lows.ensures.value ∙ (λ k. specs.sided labels b one (known.new.ensures.value k) ((known.deref-4.ensures.value ∙ places_are) k))) k)
+        ((known.sided-highs.ensures.value ∙ (λ k. specs.sided labels b (known.new-2.ensures.value k) minus_one ((known.deref-5.ensures.value ∙ places_are) k))) k)
+        (record { now = (known.deref-8.ensures.value ∙ known.items_at-some_caps.ensures.value ∙ ap (items_at caps) (known.deref-3.ensures.value ∙ places_are)) k })
+        plan.tolerance) in
+  let solved_is = known.solve.ensures.value ∙ ap (λ problem. solve problem plan.rounds) problem_is in
+  elim known.match-solve.branch [
+      inl way ↦ way.value-is ∙ sym (ap (specs.put_back places (length labels)) (sym solved_is ∙ way.in-None.is))
+    | inr way ↦
+        way.value-is
+          ∙ (λ k. Some (record {
+              betas = (way.spread.ensures.value ∙ (λ k. specs.spread ((way.deref-in-Some.ensures.value ∙ places_are) k) (way.deref-in-Some-2.ensures.value k) (way.len.ensures.value k))) k;
+              base = way.in-Some.field-0.base }))
+          ∙ sym (ap (specs.put_back places (length labels)) (sym solved_is ∙ way.in-Some.is))
+    ]
+
+pub pair_at-returns {𝓁} : pair_at-returns-goal {𝓁}
+pair_at-returns known = elim known.if-p-len.branch [
+      inl way ↦ way.value-is ∙ pair_found known.args.pairs.now known.args.p way.element-pairs.is
+    | inr way ↦ way.value-is ∙ sym (pair_past known.args.pairs.now known.args.p (omega only (way.if-p-len.is, known.len.ensures.value)))
+    ]
+
+pub fit_numbers-returns {𝓁} : fit_numbers-returns-goal {𝓁}
+fit_numbers-returns known =
+  let plan = known.args.plan.now in
+  let rows = fronts known.args.width known.args.rows.now in
+  let targets = known.args.targets.now in
+  let rows_are : known.fronts-rows.result ≡ rows = known.fronts-rows.ensures.value in
+  let owns_are : known.owns-own.result ≡ map own rows = known.owns-own.ensures.value ∙ ap (map own) (known.deref.ensures.value ∙ rows_are) in
+  let problem_is = known.problem.ensures.value
+    ∙ (λ k. problem plan.kernel (record { now = (known.deref-2.ensures.value ∙ rows_are) k }) (record { now = (known.deref-3.ensures.value ∙ owns_are) k })
+        (known.lowered-lows.ensures.value k)
+        ((known.lowered-highs.ensures.value ∙ ap (λ x. lowered targets (sub binary64 x known.args.epsilon)) known.new-2.ensures.value) k)
+        known.args.caps plan.tolerance) in
+  let solved_is = known.solve.ensures.value ∙ ap (λ problem. solve problem plan.rounds) problem_is in
+  let asked = specs.fit_wide plan rows targets known.args.width known.args.epsilon known.args.caps.now in
+  let kept = λ (solved : Option Solved). specs.assemble plan.kernel known.args.width rows (map own rows) (length rows) (specs.alone solved) in
+  (elim known.match-solve.branch [
+      inl way ↦ way.value-is ∙ sym (ap kept (sym solved_is ∙ way.in-None.is))
+    | inr way ↦ way.value-is ∙ ap Some (way.assembled.ensures.value
+          ∙ (λ k. specs.assembled plan.kernel known.args.width ((way.deref-in-Some.ensures.value ∙ rows_are) k) ((way.deref-in-Some-2.ensures.value ∙ owns_are) k)
+              ((way.deref-in-Some-3.ensures.value ∙ way.push.ensures.value ∙ ap (λ found. found ++ [ way.in-Some.field-0 ]) way.new-found.ensures.value) k)
+              ((way.len-size.ensures.value ∙ ap length rows_are) k))) ∙ sym (ap kept (sym solved_is ∙ way.in-Some.is))
+    ])
+    ∙ sym (ap (λ test. cond test asked None) (sym (λ k. lt (known.load.ensures.value k) (known.new.ensures.value k)) ∙ known.if-not-load-new.is))
+
+pub add_at-returns {𝓁} : add_at-returns-goal {𝓁}
+add_at-returns known = 
+  let sum_is : known.sum.result ≡ add binary64 (item known.args.i known.args.xs.old) known.args.x = known.sum.is ∙ ap (λ x. add binary64 x known.args.x) known.item.ensures.value in
+  known.end-xs ∙ elim known.if-i-len.branch [
+      inl way ↦ way.xs-is ∙ ap (set known.args.xs.old known.args.i) sum_is
+    | inr way ↦ way.xs-is ∙ sym (set_past known.args.xs.old known.args.i _ (omega only (way.if-i-len.is, known.len.ensures.value)))
+    ]
+
+pub votes-loop-p-preserved {𝓁} : votes-loop-p-preserved-goal {𝓁}
+votes-loop-p-preserved known =
+  let decisions = known.args.decisions.now in
+  let pairs = known.args.pairs.now in
+  let p = known.loop-p.p in
+  let inside : p < length pairs = omega only (known.loop-p-test.is, known.len.ensures.value) in
+  let pair_is : known.element-pairs.value ≡ specs.pair_at p pairs = pair_found pairs p known.element-pairs.is in
+  let winner_is : known.if-item-lt0.value ≡ specs.winner (item p decisions) (specs.pair_at p pairs) = elim known.if-item-lt0.branch [
+      inl way ↦
+        way.value-is ∙ ap (λ pair. pair.0) pair_is
+          ∙ sym (ap (λ test. cond test (specs.pair_at p pairs).0 (specs.pair_at p pairs).1) (ap (λ x. lt x zero) (sym known.item.ensures.value) ∙ way.if-item-lt0.is))
+    | inr way ↦
+        way.value-is ∙ ap (λ pair. pair.1) pair_is
+          ∙ sym (ap (λ test. cond test (specs.pair_at p pairs).0 (specs.pair_at p pairs).1) (ap (λ x. lt x zero) (sym known.item.ensures.value) ∙ way.if-item-lt0.is))
+    ] in
+  votes_next decisions pairs known.loop-p.out known.borrow-deref_mut.new p known.p.result (length pairs) inside known.p.is
+      (sym known.deref_mut.ensures.after ∙ known.add_at.ensures.value
+        ∙ (λ k. specs.add_at (known.deref_mut.ensures.before k) (winner_is k) (known.new.ensures.value k)))
+    ∙ known.loop-p.invariant
+
+pub leanings-loop-p-preserved {𝓁} : leanings-loop-p-preserved-goal {𝓁}
+leanings-loop-p-preserved known =
+  let decisions = known.args.decisions.now in
+  let pairs = known.args.pairs.now in
+  let out : List Float = known.loop-p.out in
+  let p = known.loop-p.p in
+  let inside : p < length pairs = omega only (known.loop-p-test.is, known.len.ensures.value) in
+  let pair_is : known.element-pairs.value ≡ specs.pair_at p pairs = pair_found pairs p known.element-pairs.is in
+  let first : known.borrow-deref_mut.new ≡ specs.add_at out (specs.pair_at p pairs).0 (sub binary64 zero (item p decisions)) =
+    sym known.deref_mut.ensures.after ∙ known.add_at.ensures.value
+      ∙ (λ k. specs.add_at (known.deref_mut.ensures.before k) (pair_is k).0 (sub binary64 (known.new.ensures.value k) (known.item.ensures.value k))) in
+  leanings_next decisions pairs out known.borrow-deref_mut-2.new p known.p.result (length pairs) inside known.p.is
+      (sym known.deref_mut-2.ensures.after ∙ known.add_at-2.ensures.value
+        ∙ (λ k. specs.add_at ((known.deref_mut-2.ensures.before ∙ first) k) (pair_is k).1 (known.item-2.ensures.value k)))
+    ∙ known.loop-p.invariant
+
+pub heights-loop-i-preserved {𝓁} : heights-loop-i-preserved-goal {𝓁}
+heights-loop-i-preserved known =
+  let votes : List Float = known.args.votes.now in
+  let i = known.loop-i.i in
+  let inside : i < length votes = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  table_push (specs.height_at votes known.args.leanings.now) known.loop-i.out known.borrow-push.new i known.i.result (length votes) _ inside known.i.is known.push.ensures.value
+    (λ k. add binary64 (item_found votes i known.element-votes.is k)
+        (div binary64 (known.item-leaning.ensures.value k)
+          (mul binary64 (known.new.ensures.value k) (add binary64 ((known.abs.ensures.value ∙ ap abs known.item-leaning.ensures.value) k) (known.new-2.ensures.value k))))) known.loop-i.invariant
+
+pub impl-Estimator-for-SVR-fit-returns {𝓁} : impl-Estimator-for-SVR-fit-returns-goal {𝓁}
+impl-Estimator-for-SVR-fit-returns known =
+  known.fit_by.ensures.value ∙ ap (λ caps. specs.curve known.args.self.now caps known.args.rows.now known.args.targets.now known.args.width)
+    (known.deref.ensures.value ∙ known.constant.ensures.value ∙ ap (constant known.args.self.now.c) known.len.ensures.value)
+
+pub impl-Weighted-for-SVR-fit_weighted-returns {𝓁} : impl-Weighted-for-SVR-fit_weighted-returns-goal {𝓁}
+impl-Weighted-for-SVR-fit_weighted-returns known =
+  known.fit_by.ensures.value ∙ ap (λ caps. specs.curve known.args.self.now caps known.args.rows.now known.args.targets.now known.args.width)
+      (known.deref.ensures.value ∙ known.grown.ensures.value)
+    ∙ ap (λ test. cond test (specs.curve known.args.self.now (grown known.args.self.now.c known.args.weights.now) known.args.rows.now known.args.targets.now known.args.width) None)
+        (sym (ap (usable known.args.weights.now) (sym known.len.ensures.value) ∙ sym known.usable.ensures.value ∙ known.if-not-usable.is))
+

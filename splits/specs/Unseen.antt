@@ -1,0 +1,90 @@
+-- No row is on both sides of a split, so what the test rows hold can't change what is learned.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.math.specs.Tables use over
+from Rattle.selection.specs use is_wanted, picked
+from Rattle.splits.specs use gathered, if_any, range, split_on, start_of, taught, time_split
+from Rattle.splits.types use Split, Times
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Among : ℕ → List ℕ → Type 0
+Among i [] = ⊥
+Among i (x ∷ xs) = (i ≡ x) ⊎ Among i xs
+
+-- A split without a row on both sides.
+abbrev pub Apart : Split → Type 0
+Apart split = (i : ℕ) → Among i split.train → Among i split.test → ⊥
+
+-- Two tables that agree in all rows that aren't among the test rows. Whether one of them has more rows than the other doesn't matter either.
+abbrev pub AgreeBut : {A : Type 0} → (test : List ℕ) → (xs ys : List A) → Type 0
+AgreeBut test xs ys = (i : ℕ) → (Among i test → ⊥) → get_elem? xs i ≡ get_elem? ys i
+
+gathered_same : {A : Type 0} (test train : List ℕ) (xs ys : List A) → AgreeBut test xs ys → ((i : ℕ) → Among i train → Among i test → ⊥) →
+  gathered xs train ≡ gathered ys train
+gathered_same test [] xs ys agree apart = refl
+gathered_same test (place ∷ train) xs ys agree apart =
+  λ k. if_any (agree place (apart place (inl refl)) k) ++ gathered_same test train xs ys agree (λ i among. apart i (inr among)) k
+
+-- So whatever is learned from one side is the same for any two tables that differ only in the test rows.
+pub unseen : {Item Target M : Type 0} (learned : List (List Item) → List Target → ℕ → Option M) (width : ℕ) (split : Split) → Apart split →
+  (rows other_rows : List (List Item)) (targets other_targets : List Target) →
+  AgreeBut split.test rows other_rows → AgreeBut split.test targets other_targets →
+  taught learned rows targets width split ≡ taught learned other_rows other_targets width split
+unseen learned width split apart rows other_rows targets other_targets same_rows same_targets =
+  λ k. learned (gathered_same split.test split.train rows other_rows same_rows apart k) (gathered_same split.test split.train targets other_targets same_targets apart k) width
+
+-- ---- The splits of folds
+
+-- A row that is picked has a label that says so. The rows are numbered from `start` on.
+picked_by : (fold : ℕ) (inside : Bool) (labels : List ℕ) (start count i : ℕ) → Among i (picked fold inside labels (over (λ j. j) start count)) →
+  (at : ℕ) × (i ≡ start + at) × ((label : ℕ) × (get_elem? labels at ≡ some label) × (is_wanted fold inside label ≡ true))
+picked_by fold inside [] start count i among = absurd among
+picked_by fold inside (label ∷ labels) start zero i among = absurd among
+picked_by fold inside (label ∷ labels) start (suc count) i among =
+  go (is_wanted fold inside label) refl (λ rest. let found = picked_by fold inside labels (start + 1) count i rest in (suc found.0, omega only (found.1), found.2)) among
+  where
+    Found : Type 0
+    Found = (at : ℕ) × (i ≡ start + at) × ((l : ℕ) × (get_elem? (label ∷ labels) at ≡ some l) × (is_wanted fold inside l ≡ true))
+    go : (wanted : Bool) → is_wanted fold inside label ≡ wanted → (Among i (picked fold inside labels (over (λ j. j) (start + 1) count)) → Found) →
+      Among i (cond wanted (start ∷ picked fold inside labels (over (λ j. j) (start + 1) count)) (picked fold inside labels (over (λ j. j) (start + 1) count))) → Found
+    go true is later (inl here) = (0, omega only (here), (label, refl, is))
+    go true is later (inr rest) = later rest
+    go false is later rest = later rest
+
+pub folds_apart : (folds : List ℕ) (fold : ℕ) → Apart (split_on folds fold)
+folds_apart folds fold i in_train in_test =
+  let one = picked_by fold false folds 0 (length folds - 0) i in_train in
+  let two = picked_by fold true folds 0 (length folds - 0) i in_test in
+  let place : one.0 ≡ two.0 = omega only (one.1, two.1) in
+  let same : one.2.0 ≡ two.2.0 = cc only (one.2.1, two.2.1, place) in
+  clash (eqb two.2.0 fold) (sym (ap (λ l. not (eqb l fold)) same) ∙ one.2.2) two.2.2
+  where
+    clash : (t : Bool) → not t ≡ true → t ≡ true → ⊥
+    clash true is_not is = absurd grind_qf
+    clash false is_not is = absurd grind_qf
+
+-- ---- The splits in the order of time
+
+among_range : (start count i : ℕ) → Among i (over (λ j. j) start count) → (start ≤ i) × (i < start + count)
+among_range start zero i among = absurd among
+among_range start (suc count) i (inl here) = (omega only (here), omega only (here))
+among_range start (suc count) i (inr rest) = let found = among_range (start + 1) count i rest in (omega only (found), omega only (found))
+
+-- Every row to learn from comes before every row to test on, and at least `gap` rows lie between.
+pub time_goes_on : (size test : ℕ) (times : Times) (split i j : ℕ) → Among i (time_split size test times split).train →
+  Among j (time_split size test times split).test → i + times.gap < j
+time_goes_on size test times split i j in_train in_test =
+  let start : ℕ = start_of size times.count test split in
+  let first : ℕ = cond (eqb times.most 0) 0 (start - times.gap - times.most) in
+  let one = among_range first (start - times.gap - first) i in_train in
+  let two = among_range start (start_of size times.count test (split + 1) - start) j in_test in
+  omega only (one, two)
+
+pub times_apart : (size test : ℕ) (times : Times) (split : ℕ) → Apart (time_split size test times split)
+times_apart size test times split i in_train in_test = absurd (let later = time_goes_on size test times split i i in_train in_test in omega only (later))

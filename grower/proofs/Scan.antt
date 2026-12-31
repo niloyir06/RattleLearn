@@ -1,22 +1,25 @@
 -- The sweep over the bins, and the search over the features.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
-from Rattle.grower.crate.proofs.Sums use alike, apart, every_same, every_true
+from Rattle.grower.crate.proofs.Sums use alike, apart, every_same, every_true, get_or_at, get_or_set, get_or_table, inside_of
 from Rattle.grower.specs use
-    Emptied, IsClear, NONE, Swept, best_cut, better, cell_at, cut_worth, drawn, goes_on, grow, is_empty, is_none, is_pure, is_seen,
+    Emptied, IsClear, NONE, Swept, Within, best_cut, better, cell_at, cut_worth, drawn, goes_on, grow, is_empty, is_none, is_pure, is_seen,
     is_worth_it, best_split, bins_at, key_after, leaf, minus, plus, scan, search, side, sums_at, totals, with_bin, without_bin
 from Rattle.grower.types use Cell, Cut, Limits, Sample
 from Rattle.algebra.specs use line
 from Rattle.math.specs use item
 from Rattle.math.specs.Tables use every_from, length-over, table_same
+from Rattle.random.specs use swapped, swapped_values
+from Rattle.tree.specs use places
 from Rattle.tree.types use Split, Tree
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float
 from native.Bool use eqb, ltb
-from native.List use get_or, length
-from std.Bool use Bool, cond, false, true
+from native.List use get_elem?, get_or, length, length-set, set
+from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub swept_as : (limits : Limits) (all : List Cell) (sums : ℕ → ℕ → Cell) (c c' : List (List Cell)) (s s' : List Bool)
@@ -124,25 +127,86 @@ with_same left f g same = table_same _ _ (length left) (λ i inside. ap (plus (c
 pub without_same : (right : List Cell) (f g : ℕ → Cell) → ((slot : ℕ) → slot < length right → f slot ≡ g slot) → without_bin right f ≡ without_bin right g
 without_same right f g same = table_same _ _ (length right) (λ i inside. ap (minus (cell_at i right)) (same i inside))
 
+-- ---- The order of the features
+
+length_swapped : (order : List ℕ) (i k : ℕ) (x y : Option ℕ) → length (swapped_values order i k x y) ≡ length order
+length_swapped order i k (some x) (some y) = length-set (set order i y) k x ∙ length-set order i y
+length_swapped order i k (some x) none = refl
+length_swapped order i k none y = refl
+
+pub length_drawn : (limits : Limits) (base i : ℕ) (order : List ℕ) → length (drawn limits base i order) ≡ length order
+length_drawn limits base i order = go (limits.mixed || ltb limits.tries (length order)) (ltb i (length order))
+  where
+    go : (s t : Bool) → length (cond s (cond t (swapped order i (i + key_after base i % (length order - i))) order) order) ≡ length order
+    go true true = length_swapped order i (i + key_after base i % (length order - i)) _ _
+    go true false = refl
+    go false t = refl
+
+swapped_within : (count : ℕ) (order : List ℕ) (i k : ℕ) (x y : Option ℕ) → get_elem? order i ≡ x → get_elem? order k ≡ y → Within count order →
+  Within count (swapped_values order i k x y)
+swapped_within count order i k (some x) none at_i at_k within j inside = within j inside
+swapped_within count order i k none y at_i at_k within j inside = within j inside
+swapped_within count order i k (some x) (some y) at_i at_k within j inside =
+  let i_in : i < length order = inside_of order i x at_i in
+  let k_in : k < length order = inside_of order k y at_k in
+  let j_in : j < length order = subst (λ n. j < n) (length-set (set order i y) k x ∙ length-set order i y) inside in
+  let x_small : x < count = subst (λ v. v < count) (get_or_at order i x 0 at_i) (within i i_in) in
+  let y_small : y < count = subst (λ v. v < count) (get_or_at order k y 0 at_k) (within k k_in) in
+  subst (λ v. v < count)
+    (sym (get_or_set (set order i y) k j x 0 (subst (λ n. k < n) (sym (length-set order i y)) k_in) ∙ ap (cond (eqb k j) x) (get_or_set order i j y 0 i_in)))
+    (pick (eqb k j) (eqb i j) x y (get_or order j 0) x_small y_small (within j j_in))
+  where
+    pick : (s t : Bool) (x y z : ℕ) → x < count → y < count → z < count → cond s x (cond t y z) < count
+    pick true t x y z a b c = a
+    pick false true x y z a b c = b
+    pick false false x y z a b c = c
+
+pub drawn_within : (limits : Limits) (count base i : ℕ) (order : List ℕ) → Within count order → Within count (drawn limits base i order)
+drawn_within limits count base i order within = go (limits.mixed || ltb limits.tries (length order)) (ltb i (length order))
+  where
+    go : (s t : Bool) → Within count (cond s (cond t (swapped order i (i + key_after base i % (length order - i))) order) order)
+    go true true = swapped_within count order i (i + key_after base i % (length order - i)) _ _ refl refl within
+    go true false = within
+    go false t = within
+
+pub places_within : (count : ℕ) → Within count (places count)
+places_within count j inside =
+  let here : j < count = subst (λ n. j < n) (length-over (λ i. i) 0 count) inside in
+  subst (λ v. v < count) (sym (get_or_table (λ i. i) count j 0 here)) here
+
+-- Two searches whose cuts are the same for each feature.
+pub search_same : (limits : Limits) (f g : ℕ → Float × ℕ) (count : ℕ) → ((j : ℕ) → j < count → f j ≡ g j) → (base left i : ℕ) (order : List ℕ) (best : Cut) →
+  left + i ≡ count → length order ≡ count → Within count order → search limits f base left i order best ≡ search limits g base left i order best
+search_same limits f g count same base zero i order best here size within = refl
+search_same limits f g count same base (suc left) i order best here size within =
+  let next : List ℕ = drawn limits base i order in
+  let next_size : length next ≡ count = length_drawn limits base i order ∙ size in
+  let next_within : Within count next = drawn_within limits count base i order within in
+  let j : ℕ = get_or next i 0 in
+  let j_in : j < count = next_within i (subst (λ n. i < n) (sym next_size) (let e : i < count = omega only here in e)) in
+  ap (λ found. cond (goes_on limits.tries i best) (search limits f base left (i + 1) next (better best j found)) best) (same j j_in)
+    ∙ ap (λ rest. cond (goes_on limits.tries i best) rest best)
+        (search_same limits f g count same base left (i + 1) next (better best j (g j)) (omega only here) next_size next_within)
+
 -- ---- The search over the features
 
 pub search_next : (limits : Limits) (cut_of : ℕ → Float × ℕ) (base count i : ℕ) (order : List ℕ) (best : Cut) → i < count →
   goes_on limits.tries i best ≡ true →
   search limits cut_of base (count - i) i order best
-    ≡ search limits cut_of base (count - (i + 1)) (i + 1) (drawn limits.tries base i order)
-        (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0)))
+    ≡ search limits cut_of base (count - (i + 1)) (i + 1) (drawn limits base i order)
+        (better best (get_or (drawn limits base i order) i 0) (cut_of (get_or (drawn limits base i order) i 0)))
 search_next limits cut_of base count i order best inside goes =
   ap (λ n. search limits cut_of base n i order best) (let e : count - i ≡ suc (count - (i + 1)) = omega in e)
-    ∙ ap (λ t. cond t (search limits cut_of base (count - (i + 1)) (i + 1) (drawn limits.tries base i order)
-        (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0)))) best) goes
+    ∙ ap (λ t. cond t (search limits cut_of base (count - (i + 1)) (i + 1) (drawn limits base i order)
+        (better best (get_or (drawn limits base i order) i 0) (cut_of (get_or (drawn limits base i order) i 0)))) best) goes
 
 pub search_stop : (limits : Limits) (cut_of : ℕ → Float × ℕ) (base left i : ℕ) (order : List ℕ) (best : Cut) →
   (left ≡ 0) ⊎ (goes_on limits.tries i best ≡ false) → search limits cut_of base left i order best ≡ best
 search_stop limits cut_of base zero i order best why = refl
 search_stop limits cut_of base (suc left) i order best why = elim why [
-    inl none ↦ absurd (omega only none)
-  | inr stops ↦ ap (λ t. cond t (search limits cut_of base left (i + 1) (drawn limits.tries base i order)
-        (better best (get_or (drawn limits.tries base i order) i 0) (cut_of (get_or (drawn limits.tries base i order) i 0)))) best) stops
+    inl end ↦ absurd (omega only end)
+  | inr stops ↦ ap (λ t. cond t (search limits cut_of base left (i + 1) (drawn limits base i order)
+        (better best (get_or (drawn limits base i order) i 0) (cut_of (get_or (drawn limits base i order) i 0)))) best) stops
   ]
 
 -- ---- The tree

@@ -1,0 +1,95 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.batches.crate.needs use exps-fours-preserved-goal, exps-ones-preserved-goal, full_products-loop-i-preserved-goal, rows_part-returns-goal, upper_products-returns-goal
+use Rattle.batches.specs as specs
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.algebra.specs use SameUpper, line, row_all, zeros
+from Rattle.math.specs use zero
+from Rattle.math.specs.Parts use part_within
+from Rattle.math.specs.Tables use length-over, table, table_done, table_push
+from RattleGenerated.Prelude use Some, cond, inl, inr, length, ltb, refl, true, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+one_more : (xs : List Float) (i j : ℕ) (x : Float) (out new : List Float) → get_elem? xs i ≡ Some x → j ≡ i + 1 →
+  new ≡ out ++ [ specs.exp x ] → new ++ map specs.exp (drop j xs) ≡ out ++ map specs.exp (drop i xs)
+one_more xs i j x out new at next is =
+  (λ k. is k ++ map specs.exp (drop (next k) xs)) ∙ append_assoc out [ specs.exp x ] (map specs.exp (drop (i + 1) xs))
+    ∙ ap (λ l. out ++ map specs.exp l) (sym (drop_next xs i at))
+
+pub exps-ones-preserved {𝓁} : exps-ones-preserved-goal {𝓁}
+exps-ones-preserved known =
+  one_more known.args.xs.now known.ones.i known.i.result known.element-xs.value known.ones.out known.borrow-push-5.new known.element-xs.is known.i.is
+      (known.push-5.ensures.value ∙ ap (λ y. known.ones.out ++ [ y ]) known.exp.ensures.value) ∙ known.ones.invariant
+
+pub exps-fours-preserved {𝓁} : exps-fours-preserved-goal {𝓁}
+exps-fours-preserved known =
+  let xs : List Float = known.args.xs.now in
+  let i : ℕ = known.fours.i in
+  let out : List Float = known.fours.out in
+  let e = known.four_exps-a.ensures in
+  let end : i + 4 ≡ i + 3 + 1 = omega in
+  (omega only (known.i.is, known.fours-test.is, known.fours.invariant.0, known.len-2.ensures.value),
+   ap (λ j. known.borrow-push-4.new ++ map specs.exp (drop j xs)) (known.i.is ∙ end)
+     ∙ one_more xs (i + 3) (i + 3 + 1) known.element-xs-4.value known.borrow-push-3.new known.borrow-push-4.new known.element-xs-4.is (λ _. i + 3 + 1)
+         (known.push-4.ensures.value ∙ ap (λ y. known.borrow-push-3.new ++ [ y ]) e.fourth)
+     ∙ one_more xs (i + 2) (i + 3) known.element-xs-3.value known.borrow-push-2.new known.borrow-push-3.new known.element-xs-3.is (omega)
+         (known.push-3.ensures.value ∙ ap (λ y. known.borrow-push-2.new ++ [ y ]) e.third)
+     ∙ one_more xs (i + 1) (i + 2) known.element-xs-2.value known.borrow-push.new known.borrow-push-2.new known.element-xs-2.is (omega)
+         (known.push-2.ensures.value ∙ ap (λ y. known.borrow-push.new ++ [ y ]) e.second)
+     ∙ one_more xs i (i + 1) known.element-xs.value out known.borrow-push.new known.element-xs.is (λ _. i + 1)
+         (known.push.ensures.value ∙ ap (λ y. out ++ [ y ]) e.first)
+     ∙ known.fours.invariant.1)
+
+pub full_products-loop-i-preserved {𝓁} : full_products-loop-i-preserved-goal {𝓁}
+full_products-loop-i-preserved known =
+  let cols : List (List Float) = known.args.cols.now in
+  let shares : List Float = known.args.shares.now in
+  let i : ℕ = known.loop-i.i in
+  let made : known.product.result ≡ specs.product_line cols shares i = known.product.ensures.value
+    ∙ (λ k. specs.product (known.index.ensures.value k) ((known.deref.ensures.value ∙ known.times.ensures.value ∙ ap (specs.times shares) known.line.ensures.value) k)) in
+  table_push (specs.product_line cols shares) known.loop-i.out known.borrow-push.new i known.i.result (length cols) known.product.result
+    (omega only (known.loop-i-test.is, known.len-2.ensures.value)) known.i.is known.push.ensures.value made known.loop-i.invariant
+
+pub rows_part-returns {𝓁} : rows_part-returns-goal {𝓁}
+rows_part-returns known =
+  known.index.ensures.value ∙ part_within known.args.rows.now known.args.at known.args.end known.if-end-at.at known.if-len-end.end
+    (elim known.if-len-end.branch [
+        inl way ↦ inl (grind_qf only (way.if-len-end.is, known.len.ensures.value), grind_qf only (way.end-is, way.len-end.ensures.value))
+      | inr way ↦ inr (grind_qf only (way.if-len-end.is, known.len.ensures.value), way.end-is)
+      ])
+    (elim known.if-end-at.branch [ inl way ↦ inl (way.if-end-at.is, way.at-is) | inr way ↦ inr (way.if-end-at.is, way.at-is) ])
+
+-- Only what is on the diagonal and above it is taken.
+uppers_same : (xs ys : List (List Float)) (width : ℕ) → SameUpper 0 xs ys → table (specs.upper_at xs width) width ≡ table (specs.upper_at ys width) width
+uppers_same xs ys width same =
+  let one : (i j : ℕ) → specs.upper_item (line i xs) i j ≡ specs.upper_item (line i ys) i j = λ i j.
+    let cases : (j < i) ⊎ (i ≤ j) = omega in elim cases [
+        inl before ↦ (let test : ltb j i ≡ true = grind only (before) in rw test refl)
+      | inr after ↦ (λ k. cond (ltb j i) zero ((same.1 i).1 j (omega only (after)) k))
+      ] in
+  λ k. table (λ i. table (λ j. one i j k) width) width
+
+pub upper_products-returns {𝓁} : upper_products-returns-goal {𝓁}
+upper_products-returns known =
+  let width : ℕ = known.args.width in
+  let rows : List (List Float) = known.args.rows.now in
+  let factors : List Float = known.args.factors.now in
+  let old : List (List Float) = known.deref_mut.result.old in
+  let all : List (List Float) = known.borrow-deref_mut.new in
+  let old_is : old ≡ specs.lines width width = known.deref_mut.ensures.before ∙ known.lines-all.ensures.value in
+  let size : length old ≡ width = ap length old_is ∙ length-over (λ _. zeros width) 0 width in
+  let first : width - length old ≡ 0 = omega only (size) in
+  let same : SameUpper 0 all (row_all 0 (specs.lines width width) factors rows) =
+    subst (λ l. SameUpper 0 l (row_all 0 (specs.lines width width) factors rows)) known.deref_mut.ensures.after
+      (subst (λ start. SameUpper 0 known.deref_mut.result.new (row_all 0 start factors rows)) old_is
+        (subst (λ n. SameUpper n known.deref_mut.result.new (row_all n old factors rows)) first known.add_moments.ensures.value)) in
+  let done : known.loop-i.out ≡ table (specs.upper_at all width) width =
+    grind (table_done (specs.upper_at all width) known.loop-i.out known.loop-i.i width (grind)) in
+  done ∙ uppers_same all (row_all 0 (specs.lines width width) factors rows) width same

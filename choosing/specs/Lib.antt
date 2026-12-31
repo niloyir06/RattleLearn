@@ -1,0 +1,193 @@
+-- How much a column says about the targets, and which ones are chosen.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+pub from Rattle.algebra.specs use line, zeros
+from Rattle.algebra.specs use add_scaled, columns
+from Rattle.binning.specs use key_of, sorted
+from Rattle.choosing.types use Bar, Chosen, Fixed, Mean, Median
+pub from Rattle.columns.specs use picked
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.linear.specs use lowered
+from Rattle.linear.types use Linear
+pub from Rattle.math.specs use zero
+from Rattle.math.specs use count, dot, item, maximum, mean, minimum, one, sum, two, variance
+from Rattle.math.specs.Tables use table
+from Rattle.metrics.specs use tally
+from Rattle.neighbors.specs use label_at
+from Rattle.preparing.specs use median, ordered, present
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, is_nan
+from native.Bool use eqb, leb, ltb
+from native.List use length, set
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+
+abbrev pub above : (limit : Float) → ℕ → List Float → List ℕ
+above limit j [] = []
+above limit j (x ∷ xs) = cond (lt limit x) [ j ] [] ++ above limit (j + 1) xs
+
+abbrev pub at_least : (limit : Float) → ℕ → List Float → List ℕ
+at_least limit j [] = []
+at_least limit j (x ∷ xs) = cond (le limit x) [ j ] [] ++ at_least limit (j + 1) xs
+
+-- ---- By how much a column varies
+
+abbrev pub range_of : List Float → Float
+range_of xs = sub binary64 (maximum xs) (minimum xs)
+
+abbrev pub spread_of : (limit : Float) → List Float → Float
+spread_of limit col =
+  cond (eq limit zero && lt (range_of (present col)) (variance (present col))) (range_of (present col)) (variance (present col))
+
+abbrev pub spreads : (limit : Float) → List (List Float) → ℕ → List Float
+spreads limit rows width = map (spread_of limit) (columns rows width)
+
+-- ---- How much a column says about the targets
+
+-- A sum for each class, with a number added to one of them.
+abbrev pub added : (class : ℕ) → Float → List Float → List Float
+added class x sums = cond (ltb class (length sums)) (set sums class (add binary64 (item class sums) x)) sums
+
+abbrev pub class_sums : (start : Float) → (labels : List ℕ) → ℕ → (sums : List Float) → List Float → List Float
+class_sums start labels i sums [] = sums
+class_sums start labels i sums (x ∷ xs) = class_sums start labels (i + 1) (added (label_at i labels) (sub binary64 x start) sums) xs
+
+abbrev pub class_sizes : List ℕ → ℕ → List Float
+class_sizes labels classes = table (λ k. count (tally k labels)) classes
+
+abbrev pub kinds : ℕ → List Float → ℕ
+kinds some_of [] = some_of
+kinds some_of (x ∷ xs) = kinds (cond (lt zero x) (some_of + 1) some_of) xs
+
+abbrev pub over_each : (sums sizes : List Float) → List Float
+over_each sums sizes = table (λ k. div binary64 (item k sums) (item k sizes)) (length sizes)
+
+abbrev pub square : Float → Float
+square x = mul binary64 x x
+
+abbrev pub gap_between : (means sizes : List Float) → (middle : Float) → ℕ → Float
+gap_between means sizes middle k =
+  cond (lt zero (item k sizes)) (mul binary64 (item k sizes) (square (sub binary64 (item k means) middle))) zero
+
+abbrev pub spread_between : (means sizes : List Float) → (middle : Float) → Float
+spread_between means sizes middle = sum (table (gap_between means sizes middle) (length sizes))
+
+abbrev pub gap_within : (means : List Float) → (class : ℕ) → (x total : Float) → Float
+gap_within means class x total = cond (ltb class (length means)) (add binary64 total (square (sub binary64 x (item class means)))) total
+
+abbrev pub spread_within : (start : Float) → (labels : List ℕ) → (means : List Float) → ℕ → (total : Float) → List Float → Float
+spread_within start labels means i total [] = total
+spread_within start labels means i total (x ∷ xs) =
+  spread_within start labels means (i + 1) (gap_within means (label_at i labels) (sub binary64 x start) total) xs
+
+-- From the sums of the classes, relative to the first item.
+abbrev pub ratio_from : (labels : List ℕ) → (sizes col sums : List Float) → Float
+ratio_from labels sizes col sums =
+  div binary64
+    (div binary64 (spread_between (over_each sums sizes) sizes (div binary64 (sum sums) (sum sizes))) (sub binary64 (count (kinds 0 sizes)) one))
+    (div binary64 (spread_within (item 0 col) labels (over_each sums sizes) 0 zero col) (sub binary64 (sum sizes) (count (kinds 0 sizes))))
+
+abbrev pub class_ratio : (labels : List ℕ) → (sizes col : List Float) → Float
+class_ratio labels sizes col = ratio_from labels sizes col (class_sums (item 0 col) labels 0 (zeros (length sizes)) col)
+
+abbrev pub near_first : List Float → List Float
+near_first xs = lowered xs (item 0 xs)
+
+abbrev pub centered : List Float → List Float
+centered xs = lowered (near_first xs) (mean (near_first xs))
+
+abbrev pub left_by : (ys xs : List Float) → (slope : Float) → List Float
+left_by ys xs slope = add_scaled ys (sub binary64 zero slope) xs
+
+abbrev pub line_ratio : (ys xs : List Float) → Float
+line_ratio ys xs =
+  let slope = div binary64 (dot xs ys) (dot xs xs) in
+  div binary64 (mul binary64 slope (dot xs ys))
+    (div binary64 (dot (left_by ys xs slope) (left_by ys xs slope)) (sub binary64 (count (length ys)) two))
+
+abbrev pub unfair : (sums sizes : List Float) → (share : Float) → ℕ → Float
+unfair sums sizes share k =
+  cond (lt zero (item k sizes))
+    (div binary64 (square (sub binary64 (item k sums) (mul binary64 share (item k sizes)))) (mul binary64 share (item k sizes))) zero
+
+abbrev pub gaps_of : (sums sizes : List Float) → Float
+gaps_of sums sizes = sum (table (unfair sums sizes (div binary64 (sum sums) (sum sizes))) (length sizes))
+
+abbrev pub sum_gaps : (labels : List ℕ) → (sizes col : List Float) → Float
+sum_gaps labels sizes col = cond (lt (minimum col) zero) canonical_nan (gaps_of (class_sums zero labels 0 (zeros (length sizes)) col) sizes)
+
+abbrev pub if_same : {A : Type 0} → (m n : ℕ) → A → Option A
+if_same m n x = cond (eqb m n) (some x) nothing
+
+abbrev pub class_ranks : (classes : ℕ) → List (List Float) → List ℕ → ℕ → Option (List Float)
+class_ranks classes rows labels width =
+  if_same (length rows) (length labels) (table (λ j. class_ratio labels (class_sizes labels classes) (line j (columns rows width))) width)
+
+abbrev pub line_ranks : List (List Float) → List Float → ℕ → Option (List Float)
+line_ranks rows targets width =
+  if_same (length rows) (length targets) (table (λ j. line_ratio (centered targets) (centered (line j (columns rows width)))) width)
+
+abbrev pub count_ranks : (classes : ℕ) → List (List Float) → List ℕ → ℕ → Option (List Float)
+count_ranks classes rows labels width =
+  if_same (length rows) (length labels) (table (λ j. sum_gaps labels (class_sizes labels classes) (line j (columns rows width))) width)
+
+-- ---- By what a model goes by
+
+abbrev pub total_size : ℕ → (total : Float) → List Linear → Float
+total_size j total [] = total
+total_size j total (line ∷ lines) = total_size j (add binary64 total (abs (item j line.weights))) lines
+
+abbrev pub total_sizes : List Linear → ℕ → List Float
+total_sizes lines width = table (λ j. total_size j zero lines) width
+
+abbrev pub weight_sizes : List Float → ℕ → List Float
+weight_sizes weights width = table (λ j. abs (item j weights)) width
+
+abbrev pub asked : {M : Type 0} → (M → List Float) → Option M → Option (List Float)
+asked ask nothing = nothing
+asked ask (some model) = some (ask model)
+
+abbrev pub row_means : List (List Float) → List Float
+row_means rows = map mean rows
+
+-- ---- Choosing
+
+abbrev pub score_key : Float → ℕ
+score_key x = cond (is_nan x) 0 (key_of (add binary64 x zero))
+
+abbrev pub not_below : (bar : ℕ) → ℕ → List ℕ → ℕ
+not_below bar some_of [] = some_of
+not_below bar some_of (key ∷ keys) = not_below bar (cond (leb bar key) (some_of + 1) some_of) keys
+
+-- Those above the bar, and those on it but for the first `skip` of them.
+abbrev pub kept : (bar skip : ℕ) → ℕ → List ℕ → List ℕ
+kept bar skip j [] = []
+kept bar skip j (key ∷ keys) =
+  cond (ltb bar key) (j ∷ kept bar skip (j + 1) keys)
+    (cond (eqb key bar) (cond (ltb 0 skip) (kept bar (skip - 1) (j + 1) keys) (j ∷ kept bar skip (j + 1) keys)) (kept bar skip (j + 1) keys))
+
+abbrev pub kept_most : (most : ℕ) → List ℕ → (bar : ℕ) → List ℕ
+kept_most most keys bar = kept bar (not_below bar 0 keys - most) 0 keys
+
+abbrev pub greatest_keys : (most : ℕ) → List ℕ → List ℕ
+greatest_keys most keys = cond (eqb most 0) [] (kept_most most keys (label_at (length (sorted keys) - most) (sorted keys)))
+
+abbrev pub greatest : (most : ℕ) → List Float → List ℕ
+greatest most scores = greatest_keys most (map score_key scores)
+
+abbrev pub limit_of : Bar → List Float → Float
+limit_of (Fixed x) scores = x
+limit_of (Mean factor) scores = mul binary64 factor (mean scores)
+limit_of (Median factor) scores = mul binary64 factor (median (ordered scores))
+
+abbrev pub good_enough : Bar → List Float → List ℕ
+good_enough bar scores = at_least (limit_of bar scores) 0 scores
+
+abbrev pub chosen : List (List Float) → List ℕ → Chosen × List (List Float)
+chosen rows places = (record { places = places }, map (picked places) rows)
+
+abbrev pub chosen_by : (List Float → List ℕ) → List (List Float) → Option (List Float) → Option (Chosen × List (List Float))
+chosen_by choose rows nothing = nothing
+chosen_by choose rows (some scores) = some (chosen rows (choose scores))

@@ -1,0 +1,204 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+-- Most loops have filled the start of a table, and the rest of it is still to come.
+
+use Rattle.supports.specs as specs
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use Filled, every_from, over
+from Rattle.supports.crate.given use
+    climb-given, down_edges-given, eight-given, equation-given, faller-given, fallers-given, free_gaps-given, free_rows-given, gaps-given, is_solved-given,
+    land-given, leaps-given, leveled-given, load-given, march-given, no_lines-given, oldest-given, paired-given, peaks-given, reach-given, reduced-given,
+    riser-given, risers-given, scores-given, shift-given, solve-given, system-given, up_edges-given
+from Rattle.algebra.specs use cleared_from
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use binary64
+from RattleGenerated.Prelude use length, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
+from std.List use [], map
+
+abbrev pub up_edges {𝓁} : up_edges-given {𝓁, _}
+up_edges = record {
+  loop-i = λ now. now.out ++ over (specs.up_edge_at now.problem.now now.betas.now) now.i (length now.betas.now - now.i) ≡ specs.up_edges now.problem.now now.betas.now;
+  loop-i-measure = λ now. length now.betas - now.i;
+}
+
+abbrev pub down_edges {𝓁} : down_edges-given {𝓁, _}
+down_edges = record {
+  loop-i = λ now. now.out ++ over (specs.down_edge_at now.problem.now now.betas.now) now.i (length now.betas.now - now.i) ≡ specs.down_edges now.problem.now now.betas.now;
+  loop-i-measure = λ now. length now.betas - now.i;
+}
+
+abbrev pub gaps {𝓁} : gaps-given {𝓁, _}
+gaps = record {
+  loop-i = λ now. now.out ++ over (specs.gap_at now.edges.now now.heights.now) now.i (length now.edges.now - now.i) ≡ specs.gaps now.edges.now now.heights.now;
+  loop-i-measure = λ now. length now.edges - now.i;
+}
+
+abbrev pub eight {𝓁} : eight-given {𝓁, _}
+eight = record {
+  loop-i = λ now. Filled (λ i. item (now.at + i) now.xs.now) (specs.plain_items now.out) (specs.plain_items now.out-initial) now.i × (length now.out-initial ≡ 8);
+  loop-i-measure = λ now. 8 - now.i;
+}
+
+abbrev pub risers {𝓁} : risers-given {𝓁, _}
+risers = record {
+  loop-i = λ now. now.from ≤ now.to → (now.i ≤ now.to)
+    × (specs.best_from (specs.gap_at now.ups.now now.heights.now) now.best now.at now.i (now.to - now.i) ≡ specs.best_from (specs.gap_at now.ups.now now.heights.now) now.most now.place now.from (now.to - now.from));
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+abbrev pub riser {𝓁} : riser-given {𝓁, _}
+riser = record {
+  loop-size = λ now. (now.i ≤ now.size)
+    × ((specs.best_from (specs.gap_at now.ups.now now.heights.now) now.best.0 now.best.1 now.i (now.size - now.i)).1 ≡ specs.riser now.ups.now now.heights.now);
+  loop-size-measure = λ now. now.size - now.i;
+}
+
+abbrev pub fallers {𝓁} : fallers-given {𝓁, _}
+fallers = record {
+  loop-i = λ now. now.from ≤ now.to → (now.i ≤ now.to)
+    × (specs.best_from (specs.gain_at now.limit now.top now.own now.line.now now.peaks.now now.downs.now now.heights.now) now.best now.at now.i (now.to - now.i) ≡ specs.best_from (specs.gain_at now.limit now.top now.own now.line.now now.peaks.now now.downs.now now.heights.now) now.most now.place now.from (now.to - now.from));
+  loop-i-measure = λ now. now.to - now.i;
+}
+
+abbrev pub faller {𝓁} : faller-given {𝓁, _}
+faller = record {
+  loop-size = λ now. (now.i ≤ now.size)
+    × ((specs.best_from (specs.gain_at now.limit now.top now.own now.line.now now.peaks.now now.downs.now now.heights.now) now.best.0 now.best.1 now.i (now.size - now.i)).1 ≡ specs.faller now.limit now.top now.own now.line.now now.peaks.now now.downs.now now.heights.now);
+  loop-size-measure = λ now. now.size - now.i;
+}
+
+abbrev pub no_lines {𝓁} : no_lines-given {𝓁, _}
+no_lines = record {
+  loop-i = λ now. ((r : ℕ) → specs.line r now.kept ≡ []) × (length now.kept ≡ now.i) × (now.i ≤ now.rows);
+  loop-i-measure = λ now. now.rows - now.i;
+}
+
+abbrev pub oldest {𝓁} : oldest-given {𝓁, _}
+oldest = record {
+  loop-i = λ now. now.i ≤ length now.lines.now.kept;
+  loop-i-measure = λ now. length now.lines.kept - now.i;
+}
+
+-- A search changes the lines, but they stay kernels, and so many.
+abbrev pub climb {𝓁} : climb-given {𝓁, _}
+climb = record {
+  loop-round = λ now. specs.Ready now.problem.now now.walk-initial.old now.lines-initial.old →
+    specs.Ready now.problem.now now.walk.old now.lines.old
+      × (specs.climbed now.problem.now (now.rounds - now.round) now.walk.old ≡ specs.climbed now.problem.now now.rounds now.walk-initial.old);
+  loop-round-measure = λ now. now.rounds - now.round;
+}
+
+abbrev pub free_rows {𝓁} : free_rows-given {𝓁, _}
+free_rows = record {
+  loop-i = λ now. now.out ++ specs.free_rows_from now.problem.now now.walk.now now.i (length now.walk.now.betas - now.i) ≡ specs.free_rows now.problem.now now.walk.now;
+  loop-i-measure = λ now. length now.walk.betas - now.i;
+}
+
+abbrev pub equation {𝓁} : equation-given {𝓁, _}
+equation = record {
+  loop-row = λ now. now.out ++ map (specs.entry now.line.now now.own) now.row-iterator ≡ map (specs.entry now.line.now now.own) now.rows.now;
+}
+
+abbrev pub system {𝓁} : system-given {𝓁, _}
+system = record {
+  loop-row = λ now.
+    (length now.lines.old.kept ≡ length now.lines-initial.old.kept)
+      × (specs.Holds now.problem.now now.lines-initial.old → specs.Holds now.problem.now now.lines.old)
+      × (specs.Holds now.problem.now now.lines-initial.old → specs.Under (length now.lines-initial.old.kept) now.rows.now →
+         specs.Under (length now.lines-initial.old.kept) now.row-iterator
+           × (now.out ++ map (specs.equation_of now.problem.now now.walk.now now.rows.now) now.row-iterator ≡ specs.system now.problem.now now.walk.now now.rows.now));
+}
+
+abbrev pub reduced {𝓁} : reduced-given {𝓁, _}
+reduced = record {
+  loop-k = λ now. (cleared_from now.k (now.height - now.k) now.rows ≡ specs.reduced now.args.system) × (now.height ≡ length now.args.system);
+  loop-k-measure = λ now. now.height - now.k;
+}
+
+abbrev pub leveled {𝓁} : leveled-given {𝓁, _}
+leveled = record {
+  loop-x = λ now. now.out ++ map (λ x. sub binary64 x now.middle) now.x-iterator ≡ map (λ x. sub binary64 x now.middle) now.xs.now;
+}
+
+abbrev pub paired {𝓁} : paired-given {𝓁, _}
+paired = record {
+  loop-k = λ now. now.out ++ over (λ k. (specs.row_at k now.rows.now, item k now.moves.now)) now.k (length now.rows.now - now.k) ≡ specs.paired now.rows.now now.moves.now;
+  loop-k-measure = λ now. length now.rows - now.k;
+}
+
+abbrev pub reach {𝓁} : reach-given {𝓁, _}
+reach = record {
+  loop-row = λ now. specs.reach_from now.problem.now now.betas.now now.most now.row-iterator ≡ specs.reach now.problem.now now.betas.now now.jump.now;
+}
+
+abbrev pub shift {𝓁} : shift-given {𝓁, _}
+shift = record {
+  loop-row = λ now.
+    (length now.lines.old.kept ≡ length now.lines-initial.old.kept)
+      × (specs.Holds now.problem.now now.lines-initial.old → specs.Holds now.problem.now now.lines.old)
+      × (specs.Holds now.problem.now now.lines-initial.old → specs.AllUnder (length now.lines-initial.old.kept) now.jump.now →
+         specs.AllUnder (length now.lines-initial.old.kept) now.row-iterator
+           × (specs.shifted_by now.problem.now now.heights.old now.row-iterator now.far ≡ specs.shifted_by now.problem.now now.heights-initial.old now.jump.now now.far));
+}
+
+abbrev pub land {𝓁} : land-given {𝓁, _}
+land = record {
+  loop-row = λ now. specs.landed now.problem.now now.walk.old now.row-iterator now.far ≡ specs.landed now.problem.now now.walk-initial.old now.jump.now now.far;
+}
+
+abbrev pub leaps {𝓁} : leaps-given {𝓁, _}
+leaps = record {
+  loop-go = λ now. specs.Ready now.problem.now now.walk-initial.old now.lines-initial.old →
+    specs.Ready now.problem.now now.walk.old now.lines.old
+      × (specs.leaps_from now.problem.now (10 - now.go) now.walk.old now.left ≡ specs.leaps now.problem.now now.walk-initial.old now.room);
+  loop-go-measure = λ now. 10 - now.go;
+}
+
+abbrev pub march {𝓁} : march-given {𝓁, _}
+march = record {
+  loop-lap = λ now. (now.waited ≤ now.lap) × (now.lap ≤ now.laps)
+    × (specs.Ready now.problem.now now.walk-initial.old now.lines-initial.old →
+       specs.Ready now.problem.now now.walk.old now.lines.old
+         × (specs.march now.problem.now (now.laps - now.lap) now.waited now.walk.old ≡ specs.march now.problem.now now.laps 0 now.walk-initial.old));
+  loop-lap-measure = λ now. now.laps - now.lap;
+}
+
+abbrev pub scores {𝓁} : scores-given {𝓁, _}
+scores = record {
+  loop-i = λ now.
+    (length now.lines.old.kept ≡ length now.lines-initial.old.kept)
+      × (specs.Holds now.problem.now now.lines-initial.old → specs.Holds now.problem.now now.lines.old)
+      × (specs.Holds now.problem.now now.lines-initial.old → length now.betas.now ≡ length now.lines-initial.old.kept →
+         specs.scores_from now.problem.now now.betas.now now.sums now.i (length now.betas.now - now.i) ≡ specs.scores now.problem.now now.betas.now);
+  loop-i-measure = λ now. length now.betas - now.i;
+}
+
+abbrev pub free_gaps {𝓁} : free_gaps-given {𝓁, _}
+free_gaps = record {
+  loop-i = λ now. now.out ++ specs.free_from now.problem.now now.walk.now now.i (length now.walk.now.betas - now.i) ≡ specs.free_gaps now.problem.now now.walk.now;
+  loop-i-measure = λ now. length now.walk.betas - now.i;
+}
+
+abbrev pub load {𝓁} : load-given {𝓁, _}
+load = record {
+  loop-x = λ now. specs.load_from now.total now.x-iterator ≡ specs.load now.xs.now;
+}
+
+abbrev pub is_solved {𝓁} : is_solved-given {𝓁, _}
+is_solved = record {
+  loop-i = λ now. every_from (specs.is_placed now.problem.now now.walk.now now.base) now.i (length now.walk.now.betas - now.i) ≡ specs.is_solved now.problem.now now.walk.now now.base;
+  loop-i-measure = λ now. length now.walk.betas - now.i;
+}
+
+abbrev pub solve {𝓁} : solve-given {𝓁, _}
+solve = record {
+  loop-go = λ now.
+    specs.Ready now.problem.now now.walk now.lines × (specs.solve_from now.problem.now now.rounds (5 - now.go) now.walk ≡ specs.solve now.problem.now now.rounds);
+  loop-go-measure = λ now. 5 - now.go;
+}
+
+abbrev pub peaks {𝓁} : peaks-given {𝓁, _}
+peaks = record {
+  loop-own = λ now. now.out ++ map (specs.peak now.kernel) now.own-iterator ≡ map (specs.peak now.kernel) now.owns.now;
+}

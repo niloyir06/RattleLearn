@@ -1,0 +1,87 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.curves.crate.needs use
+    calibration_curve-loop-i-preserved-goal, corners-loop-i-preserved-goal, macro_roc_auc_score-loop-class-preserved-goal, miss-loop-other-preserved-goal,
+    place-returns-goal, step_at-returns-goal
+use Rattle.curves.specs as specs
+from Rattle.curves.specs.Finding use kept_next, place_is, step_found, step_past
+from Rattle.math.specs use item, one, zero
+from Rattle.math.specs.Tables use table_push
+from Rattle.neighbors.specs use label_at
+from Rattle.scores.specs use roc_auc
+from RattleGenerated.Prelude use cond, eqb, false, inl, inr, length, true, ◌++◌, ◌∷◌, [], ◌≡◌, ℕ
+from RattleIeee.Arithmetic use div, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use binary64
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub place-returns {𝓁} : place-returns-goal {𝓁}
+place-returns known order =
+  place_is known.args.key known.args.keys.now known.loop-i.i order known.loop-i.invariant.0 (known.loop-i.invariant.1 order) (elim known.not-then-i-len.branch [
+      inl way ↦ inl (grind only (way.if-i-len.is, known.len-2.ensures.value))
+    | inr way ↦ inr (way.element-keys.value, way.element-keys.is, way.if-keys-key-then-i-len.is)
+    ])
+
+pub step_at-returns {𝓁} : step_at-returns-goal {𝓁}
+step_at-returns known = elim known.if-i-len.branch [
+      inl way ↦ way.value-is ∙ step_found known.args.steps.now known.args.i way.element-steps.is
+    | inr way ↦ way.value-is ∙ sym (step_past known.args.steps.now known.args.i (grind only (way.if-i-len.is, known.len.ensures.value)))
+    ]
+
+pub corners-loop-i-preserved {𝓁} : corners-loop-i-preserved-goal {𝓁}
+corners-loop-i-preserved known =
+  let steps = known.args.steps.now in
+  let i : ℕ = known.loop-i.i in
+  kept_next (specs.is_corner steps) (specs.the_step steps) known.loop-i.out known.if-is_corner.out i known.i.result (length steps)
+    (grind only (known.loop-i-test.is, known.len.ensures.value)) known.i.is (elim known.if-is_corner.branch [
+        inl way ↦ inl (sym known.is_corner.ensures.value ∙ way.if-is_corner.is, way.out-is ∙ way.push.ensures.value ∙ ap (λ x. known.loop-i.out ++ [ x ]) way.step_at.ensures.value)
+      | inr way ↦ inr (sym known.is_corner.ensures.value ∙ way.if-is_corner.is, way.out-is)
+      ]) known.loop-i.invariant
+
+pub calibration_curve-loop-i-preserved {𝓁} : calibration_curve-loop-i-preserved-goal {𝓁}
+calibration_curve-loop-i-preserved known =
+  let sizes = known.tallies-sizes.result in
+  let sums = known.totals-sums.result in
+  let ups = known.totals-ups.result in
+  let i : ℕ = known.loop-i.i in
+  let size : known.count-size.result ≡ specs.count (label_at i sizes) =
+    known.count-size.ensures.value ∙ ap specs.count (known.label_at.ensures.value ∙ ap (label_at i) known.deref-10.ensures.value) in
+  let test : specs.has_some sizes i ≡ lt known.new.result known.count-size.result = λ k. lt (sym known.new.ensures.value k) (sym size k) in
+  kept_next (specs.has_some sizes) (specs.bin sizes sums ups) known.loop-i.out known.if-new-size.out i known.i.result known.groups.result
+    known.loop-i-test.is known.i.is (elim known.if-new-size.branch [
+        inl way ↦ inl (test ∙ way.if-new-size.is, way.out-is ∙ way.push.ensures.value ∙ (λ k. known.loop-i.out ++ [ record {
+            size = size k;
+            chance = div binary64 ((way.item.ensures.value ∙ ap (item i) way.deref-then-new-size.ensures.value) k) (size k);
+            share = div binary64 ((way.item-then-new-size.ensures.value ∙ ap (item i) way.deref-then-new-size-2.ensures.value) k) (size k);
+          } ]))
+      | inr way ↦ inr (test ∙ way.if-new-size.is, way.out-is)
+      ]) known.loop-i.invariant
+
+pub miss-loop-other-preserved {𝓁} : miss-loop-other-preserved-goal {𝓁}
+miss-loop-other-preserved known =
+  let chances = known.args.chances.now in
+  let class : ℕ = known.args.class in
+  let other : ℕ = known.loop-other.other in
+  let wanted : known.if-other-class.wanted ≡ cond (eqb other class) one zero = elim known.if-other-class.branch [
+      inl way ↦ way.wanted-is ∙ sym (ap (λ t. cond t one zero) (let e : eqb other class ≡ true = grind only (way.if-other-class.is) in e))
+    | inr way ↦ way.wanted-is ∙ sym (ap (λ t. cond t one zero) (let e : eqb other class ≡ false = grind only (way.if-other-class.is) in e))
+    ] in
+  let gap : known.gap.result ≡ sub binary64 (item other chances) (cond (eqb other class) one zero) =
+    known.gap.is ∙ (λ k. sub binary64 (known.item.ensures.value k) (wanted k)) in
+  table_push (specs.gap_at chances class) known.loop-other.all known.borrow-push.new other known.other.result (length chances) _
+    (grind only (known.loop-other-test.is, known.len-2.ensures.value)) known.other.is known.push.ensures.value (ap specs.square gap) known.loop-other.invariant
+
+pub macro_roc_auc_score-loop-class-preserved {𝓁} : macro_roc_auc_score-loop-class-preserved-goal {𝓁}
+macro_roc_auc_score-loop-class-preserved known =
+  let truth = known.args.truth.now in
+  let chances = known.args.chances.now in
+  let class : ℕ = known.loop-class.class in
+  table_push (specs.area_of truth chances) known.loop-class.all known.borrow-push.new class known.class.result known.args.classes known.roc_auc_score.result
+    known.loop-class-test.is known.class.is known.push.ensures.value
+    (known.roc_auc_score.ensures.value ∙ (λ k. roc_auc ((known.deref.ensures.value ∙ known.marked.ensures.value) k) ((known.deref-2.ensures.value ∙ known.chances_of.ensures.value) k)))
+    known.loop-class.invariant

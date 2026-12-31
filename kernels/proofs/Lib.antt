@@ -1,0 +1,66 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs.Sums use table_items
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.kernels.crate.needs use values-fours-preserved-goal, values-ones-preserved-goal, values-returns-in-Linear-goal
+use Rattle.kernels.specs as specs
+from Rattle.kernels.types use Kernel, Rbf
+from Rattle.math.specs use exp, item
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use table_push, table_push_four
+from RattleGenerated.Prelude use List, Some, length, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Float use Float
+from native.List use get_elem?
+from std.List use append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- An item of a list that is read through a reference.
+found_in : (xs : List Float) {read : List Float} → read ≡ xs → (i : ℕ) {x : Float} → get_elem? read i ≡ Some x → x ≡ item i xs
+found_in xs same i found = item_found xs i (ap (λ l. get_elem? l i) (sym same) ∙ found)
+
+near_one : {kernel : Kernel} (gamma : Float) → kernel ≡ Rbf gamma → (boths owns : List Float) (other : Float) (k : ℕ) {both own near got : Float} →
+  both ≡ item k boths → own ≡ item k owns → near ≡ specs.nearness gamma both own other → got ≡ exp near →
+  got ≡ specs.value kernel (item k boths) (item k owns) other
+near_one gamma kernel_is boths owns other k both_is own_is near_is got_is =
+  got_is ∙ ap exp (near_is ∙ λ j. specs.nearness gamma (both_is j) (own_is j) other)
+    ∙ ap (λ kernel. specs.value kernel (item k boths) (item k owns) other) (sym kernel_is)
+
+pub values-returns-in-Linear {𝓁} : values-returns-in-Linear-goal {𝓁}
+values-returns-in-Linear known =
+  let boths : List Float = known.args.boths in
+  sym (table_items boths) ∙ ap (λ kernel. specs.values kernel boths known.args.owns.now known.args.other) (sym known.in-Linear.is)
+
+pub values-fours-preserved {𝓁} : values-fours-preserved-goal {𝓁}
+values-fours-preserved known =
+  let kernel = known.args.kernel in
+  let boths : List Float = known.args.boths in
+  let owns : List Float = known.args.owns.now in
+  let other = known.args.other in
+  let gamma = known.in-Rbf.field-0 in
+  let i = known.fours.i in
+  let room : 4 ≤ length boths - i = grind_qf only (known.fours-test.is, known.len-in-Rbf.ensures.value) in
+  (omega only (room, known.i.is),
+   table_push_four (λ i. specs.value kernel (item i boths) (item i owns) other) known.fours.out known.borrow-push.new known.borrow-push-in-Rbf.new known.borrow-push-in-Rbf-2.new
+     known.borrow-push-in-Rbf-3.new i known.i.result (length boths) _ _ _ _ room known.i.is
+     known.push.ensures.value known.push-in-Rbf.ensures.value known.push-in-Rbf-2.ensures.value known.push-in-Rbf-3.ensures.value
+     (near_one gamma known.in-Rbf.is boths owns other i (found_in boths known.deref.ensures.value i known.element-value.is) known.item.ensures.value known.nearness-a.ensures.value known.four_exps-a.ensures.first)
+     (near_one gamma known.in-Rbf.is boths owns other (i + 1) (found_in boths known.deref-in-Rbf.ensures.value (i + 1) known.element-value-2.is) known.item-in-Rbf.ensures.value known.nearness-b.ensures.value known.four_exps-a.ensures.second)
+     (near_one gamma known.in-Rbf.is boths owns other (i + 2) (found_in boths known.deref-in-Rbf-2.ensures.value (i + 2) known.element-value-3.is) known.item-in-Rbf-2.ensures.value known.nearness-c.ensures.value known.four_exps-a.ensures.third)
+     (near_one gamma known.in-Rbf.is boths owns other (i + 3) (found_in boths known.deref-in-Rbf-3.ensures.value (i + 3) known.element-value-4.is) known.item-in-Rbf-3.ensures.value known.nearness-d.ensures.value known.four_exps-a.ensures.fourth)
+     known.fours.invariant.1)
+
+pub values-ones-preserved {𝓁} : values-ones-preserved-goal {𝓁}
+values-ones-preserved known =
+  let kernel = known.args.kernel in
+  let boths : List Float = known.args.boths in
+  let owns : List Float = known.args.owns.now in
+  let i = known.ones.i in
+  let inside : i < length boths = grind_qf only (known.ones-test.is, known.len-2.ensures.value) in
+  (omega only (inside, known.i.is),
+   table_push (λ i. specs.value kernel (item i boths) (item i owns) known.args.other) known.ones.out known.borrow-push-2.new i known.i.result (length boths) _ inside known.i.is
+     known.push-2.ensures.value
+     (known.value.ensures.value ∙ (λ k. specs.value kernel (found_in boths known.deref-2.ensures.value i known.element-value.is k) (known.item-2.ensures.value k) known.args.other))
+     known.ones.invariant.1)

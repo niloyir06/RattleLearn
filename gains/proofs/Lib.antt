@@ -1,0 +1,68 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.gains.crate.needs use
+    impl-Job-for-Gaining-make-returns-goal, impl-Job-for-Gaining-make-returns-then-len-i-goal, is_split-returns-goal, often_at-returns-goal, upper-returns-goal
+use Rattle.gains.specs as specs
+from Rattle.neighbors.specs.Steps use label_found, label_missing
+from RattleGenerated.Prelude use None, Some, inl, inr, length, ◌%◌, ◌≡◌
+from RattleIeee.Float use Float
+from native.List use get_elem?, get_elem?-eq-none
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub is_split-returns {𝓁} : is_split-returns-goal {𝓁}
+is_split-returns known = elim known.if-at-len.branch [
+    inl way ↦ grind (way.value-is, way.element-nodes.is)
+  | inr way ↦
+      way.value-is ∙ ap (specs.splits known.args.at) (sym (get_elem?-eq-none known.args.nodes.now (grind (way.if-at-len.is, known.len.ensures.value))))
+  ]
+
+pub upper-returns {𝓁} : upper-returns-goal {𝓁}
+upper-returns known = elim known.if-at-len.branch [
+    inl way ↦ way.value-is ∙ ap specs.upper_of (sym way.element-nodes.is)
+  | inr way ↦ way.value-is ∙ ap specs.upper_of (sym (get_elem?-eq-none known.args.nodes.now (grind (way.if-at-len.is, known.len.ensures.value))))
+  ]
+
+pub often_at-returns {𝓁} : often_at-returns-goal {𝓁}
+often_at-returns known = elim known.if-i-len.branch [
+    inl way ↦ grind (way.value-is, label_found known.args.counts.now known.args.i way.element-counts.is)
+  | inr way ↦ grind (way.value-is, label_missing known.args.counts.now known.args.i (grind (way.if-i-len.is, known.len.ensures.value)))
+  ]
+
+pub impl-Job-for-Gaining-make-returns-then-len-i {𝓁} : impl-Job-for-Gaining-make-returns-then-len-i-goal {𝓁}
+impl-Job-for-Gaining-make-returns-then-len-i known =
+  let it = known.args.self.now in
+  known.new.ensures.value
+    ∙ ap (λ tree. specs.gains_if tree it.rows.now it.kinds.now it.pulls.now it.weights.now it.width it.drawn known.args.i)
+        (sym (get_elem?-eq-none it.trees.now (grind (known.if-len-i.is, known.len.ensures.value))))
+
+pub impl-Job-for-Gaining-make-returns {𝓁} : impl-Job-for-Gaining-make-returns-goal {𝓁}
+impl-Job-for-Gaining-make-returns known =
+  let it = known.args.self.now in
+  let i = known.args.i in
+  let rows : List (List Float) = it.rows.now in
+  elim known.match-drawn.branch [
+      inl way ↦
+        way.value-is ∙ way.tree_gains.ensures.value
+          ∙ (λ k. specs.gains_if (sym known.element-self-trees.is k) rows it.kinds.now it.pulls.now it.weights.now it.width (sym way.in-None.is k) i)
+    | inr way ↦
+        let seed = way.in-Some.field-0 in
+        let size = length it.pulls.now in
+        let drawn : way.drawn_counts-counts.result ≡ specs.counts_of size seed i =
+          way.drawn_counts-counts.ensures.value
+            ∙ ap (λ n. specs.drawn_counts n n (specs.seeded (way.tree_key.result % 4294967296)) (specs.copies 0 n)) way.len-in-Some.ensures.value
+            ∙ ap (λ key. specs.drawn_counts size size (specs.seeded (key % 4294967296)) (specs.copies 0 size)) way.tree_key.ensures.value in
+        let pulls : way.deref-in-Some-2.result.now ≡ specs.repeated (specs.counts_of size seed i) 0 it.pulls.now =
+          way.deref-in-Some-2.ensures.value ∙ way.repeated.ensures.value
+            ∙ ap (λ counts. specs.repeated counts 0 it.pulls.now) (way.deref.ensures.value ∙ drawn) in
+        let weights : way.deref-in-Some-3.result.now ≡ specs.repeated (specs.counts_of size seed i) 0 it.weights.now =
+          way.deref-in-Some-3.ensures.value ∙ way.repeated-in-Some.ensures.value
+            ∙ ap (λ counts. specs.repeated counts 0 it.weights.now) (way.deref-in-Some.ensures.value ∙ drawn) in
+        way.value-is ∙ way.tree_gains-in-Some.ensures.value
+          ∙ (λ k. specs.tree_gains known.element-self-trees.value rows it.kinds.now (pulls k) (weights k) it.width)
+          ∙ (λ k. specs.gains_if (sym known.element-self-trees.is k) rows it.kinds.now it.pulls.now it.weights.now it.width (sym way.in-Some.is k) i)
+    ]

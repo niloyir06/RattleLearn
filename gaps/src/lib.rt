@@ -1,0 +1,104 @@
+//! Lets models made of trees learn from missing values, which are NaNs.
+//!
+//! A tree cuts a feature into its low and its high values. If a value is missing, scikit-learn's trees try both sides
+//! for it, and keep the better one. `Gaps` gives any tree of this library the same choice, as the first step of a
+//! `Pipeline`: a missing value becomes minus infinity, so it is on the low side of every cut. Each column with a gap
+//! comes a second time at the end, where a missing value is plus infinity, so there it is on the high side.
+//!
+//! This is for trees only. Models that calculate with the numbers need `preparing::Fill` instead.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use math::{F, item};
+use model::{Transform, Transformer};
+
+/// Gives the low and the high side of each cut a chance to get the missing values.
+#[derive(Clone, Copy)]
+pub struct Gaps;
+
+#[derive(Drop)]
+pub struct Sided {
+    /// How many columns there were.
+    pub width: usize,
+    /// Those of them that come twice.
+    pub twice: Vec<usize>,
+}
+
+/// The number, or `other` if it is missing.
+pub fn known_or(x: F, other: F) -> F
+    ensures { result ≡ specs.known_or x other }
+{
+    if x.is_nan() { other } else { x }
+}
+
+/// Whether the column has a missing value.
+pub fn has_gap(rows: &[Vec<F>], j: usize) -> bool
+    ensures { result ≡ specs.has_gap j rows.now }
+{
+    for row in rows {
+        if item(row, j).is_nan() {
+            return true;
+        }
+    }
+    false
+}
+
+impl Sided {
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.sided self.now row.now }
+    {
+        let mut out = Vec::with_capacity(self.width);
+        let mut j = 0;
+        while j < self.width {
+            out.push(known_or(item(row, j), F::new(f64::NEG_INFINITY)));
+            j += 1;
+        }
+        for &twin in &self.twice {
+            out.push(known_or(item(row, twin), F::new(f64::INFINITY)));
+        }
+        out
+    }
+}
+
+impl Transform for Sided {
+    type Input = F;
+    type Output = F;
+    ghost changed = { specs.sided };
+    ghost new_width = { λ it _. length (specs.sided it []) };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.change(row));
+        }
+        out
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.change(&[]).len()
+    }
+}
+
+impl Transformer for Gaps {
+    type Input = F;
+    type Output = F;
+    type Fitted = Sided;
+
+    ghost prepared = { λ _ rows width. record { width = width; twice = specs.gapped rows 0 width } };
+
+    fn fit(&self, rows: &[Vec<F>], width: usize) -> Sided {
+        let mut twice = Vec::new();
+        let mut j = 0;
+        while j < width {
+            if has_gap(rows, j) {
+                twice.push(j);
+            }
+            j += 1;
+        }
+        Sided { width, twice }
+    }
+}

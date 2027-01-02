@@ -69,8 +69,8 @@ programs in `cli`, `example` and `bench` have no contracts.
 
 ## Tests
 
-- 2,039 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
-- `tools/mutants.py` plants 1,462 bugs, one at a time, and checks that the build refuses each of them.
+- 2,048 tests compare the library with scikit-learn, NumPy, pandas and plain Python versions of the definitions.
+- `tools/mutants.py` plants 1,479 bugs, one at a time, and checks that the build refuses each of them.
 
 ## Speed
 
@@ -79,13 +79,12 @@ quarters of them it took less than half as long. They cover random tables of 100
 with 6 and 100 columns, and random texts. On small tables that is mostly because scikit-learn spends time in Python. It was slower at these, with one thread if nothing
 else is said:
 
-- equations as large as the table (kernel ridge regression and Gaussian processes) at 10,000 rows: 1.5 to 2.9 times as long to fit, and
-  1.2 to 1.8 times with 4 threads. The deviations of a Gaussian process take 3.5 times as long, and about 10 times with 4 threads, which
-  they don't use
+- kernel ridge regression at 10,000 rows: 1.5 to 1.6 times as long to fit, and as long with 4 threads. The deviations of a Gaussian process
+  take twice as long there, and 1.2 to 1.7 times with 4 threads
 - importances from the splits of a forest, if they are computed afterwards: 7 to 9 times as long at 10,000 rows and 26 times at 100,000.
   `fit_gains` learns them along with the forest, which together took a third of scikit-learn's time
-- tables of 100 columns at 10,000 rows: 1.7 times as long for polynomial features, 1.2 to 1.9 times for some scores of columns, support vector
-  machines, and Huber, Poisson and gamma regression, and 7 times (8 milliseconds) for fitting the filler by the nearest rows
+- tables of 100 columns at 10,000 rows: 1.7 times as long for polynomial features, 1.8 times for predictions of kernel ridge regression,
+  1.2 to 1.9 times for some scores of columns, support vector machines, and Huber, Poisson and gamma regression, and 7 times (8 milliseconds) for fitting the filler by the nearest rows
 - exact PCA of 100 rows with 100 columns: 4 times as long
 - text: TF-IDF weights took 1.2 times as long to fit, and some predictions for 10,000 sparse rows up to 1.9 times
 - truncated SVD, the search for a ridge penalty, and the chances of the quadratic discriminant: up to 1.7 times as long, but mostly faster than

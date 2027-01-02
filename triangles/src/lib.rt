@@ -11,10 +11,12 @@ ghost { from RattleIeee.Float use Float };
 ghost { from std.List use map };
 ghost { from Rattle.core.specs.Numbers.F64 use abs };
 ghost { from native.List use take };
+ghost { from Rattle.pairs.specs use Reached };
 
 use algebra::{add_combination, copied, line, product, zeros};
 use batches::with_last;
-use math::{F, dot, four_dots, fused, item, ln, maximum, sum};
+use math::{F, dot, fused, item, ln, maximum, sum};
+use pairs::{Tile, begun, four_dots_on, fresh, go_on};
 
 /// The item of the decomposition that comes after `out` in its line, where `above` is the line with the same number as the
 /// item's column.
@@ -50,27 +52,131 @@ fn cut(xs: &[F], size: usize) -> &[F]
     if size < xs.len() { xs.split_at(size).0 } else { xs }
 }
 
-/// `front_line` for four rows. This is faster than one after the other.
-fn four_fronts(done: &[Vec<F>], one: &[F], two: &[F], three: &[F], four: &[F]) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
-    ensures first { result.0 ≡ specs.front_of done.now one.now }
-    ensures second { result.1 ≡ specs.front_of done.now two.now }
-    ensures third { result.2 ≡ specs.front_of done.now three.now }
-    ensures fourth { result.3 ≡ specs.front_of done.now four.now }
+/// `front_on` for four rows, where `tiles` has the sums of the products of their first `at` items. This is faster than one after the other.
+fn four_on(a: Vec<F>, b: Vec<F>, c: Vec<F>, d: Vec<F>, later: &[Vec<F>], tiles: &[Tile], at: usize, rows: (&[F], &[F], &[F], &[F])) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { (n : ℕ) → at ≡ 8 * n → Reached a b c d later.now n tiles.now → result.0 ≡ specs.front_from rows.0.now (length a) a later.now }
+    ensures second { (n : ℕ) → at ≡ 8 * n → Reached a b c d later.now n tiles.now → result.1 ≡ specs.front_from rows.1.now (length b) b later.now }
+    ensures third { (n : ℕ) → at ≡ 8 * n → Reached a b c d later.now n tiles.now → result.2 ≡ specs.front_from rows.2.now (length c) c later.now }
+    ensures fourth { (n : ℕ) → at ≡ 8 * n → Reached a b c d later.now n tiles.now → result.3 ≡ specs.front_from rows.3.now (length d) d later.now }
 {
-    let size = done.len().saturating_add(1);
-    let (mut a, mut b) = (Vec::with_capacity(size), Vec::with_capacity(size));
-    let (mut c, mut d) = (Vec::with_capacity(size), Vec::with_capacity(size));
-    let mut j = 0;
-    for above in done {
-        let (p, q, r, s) = four_dots(&a, &b, &c, &d, cut(above, a.len()));
+    let size = a.len();
+    if (size < at) | (b.len() != size) | (c.len() != size) | (d.len() != size) {
+        return (front_on(a, later, rows.0), front_on(b, later, rows.1), front_on(c, later, rows.2), front_on(d, later, rows.3));
+    }
+    let (mut a, mut b, mut c, mut d) = (a, b, c, d);
+    let mut p = 0;
+    while p < later.len() {
+        let above = &later[p];
+        let j = a.len();
+        let sums = begun(tiles, p, at);
+        let (q, r, s, t) = four_dots_on(&sums, &a, &b, &c, &d, cut(above, j));
         let size = item(above, j);
-        a.push((item(one, j) - p) / size);
-        b.push((item(two, j) - q) / size);
-        c.push((item(three, j) - r) / size);
-        d.push((item(four, j) - s) / size);
-        j += 1;
+        a.push((item(rows.0, j) - q) / size);
+        b.push((item(rows.1, j) - r) / size);
+        c.push((item(rows.2, j) - s) / size);
+        d.push((item(rows.3, j) - t) / size);
+        p += 1;
     }
     (a, b, c, d)
+}
+
+/// Goes on with the sums of each four lines and the lines of a panel, by the items from `from` to before `to`.
+fn grown(all: &mut Vec<Vec<Tile>>, starts: &[Vec<F>], panel: &[Vec<F>], from: usize, to: usize)
+    ensures {
+        (m n : ℕ) → from ≡ 8 * m → to ≡ 8 * n → m ≤ n → specs.Grouped starts.now panel.now m all.old → specs.Grouped starts.now panel.now n all.new
+    }
+{
+    let mut g = 0;
+    let mut i = 0;
+    while g < all.len() && 4 <= starts.len() - i {
+        go_on(&mut all[g], &starts[i], &starts[i + 1], &starts[i + 2], &starts[i + 3], panel, from, to);
+        g += 1;
+        i += 4;
+    }
+}
+
+/// How many items of the lines are taken at a time. So many of a whole panel stay in the processor's second cache.
+const PART: usize = 256;
+
+/// The sums of the first `at` products of each four lines and the lines of a panel. `at` is a multiple of 8.
+fn grouped(starts: &[Vec<F>], panel: &[Vec<F>], at: usize) -> Vec<Vec<Tile>>
+    ensures { (n : ℕ) → at ≡ 8 * n → specs.Grouped starts.now panel.now n result }
+{
+    let count = if at == 0 { 0 } else { panel.len() / 3 };
+    let mut all = Vec::with_capacity(starts.len() / 4);
+    let mut i = 0;
+    'groups: while 4 <= starts.len() - i {
+        all.push(fresh(count));
+        i += 4;
+    }
+    let mut from = 0;
+    'parts: while from < at {
+        let to = if PART < at - from { from + PART } else { at };
+        grown(&mut all, starts, panel, from, to);
+        from = to;
+    }
+    all
+}
+
+/// Takes a line out of a list, and leaves an empty one there.
+fn taken(lines: &mut Vec<Vec<F>>, i: usize) -> Vec<F>
+    ensures size { length lines.new ≡ length lines.old }
+    ensures line { i < length lines.old → drop i lines.old ≡ result ∷ drop (i + 1) lines.new }
+{
+    if i < lines.len() { std::mem::take(&mut lines[i]) } else { Vec::new() }
+}
+
+/// `front_on` for each row, by a panel of lines. All the rows need the panel's items, and meanwhile these stay near.
+fn all_on(starts: Vec<Vec<F>>, panel: &[Vec<F>], rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_on panel.now starts rows.now }
+{
+    let size = line(&starts, 0).len();
+    // The last items are left out, since reading past the end of a line is slow.
+    let at = if size < 4 { 0 } else { (size - 4) / 8 * 8 };
+    let tiles = grouped(&starts, panel, at);
+    let count = if starts.len() < rows.len() { starts.len() } else { rows.len() };
+    let mut starts = starts;
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    let mut g = 0;
+    'fours: while 4 <= count - i && g < tiles.len() {
+        let (a, b, c, d) = (taken(&mut starts, i), taken(&mut starts, i + 1), taken(&mut starts, i + 2), taken(&mut starts, i + 3));
+        let (a, b, c, d) = four_on(a, b, c, d, panel, &tiles[g], at, (&rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3]));
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+        g += 1;
+    }
+    'ones: while i < count {
+        out.push(front_on(taken(&mut starts, i), panel, &rows[i]));
+        i += 1;
+    }
+    out
+}
+
+/// How many of the lines above are taken at a time.
+const PANEL: usize = 24;
+
+/// How many rows are taken at a time.
+const BLOCK: usize = 96;
+
+/// `front_line` for each of a few rows.
+fn few_fronts(done: &[Vec<F>], rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.front_of done.now) rows.now }
+{
+    let mut out: Vec<Vec<F>> = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(Vec::with_capacity(done.len()));
+    }
+    let mut above = done;
+    while 0 < above.len() {
+        let (panel, later) = above.split_at(if PANEL < above.len() { PANEL } else { above.len() });
+        out = all_on(out, panel, rows);
+        above = later;
+    }
+    out
 }
 
 /// `front_line` for each row. This too solves a system of equations for each row, as `down` does.
@@ -78,18 +184,11 @@ pub fn fronts(done: &[Vec<F>], rows: &[Vec<F>]) -> Vec<Vec<F>>
     ensures { result ≡ map (specs.front_of done.now) rows.now }
 {
     let mut out = Vec::with_capacity(rows.len());
-    let mut i = 0;
-    'fours: while 4 <= rows.len() - i {
-        let (a, b, c, d) = four_fronts(done, &rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3]);
-        out.push(a);
-        out.push(b);
-        out.push(c);
-        out.push(d);
-        i += 4;
-    }
-    'ones: while i < rows.len() {
-        out.push(front_line(done, &rows[i]));
-        i += 1;
+    let mut left = rows;
+    while 0 < left.len() {
+        let (block, later) = left.split_at(if BLOCK < left.len() { BLOCK } else { left.len() });
+        out.append(&mut few_fronts(done, block));
+        left = later;
     }
     out
 }
@@ -131,9 +230,6 @@ fn rest_of(front: &[F], row: &[F], ridge: F) -> F
     item(row, front.len()) + ridge - dot(front, front)
 }
 
-/// How many lines are made at a time.
-const BLOCK: usize = 32;
-
 /// A copy with room for `more` items.
 fn roomy(xs: &[F], more: usize) -> Vec<F>
     ensures { result ≡ xs.now }
@@ -146,9 +242,9 @@ fn roomy(xs: &[F], more: usize) -> Vec<F>
 }
 
 /// The next lines of a decomposition, where `starts` has what follows for each of them from the lines that are done.
-fn next_lines(done: &[Vec<F>], starts: &[Vec<F>], rows: &[Vec<F>], ridge: F) -> Option<Vec<Vec<F>>>
+fn next_lines(starts: &[Vec<F>], rows: &[Vec<F>], ridge: F) -> Option<Vec<Vec<F>>>
     ensures {
-        starts.now ≡ map (specs.front_of done.now) rows.now → specs.after done.now result ≡ specs.lower_from ridge done.now rows.now
+        (done : List (List Float)) → starts.now ≡ map (specs.front_of done) rows.now → specs.after done result ≡ specs.lower_from ridge done rows.now
     }
 {
     let mut out: Vec<Vec<F>> = Vec::with_capacity(rows.len());
@@ -162,6 +258,29 @@ fn next_lines(done: &[Vec<F>], starts: &[Vec<F>], rows: &[Vec<F>], ridge: F) -> 
         }
         out.push(with_last(front, rest.sqrt()));
         i += 1;
+    }
+    Some(out)
+}
+
+/// `next_lines` for more rows, which takes a few of them at a time. This is faster, since these few can share the lines above.
+fn next_block(starts: Vec<Vec<F>>, rows: &[Vec<F>], ridge: F) -> Option<Vec<Vec<F>>>
+    ensures {
+        (done : List (List Float)) → starts ≡ map (specs.front_of done) rows.now → specs.after done result ≡ specs.lower_from ridge done rows.now
+    }
+{
+    let mut out: Vec<Vec<F>> = Vec::with_capacity(rows.len());
+    let mut left = starts;
+    let mut rest = rows;
+    while 0 < rest.len() {
+        let (few, later) = rest.split_at(if 4 < rest.len() { 4 } else { rest.len() });
+        let more = left.split_off(if few.len() < left.len() { few.len() } else { left.len() });
+        let fronts = all_on(left, &out, few);
+        match next_lines(&fronts, few, ridge) {
+            None => return None,
+            Some(mut lines) => out.append(&mut lines),
+        }
+        left = more;
+        rest = later;
     }
     Some(out)
 }
@@ -184,7 +303,7 @@ pub fn lower_split(square: &[Vec<F>], ridge: F, threads: usize) -> Option<Vec<Ve
     while 0 < rest.len() {
         let (block, later) = rest.split_at(if BLOCK < rest.len() { BLOCK } else { rest.len() });
         let starts = fronts_split(&out, block, threads);
-        match next_lines(&out, &starts, block, ridge) {
+        match next_block(starts, block, ridge) {
             None => return None,
             Some(mut lines) => out.append(&mut lines),
         }

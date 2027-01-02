@@ -1,0 +1,247 @@
+//! The dot products of four rows with many lines, each pair's sums going on from where they stopped. So a long product can go over the
+//! items a part at a time, and the parts of all the rows and lines stay near while their products are made.
+//!
+//! What comes out is the same as with `math::dot`, to the bit.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem?, take };
+ghost { from Rattle.math.specs.Products use Summing };
+
+use math::{F, dot, fused, gathered, lanes, part};
+use std::simd::{Simd, StdFloat};
+
+/// The sums of four of the eight lanes for the rows `a` to `d` and three lines: `bw` is that of row `b` and line `w`.
+#[derive(Clone, Copy)]
+pub struct Half {
+    pub au: Simd<f64, 4>,
+    pub av: Simd<f64, 4>,
+    pub aw: Simd<f64, 4>,
+    pub bu: Simd<f64, 4>,
+    pub bv: Simd<f64, 4>,
+    pub bw: Simd<f64, 4>,
+    pub cu: Simd<f64, 4>,
+    pub cv: Simd<f64, 4>,
+    pub cw: Simd<f64, 4>,
+    pub du: Simd<f64, 4>,
+    pub dv: Simd<f64, 4>,
+    pub dw: Simd<f64, 4>,
+}
+
+/// The sums of all lanes for four rows and three lines.
+#[derive(Clone, Copy)]
+pub struct Tile {
+    pub low: Half,
+    pub high: Half,
+}
+
+/// What `half_on` does when a list ends early. It is a function of its own, since the optimizer keeps the sums in registers only where
+/// nothing else is called.
+#[inline(never)]
+fn slow_half(old: &Half, a: &[F], b: &[F], c: &[F], d: &[F], u: &[F], v: &[F], w: &[F], from: usize, to: usize) -> Half
+    ensures {
+        (m n : ℕ) → from ≡ 8 * m → to ≡ 8 * n → m ≤ n → specs.HalfHeld a.now b.now c.now d.now u.now v.now w.now m old.now → specs.HalfHeld a.now b.now c.now d.now u.now v.now w.now n result
+    }
+{
+    let (mut au, mut av, mut aw) = (old.au, old.av, old.aw);
+    let (mut bu, mut bv, mut bw) = (old.bu, old.bv, old.bw);
+    let (mut cu, mut cv, mut cw) = (old.cu, old.cv, old.cw);
+    let (mut du, mut dv, mut dw) = (old.du, old.dv, old.dw);
+    let mut i = from;
+    while i < to && 8 <= to - i {
+        let (p, q, r): (Simd<f64, 4>, Simd<f64, 4>, Simd<f64, 4>) = (lanes(u, i), lanes(v, i), lanes(w, i));
+        let some: Simd<f64, 4> = lanes(a, i);
+        au = some.mul_add(p, au);
+        av = some.mul_add(q, av);
+        aw = some.mul_add(r, aw);
+        let some: Simd<f64, 4> = lanes(b, i);
+        bu = some.mul_add(p, bu);
+        bv = some.mul_add(q, bv);
+        bw = some.mul_add(r, bw);
+        let some: Simd<f64, 4> = lanes(c, i);
+        cu = some.mul_add(p, cu);
+        cv = some.mul_add(q, cv);
+        cw = some.mul_add(r, cw);
+        let some: Simd<f64, 4> = lanes(d, i);
+        du = some.mul_add(p, du);
+        dv = some.mul_add(q, dv);
+        dw = some.mul_add(r, dw);
+        i += 8;
+    }
+    Half { au, av, aw, bu, bv, bw, cu, cv, cw, du, dv, dw }
+}
+
+/// Goes on with half of the lanes, by the items from `from` to before `to`. Both are multiples of 8.
+///
+/// Twelve sums, a row and three lines just fit into the registers, and there is a new product for each of the slots of the processor.
+///
+/// It has to be inlined into the loop over the tiles. What a function gets through a pointer is loaded 16 bytes at a time outside of loops, and
+/// then the optimizer uses only half of each register here.
+#[inline(always)]
+fn half_on(old: &Half, a: &[F], b: &[F], c: &[F], d: &[F], u: &[F], v: &[F], w: &[F], from: usize, to: usize) -> Half
+    ensures {
+        (m n : ℕ) → from ≡ 8 * m → to ≡ 8 * n → m ≤ n → specs.HalfHeld a.now b.now c.now d.now u.now v.now w.now m old.now → specs.HalfHeld a.now b.now c.now d.now u.now v.now w.now n result
+    }
+{
+    if to <= from {
+        return *old;
+    }
+    let size = to - from;
+    let a_part = part(a, from, to);
+    let b_part = part(b, from, to);
+    let c_part = part(c, from, to);
+    let d_part = part(d, from, to);
+    let u_part = part(u, from, to);
+    let v_part = part(v, from, to);
+    let w_part = part(w, from, to);
+    // With `|` the optimizer would keep the checks in `lanes`.
+    if a_part.len() < size || b_part.len() < size || c_part.len() < size || d_part.len() < size || u_part.len() < size || v_part.len() < size || w_part.len() < size {
+        return slow_half(old, a, b, c, d, u, v, w, from, to);
+    }
+    let (mut au, mut av, mut aw) = (old.au, old.av, old.aw);
+    let (mut bu, mut bv, mut bw) = (old.bu, old.bv, old.bw);
+    let (mut cu, mut cv, mut cw) = (old.cu, old.cv, old.cw);
+    let (mut du, mut dv, mut dw) = (old.du, old.dv, old.dw);
+    let mut i = 0;
+    while i < size && 8 <= size - i {
+        let (p, q, r): (Simd<f64, 4>, Simd<f64, 4>, Simd<f64, 4>) = (lanes(u_part, i), lanes(v_part, i), lanes(w_part, i));
+        let some: Simd<f64, 4> = lanes(a_part, i);
+        au = some.mul_add(p, au);
+        av = some.mul_add(q, av);
+        aw = some.mul_add(r, aw);
+        let some: Simd<f64, 4> = lanes(b_part, i);
+        bu = some.mul_add(p, bu);
+        bv = some.mul_add(q, bv);
+        bw = some.mul_add(r, bw);
+        let some: Simd<f64, 4> = lanes(c_part, i);
+        cu = some.mul_add(p, cu);
+        cv = some.mul_add(q, cv);
+        cw = some.mul_add(r, cw);
+        let some: Simd<f64, 4> = lanes(d_part, i);
+        du = some.mul_add(p, du);
+        dv = some.mul_add(q, dv);
+        dw = some.mul_add(r, dw);
+        i += 8;
+    }
+    Half { au, av, aw, bu, bv, bw, cu, cv, cw, du, dv, dw }
+}
+
+/// The items from the fifth on.
+fn later(xs: &[F]) -> &[F]
+    ensures { result.now ≡ drop 4 xs.now }
+{
+    if 4 <= xs.len() { xs.split_at(4).1 } else { xs.split_at(xs.len()).1 }
+}
+
+/// The sums before the first product, for so many times three lines.
+pub fn fresh(count: usize) -> Vec<Tile>
+    ensures { (a b c d : List Float) → (panel : List (List Float)) → 3 * count ≤ length panel → specs.Reached a b c d panel 0 result }
+{
+    let none: Simd<f64, 4> = Simd::splat(0.0);
+    let half = Half { au: none, av: none, aw: none, bu: none, bv: none, bw: none, cu: none, cv: none, cw: none, du: none, dv: none, dw: none };
+    let mut out = Vec::with_capacity(count);
+    let mut t = 0;
+    while t < count {
+        out.push(Tile { low: half, high: half });
+        t += 1;
+    }
+    out
+}
+
+/// Goes on with the sums of four rows and the lines of a panel, by the items from `from` to before `to`.
+pub fn go_on(tiles: &mut Vec<Tile>, a: &[F], b: &[F], c: &[F], d: &[F], panel: &[Vec<F>], from: usize, to: usize)
+    ensures {
+        (m n : ℕ) → from ≡ 8 * m → to ≡ 8 * n → m ≤ n → specs.Reached a.now b.now c.now d.now panel.now m tiles.old
+            → specs.Reached a.now b.now c.now d.now panel.now n tiles.new
+    }
+{
+    let (a_later, b_later, c_later, d_later) = (later(a), later(b), later(c), later(d));
+    let mut t = 0;
+    let mut k = 0;
+    while t < tiles.len() && 3 <= panel.len() - k {
+        let (u, v, w): (&[F], &[F], &[F]) = (&panel[k], &panel[k + 1], &panel[k + 2]);
+        let low = half_on(&tiles[t].low, a, b, c, d, u, v, w, from, to);
+        let high = half_on(&tiles[t].high, a_later, b_later, c_later, d_later, later(u), later(v), later(w), from, to);
+        tiles[t] = Tile { low, high };
+        t += 1;
+        k += 3;
+    }
+}
+
+/// Eight lanes from their halves.
+fn both(low: Simd<f64, 4>, high: Simd<f64, 4>) -> Simd<f64, 8>
+    ensures { result ≡ low ++ high }
+{
+    let [a, b, c, d] = low.to_array();
+    let [e, f, g, h] = high.to_array();
+    Simd::from_array([a, b, c, d, e, f, g, h])
+}
+
+/// The sums of four rows with one line, and how many items they have.
+#[derive(Clone, Copy)]
+pub struct Begun {
+    pub a: Simd<f64, 8>,
+    pub b: Simd<f64, 8>,
+    pub c: Simd<f64, 8>,
+    pub d: Simd<f64, 8>,
+    pub at: usize,
+}
+
+/// The sums of four rows with the line `p` of the panel. `at` is how many items the tiles have.
+pub fn begun(tiles: &[Tile], p: usize, at: usize) -> Begun
+    ensures {
+        (a b c d : List Float) → (panel : List (List Float)) → (n : ℕ) → at ≡ 8 * n → specs.Reached a b c d panel n tiles.now
+            → specs.BegunWith a b c d (specs.line p panel) at result
+    }
+{
+    let t = p / 3;
+    if t < tiles.len() {
+        let Tile { low, high } = tiles[t];
+        match p % 3 {
+            0 => Begun { a: both(low.au, high.au), b: both(low.bu, high.bu), c: both(low.cu, high.cu), d: both(low.du, high.du), at },
+            1 => Begun { a: both(low.av, high.av), b: both(low.bv, high.bv), c: both(low.cv, high.cv), d: both(low.dv, high.dv), at },
+            _ => Begun { a: both(low.aw, high.aw), b: both(low.bw, high.bw), c: both(low.cw, high.cw), d: both(low.dw, high.dw), at },
+        }
+    } else {
+        let none: Simd<f64, 8> = Simd::splat(0.0);
+        Begun { a: none, b: none, c: none, d: none, at: 0 }
+    }
+}
+
+/// The dot products of four rows with one vector, where the sums have begun.
+pub fn four_dots_on(begun: &Begun, xs: &[F], ys: &[F], zs: &[F], ws: &[F], vector: &[F]) -> (F, F, F, F)
+    ensures first { Summing xs.now vector.now begun.now.a begun.now.at → result.0 ≡ specs.dot xs.now vector.now }
+    ensures second { Summing ys.now vector.now begun.now.b begun.now.at → result.1 ≡ specs.dot ys.now vector.now }
+    ensures third { Summing zs.now vector.now begun.now.c begun.now.at → result.2 ≡ specs.dot zs.now vector.now }
+    ensures fourth { Summing ws.now vector.now begun.now.d begun.now.at → result.3 ≡ specs.dot ws.now vector.now }
+{
+    let size = vector.len();
+    if size < begun.at || xs.len() < size || ys.len() < size || zs.len() < size || ws.len() < size {
+        return (dot(xs, vector), dot(ys, vector), dot(zs, vector), dot(ws, vector));
+    }
+    let Begun { mut a, mut b, mut c, mut d, at } = *begun;
+    let mut i = at;
+    'eights: while i < size && 8 <= size - i {
+        let some: Simd<f64, 8> = lanes(vector, i);
+        a = lanes::<8>(xs, i).mul_add(some, a);
+        b = lanes::<8>(ys, i).mul_add(some, b);
+        c = lanes::<8>(zs, i).mul_add(some, c);
+        d = lanes::<8>(ws, i).mul_add(some, d);
+        i += 8;
+    }
+    let mut p = gathered(a.to_array());
+    let mut q = gathered(b.to_array());
+    let mut r = gathered(c.to_array());
+    let mut s = gathered(d.to_array());
+    'ones: while i < size {
+        let v = vector[i];
+        p = fused(xs[i], v, p);
+        q = fused(ys[i], v, q);
+        r = fused(zs[i], v, r);
+        s = fused(ws[i], v, s);
+        i += 1;
+    }
+    (p, q, r, s)
+}

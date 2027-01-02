@@ -1,20 +1,23 @@
 -- Cholesky's decomposition, and equations with a symmetric matrix.
 
-from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
 from Rattle.algebra.specs use line, product, scale_all, zeros
 from Rattle.core.specs.Numbers.F64 use abs
 from Rattle.math.specs use dot, fused, item, ln, maximum, one, sum, zero
 from Rattle.math.specs.Tables use table
+from Rattle.pairs.specs use Reached
+from Rattle.pairs.types use Tile
 from Rattle.triangles.types use Solved
 from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
 from RattleIeee.Compare use le, lt
 from RattleIeee.Float use Float, binary64
-from native.Bool use eqb
-from native.List use length
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, some
 from std.Option use none as nothing
+from std.Path use ◌≡◌
 
 abbrev pub next_item : (row out above : List Float) → ℕ → Float
 next_item row out above j = div binary64 (sub binary64 (item j row) (dot out above)) (item j above)
@@ -23,6 +26,25 @@ next_item row out above j = div binary64 (sub binary64 (item j row) (dot out abo
 abbrev pub front_from : (row : List Float) → (j : ℕ) → (out : List Float) → (done : List (List Float)) → List Float
 front_from row j out [] = out
 front_from row j out (above ∷ done) = front_from row (j + 1) (out ++ [ next_item row out above j ]) done
+
+-- `front_from` for each row, where each has its own start.
+abbrev pub all_on : (later starts rows : List (List Float)) → List (List Float)
+all_on later [] rows = []
+all_on later (start ∷ starts) [] = []
+all_on later (start ∷ starts) (row ∷ rows) = front_from row (length start) start later ∷ all_on later starts rows
+
+-- For each four lines, the sums with the lines of a panel after `n` blocks of products.
+abbrev pub Grouped : (starts panel : List (List Float)) (n : ℕ) (all : List (List Tile)) → Type 0
+Grouped starts panel n all =
+  (4 * length all ≤ length starts)
+    × ((g : ℕ) (tiles : List Tile) → get_elem? all g ≡ some tiles →
+        Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel n tiles)
+
+-- The groups before `here` are done up to `n`, and the others up to `m`.
+abbrev pub GroupedMixed : (starts panel : List (List Float)) (m n here : ℕ) (all : List (List Tile)) → Type 0
+GroupedMixed starts panel m n here all =
+  (g : ℕ) (tiles : List Tile) → get_elem? all g ≡ some tiles →
+    Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel (cond (ltb g here) n m) tiles
 
 abbrev pub rest_of : (ridge : Float) → (row front : List Float) → Float
 rest_of ridge row front = sub binary64 (add binary64 (item (length front) row) ridge) (dot front front)

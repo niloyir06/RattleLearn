@@ -1,0 +1,103 @@
+-- Steps of the sums for pairs of rows and lines.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, at_set, drop_next
+from Rattle.core.specs.Numbers.Simd use zip_with3
+from Rattle.math.specs use common, dot, dot_from, fused, gathered, item, items_from, lane_sum, part, plain_items, zero
+from Rattle.math.specs.Lanes use on_lanes3, splat_is
+from Rattle.math.specs.Parts use item_part
+from Rattle.math.specs.Products use Summing, common_short, summing_done
+from Rattle.math.specs.Reading use over_from
+from Rattle.math.specs.Tables use over, over_same
+from Rattle.pairs.specs use Held, line
+from RattleIeee.Float use Float, canonicalize
+from native.List use drop, drop_of_length-le, get_elem?, length, length-append, replicate, set
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What four lanes read for the next products.
+abbrev pub reads : (x : List Float) (n : ℕ) → List Float
+reads x n = over (λ c. item (8 * n + c) x) 0 4
+
+pub read_here : (x p : List Float) (i n : ℕ) → i ≡ 8 * n → plain_items p ≡ items_from x i 4 → plain_items p ≡ reads x n
+read_here x p i n place is =
+  is ∙ ap (λ k. over (λ c. item c x) k 4) (let e : i ≡ 8 * n + 0 = omega only (place) in e) ∙ sym (over_from (λ c. item c x) (8 * n) 0 4)
+
+pub read_part : (x cut p : List Float) (from to i m k : ℕ) → from ≡ 8 * m → i ≡ 8 * k → i < to - from → 8 ≤ to - from - i → cut ≡ part from to x →
+  plain_items p ≡ items_from cut i 4 → plain_items p ≡ reads x (m + k)
+read_part x cut p from to i m k start place inside room cut_is is =
+  is ∙ ap (λ l. items_from l i 4) cut_is ∙ ap (λ n. over (λ c. item c (part from to x)) n 4) (let e : i ≡ i + 0 = omega in e)
+    ∙ sym (over_from (λ c. item c (part from to x)) i 0 4)
+    ∙ over_same (λ c. item (i + c) (part from to x)) (λ c. item (8 * (m + k) + c) x) 0 4 (λ c low high.
+        item_part from to (i + c) x (omega only (room, inside, high)) ∙ ap (λ n. item n x) (let e : from + (i + c) ≡ 8 * (m + k) + c = omega only (start, place) in e))
+
+pub held_next : (x y sums p q r : List Float) (n : ℕ) → plain_items p ≡ reads x n → plain_items q ≡ reads y n →
+  plain_items r ≡ zip_with3 fused p q sums → Held x y n sums → Held x y (suc n) r
+held_next x y sums p q r n p_is q_is r_is held =
+  on_lanes3 (λ c. item (8 * n + c) x) (λ c. item (8 * n + c) y) (lane_sum x y n) 0 4 p q sums r p_is q_is held r_is
+
+pub held_start : (x y sums : List Float) (w : Float) → canonicalize w ≡ zero → sums ≡ replicate 4 w → Held x y 0 sums
+held_start x y sums w is_zero is = ap plain_items is ∙ splat_is w 0 4 ∙ ap (λ x. over (λ _. x) 0 4) is_zero
+
+-- ---- The two halves of the lanes
+
+item_drop : (n i : ℕ) (x : List Float) → item i (drop n x) ≡ item (n + i) x
+item_drop none i x = ap (λ k. item k x) (let e : i ≡ none + i = omega in e)
+item_drop (suc n) i [] = refl
+item_drop (suc n) i (y ∷ x) = item_drop n i x ∙ ap (λ k. item k (y ∷ x)) (let e : suc (n + i) ≡ suc n + i = omega in e)
+
+lane_later : (x y : List Float) (n c : ℕ) → lane_sum (drop 4 x) (drop 4 y) n c ≡ lane_sum x y n (4 + c)
+lane_later x y none c = refl
+lane_later x y (suc n) c =
+  let place : 4 + (8 * n + c) ≡ 8 * n + (4 + c) = omega in
+  λ k. fused ((item_drop 4 (8 * n + c) x ∙ ap (λ i. item i x) place) k) ((item_drop 4 (8 * n + c) y ∙ ap (λ i. item i y) place) k) (lane_later x y n c k)
+
+plain_append : (p q : List Float) → plain_items (p ++ q) ≡ plain_items p ++ plain_items q
+plain_append [] q = refl
+plain_append (a ∷ p) q = ap (λ l. canonicalize a ∷ l) (plain_append p q)
+
+pub joined : (x y low high sums : List Float) (n at : ℕ) → at ≡ 8 * n → Held x y n low → Held (drop 4 x) (drop 4 y) n high → sums ≡ low ++ high →
+  Summing x y sums at
+joined x y low high sums n at place low_held high_held is =
+  (n, place,
+   ap plain_items is ∙ plain_append low high
+     ∙ (λ k. low_held k ++ (high_held ∙ over_same (lane_sum (drop 4 x) (drop 4 y) n) (λ c. lane_sum x y n (4 + c)) 0 4 (λ c l h. lane_later x y n c)
+                            ∙ over_from (lane_sum x y n) 4 0 4) k))
+
+pub line_found : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ some row → row ≡ line i rows
+line_found [] i found = absurd grind_qf
+line_found (y ∷ rows) none found = grind_qf only (found)
+line_found (y ∷ rows) (suc i) found = line_found rows i found
+
+pub pushed : {A : Type 0} (out : List A) (x : A) (t : ℕ) {y : A} → get_elem? (out ++ [ x ]) t ≡ some y →
+  (get_elem? out t ≡ some y) ⊎ (y ≡ x)
+pushed out x t found =
+  let cases : (t < length out) ⊎ (length out ≤ t) = omega in
+  elim cases [
+    inl low ↦ inl (sym (at_front out [ x ] t low) ∙ found)
+  | inr high ↦
+      let last : t ≡ length out + 0 = omega only (high, at_bound (out ++ [ x ]) t found, length-append out [ x ]) in
+      inr (grind_qf only (sym (at_back out [ x ] t 0 last) ∙ found))
+  ]
+
+-- ---- The last products
+
+pub dot_step : (total x y : Float) (xs ys : List Float) (i : ℕ) → get_elem? xs i ≡ some x → get_elem? ys i ≡ some y →
+  dot_from (fused x y total) (drop (i + 1) xs) (drop (i + 1) ys) ≡ dot_from total (drop i xs) (drop i ys)
+dot_step total x y xs ys i at_x at_y = λ k. dot_from total (sym (drop_next xs i at_x) k) (sym (drop_next ys i at_y) k)
+
+dot_none : (total : Float) (xs : List Float) → dot_from total xs [] ≡ total
+dot_none total [] = refl
+dot_none total (x ∷ xs) = refl
+
+pub dot_ends : (total : Float) (xs ys : List Float) (i : ℕ) → length ys ≤ i → dot_from total (drop i xs) (drop i ys) ≡ total
+dot_ends total xs ys i past = ap (dot_from total (drop i xs)) (drop_of_length-le ys past) ∙ dot_none total (drop i xs)
+
+pub ones_start : (xs v sums array : List Float) (i size : ℕ) (x : Float) → Summing xs v sums i → array ≡ sums →
+  ((f : ℕ → Float) → plain_items array ≡ over f 0 8 → x ≡ gathered f) → size ≡ length v → size ≤ length xs → i ≤ size → size - i < 8 →
+  dot_from x (drop i xs) (drop i v) ≡ dot xs v
+ones_start xs v sums array i size x so_far same is all long low high =
+  ap (λ x. dot_from x (drop i xs) (drop i v)) (is (lane_sum xs v so_far.0) (ap plain_items same ∙ so_far.2))
+    ∙ summing_done xs v size i so_far.0 (common_short xs v (omega only (all, long)) ∙ sym all) so_far.1 low high

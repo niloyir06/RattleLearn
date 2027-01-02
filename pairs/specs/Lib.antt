@@ -1,0 +1,50 @@
+-- Sums of products for pairs of rows and lines, four lanes at a time.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌≤◌
+from Rattle.math.specs use lane_sum
+from Rattle.math.specs.Products use Summing
+from Rattle.math.specs.Tables use over
+from Rattle.pairs.types use Begun, Half, Tile
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?, length
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+pub from Rattle.math.specs use dot, plain_items
+
+abbrev pub line : ℕ → List (List Float) → List Float
+line _ [] = []
+line none (row ∷ _) = row
+line (suc i) (_ ∷ rows) = line i rows
+
+-- The first four of the eight sums of `dot`, after `n` blocks of 8 products. The others are the first four for the lists without their first
+-- four items.
+abbrev pub Held : (x y : List Float) (n : ℕ) (sums : List Float) → Type 0
+Held x y n sums = plain_items sums ≡ over (lane_sum x y n) 0 4
+
+abbrev pub HalfHeld : (a b c d u v w : List Float) (n : ℕ) (half : Half) → Type 0
+HalfHeld a b c d u v w n half =
+  Held a u n half.au × Held a v n half.av × Held a w n half.aw × Held b u n half.bu × Held b v n half.bv × Held b w n half.bw × Held c u n half.cu × Held c v n half.cv × Held c w n half.cw × Held d u n half.du × Held d v n half.dv × Held d w n half.dw
+
+abbrev pub TileHeld : (a b c d u v w : List Float) (n : ℕ) (tile : Tile) → Type 0
+TileHeld a b c d u v w n tile =
+  HalfHeld a b c d u v w n tile.low × HalfHeld (drop 4 a) (drop 4 b) (drop 4 c) (drop 4 d) (drop 4 u) (drop 4 v) (drop 4 w) n tile.high
+
+-- Each tile holds the sums for its three lines of the panel.
+abbrev pub Reached : (a b c d : List Float) (panel : List (List Float)) (n : ℕ) (tiles : List Tile) → Type 0
+Reached a b c d panel n tiles =
+  (3 * length tiles ≤ length panel)
+    × ((t : ℕ) (tile : Tile) → get_elem? tiles t ≡ some tile → TileHeld a b c d (line (3 * t) panel) (line (3 * t + 1) panel) (line (3 * t + 2) panel) n tile)
+
+-- The tiles before `here` are done up to `n`, and the others up to `m`.
+abbrev pub Mixed : (a b c d : List Float) (panel : List (List Float)) (m n here : ℕ) (tiles : List Tile) → Type 0
+Mixed a b c d panel m n here tiles =
+  (t : ℕ) (tile : Tile) → get_elem? tiles t ≡ some tile →
+    TileHeld a b c d (line (3 * t) panel) (line (3 * t + 1) panel) (line (3 * t + 2) panel) (cond (ltb t here) n m) tile
+
+abbrev pub BegunWith : (a b c d vector : List Float) (at : ℕ) (begun : Begun) → Type 0
+BegunWith a b c d vector at begun =
+  (begun.at ≤ at) × Summing a vector begun.a begun.at × Summing b vector begun.b begun.at × Summing c vector begun.c begun.at
+    × Summing d vector begun.d begun.at

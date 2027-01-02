@@ -56,6 +56,18 @@ def test_diabetes(threads):
         check(line, GaussianProcessRegressor(ConstantKernel(2.0) * RBF(10**0.5), alpha=0.5, optimizer=None, normalize_y=normalize).fit(x, y), x[:50] + 0.1, 1e-9)
 
 
+def test_threads_give_the_same():
+    """Few points are shared out too if each takes long enough."""
+    rng = np.random.default_rng(8)
+    rows = rng.normal(size=(400, 5))
+    targets = np.sin(rows[:, 0])
+    for count in (0, 1, 2, 3, 5, 48, 301):
+        points = rng.normal(size=(count, 5))
+        for made in (lambda threads: ridge(rows, targets, points, threads=threads), lambda threads: process(rows, targets, points, noise=0.1, threads=threads)):
+            lines = run([made(threads) for threads in (1, 2, 3, 4, 9)])
+            assert lines[0] != "none" and len(set(lines)) == 1
+
+
 def check(line, model, points, rtol):
     likelihood, answers, deviations = map(floats, line.split(" | "))
     wanted, spreads = model.predict(points, return_std=True)

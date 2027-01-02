@@ -559,14 +559,23 @@ pub fn each<J: Rowwise + Sync>(job: &J, rows: &[Vec<F>], threads: usize) -> Vec<
     total_if { 1 < threads → 2 < this-call.lock_limit }
     panics_only_if { ⊥ }
 {
-    if threads < 2 || rows.len() <= 4 * BLOCK {
+    each_by(job, rows, threads, 4 * BLOCK)
+}
+
+/// `each` for answers that take longer: more than `few` rows are worth a thread.
+pub fn each_by<J: Rowwise + Sync>(job: &J, rows: &[Vec<F>], threads: usize, few: usize) -> Vec<J::Out>
+    ensures { result ≡ map (J-Rowwise.answered job.now) rows.now }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+    panics_only_if { ⊥ }
+{
+    if threads < 2 || rows.len() <= few {
         return each_here(job, rows);
     }
     let (front, back) = rows.split_at(rows.len() / threads);
     let others = threads - 1;
     let (mut first, mut last) = std::thread::join(
         move || total_if { ⊤ } panics_only_if { ⊥ } { each_here(job, front) },
-        move || total_if { 1 < others → 2 < this-call.lock_limit } panics_only_if { ⊥ } { each(job, back, others) },
+        move || total_if { 1 < others → 2 < this-call.lock_limit } panics_only_if { ⊥ } { each_by(job, back, others, few) },
     );
     first.append(&mut last);
     first

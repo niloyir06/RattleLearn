@@ -3,23 +3,35 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero as none, ℕ
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, at_set, drop_next
 from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.math.specs.Parts use item_part
+from Rattle.math.specs.Products use Summing
+from Rattle.math.specs.Tables use over_same
+from Rattle.pairs.specs use Reached
+from Rattle.pairs.specs use line as held_line
+from Rattle.pairs.types use Tile
 from Rattle.math.specs use common, dot, dot_blocks, dot_from, fused, gathered, item, lane_sum, zero
 from Rattle.triangles.crate.needs use
-    cut-returns-goal, four_fronts-loop-above-preserved-goal, fronts-fours-preserved-goal, fronts-ones-preserved-goal, fronts_split-returns-goal,
+    cut-returns-goal, four_on-loop-p-preserved-goal,
+    four_on-returns-clause-first-goal, four_on-returns-clause-second-goal, four_on-returns-clause-third-goal, four_on-returns-clause-fourth-goal,
+    grown-loop-g-init-goal, grown-loop-g-preserved-goal, grown-returns-goal, grouped-groups-preserved-goal, grouped-parts-preserved-goal, grouped-returns-goal,
+    taken-returns-clause-line-goal, all_on-fours-preserved-goal, all_on-ones-preserved-goal, all_on-returns-goal,
+    few_fronts-loop-above-init-goal, few_fronts-loop-above-preserved-goal, few_fronts-returns-goal, fronts-loop-left-preserved-goal,
+    next_block-returns-in-None-goal, next_block-loop-rest-preserved-goal, fronts_split-returns-goal,
     lower_split-loop-rest-preserved-goal, lower_split-returns-in-None-goal, next_lines-loop-i-preserved-goal, next_lines-returns-then-not-new-rest-goal
 use Rattle.triangles.specs as specs
-from RattleGenerated.Prelude use inl, inr, length, ◌*◌, ◌+◌, ◌++◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use inl, inr, length, ltb, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌≢◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from RattleIeee.Arithmetic use add, div, sqrt, sub
 from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, binary64
-from native.List use drop, get_elem?, length-append, length-drop, length-take_of_le, take, take-append-drop, take_of_length-le
+from native.List use drop, drop_of_length-le, get_elem?, length-append, length-drop, length-map, length-set, length-take_of_le, map-drop, map-take, set, take, take-append-drop, take_of_length-le
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
 from std.Option use Option, some
 from std.Option use none as nothing
-from std.Path use ap, refl, sym, ◌∙◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
@@ -88,6 +100,13 @@ front_length row j out [] = grind
 front_length row j out (above ∷ done) = front_length row (j + 1) (out ++ [ specs.next_item row out above j ]) done
     ∙ ap (λ n. n + length done) (length-append out [ specs.next_item row out above j ]) ∙ omega
 
+past_set : {A : Type 0} (list : List A) (i : ℕ) (x : A) → drop (i + 1) (set list i x) ≡ drop (i + 1) list
+past_set [] i x = refl
+past_set (y ∷ list) none x = refl
+past_set (y ∷ list) (suc i) x =
+  let step : suc i + 1 ≡ suc (i + 1) = omega in
+  ap (λ n. drop n (y ∷ set list i x)) step ∙ past_set list i x ∙ ap (λ n. drop n (y ∷ list)) (sym step)
+
 map_split : {A B : Type 0} (f : A → B) (rows : List A) (n : ℕ) → map f (take n rows) ++ map f (drop n rows) ≡ map f rows
 map_split f rows none = refl
 map_split f [] (suc n) = refl
@@ -108,77 +127,436 @@ one_more : (row out above : List Float) (rest : List (List Float)) (j next : ℕ
 one_more row out above rest j next start both size step both_is size_is start_is =
   λ k. specs.front_from row (step k) (out ++ [ div binary64 (sub binary64 (start_is k) (both_is k)) (size_is k) ]) rest
 
-pub four_fronts-loop-above-preserved {𝓁} : four_fronts-loop-above-preserved-goal {𝓁}
-four_fronts-loop-above-preserved known =
-  let above : List Float = known.in-Some.field-0.now in
-  let rest = known.borrow-next.new in
-  let split : known.loop-above.above-iterator ≡ above ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
-  let held = known.loop-above.invariant in
-  let lens = held.1 in
-  let cut : known.cut.result.now ≡ take known.loop-above.j above =
-    known.cut.ensures.value ∙ (λ k. take ((known.len-2.ensures.value ∙ lens.0) k) (known.deref-5.ensures.value k)) in
-  (omega only (held.0, known.j.is, ap length split),
-   (grown_length known.loop-above.a _ known.loop-above.j known.j.result known.push.ensures.value known.j.is lens.0,
-    grown_length known.loop-above.b _ known.loop-above.j known.j.result known.push-2.ensures.value known.j.is lens.1,
-    grown_length known.loop-above.c _ known.loop-above.j known.j.result known.push-3.ensures.value known.j.is lens.2,
-    grown_length known.loop-above.d _ known.loop-above.j known.j.result known.push-4.ensures.value known.j.is lens.3),
-   ap (λ l. specs.front_from known.args.one.now known.j.result l rest) (known.push.ensures.value) ∙
-     one_more known.args.one.now known.loop-above.a above rest known.loop-above.j known.j.result _ _ _ known.j.is
-       (known.four_dots-p.ensures.first ∙ (λ k. dot (known.deref.ensures.value k) (cut k)) ∙ (λ k. dot known.loop-above.a (take (sym (lens.0) k) above)) ∙ dot_cut known.loop-above.a above)
-       (known.item-size.ensures.value ∙ ap (item known.loop-above.j) known.deref-6.ensures.value) known.item.ensures.value
-     ∙ ap (λ l. specs.front_from known.args.one.now known.loop-above.j known.loop-above.a l) (sym split) ∙ held.2,
-   ap (λ l. specs.front_from known.args.two.now known.j.result l rest) (known.push-2.ensures.value) ∙
-     one_more known.args.two.now known.loop-above.b above rest known.loop-above.j known.j.result _ _ _ known.j.is
-       (known.four_dots-p.ensures.second ∙ (λ k. dot (known.deref-2.ensures.value k) (cut k)) ∙ (λ k. dot known.loop-above.b (take (sym (lens.1) k) above)) ∙ dot_cut known.loop-above.b above)
-       (known.item-size.ensures.value ∙ ap (item known.loop-above.j) known.deref-6.ensures.value) known.item-2.ensures.value
-     ∙ ap (λ l. specs.front_from known.args.two.now known.loop-above.j known.loop-above.b l) (sym split) ∙ held.3,
-   ap (λ l. specs.front_from known.args.three.now known.j.result l rest) (known.push-3.ensures.value) ∙
-     one_more known.args.three.now known.loop-above.c above rest known.loop-above.j known.j.result _ _ _ known.j.is
-       (known.four_dots-p.ensures.third ∙ (λ k. dot (known.deref-3.ensures.value k) (cut k)) ∙ (λ k. dot known.loop-above.c (take (sym (lens.2) k) above)) ∙ dot_cut known.loop-above.c above)
-       (known.item-size.ensures.value ∙ ap (item known.loop-above.j) known.deref-6.ensures.value) known.item-3.ensures.value
-     ∙ ap (λ l. specs.front_from known.args.three.now known.loop-above.j known.loop-above.c l) (sym split) ∙ held.4,
-   ap (λ l. specs.front_from known.args.four.now known.j.result l rest) (known.push-4.ensures.value) ∙
-     one_more known.args.four.now known.loop-above.d above rest known.loop-above.j known.j.result _ _ _ known.j.is
-       (known.four_dots-p.ensures.fourth ∙ (λ k. dot (known.deref-4.ensures.value k) (cut k)) ∙ (λ k. dot known.loop-above.d (take (sym (lens.3) k) above)) ∙ dot_cut known.loop-above.d above)
-       (known.item-size.ensures.value ∙ ap (item known.loop-above.j) known.deref-6.ensures.value) known.item-4.ensures.value
-     ∙ ap (λ l. specs.front_from known.args.four.now known.loop-above.j known.loop-above.d l) (sym split) ∙ held.5)
+-- ---- Four lines that go on
 
-four_next : {A B : Type 0} (f : A → B) (list : List A) (i : ℕ) {a b c d : A} → get_elem? list i ≡ some a → get_elem? list (i + 1) ≡ some b →
-  get_elem? list (i + 2) ≡ some c → get_elem? list (i + 3) ≡ some d →
-  map f (drop i list) ≡ f a ∷ f b ∷ f c ∷ f d ∷ map f (drop (i + 4) list)
-four_next f list i {a = a} {b = b} {c = c} {d = d} first second third fourth =
-  ap (map f) (drop_next list i first)
-    ∙ ap (λ l. f a ∷ map f l) (drop_next list (i + 1) second ∙ ap (λ n. b ∷ drop n list) (let e : i + 1 + 1 ≡ i + 2 = omega in e))
-    ∙ ap (λ l. f a ∷ f b ∷ map f l) (drop_next list (i + 2) third ∙ ap (λ n. c ∷ drop n list) (let e : i + 2 + 1 ≡ i + 3 = omega in e))
-    ∙ ap (λ l. f a ∷ f b ∷ f c ∷ map f l) (drop_next list (i + 3) fourth ∙ ap (λ n. d ∷ drop n list) (let e : i + 3 + 1 ≡ i + 4 = omega in e))
+same_line : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ some row → held_line i rows ≡ row
+same_line [] i found = absurd (grind only (found))
+same_line (x ∷ rows) none found = grind only (found)
+same_line (x ∷ rows) (suc i) found = same_line rows i found
+
+lane_same : (xs ys zs ws : List Float) (blocks c : ℕ) → c < 8 → ((k : ℕ) → k < 8 * blocks → item k xs ≡ item k zs) → ((k : ℕ) → k < 8 * blocks → item k ys ≡ item k ws) →
+  lane_sum xs ys blocks c ≡ lane_sum zs ws blocks c
+lane_same xs ys zs ws none c small left right = refl
+lane_same xs ys zs ws (suc blocks) c small left right =
+  λ k. fused (left (8 * blocks + c) omega k) (right (8 * blocks + c) omega k) (lane_same xs ys zs ws blocks c small (λ i low. left i omega) (λ i low. right i omega) k)
+
+-- The sums of a line hold for the longer line too.
+moved : (start now line_now above cut sums : List Float) {theirs : List Float} (size at : ℕ) → line_now ≡ now → ((i : ℕ) → i < size → item i now ≡ item i start) →
+  cut ≡ take (length now) above → theirs ≡ above → at ≤ size → size ≤ length now → Summing start theirs sums at → Summing line_now cut sums at
+moved start now line_now above cut sums {theirs = theirs} size at line_is same cut_is theirs_is short long (blocks, place, held) =
+  (blocks, place, held ∙ over_same (lane_sum start theirs blocks) (lane_sum line_now cut blocks) 0 8 (λ c low high.
+    lane_same start theirs line_now cut blocks c (omega only (high))
+      (λ k inside. sym (ap (item k) line_is ∙ same k (omega only (inside, place, short))))
+      (λ k inside. ap (item k) theirs_is ∙ sym (ap (item k) cut_is ∙ item_part 0 (length now) k above (omega only (inside, place, short, long)) ∙ ap (λ n. item n above) (let e : 0 + k ≡ k = omega in e)))))
+
+kept_front : (now new start : List Float) (size : ℕ) {x : Float} → new ≡ now ++ [ x ] → size ≤ length now → ((i : ℕ) → i < size → item i now ≡ item i start) →
+  (i : ℕ) → i < size → item i new ≡ item i start
+kept_front now new start size {x = x} new_is long same i inside = ap (item i) new_is ∙ item_front now [ x ] i (omega only (inside, long)) ∙ same i inside
+
+-- The next item of one of the lines.
+gone_on : (row now new above : List Float) (later : List (List Float)) (p next j : ℕ) (start both size : Float) →
+  get_elem? later p ≡ some above → next ≡ p + 1 → j ≡ length now → both ≡ dot now (take j above) → size ≡ item j above → start ≡ item j row →
+  new ≡ now ++ [ div binary64 (sub binary64 start both) size ] →
+  specs.front_from row (length new) new (drop next later) ≡ specs.front_from row (length now) now (drop p later)
+gone_on row now new above later p next j start both size found step place both_is size_is start_is new_is =
+  (λ k. specs.front_from row ((ap length new_is ∙ length-append now [ div binary64 (sub binary64 start both) size ]) k) (new_is k) (drop (step k) later))
+    ∙ one_more row now above (drop (p + 1) later) (length now) (length now + 1) start both size refl
+        (both_is ∙ ap (λ n. dot now (take n above)) place ∙ dot_cut now above) (size_is ∙ ap (λ n. item n above) place) (start_is ∙ ap (λ n. item n row) place)
+    ∙ ap (specs.front_from row (length now) now) (sym (drop_next later p found))
+
+pub four_on-loop-p-preserved {𝓁} : four_on-loop-p-preserved-goal {𝓁}
+four_on-loop-p-preserved known =
+  let was = known.loop-p.invariant in
+  let later = known.args.later.now in
+  let p = known.loop-p.p in
+  let above : List Float = known.element-later.value in
+  let j = known.len-j.result in
+  let size = known.len-size.result in
+  let place : j ≡ length known.loop-p.a = known.len-j.ensures.value in
+  let short : known.args.at ≤ size = grind_qf only (known.if-size-len.is) in
+  let first : size ≡ length known.args.a = known.len-size.ensures.value in
+  let cut_is : known.cut.result.now ≡ take j above = known.cut.ensures.value ∙ ap (take j) known.deref-5.ensures.value in
+  let size_is : known.item-size.result ≡ item j above = known.item-size.ensures.value ∙ ap (item j) known.deref-6.ensures.value in
+  let long_a : length known.loop-p.a ≡ size + p = was.1 in
+  let as_a : j ≡ length known.loop-p.a = omega only (place, was.1, long_a) in
+  let long_b : length known.loop-p.b ≡ size + p = was.3 in
+  let as_b : j ≡ length known.loop-p.b = omega only (place, was.1, long_b) in
+  let long_c : length known.loop-p.c ≡ size + p = was.5 in
+  let as_c : j ≡ length known.loop-p.c = omega only (place, was.1, long_c) in
+  let long_d : length known.loop-p.d ≡ size + p = was.7 in
+  let as_d : j ≡ length known.loop-p.d = omega only (place, was.1, long_d) in
+  (omega only (known.loop-p-test.is, known.len-4.ensures.value, known.p.is),
+   ap length known.push.ensures.value ∙ length-append known.loop-p.a _ ∙ omega only (long_a, known.p.is),
+   kept_front known.loop-p.a _ known.args.a size known.push.ensures.value (omega only (long_a)) was.2,
+   ap length known.push-2.ensures.value ∙ length-append known.loop-p.b _ ∙ omega only (long_b, known.p.is),
+   kept_front known.loop-p.b _ known.args.b size known.push-2.ensures.value (omega only (long_b)) was.4,
+   ap length known.push-3.ensures.value ∙ length-append known.loop-p.c _ ∙ omega only (long_c, known.p.is),
+   kept_front known.loop-p.c _ known.args.c size known.push-3.ensures.value (omega only (long_c)) was.6,
+   ap length known.push-4.ensures.value ∙ length-append known.loop-p.d _ ∙ omega only (long_d, known.p.is),
+   kept_front known.loop-p.d _ known.args.d size known.push-4.ensures.value (omega only (long_d)) was.8,
+   λ n at_is ready.
+     let sums = known.begun-sums.ensures.value known.args.a known.args.b known.args.c known.args.d later n at_is ready in
+     gone_on known.args.rows.0.now known.loop-p.a _ above later p known.p.result j _ _ _ known.element-later.is known.p.is as_a
+       (known.four_dots_on-q.ensures.first
+           (moved known.args.a known.loop-p.a known.deref.result.now above known.cut.result.now known.begun-sums.result.a size known.begun-sums.result.at
+              known.deref.ensures.value was.2 (cut_is ∙ ap (λ n. take n above) as_a) (same_line later p known.element-later.is) (omega only (sums.0, short)) (omega only (long_a)) sums.1)
+         ∙ (λ k. dot (known.deref.ensures.value k) (cut_is k)))
+       size_is known.item.ensures.value known.push.ensures.value
+       ∙ was.9 n at_is ready,
+   λ n at_is ready.
+     let sums = known.begun-sums.ensures.value known.args.a known.args.b known.args.c known.args.d later n at_is ready in
+     gone_on known.args.rows.1.now known.loop-p.b _ above later p known.p.result j _ _ _ known.element-later.is known.p.is as_b
+       (known.four_dots_on-q.ensures.second
+           (moved known.args.b known.loop-p.b known.deref-2.result.now above known.cut.result.now known.begun-sums.result.b size known.begun-sums.result.at
+              known.deref-2.ensures.value was.4 (cut_is ∙ ap (λ n. take n above) as_b) (same_line later p known.element-later.is) (omega only (sums.0, short)) (omega only (long_b)) sums.2)
+         ∙ (λ k. dot (known.deref-2.ensures.value k) (cut_is k)))
+       size_is known.item-2.ensures.value known.push-2.ensures.value
+       ∙ was.10 n at_is ready,
+   λ n at_is ready.
+     let sums = known.begun-sums.ensures.value known.args.a known.args.b known.args.c known.args.d later n at_is ready in
+     gone_on known.args.rows.2.now known.loop-p.c _ above later p known.p.result j _ _ _ known.element-later.is known.p.is as_c
+       (known.four_dots_on-q.ensures.third
+           (moved known.args.c known.loop-p.c known.deref-3.result.now above known.cut.result.now known.begun-sums.result.c size known.begun-sums.result.at
+              known.deref-3.ensures.value was.6 (cut_is ∙ ap (λ n. take n above) as_c) (same_line later p known.element-later.is) (omega only (sums.0, short)) (omega only (long_c)) sums.3)
+         ∙ (λ k. dot (known.deref-3.ensures.value k) (cut_is k)))
+       size_is known.item-3.ensures.value known.push-3.ensures.value
+       ∙ was.11 n at_is ready,
+   λ n at_is ready.
+     let sums = known.begun-sums.ensures.value known.args.a known.args.b known.args.c known.args.d later n at_is ready in
+     gone_on known.args.rows.3.now known.loop-p.d _ above later p known.p.result j _ _ _ known.element-later.is known.p.is as_d
+       (known.four_dots_on-q.ensures.fourth
+           (moved known.args.d known.loop-p.d known.deref-4.result.now above known.cut.result.now known.begun-sums.result.d size known.begun-sums.result.at
+              known.deref-4.ensures.value was.8 (cut_is ∙ ap (λ n. take n above) as_d) (same_line later p known.element-later.is) (omega only (sums.0, short)) (omega only (long_d)) sums.4)
+         ∙ (λ k. dot (known.deref-4.ensures.value k) (cut_is k)))
+       size_is known.item-4.ensures.value known.push-4.ensures.value
+       ∙ was.12 n at_is ready)
+
+pub four_on-returns-clause-first {𝓁} : four_on-returns-clause-first-goal {𝓁}
+four_on-returns-clause-first known n at_is ready =
+  sym (ap (specs.front_from known.args.rows.0.now (length known.loop-p.a) known.loop-p.a) (drop_of_length-le known.args.later.now (omega only (known.loop-p-test.is, known.len-4.ensures.value))))
+    ∙ known.loop-p.invariant.9 n at_is ready
+
+pub four_on-returns-clause-second {𝓁} : four_on-returns-clause-second-goal {𝓁}
+four_on-returns-clause-second known n at_is ready =
+  sym (ap (specs.front_from known.args.rows.1.now (length known.loop-p.b) known.loop-p.b) (drop_of_length-le known.args.later.now (omega only (known.loop-p-test.is, known.len-4.ensures.value))))
+    ∙ known.loop-p.invariant.10 n at_is ready
+
+pub four_on-returns-clause-third {𝓁} : four_on-returns-clause-third-goal {𝓁}
+four_on-returns-clause-third known n at_is ready =
+  sym (ap (specs.front_from known.args.rows.2.now (length known.loop-p.c) known.loop-p.c) (drop_of_length-le known.args.later.now (omega only (known.loop-p-test.is, known.len-4.ensures.value))))
+    ∙ known.loop-p.invariant.11 n at_is ready
+
+pub four_on-returns-clause-fourth {𝓁} : four_on-returns-clause-fourth-goal {𝓁}
+four_on-returns-clause-fourth known n at_is ready =
+  sym (ap (specs.front_from known.args.rows.3.now (length known.loop-p.d) known.loop-p.d) (drop_of_length-le known.args.later.now (omega only (known.loop-p-test.is, known.len-4.ensures.value))))
+    ∙ known.loop-p.invariant.12 n at_is ready
+
+-- ---- The sums of all the groups
+
+group_next : (starts panel : List (List Float)) (m n here next : ℕ) (old now : List (List Tile)) (new : List Tile) → next ≡ here + 1 → now ≡ set old here new →
+  Reached (line (4 * here) starts) (line (4 * here + 1) starts) (line (4 * here + 2) starts) (line (4 * here + 3) starts) panel n new → specs.GroupedMixed starts panel m n here old → specs.GroupedMixed starts panel m n next now
+group_next starts panel m n here next old now new step now_is made so_far g tiles found =
+  elim (at_set old here g new (ap (λ l. get_elem? l g) (sym now_is) ∙ found)) [
+    inl same ↦
+      let yes : ltb g next ≡ true = grind only (step, same.0) in
+      subst (λ h. Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel h tiles) (sym (ap (λ x. cond x n m) yes))
+        (subst (λ (s : ℕ × List Tile). Reached (line (4 * s.0) starts) (line (4 * s.0 + 1) starts) (line (4 * s.0 + 2) starts) (line (4 * s.0 + 3) starts) panel n s.1)
+          (λ k. (sym same.0 k, sym same.1 k)) made)
+  | inr other ↦
+      let differs : g ≢ here = other.0 in
+      let alike : ltb g here ≡ ltb g next = grind only (step, differs) in
+      subst (λ h. Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel h tiles) (ap (λ x. cond x n m) alike) (so_far g tiles other.1)
+  ]
+
+reached_same : {a b c d p q r s : List Float} {panel : List (List Float)} {n : ℕ} {tiles : List Tile} → a ≡ p → b ≡ q → c ≡ r → d ≡ s →
+  Reached a b c d panel n tiles → Reached p q r s panel n tiles
+reached_same {panel = panel} {n = n} {tiles = tiles} ea eb ec ed =
+  subst (λ (l : List Float × List Float × List Float × List Float). Reached l.0 l.1 l.2 l.3 panel n tiles) (λ k. (ea k, eb k, ec k, ed k))
+
+pub grown-loop-g-init {𝓁} : grown-loop-g-init-goal {𝓁}
+grown-loop-g-init known = (omega, omega, omega, refl, λ m n from_is to_is order ready g tiles found.
+  subst (λ h. Reached (line (4 * g) known.args.starts.now) (line (4 * g + 1) known.args.starts.now) (line (4 * g + 2) known.args.starts.now) (line (4 * g + 3) known.args.starts.now) known.args.panel.now h tiles)
+    (let e : m ≡ cond (ltb g 0) n m = grind in e) (ready.1 g tiles found))
+
+pub grown-loop-g-preserved {𝓁} : grown-loop-g-preserved-goal {𝓁}
+grown-loop-g-preserved known =
+  let was = known.loop-g.invariant in
+  let starts = known.args.starts.now in
+  let panel = known.args.panel.now in
+  let g = known.loop-g.g in
+  let old = known.loop-g.all in
+  let new : List (List Tile) = known.borrow-deref_mut.new in
+  let one : List Tile = known.borrow-go_on.new in
+  let inside : g < length old = omega only (known.if-g-len.is, known.len.ensures.value) in
+  let new_is : new ≡ set old g one = sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l g one) known.deref_mut.ensures.before in
+  let size : length new ≡ length old = ap length new_is ∙ length-set old g one in
+  let room : 4 ≤ length starts - known.loop-g.i = omega only (known.if-len.is, known.len-then-g-len.ensures.value) in
+  let a_is : known.deref.result.now ≡ line (4 * g) starts = known.deref.ensures.value ∙ line_found starts _ known.element-starts.is ∙ ap (λ i. line i starts) was.0 in
+  let b_is : known.deref-then-len.result.now ≡ line (4 * g + 1) starts = known.deref-then-len.ensures.value ∙ line_found starts _ known.element-starts-2.is ∙ ap (λ i. line (i + 1) starts) was.0 in
+  let c_is : known.deref-then-len-2.result.now ≡ line (4 * g + 2) starts = known.deref-then-len-2.ensures.value ∙ line_found starts _ known.element-starts-3.is ∙ ap (λ i. line (i + 2) starts) was.0 in
+  let d_is : known.deref-then-len-3.result.now ≡ line (4 * g + 3) starts = known.deref-then-len-3.ensures.value ∙ line_found starts _ known.element-starts-4.is ∙ ap (λ i. line (i + 3) starts) was.0 in
+  (omega only (known.i.is, known.g.is, was.0), omega only (known.i.is, room, was.1), omega only (known.g.is, inside, size), size ∙ was.3,
+   λ m n from_is to_is order ready.
+     let held = was.4 m n from_is to_is order ready g known.element-value.value (ap (λ l. get_elem? l g) (sym known.deref_mut.ensures.before) ∙ known.element-value.is) in
+     let yet : cond (ltb g g) n m ≡ m = grind in
+     group_next starts panel m n g known.g.result old new one known.g.is new_is
+       (reached_same a_is b_is c_is d_is
+         (known.go_on.ensures.value m n from_is to_is order
+           (reached_same (sym a_is) (sym b_is) (sym c_is) (sym d_is) (subst (λ h. Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel h known.element-value.value) yet held))))
+       (was.4 m n from_is to_is order ready))
+
+pub grown-returns {𝓁} : grown-returns-goal {𝓁}
+grown-returns known = λ m n from_is to_is order ready.
+  let was = known.loop-g.invariant in
+  let all = known.loop-g.all in
+  let starts = known.args.starts.now in
+  let panel = known.args.panel.now in
+  let past : length all ≤ known.loop-g.g = elim known.not-then-g-len.branch [
+      inl way ↦ omega only (way.if-g-len.is, known.len.ensures.value)
+    | inr way ↦ omega only (way.if-len.is, way.len-then-g-len.ensures.value, was.0, was.1, was.3, ready.0) ] in
+  subst (specs.Grouped starts panel n) (sym known.end-all)
+    (omega only (ready.0, was.3), λ g tiles found.
+      let inside : g < length all = at_bound all g found in
+      let done : cond (ltb g known.loop-g.g) n m ≡ n = grind only (inside, past) in
+      subst (λ h. Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel h tiles) done (was.4 m n from_is to_is order ready g tiles found))
+
+pushed : {A : Type 0} (out : List A) (x : A) (t : ℕ) {y : A} → get_elem? (out ++ [ x ]) t ≡ some y → (get_elem? out t ≡ some y) ⊎ (y ≡ x)
+pushed out x t found =
+  let cases : (t < length out) ⊎ (length out ≤ t) = omega in
+  elim cases [
+    inl low ↦ inl (sym (at_front out [ x ] t low) ∙ found)
+  | inr high ↦
+      let last : t ≡ length out + 0 = omega only (high, at_bound (out ++ [ x ]) t found, length-append out [ x ]) in
+      inr (grind_qf only (sym (at_back out [ x ] t 0 last) ∙ found))
+  ]
+
+pub grouped-groups-preserved {𝓁} : grouped-groups-preserved-goal {𝓁}
+grouped-groups-preserved known =
+  let was = known.groups.invariant in
+  let starts = known.args.starts.now in
+  let panel = known.args.panel.now in
+  let size : length known.borrow-push.new ≡ length known.groups.all + 1 = ap length known.push.ensures.value ∙ length-append known.groups.all _ in
+  let few : 3 * known.if-at-eq0.count ≤ length panel = elim known.if-at-eq0.branch [
+      inl way ↦ omega only (way.count-is)
+    | inr way ↦ omega only (way.count-is, way.count.is, way.len.ensures.value) ] in
+  (omega only (size, was.0, known.i.is), omega only (known.groups-test.is, known.len-3.ensures.value, known.i.is, was.1),
+   (omega only (size, was.0, known.groups-test.is, known.len-3.ensures.value), λ g tiles found.
+     elim (pushed known.groups.all _ g (ap (λ l. get_elem? l g) (sym known.push.ensures.value) ∙ found)) [
+       inl old ↦ was.2.1 g tiles old
+     | inr new ↦ subst (Reached (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel 0) (sym new) (known.fresh.ensures.value (line (4 * g) starts) (line (4 * g + 1) starts) (line (4 * g + 2) starts) (line (4 * g + 3) starts) panel few)
+     ]))
+
+pub grouped-parts-preserved {𝓁} : grouped-parts-preserved-goal {𝓁}
+grouped-parts-preserved known =
+  let was = known.parts.invariant in
+  let starts = known.args.starts.now in
+  let panel = known.args.panel.now in
+  (elim known.if-at.branch [ inl way ↦ omega only (way.to-is, way.to.is, way.if-at.is) | inr way ↦ omega only (way.to-is) ],
+   λ n at_is.
+     let (m, from_is, held) = was.1 n at_is in
+     elim known.if-at.branch [
+       inl way ↦
+         let to_is : known.if-at.to ≡ 8 * (m + 32) = omega only (way.to-is, way.to.is, from_is) in
+         (m + 32, to_is, known.grown.ensures.value m (m + 32) from_is to_is omega held)
+     | inr way ↦ (n, way.to-is ∙ at_is, known.grown.ensures.value m n from_is (way.to-is ∙ at_is) (omega only (from_is, at_is, known.parts-test.is)) held)
+     ])
+
+pub grouped-returns {𝓁} : grouped-returns-goal {𝓁}
+grouped-returns known n at_is =
+  let (m, from_is, held) = known.parts.invariant.1 n at_is in
+  subst (λ h. specs.Grouped known.args.starts.now known.args.panel.now h known.parts.all)
+    (let e : m ≡ n = omega only (from_is, at_is, known.parts-test.is, known.parts.invariant.0) in e) held
+
+-- ---- All the lines
+
+pub taken-returns-clause-line {𝓁} : taken-returns-clause-line-goal {𝓁}
+taken-returns-clause-line known inside =
+  let lines : List (List Float) = known.args.lines.old in
+  let i : ℕ = known.args.i in
+  elim known.if-i-len.branch [
+    inl way ↦
+      let same : way.deref_mut.result.old ≡ lines = way.deref_mut.ensures.before in
+      let after : known.args.lines.new ≡ set lines i way.borrow-take.new = sym way.deref_mut.ensures.after ∙ way.end-value ∙ ap (λ l. set l i way.borrow-take.new) same in
+      drop_next lines i (sym (ap (λ l. get_elem? l i) same) ∙ way.element-value.is)
+        ∙ (λ k. sym (way.value-is ∙ way.take.ensures.taken) k ∷ (sym (past_set lines i way.borrow-take.new) ∙ ap (drop (i + 1)) (sym after)) k)
+  | inr way ↦ absurd (omega only (way.if-i-len.is, inside, known.len.ensures.value))
+  ]
+
+drop_more : {A : Type 0} (i k : ℕ) (list : List A) → drop (i + k) list ≡ drop k (drop i list)
+drop_more none k list = ap (λ n. drop n list) (let e : none + k ≡ k = omega in e)
+drop_more (suc i) k [] = ap (λ n. drop n []) (let e : suc i + k ≡ suc (i + k) = omega in e) ∙ sym (drop_of_length-le [] omega)
+drop_more (suc i) k (x ∷ list) = ap (λ n. drop n (x ∷ list)) (let e : suc i + k ≡ suc (i + k) = omega in e) ∙ drop_more i k list
+
+line_more : (i k : ℕ) (lines : List (List Float)) → line (i + k) lines ≡ line k (drop i lines)
+line_more none k lines = ap (λ n. line n lines) (let e : none + k ≡ k = omega in e)
+line_more (suc i) k [] = refl
+line_more (suc i) k (x ∷ lines) = ap (λ n. line n (x ∷ lines)) (let e : suc i + k ≡ suc (i + k) = omega in e) ∙ line_more i k lines
+
+four_next : {A : Type 0} (list : List A) (i : ℕ) {a b c d : A} → get_elem? list i ≡ some a → get_elem? list (i + 1) ≡ some b →
+  get_elem? list (i + 2) ≡ some c → get_elem? list (i + 3) ≡ some d → drop i list ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) list
+four_next list i {a = a} {b = b} {c = c} {d = d} first second third fourth =
+  drop_next list i first
+    ∙ ap (λ l. a ∷ l) (drop_next list (i + 1) second ∙ ap (λ n. b ∷ drop n list) (let e : i + 1 + 1 ≡ i + 2 = omega in e))
+    ∙ ap (λ l. a ∷ b ∷ l) (drop_next list (i + 2) third ∙ ap (λ n. c ∷ drop n list) (let e : i + 2 + 1 ≡ i + 3 = omega in e))
+    ∙ ap (λ l. a ∷ b ∷ c ∷ l) (drop_next list (i + 3) fourth ∙ ap (λ n. d ∷ drop n list) (let e : i + 3 + 1 ≡ i + 4 = omega in e))
+
+four_taken : (now one two three four : List (List Float)) (i : ℕ) {a b c d : List Float} → drop i now ≡ a ∷ drop (i + 1) one →
+  drop (i + 1) one ≡ b ∷ drop (i + 1 + 1) two → drop (i + 2) two ≡ c ∷ drop (i + 2 + 1) three → drop (i + 3) three ≡ d ∷ drop (i + 3 + 1) four →
+  drop i now ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) four
+four_taken now one two three four i {a = a} {b = b} {c = c} {d = d} first second third fourth =
+  first
+    ∙ ap (λ l. a ∷ l) (second ∙ ap (λ n. b ∷ drop n two) (let e : i + 1 + 1 ≡ i + 2 = omega in e))
+    ∙ ap (λ l. a ∷ b ∷ l) (third ∙ ap (λ n. c ∷ drop n three) (let e : i + 2 + 1 ≡ i + 3 = omega in e))
+    ∙ ap (λ l. a ∷ b ∷ c ∷ l) (fourth ∙ ap (λ n. d ∷ drop n four) (let e : i + 3 + 1 ≡ i + 4 = omega in e))
 
 four_pushed : {A : Type 0} (out rest : List A) (a b c d : A) → (((out ++ [ a ]) ++ [ b ]) ++ [ c ]) ++ [ d ] ++ rest ≡ out ++ a ∷ b ∷ c ∷ d ∷ rest
 four_pushed out rest a b c d =
   append_assoc (((out ++ [ a ]) ++ [ b ]) ++ [ c ]) [ d ] rest ∙ append_assoc ((out ++ [ a ]) ++ [ b ]) [ c ] (d ∷ rest) ∙ append_assoc (out ++ [ a ]) [ b ] (c ∷ d ∷ rest) ∙ append_assoc out [ a ] (b ∷ c ∷ d ∷ rest)
 
-pub fronts-fours-preserved {𝓁} : fronts-fours-preserved-goal {𝓁}
-fronts-fours-preserved known =
-  let f = specs.front_of known.args.done.now in
+pub all_on-fours-preserved {𝓁} : all_on-fours-preserved-goal {𝓁}
+all_on-fours-preserved known =
+  let was = known.fours.invariant in
+  let all = specs.all_on known.args.panel.now in
+  let starts = known.args.starts in
   let rows = known.args.rows.now in
-  let i : ℕ = known.fours.i in
-  let made = known.four_fronts-a.ensures in
-  (omega only (known.i.is, known.fours-test.is, known.len-2.ensures.value),
-   (λ k. (known.push-4.ensures.value ∙ (λ m. (known.push-3.ensures.value ∙ (λ m. (known.push-2.ensures.value ∙ (λ m. known.push.ensures.value m ++ [ known.four_fronts-a.result.1 ])) m ++ [ known.four_fronts-a.result.2 ])) m ++ [ known.four_fronts-a.result.3 ])) k
-        ++ map f (drop (known.i.is k) rows))
-     ∙ four_pushed known.fours.out (map f (drop (i + 4) rows)) _ _ _ _
-     ∙ (λ k. known.fours.out ++ (made.first ∙ ap f known.deref.ensures.value) k ∷ (made.second ∙ ap f known.deref-2.ensures.value) k
-          ∷ (made.third ∙ ap f known.deref-3.ensures.value) k ∷ (made.fourth ∙ ap f known.deref-4.ensures.value) k ∷ map f (drop (i + 4) rows))
-     ∙ ap (λ l. known.fours.out ++ l) (sym (four_next f rows i known.element-rows.is known.element-rows-2.is known.element-rows-3.is known.element-rows-4.is))
-     ∙ known.fours.invariant.1)
+  let i = known.fours.i in
+  let g = known.fours.g in
+  let out = known.fours.out in
+  let a = known.taken.result in
+  let b = known.taken-then-g-len.result in
+  let c = known.taken-then-g-len-2.result in
+  let d = known.taken-then-g-len-3.result in
+  let last : List (List Float) = known.borrow-taken-then-g-len-3.new in
+  let inside : i + 4 ≤ length starts = elim known.if-len-len.branch [
+      inl way ↦ omega only (way.count-is, way.len-count.ensures.value, known.if-count.is)
+    | inr way ↦ omega only (way.count-is, way.len-count-else-len-len.ensures.value, known.if-count.is, way.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value) ] in
+  let size_1 = known.taken.ensures.size in
+  let size_2 = known.taken-then-g-len.ensures.size in
+  let size_3 = known.taken-then-g-len-2.ensures.size in
+  let size_4 = known.taken-then-g-len-3.ensures.size in
+  let split : drop i starts ≡ a ∷ b ∷ c ∷ d ∷ drop (i + 4) last = sym was.3 ∙
+    four_taken known.fours.starts _ _ _ _ i (known.taken.ensures.line (omega only (inside, was.2)))
+      (known.taken-then-g-len.ensures.line (omega only (inside, was.2, size_1))) (known.taken-then-g-len-2.ensures.line (omega only (inside, was.2, size_1, size_2)))
+      (known.taken-then-g-len-3.ensures.line (omega only (inside, was.2, size_1, size_2, size_3))) in
+  let rest : drop (i + 4) starts ≡ drop (i + 4) last = drop_more i 4 starts ∙ ap (drop 4) split in
+  let some_rows : drop i rows ≡ _ = four_next rows i known.element-rows.is known.element-rows-2.is known.element-rows-3.is known.element-rows-4.is in
+  let eighths : (n : ℕ) × (known.if-size-lt4.at ≡ 8 * n) = elim known.if-size-lt4.branch [
+      inl way ↦ (0, way.at-is)
+    | inr way ↦ ((known.len-size.result - 4) / 8, omega only (way.at-is, way.at.is)) ] in
+  let ready = (known.grouped-tiles.ensures.value eighths.0 eighths.1).1 g known.element-value.value
+    (ap (λ l. get_elem? l g) (sym known.deref-then-g-len.ensures.value) ∙ known.element-value.is) in
+  let at_line : (k : ℕ) → line (4 * g + k) known.deref-2.result.now ≡ line k (a ∷ b ∷ c ∷ d ∷ drop (i + 4) last) =
+    λ k. (λ m. line (sym was.0 m + k) (known.deref-2.ensures.value m)) ∙ line_more i k starts ∙ ap (line k) split in
+  let held : Reached a b c d known.args.panel.now eighths.0 known.deref-then-g-len-2.result.now =
+    subst (Reached a b c d known.args.panel.now eighths.0) (sym known.deref-then-g-len-2.ensures.value)
+      (reached_same (ap (λ n. line n known.deref-2.result.now) (let e : 4 * g ≡ 4 * g + 0 = omega in e) ∙ at_line 0) (at_line 1) (at_line 2) (at_line 3) ready) in
+  let made = known.four_on-a.ensures in
+  (omega only (was.0, known.i.is, known.g.is), omega only (known.if-count.is, known.i.is), size_4 ∙ size_3 ∙ size_2 ∙ size_1 ∙ was.2,
+   (λ k. drop (known.i.is k) last) ∙ sym rest ∙ (λ k. drop (sym known.i.is k) starts),
+   (λ k. (known.push-then-g-len-3.ensures.value ∙ (λ m. (known.push-then-g-len-2.ensures.value ∙ (λ m. (known.push-then-g-len.ensures.value ∙ (λ m. known.push.ensures.value m ++ [ known.four_on-a.result.1 ])) m ++ [ known.four_on-a.result.2 ])) m ++ [ known.four_on-a.result.3 ])) k
+        ++ all (drop (known.i.is k) starts) (drop (known.i.is k) rows))
+     ∙ four_pushed out (all (drop (i + 4) starts) (drop (i + 4) rows)) _ _ _ _
+     ∙ (λ k. out ++ (made.first _ eighths.1 held ∙ ap (λ r. specs.front_from r (length a) a known.args.panel.now) known.deref-then-g-len-3.ensures.value) k
+          ∷ (made.second _ eighths.1 held ∙ ap (λ r. specs.front_from r (length b) b known.args.panel.now) known.deref-then-g-len-4.ensures.value) k
+          ∷ (made.third _ eighths.1 held ∙ ap (λ r. specs.front_from r (length c) c known.args.panel.now) known.deref-then-g-len-5.ensures.value) k
+          ∷ (made.fourth _ eighths.1 held ∙ ap (λ r. specs.front_from r (length d) d known.args.panel.now) known.deref-then-g-len-6.ensures.value) k
+          ∷ all (rest k) (drop (i + 4) rows))
+     ∙ (λ k. out ++ all (sym split k) (sym some_rows k))
+     ∙ was.4)
 
-pub fronts-ones-preserved {𝓁} : fronts-ones-preserved-goal {𝓁}
-fronts-ones-preserved known =
+pub all_on-ones-preserved {𝓁} : all_on-ones-preserved-goal {𝓁}
+all_on-ones-preserved known =
+  let was = known.ones.invariant in
+  let all = specs.all_on known.args.panel.now in
+  let starts = known.args.starts in
+  let rows = known.args.rows.now in
+  let i = known.ones.i in
+  let a = known.taken-2.result in
+  let inside : i < length starts = elim known.if-len-len.branch [
+      inl way ↦ omega only (way.count-is, way.len-count.ensures.value, known.ones-test.is)
+    | inr way ↦ omega only (way.count-is, way.len-count-else-len-len.ensures.value, known.ones-test.is, way.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value) ] in
+  let split : drop i starts ≡ a ∷ drop (i + 1) known.borrow-taken-2.new = sym was.2 ∙ known.taken-2.ensures.line (omega only (inside, was.1)) in
+  let rest : drop (i + 1) starts ≡ drop (i + 1) known.borrow-taken-2.new = drop_more i 1 starts ∙ ap (drop 1) split in
+  (omega only (known.ones-test.is, known.i.is), known.taken-2.ensures.size ∙ was.1, (λ k. drop (known.i.is k) known.borrow-taken-2.new) ∙ sym rest ∙ (λ k. drop (sym known.i.is k) starts),
+   (λ k. known.push-2.ensures.value k ++ all (drop (known.i.is k) starts) (drop (known.i.is k) rows)) ∙ append_assoc known.ones.out [ _ ] _
+     ∙ (λ k. known.ones.out ++ (known.front_on.ensures.value ∙ ap (λ r. specs.front_from r (length a) a known.args.panel.now) known.deref-3.ensures.value) k ∷ all (rest k) (drop (i + 1) rows))
+     ∙ (λ k. known.ones.out ++ all (sym split k) (sym (drop_next rows i known.element-rows.is) k)) ∙ was.3)
+
+all_none : (panel starts : List (List Float)) → specs.all_on panel starts [] ≡ []
+all_none panel [] = refl
+all_none panel (start ∷ starts) = refl
+
+pub all_on-returns {𝓁} : all_on-returns-goal {𝓁}
+all_on-returns known =
+  let all = specs.all_on known.args.panel.now in
+  let starts = known.args.starts in
+  let rows = known.args.rows.now in
+  let i = known.ones.i in
+  let none_left : all (drop i starts) (drop i rows) ≡ [] = elim known.if-len-len.branch [
+      inl way ↦ ap (λ l. all l (drop i rows)) (drop_of_length-le starts (omega only (way.count-is, way.len-count.ensures.value, known.ones-test.is)))
+    | inr way ↦ ap (all (drop i starts)) (drop_of_length-le rows (omega only (way.count-is, way.len-count-else-len-len.ensures.value, known.ones-test.is))) ∙ all_none known.args.panel.now (drop i starts) ] in
+  sym (ap (λ l. known.ones.out ++ l) none_left ∙ append-nil known.ones.out) ∙ known.ones.invariant.3
+
+all_fresh : (done rows : List (List Float)) → specs.all_on done (map (specs.front_of []) rows) rows ≡ map (specs.front_of done) rows
+all_fresh done [] = refl
+all_fresh done (row ∷ rows) = ap (λ l. specs.front_of done row ∷ l) (all_fresh done rows)
+
+on_twice : (row start : List Float) (panel later : List (List Float)) →
+  specs.front_from row (length (specs.front_from row (length start) start panel)) (specs.front_from row (length start) start panel) later
+    ≡ specs.front_from row (length start) start (panel ++ later)
+on_twice row start panel later =
+  ap (λ n. specs.front_from row n (specs.front_from row (length start) start panel) later) (front_length row (length start) start panel)
+    ∙ sym (front_append row (length start) start panel later)
+
+all_twice : (panel later starts rows : List (List Float)) → specs.all_on later (specs.all_on panel starts rows) rows ≡ specs.all_on (panel ++ later) starts rows
+all_twice panel later [] rows = refl
+all_twice panel later (start ∷ starts) [] = refl
+all_twice panel later (start ∷ starts) (row ∷ rows) = λ k. on_twice row start panel later k ∷ all_twice panel later starts rows k
+
+all_nothing : (starts rows : List (List Float)) → length starts ≡ length rows → specs.all_on [] starts rows ≡ starts
+all_nothing [] rows same = refl
+all_nothing (start ∷ starts) [] same = absurd omega
+all_nothing (start ∷ starts) (row ∷ rows) same = ap (λ l. start ∷ l) (all_nothing starts rows omega)
+
+all_length : (panel starts rows : List (List Float)) → length starts ≡ length rows → length (specs.all_on panel starts rows) ≡ length rows
+all_length panel [] rows same = same
+all_length panel (start ∷ starts) [] same = absurd omega
+all_length panel (start ∷ starts) (row ∷ rows) same = ap suc (all_length panel starts rows omega)
+
+pub few_fronts-loop-above-init {𝓁} : few_fronts-loop-above-init-goal {𝓁}
+few_fronts-loop-above-init known =
+  let rows = known.args.rows.now in
+  let out_is : known.loop-row.out ≡ map (specs.front_of []) rows = grind_qf only (known.loop-row.invariant, known.next.ensures.value, known.in-None.is, append-nil known.loop-row.out) in
+  (ap length out_is ∙ length-map rows (specs.front_of []), ap (λ l. specs.all_on known.args.done.now l rows) out_is ∙ all_fresh known.args.done.now rows)
+
+pub few_fronts-loop-above-preserved {𝓁} : few_fronts-loop-above-preserved-goal {𝓁}
+few_fronts-loop-above-preserved known =
+  let rows = known.args.rows.now in
+  let out = known.loop-above.out in
+  let above = known.loop-above.above.now in
+  let size = known.if-len.value in
+  let was = known.loop-above.invariant in
+  let out_is : known.all_on-out.result ≡ specs.all_on (take size above) out rows = known.all_on-out.ensures.value ∙ ap (λ p. specs.all_on p out rows) known.split_at-panel.ensures.front in
+  (ap length out_is ∙ all_length (take size above) out rows was.0,
+   (λ k. specs.all_on (known.split_at-panel.ensures.rest k) (out_is k) rows) ∙ all_twice (take size above) (drop size above) out rows
+     ∙ ap (λ l. specs.all_on l out rows) (take-append-drop size above) ∙ was.1)
+
+pub few_fronts-returns {𝓁} : few_fronts-returns-goal {𝓁}
+few_fronts-returns known =
+  let above = known.loop-above.above.now in
+  let short : length above ≤ 0 = omega only (known.loop-above-test.is, known.len-3.ensures.value) in
+  let past : drop 0 above ≡ [] = drop_of_length-le above short in
+  sym (ap (λ l. specs.all_on l known.loop-above.out known.args.rows.now) past ∙ all_nothing known.loop-above.out known.args.rows.now known.loop-above.invariant.0)
+    ∙ known.loop-above.invariant.1
+
+pub fronts-loop-left-preserved {𝓁} : fronts-loop-left-preserved-goal {𝓁}
+fronts-loop-left-preserved known =
   let f = specs.front_of known.args.done.now in
-  (omega only (known.i.is, known.ones-test.is, known.len-3.ensures.value),
-   (λ k. known.push-5.ensures.value k ++ map f (drop (known.i.is k) known.args.rows.now)) ∙ append_assoc known.ones.out [ _ ] _
-     ∙ ap (λ l. known.ones.out ++ l)
-         (λ k. (known.front_line.ensures.value ∙ ap f known.deref-5.ensures.value) k ∷ map f (drop (known.ones.i + 1) known.args.rows.now))
-     ∙ ap (λ l. known.ones.out ++ map f l) (sym (drop_next known.args.rows.now known.ones.i known.element-rows.is)) ∙ known.ones.invariant.1)
+  let out = known.loop-left.out in
+  let left = known.loop-left.left.now in
+  let size = known.if-len.value in
+  (λ k. (known.append.ensures.elements ∙ ap (λ l. out ++ l) (known.few_fronts.ensures.value ∙ ap (map f) known.split_at-block.ensures.front)) k ++ map f (known.split_at-block.ensures.rest k))
+    ∙ append_assoc out (map f (take size left)) (map f (drop size left)) ∙ ap (λ l. out ++ l) (map_split f left size) ∙ known.loop-left.invariant
 
 pub fronts_split-returns {𝓁} : fronts_split-returns-goal {𝓁}
 fronts_split-returns known =
@@ -214,8 +592,7 @@ no_line ridge done rest row front same negative =
     ∙ ap (λ b. cond b (specs.lower_from ridge (done ++ [ specs.ended ridge row front ]) rest) nothing) negative)
 
 pub next_lines-loop-i-preserved {𝓁} : next_lines-loop-i-preserved-goal {𝓁}
-next_lines-loop-i-preserved known all =
-  let done = known.args.done.now in
+next_lines-loop-i-preserved known done all =
   let out = known.loop-i.out in
   let rows = known.args.rows.now in
   let starts = known.args.starts.now in
@@ -236,11 +613,10 @@ next_lines-loop-i-preserved known all =
     ∙ ap (λ l. specs.lower_from known.args.ridge l (drop (i + 1) rows)) (sym (append_assoc done out [ specs.ended known.args.ridge row front ]))
     ∙ one_line known.args.ridge (done ++ out) (drop (i + 1) rows) row front front_is positive
     ∙ ap (specs.lower_from known.args.ridge (done ++ out)) (sym (drop_next rows i known.element-rows.is))
-    ∙ known.loop-i.invariant all
+    ∙ known.loop-i.invariant done all
 
 pub next_lines-returns-then-not-new-rest {𝓁} : next_lines-returns-then-not-new-rest-goal {𝓁}
-next_lines-returns-then-not-new-rest known all =
-  let done = known.args.done.now in
+next_lines-returns-then-not-new-rest known done all =
   let out = known.loop-i.out in
   let rows = known.args.rows.now in
   let starts = known.args.starts.now in
@@ -257,7 +633,7 @@ next_lines-returns-then-not-new-rest known all =
     (λ k. lt (sym known.new.ensures.value k) (sym rest_is k)) ∙ known.if-not-new-rest.is in
   no_line known.args.ridge (done ++ out) (drop (i + 1) rows) row front front_is negative
     ∙ ap (specs.lower_from known.args.ridge (done ++ out)) (sym (drop_next rows i known.element-rows.is))
-    ∙ known.loop-i.invariant all
+    ∙ known.loop-i.invariant done all
 
 -- ---- A block of lines, and then the others
 
@@ -286,21 +662,83 @@ block_made ridge done rest size made starts_are =
   ap (specs.lower_from ridge done) (sym (take-append-drop size rest)) ∙ lower_append ridge done (take size rest) (drop size rest)
     ∙ ap (λ o. then_on ridge o (drop size rest)) (sym (made starts_are))
 
+all_mapped : (done out rows : List (List Float)) → specs.all_on out (map (specs.front_of done) rows) rows ≡ map (specs.front_of (done ++ out)) rows
+all_mapped done out [] = refl
+all_mapped done out (row ∷ rows) = λ k. on_twice row [] done out k ∷ all_mapped done out rows k
+
+-- What a few rows of a block give.
+few_made : (ridge : Float) (done out left first fronts rest few : List (List Float)) (size n : ℕ) {found : Option (List (List Float))} →
+  size ≤ length rest → few ≡ take size rest → n ≡ size → first ≡ take n left → fronts ≡ specs.all_on out first few →
+  ((done : List (List Float)) → fronts ≡ map (specs.front_of done) few → specs.after done found ≡ specs.lower_from ridge done few) →
+  left ≡ map (specs.front_of done) rest →
+  specs.lower_from ridge (done ++ out) rest ≡ then_on ridge (specs.after (done ++ out) found) (drop size rest)
+few_made ridge done out left first fronts rest few size n {found = found} inside few_is same first_is fronts_is made left_is =
+  let first_all : first ≡ map (specs.front_of done) (take size rest) = first_is ∙ (λ k. take (same k) (left_is k)) ∙ sym (map-take (specs.front_of done) size rest) in
+  let all : fronts ≡ map (specs.front_of (done ++ out)) (take size rest) =
+    fronts_is ∙ (λ k. specs.all_on out (first_all k) (few_is k)) ∙ all_mapped done out (take size rest) in
+  block_made ridge (done ++ out) rest size {starts = fronts} {found = found}
+    (λ are. made (done ++ out) (are ∙ ap (map (specs.front_of (done ++ out))) (sym few_is)) ∙ ap (specs.lower_from ridge (done ++ out)) few_is) all
+
+pub next_block-returns-in-None {𝓁} : next_block-returns-in-None-goal {𝓁}
+next_block-returns-in-None known done start =
+  let was = known.loop-rest.invariant done start in
+  let ridge = known.args.ridge in
+  let out = known.loop-rest.out in
+  let rest = known.loop-rest.rest.now in
+  let size = known.if-len.value in
+  let few = known.split_at-few.ensures.front in
+  let inside : size ≤ length rest = elim known.if-len.branch [
+      inl way ↦ omega only (way.value-is, way.if-len.is, known.len-3.ensures.value)
+    | inr way ↦ omega only (way.value-is, way.len-else-len.ensures.value) ] in
+  let few_size : length known.split_at-few.result.0.now ≡ size = ap length few ∙ length-take_of_le size rest inside in
+  let left_size : length known.loop-rest.left ≡ length rest = ap length was.0 ∙ length-map rest (specs.front_of done) in
+  let same : known.if-len-len.value ≡ size = elim known.if-len-len.branch [
+      inl way ↦ way.value-is ∙ way.len-then-len-len.ensures.value ∙ few_size
+    | inr way ↦ omega only (way.value-is, way.len-else-len-len.ensures.value, way.if-len-len.is, known.len-4.ensures.value, known.len-5.ensures.value, few_size, left_size, inside) ] in
+  let all = few_made ridge done out known.loop-rest.left known.borrow-split_off.new known.all_on-fronts.result rest _ size known.if-len-len.value {found = known.next_lines.result}
+    inside few same known.split_off-more.ensures.front
+    (known.all_on-fronts.ensures.value ∙ ap (λ p. specs.all_on p known.borrow-split_off.new known.split_at-few.result.0.now) known.deref.ensures.value)
+    (λ done are. known.next_lines.ensures.value done (known.deref-2.ensures.value ∙ are)) was.0 in
+  ap (λ o. then_on ridge (specs.after (done ++ out) o) (drop size rest)) (sym known.in-None.is) ∙ sym all ∙ was.1
+
+pub next_block-loop-rest-preserved {𝓁} : next_block-loop-rest-preserved-goal {𝓁}
+next_block-loop-rest-preserved known done start =
+  let was = known.loop-rest.invariant done start in
+  let ridge = known.args.ridge in
+  let out = known.loop-rest.out in
+  let rest = known.loop-rest.rest.now in
+  let size = known.if-len.value in
+  let few = known.split_at-few.ensures.front in
+  let inside : size ≤ length rest = elim known.if-len.branch [
+      inl way ↦ omega only (way.value-is, way.if-len.is, known.len-3.ensures.value)
+    | inr way ↦ omega only (way.value-is, way.len-else-len.ensures.value) ] in
+  let few_size : length known.split_at-few.result.0.now ≡ size = ap length few ∙ length-take_of_le size rest inside in
+  let left_size : length known.loop-rest.left ≡ length rest = ap length was.0 ∙ length-map rest (specs.front_of done) in
+  let same : known.if-len-len.value ≡ size = elim known.if-len-len.branch [
+      inl way ↦ way.value-is ∙ way.len-then-len-len.ensures.value ∙ few_size
+    | inr way ↦ omega only (way.value-is, way.len-else-len-len.ensures.value, way.if-len-len.is, known.len-4.ensures.value, known.len-5.ensures.value, few_size, left_size, inside) ] in
+  let all = few_made ridge done out known.loop-rest.left known.borrow-split_off.new known.all_on-fronts.result rest _ size known.if-len-len.value {found = known.next_lines.result}
+    inside few same known.split_off-more.ensures.front
+    (known.all_on-fronts.ensures.value ∙ ap (λ p. specs.all_on p known.borrow-split_off.new known.split_at-few.result.0.now) known.deref.ensures.value)
+    (λ done are. known.next_lines.ensures.value done (known.deref-2.ensures.value ∙ are)) was.0 in
+  (known.split_off-more.ensures.rest ∙ (λ k. drop (same k) (was.0 k)) ∙ sym (map-drop (specs.front_of done) size rest)
+     ∙ ap (map (specs.front_of done)) (sym known.split_at-few.ensures.rest),
+   (λ k. specs.lower_from ridge ((ap (λ l. done ++ l) known.append.ensures.elements ∙ sym (append_assoc done out known.in-Some.field-0)) k) (known.split_at-few.ensures.rest k))
+     ∙ ap (λ o. then_on ridge (specs.after (done ++ out) o) (drop size rest)) (sym known.in-Some.is) ∙ sym all ∙ was.1)
+
 pub lower_split-returns-in-None {𝓁} : lower_split-returns-in-None-goal {𝓁}
 lower_split-returns-in-None known =
   let ridge = known.args.ridge in
   let out = known.loop-rest.out in
   let rest = known.loop-rest.rest.now in
   let size = known.if-len.value in
-  let found = known.next_lines.result in
+  let found = known.next_block.result in
   let starts = known.fronts_split-starts.result in
   let block = known.split_at-block.ensures.front in
   let starts_are : starts ≡ map (specs.front_of out) (take size rest) =
     known.fronts_split-starts.ensures.value ∙ (λ k. map (specs.front_of (known.deref.ensures.value k)) (block k)) in
   let made : starts ≡ map (specs.front_of out) (take size rest) → specs.after out found ≡ specs.lower_from ridge out (take size rest) = λ are.
-    (λ k. specs.after (sym known.deref-2.ensures.value k) found)
-      ∙ known.next_lines.ensures.value (known.deref-3.ensures.value ∙ are ∙ (λ k. map (specs.front_of (sym known.deref-2.ensures.value k)) (sym block k)))
-      ∙ (λ k. specs.lower_from ridge (known.deref-2.ensures.value k) (block k)) in
+    known.next_block.ensures.value out (are ∙ ap (map (specs.front_of out)) (sym block)) ∙ ap (specs.lower_from ridge out) block in
   ap (λ o. then_on ridge (specs.after out o) (drop size rest)) (sym known.in-None.is) ∙ sym (block_made ridge out rest size made starts_are)
     ∙ known.loop-rest.invariant
 
@@ -310,15 +748,13 @@ lower_split-loop-rest-preserved known =
   let out = known.loop-rest.out in
   let rest = known.loop-rest.rest.now in
   let size = known.if-len.value in
-  let found = known.next_lines.result in
+  let found = known.next_block.result in
   let starts = known.fronts_split-starts.result in
   let block = known.split_at-block.ensures.front in
   let starts_are : starts ≡ map (specs.front_of out) (take size rest) =
     known.fronts_split-starts.ensures.value ∙ (λ k. map (specs.front_of (known.deref.ensures.value k)) (block k)) in
   let made : starts ≡ map (specs.front_of out) (take size rest) → specs.after out found ≡ specs.lower_from ridge out (take size rest) = λ are.
-    (λ k. specs.after (sym known.deref-2.ensures.value k) found)
-      ∙ known.next_lines.ensures.value (known.deref-3.ensures.value ∙ are ∙ (λ k. map (specs.front_of (sym known.deref-2.ensures.value k)) (sym block k)))
-      ∙ (λ k. specs.lower_from ridge (known.deref-2.ensures.value k) (block k)) in
+    known.next_block.ensures.value out (are ∙ ap (map (specs.front_of out)) (sym block)) ∙ ap (specs.lower_from ridge out) block in
   (λ k. specs.lower_from ridge (known.append.ensures.elements k) (known.split_at-block.ensures.rest k))
     ∙ ap (λ o. then_on ridge (specs.after out o) (drop size rest)) (sym known.in-Some.is) ∙ sym (block_made ridge out rest size made starts_are)
     ∙ known.loop-rest.invariant

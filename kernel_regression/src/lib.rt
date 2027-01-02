@@ -24,6 +24,15 @@ use weighing::usable;
 /// How far off a solution may be, relative to what is added up for it.
 const TOLERANCE: f64 = 1e-10;
 
+/// How many products are enough work for a thread.
+const SHARE: usize = 262144;
+
+/// How many rows are too few for a thread, if each takes `size` times `each` products.
+fn few(size: usize, each: usize) -> usize {
+    let work = size.saturating_mul(each);
+    if work == 0 { SHARE } else { 1 + SHARE / work }
+}
+
 /// Each number times another.
 fn scaled(xs: &[F], by: F) -> Vec<F>
     ensures { result ≡ map (specs.scale by) xs.now }
@@ -196,7 +205,7 @@ impl Predictor for KernelSum {
     fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
         total_if { 2 < this-call.lock_limit }
     {
-        parallel::each(&Summing { model: self }, rows, self.threads)
+        parallel::each_by(&Summing { model: self }, rows, self.threads, few(self.rows.len(), self.width))
     }
 }
 
@@ -338,7 +347,7 @@ impl Predictor for FittedProcess {
     fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
         total_if { 2 < this-call.lock_limit }
     {
-        parallel::each(&Curve { model: self }, rows, self.threads)
+        parallel::each_by(&Curve { model: self }, rows, self.threads, few(self.rows.len(), self.width))
     }
 }
 
@@ -391,6 +400,6 @@ impl FittedProcess {
         ensures { result ≡ map (specs.deviation self.now) rows.now }
         total_if { 2 < this-call.lock_limit }
     {
-        parallel::each(&Deviating { model: self }, rows, self.threads)
+        parallel::each_by(&Deviating { model: self }, rows, self.threads, few(self.rows.len(), self.rows.len()))
     }
 }

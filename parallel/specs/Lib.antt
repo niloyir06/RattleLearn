@@ -1,3 +1,62 @@
--- The results of a job are a table, so the specs come from there.
+-- The results of a job are a table, so the specs come from there. Below that is how parts are dealt out to threads.
 
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌/◌, ◌%◌, ◌<◌
 pub from Rattle.math.specs.Tables use over, table
+pub from Rattle.parallel.specs.Items use if_there, kept, mapped
+from Rattle.std.specs.Concurrency.Thread use child_call
+from RattleDescriptions.Calls use ThisCall
+from native.Bool use eqb
+from native.List use drop, take
+from std.Bool use cond
+from std.Logic use Lift
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub mod Items
+
+abbrev pub after : (wait step : ℕ) → ℕ
+after wait step = cond (eqb wait 0) (step - 1) (wait - 1)
+
+-- Every `step`th of these, where the next one comes after `wait` others.
+abbrev pub firsts : (wait step : ℕ) → List ℕ → List ℕ
+firsts wait step [] = []
+firsts wait step (place ∷ places) = cond (eqb wait 0) (place ∷ firsts (after wait step) step places) (firsts (after wait step) step places)
+
+abbrev pub others : (wait step : ℕ) → List ℕ → List ℕ
+others wait step [] = []
+others wait step (place ∷ places) = cond (eqb wait 0) (others (after wait step) step places) (place ∷ others (after wait step) step places)
+
+abbrev pub woven : {A : Type 0} → (wait step count : ℕ) → (ones rest : List A) → List A
+woven wait step zero ones rest = []
+woven wait step (suc count) ones rest =
+  cond (eqb wait 0) (take 1 ones ++ woven (after wait step) step count (drop 1 ones) rest)
+    (take 1 rest ++ woven (after wait step) step count ones (drop 1 rest))
+
+-- ---- Lines of parts
+
+-- Part `p` if they are counted line by line.
+abbrev pub cell : {A : Type 0} → (ℕ → ℕ → A) → (width : ℕ) → ℕ → A
+cell f width p = f (p / width) (p % width)
+
+abbrev pub grid : {A : Type 0} → (ℕ → ℕ → A) → (height width : ℕ) → List (List A)
+grid f height width = table (λ i. table (f i) width) height
+
+-- `count` lines of these items.
+abbrev pub cut : {A : Type 0} → (width count : ℕ) → List A → List (List A)
+cut width zero items = []
+cut width (suc count) items = take width items ∷ cut width count (drop width items)
+
+-- ---- When work on several threads ends
+
+-- `Ends` says of a call that its parts end. They have to on this thread and on the new ones, which may wait for one level of locks less.
+abbrev pub EndsOnAll {𝓁} : (Ends : ThisCall → Type 𝓁) → ThisCall → Type 𝓁
+EndsOnAll Ends call = Lift {0, 𝓁} (2 < call.lock_limit) × Ends call × Ends (child_call call)
+
+-- Some part may panic, on whichever thread.
+abbrev pub AnyPanics {𝓁} : (Panics : ThisCall → Type 𝓁) → Type 𝓁
+AnyPanics Panics = (call : ThisCall) × Panics call
+
+-- One thing at place 0, and then the parts of another.
+abbrev pub beside : {A B : Type 0} → A → (ℕ → B) → ℕ → Option A × Option B
+beside one part zero = (some one, none)
+beside one part (suc i) = (none, some (part i))

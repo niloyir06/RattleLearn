@@ -1,0 +1,59 @@
+-- Products of matrices.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from Rattle.algebra.specs use SameFrom
+pub from Rattle.algebra.specs use column, columns, line, parts, scale_all
+from Rattle.algebra.specs.Sums use table_items
+from Rattle.algebra.specs.Tiles use parts_push
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.math.specs use dot, forget_nan_bits, item, plain_items
+from Rattle.math.specs.Reading use item_over, item_plain
+from Rattle.math.specs.Tables use over, table, table_same
+from RattleIeee.Float use Float
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, replicate
+from std.Bool use cond
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Alike : (a b c d : List Float) → Type 0
+Alike a b c d = (length b ≡ length a) × (length c ≡ length a) × (length d ≡ length a)
+
+-- `size` times the number `base`, and the rows, each times its factor.
+abbrev pub summed : (rows : List (List Float)) (size : ℕ) (base : Float) (factors : List Float) → List Float
+summed rows size base factors = scale_all (replicate size base) factors rows
+
+-- A line for each list of factors.
+abbrev pub products : (bases : List Float) (factors rows : List (List Float)) (size : ℕ) → List (List Float)
+products bases factors rows size = table (λ i. summed rows size (item i bases) (line i factors)) (length factors)
+
+-- The dot product of each line with each row.
+abbrev pub dots : (lines rows : List (List Float)) → List (List Float)
+dots lines rows = map (λ a. map (dot a) rows) lines
+
+-- The same up to rounding, in the order that is faster for so many lines: that of `dot`, or from the first item to the last.
+abbrev pub crossed : (lines rows : List (List Float)) (size : ℕ) → List (List Float)
+crossed lines rows size = cond (ltb (length lines) 8) (dots lines rows) (products [] lines (columns rows size) (length rows))
+
+-- One of four neighbouring items that were read at once.
+pub taken : (read row : List Float) (j t : ℕ) → t < 4 → plain_items read ≡ over (λ c. item c row) j 4 → forget_nan_bits (item t read) ≡ item (j + t) row
+taken read row j t inside is = sym (item_plain t read) ∙ ap (item t) is ∙ item_over (λ c. item c row) j 4 t inside
+
+-- One more item of a column.
+pub column_next : (j : ℕ) (out new : List Float) (x : Float) (row : List Float) (rows rest : List (List Float)) {all : List Float} → rows ≡ row ∷ rest → new ≡ out ++ [ x ] →
+  x ≡ item j row → out ++ column j rows ≡ all → new ++ column j rest ≡ all
+column_next j out new x row rows rest split pushed is so_far =
+  (λ i. (pushed ∙ ap (λ y. out ++ [ y ]) is) i ++ column j rest) ∙ append_assoc out [ item j row ] (column j rest) ∙ ap (λ l. out ++ column j l) (sym split) ∙ so_far
+
+pub same_all : (xs ys : List Float) → SameFrom 0 xs ys → xs ≡ ys
+same_all xs ys same =
+  sym (table_items xs) ∙ ap (table (λ j. item j xs)) same.0 ∙ table_same (λ j. item j xs) (λ j. item j ys) (length ys) (λ j _. same.1 j omega)
+    ∙ table_items ys
+
+-- One more item of a line is woven in.
+pub woven_next : (t : ℕ) (out new : List (List Float)) (four xs : List Float) (k next : ℕ) {x : Float} → get_elem? xs k ≡ some x → next ≡ k + 1 →
+  new ≡ out ++ [ four ] → forget_nan_bits (item t four) ≡ x → parts t out ++ drop k xs ≡ xs → parts t new ++ drop next xs ≡ xs
+woven_next t out new four xs k next {x} found step pushed is so_far =
+  (λ i. (ap (parts t) pushed ∙ parts_push t out four ∙ ap (λ y. parts t out ++ [ y ]) is) i ++ drop (step i) xs)
+    ∙ append_assoc (parts t out) [ x ] (drop (k + 1) xs) ∙ ap (λ l. parts t out ++ l) (sym (drop_next xs k found)) ∙ so_far

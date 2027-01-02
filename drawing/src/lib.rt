@@ -11,16 +11,19 @@
 ghost { from RattleIeee.Float use Float };
 ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
+ghost { use Rattle.parallel.specs as of_parallel };
+ghost { use Rattle.selection.specs as of_selection };
 ghost { use Rattle.splits.specs as of_splits };
 ghost { use Rattle.tuning.specs as of_tuning };
 
 use math::F;
 use model::{Estimator, Predictor, Score};
 use neighbors::label_at;
+use parallel::Task;
 use random::Random;
-use selection::cross_val_score;
+use selection::{cross_val_score, score_fold};
 use splits::{gathered, gathered_rows, range};
-use tuning::{Found, best_of, grid_search, is_better, mean_score};
+use tuning::{Found, best_of, grid_search, grid_search_with, is_better, mean_score, means_of};
 
 // ---- Settings at random
 
@@ -335,6 +338,179 @@ pub fn halving_search<E: Estimator, S: Score<E::Target>>(
             width,
             &gathered(folds, &some),
             count,
+        );
+        let round = Round { size: no_more(size, order.len()), places, means };
+        places = kept(&round, factor, is_loss);
+        left = if is_last(&round.places, order.len(), size) { 0 } else { left - 1 };
+        size = size.saturating_mul(factor);
+        rounds.push(round);
+    }
+    let best = winner(&rounds, is_loss);
+    let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Halved { best, rounds, model }
+}
+
+// ---- The same on several threads
+
+/// `random_search` on at most this many threads.
+pub fn random_search_with<E: Estimator + Copy + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    tries: usize,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    random: &mut Random,
+    threads: usize,
+) -> Drawn<E::Model>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures places { result.places ≡ (specs.picks (length candidates.now) tries random.old).0 }
+    ensures rest { random.new ≡ (specs.picks (length candidates.now) tries random.old).1 }
+    ensures means {
+        result.found.means
+          ≡ map
+              (of_tuning.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+              (of_splits.gathered candidates.now result.places)
+    }
+    ensures best { result.found.best ≡ of_tuning.best_of (S-Score.is_less_better score.now) result.found.means }
+    ensures model {
+        (candidate : E) → item_at (of_splits.gathered candidates.now result.places) result.found.best ≡ Some candidate →
+          result.found.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let places = picks(candidates.len(), tries, random);
+    let chosen = gathered(candidates, &places);
+    let found = grid_search_with(&chosen, score, rows, targets, width, folds, count, threads);
+    Drawn { places, found }
+}
+
+/// The scores on all folds of the candidate at a place, as the parts of a task. If there is none, there are no scores.
+struct PlacedFolding<'a, E, S, I, T> {
+    candidates: &'a [E],
+    place: usize,
+    score: &'a S,
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    width: usize,
+    folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<E, S, I, T> Drop for PlacedFolding<'_, E, S, I, T> {
+    fn drop(&mut self);
+}
+
+impl<E: Estimator, S: Score<E::Target>> Task for PlacedFolding<'_, E, S, E::Item, E::Target> {
+    type Out = Option<F>;
+
+    ghost made = {
+        λ it i. of_parallel.if_there
+          (λ candidate. of_selection.fold_score (E-Estimator.learned candidate) E-Model-Predictor.answer (S-Score.worth it.score.now)
+            it.rows.now it.targets.now it.width it.folds.now i)
+          (item_at it.candidates.now it.place)
+    };
+
+    fn make(&self, i: usize) -> Option<F> {
+        match self.candidates.get(self.place) {
+            None => None,
+            Some(candidate) => score_fold(candidate, self.score, self.rows, self.targets, self.width, self.folds, i),
+        }
+    }
+}
+
+/// `means_at` on at most this many threads.
+fn means_at_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    places: &[usize],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<F>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ map
+              (specs.mean_at
+                (of_tuning.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+                candidates.now)
+              places.now
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut tasks = Vec::with_capacity(places.len());
+    for &place in places {
+        tasks.push(PlacedFolding { candidates, place, score, rows, targets, width, folds });
+    }
+    means_of(&tasks, count, threads)
+}
+
+/// `halving_search` on at most this many threads. In each round, all folds of its candidates are shared out.
+pub fn halving_search_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    order: &[usize],
+    plan: Halving,
+    threads: usize,
+) -> Halved<E::Model>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures rounds {
+        result.rounds
+          ≡ specs.rounds
+              (specs.means_on E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count
+                candidates.now order.now)
+              (S-Score.is_less_better score.now) (length candidates.now) (length order.now) plan
+    }
+    ensures best { result.best ≡ specs.winner (S-Score.is_less_better score.now) result.rounds }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let is_loss = score.is_loss();
+    let factor = at_least(2, plan.factor);
+    let mut places = range(0, candidates.len());
+    let mut size = at_least(1, plan.least);
+    let mut rounds = Vec::new();
+    let mut left = ROUNDS;
+    while 0 < left {
+        let some = first(order, size);
+        let means = means_at_with(
+            candidates,
+            &places,
+            score,
+            &gathered_rows(rows, &some),
+            &gathered(targets, &some),
+            width,
+            &gathered(folds, &some),
+            count,
+            threads,
         );
         let round = Round { size: no_more(size, order.len()), places, means };
         places = kept(&round, factor, is_loss);

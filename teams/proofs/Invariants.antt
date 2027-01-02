@@ -3,10 +3,12 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.math.specs use one
 from Rattle.math.specs.Tables use over
+from Rattle.forest.specs use draw_weights
+from Rattle.random.specs use seeded
 use Rattle.splits.specs as of_splits
 use Rattle.teams.crate.given as given
 use Rattle.teams.specs as specs
-from RattleGenerated.Prelude use Option, cond, eqb, length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ℕ
+from RattleGenerated.Prelude use Option, cond, eqb, length, true, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ℕ
 from RattleIeee.Float use Float
 from std.List use List, [], map, ◌∷◌
 
@@ -84,11 +86,23 @@ samples = record {
   loop-i-measure = λ now. now.count - now.i;
 }
 
-abbrev pub impl-Adviser-for-Bagged-A-fit {𝓁} : (generics : _) → given.impl-Adviser-for-Bagged-A-fit-given {𝓁, _} generics
-impl-Adviser-for-Bagged-A-fit generics = record {
+abbrev pub all_full {𝓁} : given.all_full-given {𝓁, _}
+all_full = record { loop-places = λ now. specs.all_full now.size now.places-iterator ≡ specs.all_full now.size now.all.now }
+
+abbrev pub heavy_samples {𝓁} : given.heavy_samples-given {𝓁, _}
+heavy_samples = record {
+  loop-i = λ now.
+    let size = specs.or_all (length now.weights.now) now.args.size in
+    now.out ++ (of_splits.again (specs.heavy_sample now.heavies now.size now.repeats) (now.count - now.i) now.random).0
+      ≡ (of_splits.again (specs.heavy_sample (draw_weights true now.weights.now) size now.repeats) now.count (seeded now.seed)).0;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub fit_each {𝓁} : (generics : _) → given.fit_each-given {𝓁, _} generics
+fit_each generics = record {
   loop-places = λ now.
-    let one = specs.taught_on (generics.A-Adviser.taught now.self.now.member) now.rows.now now.targets.now now.width in
-    specs.after now.models (specs.all_there (map one now.places-iterator)) ≡ specs.all_there (map one now.all);
+    let one = specs.taught_on (generics.A-Adviser.taught now.member.now) now.rows.now now.targets.now now.width in
+    specs.after now.models (specs.all_there (map one now.places-iterator)) ≡ specs.all_there (map one now.all.now);
 }
 
 abbrev pub share {𝓁} : given.share-given {𝓁, _}
@@ -154,4 +168,15 @@ unseen_weighted generics = record {
       now.weights.now now.width now.folds.now in
     specs.before_weighted now.advice now.truth now.heavy (rest now.fold (now.count - now.fold)) ≡ rest 0 now.count;
   loop-fold-measure = λ now. now.count - now.fold;
+}
+
+abbrev pub all_there {𝓁} : (generics : _) → given.all_there-given {𝓁, _} generics
+all_there generics = record { loop-one = λ now. specs.after now.out (specs.all_there now.one-iterator) ≡ specs.all_there now.args.models }
+
+abbrev pub together {𝓁} : (generics : _) → given.together-given {𝓁, _} generics
+together generics = record { loop-part = λ now. specs.before_others now.advice now.truth (specs.together now.part-iterator) ≡ specs.together now.args.parts }
+
+abbrev pub together_weighted {𝓁} : (generics : _) → given.together_weighted-given {𝓁, _} generics
+together_weighted generics = record {
+  loop-part = λ now. specs.before_weighted now.advice now.truth now.heavy (specs.together_weighted now.part-iterator) ≡ specs.together_weighted now.args.parts;
 }

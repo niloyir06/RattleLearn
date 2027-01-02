@@ -1,0 +1,39 @@
+//! Neural networks.
+
+use bends::Activation;
+use math::F;
+use minimizing::Lbfgs;
+use model::{Estimator, Predictor};
+use networks::{MLPClassifier, MLPRegressor, Settings};
+use training::Solver;
+use super::{Words, show, show_counts, timed};
+
+/// Times a request whose name starts with `net-`.
+pub fn answer(name: &str, words: &mut Words, times: &mut Vec<u128>, out: &mut Vec<String>) {
+    let (threads, width, classes, rounds) = (words.count(), words.count(), words.count(), words.count());
+    let activation = match words.count() {
+        0 => Activation::Identity,
+        1 => Activation::Logistic,
+        2 => Activation::Tanh,
+        _ => Activation::Relu,
+    };
+    let (hidden, rows) = (words.counts(), words.matrix());
+    let solver = if name == "net-whole" { Solver::Lbfgs(Lbfgs::new()) } else { Settings::new(&hidden).solver };
+    let settings = Settings { activation, solver, rounds, threads, ..Settings::new(&hidden) };
+    match name {
+        "net-classes" | "net-whole" => {
+            let labels = words.counts();
+            let model = timed(times, || MLPClassifier { classes, settings }.fit(&rows, &labels, width)).unwrap();
+            show(out, &model.network.losses[model.network.losses.len() - 1..]);
+            let guess = timed(times, || model.predict_all(&rows));
+            show_counts(out, &guess);
+        }
+        "net-numbers" => {
+            let targets = words.floats();
+            let model = timed(times, || MLPRegressor { settings }.fit(&rows, &targets, width)).unwrap();
+            let guess = timed(times, || model.predict_all(&rows));
+            show(out, &guess);
+        }
+        name => panic!("unknown {}", name),
+    }
+}

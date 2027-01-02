@@ -8,10 +8,12 @@
 ghost { from RattleIeee.Float use Float };
 ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
+ghost { use Rattle.parallel.specs as of_parallel };
 
 use math::F;
 use model::{Clusterer, Estimator, Predictor, Score, Weighted};
-use selection::{cross_val_score, cross_val_score_by_weight, cross_val_score_weighted};
+use parallel::Task;
+use selection::{Folding, FoldingByWeight, WeightedFolding, cross_val_score, cross_val_score_by_weight, cross_val_score_weighted};
 use separation::silhouette_score;
 use weighed_scores::WeightedScore;
 
@@ -300,4 +302,235 @@ pub fn cluster_search<C: Clusterer>(candidates: &[C], rows: &[Vec<F>], width: us
     let scores = silhouette_scores(rows, &labels, threads);
     let best = best_of(&scores, false);
     Groupings { best, scores, models, labels }
+}
+
+// ---- The same on several threads. The parts are the folds of all candidates.
+
+/// The mean score of each of these tasks, whose parts are folds.
+pub fn means_of<T: Task<Out = Option<F>> + Sync>(tasks: &[T], count: usize, threads: usize) -> Vec<F>
+    ensures { result ≡ map (λ task. specs.mean_score (specs.table (T-Task.made task) count)) tasks.now }
+    spec {
+        λ run. total_if (λ call _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut out = Vec::with_capacity(tasks.len());
+    let all = parallel::run_all(tasks, count, threads);
+    for scores in &all {
+        out.push(mean_score(scores));
+    }
+    out
+}
+
+/// `mean_scores` on at most this many threads.
+pub fn mean_scores_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<F>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+              candidates.now
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        tasks.push(Folding { estimator: candidate, score, rows, targets, width, folds });
+    }
+    means_of(&tasks, count, threads)
+}
+
+/// `grid_search` on at most this many threads, as with `n_jobs`. The answers are the same for any number.
+///
+/// All folds of all candidates are shared out. The model for all rows is fitted on this thread alone, and may use threads of its own.
+pub fn grid_search_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Found<E::Model>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ specs.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let means = mean_scores_with(candidates, score, rows, targets, width, folds, count, threads);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `mean_scores_weighted` on at most this many threads.
+pub fn mean_scores_weighted_with<E: Weighted + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<F>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ map
+              (specs.weighted_mean_of E-Weighted.learned_weighted E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width folds.now count)
+              candidates.now
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        tasks.push(WeightedFolding { estimator: candidate, score, rows, targets, weights, width, folds });
+    }
+    means_of(&tasks, count, threads)
+}
+
+/// `grid_search_weighted` on at most this many threads.
+pub fn grid_search_weighted_with<E: Weighted + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Found<E::Model>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.weighted_mean_of E-Weighted.learned_weighted E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ specs.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate →
+          result.model ≡ E-Weighted.learned_weighted candidate rows.now targets.now weights.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let means = mean_scores_weighted_with(candidates, score, rows, targets, weights, width, folds, count, threads);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit_weighted(rows, targets, weights, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `mean_scores_by_weight` on at most this many threads.
+pub fn mean_scores_by_weight_with<E: Weighted + Sync, S: WeightedScore<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<F>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ map
+              (specs.mean_by_weight_of E-Weighted.learned_weighted E-Model-Predictor.answer (S-WeightedScore.weighed_worth score.now)
+                rows.now targets.now weights.now width folds.now count)
+              candidates.now
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        tasks.push(FoldingByWeight { estimator: candidate, score, rows, targets, weights, width, folds });
+    }
+    means_of(&tasks, count, threads)
+}
+
+/// `grid_search_by_weight` on at most this many threads.
+pub fn grid_search_by_weight_with<E: Weighted + Sync, S: WeightedScore<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Found<E::Model>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_by_weight_of E-Weighted.learned_weighted E-Model-Predictor.answer (S-WeightedScore.weighed_worth score.now)
+                rows.now targets.now weights.now width folds.now count)
+              candidates.now
+    }
+    ensures best { result.best ≡ specs.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate →
+          result.model ≡ E-Weighted.learned_weighted candidate rows.now targets.now weights.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let means = mean_scores_by_weight_with(candidates, score, rows, targets, weights, width, folds, count, threads);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit_weighted(rows, targets, weights, width) } else { None };
+    Found { best, means, model }
 }

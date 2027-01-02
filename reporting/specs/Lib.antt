@@ -1,0 +1,215 @@
+-- What a report about a classifier says, and how it looks as a text.
+
+from Prim.Native.Nat use suc, zero as none_left, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌
+from Rattle.algebra.specs use line
+from Rattle.baselines.specs use is_usable
+from Rattle.math.specs use column, dot, item, mean, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.measures.specs use counts_of, rates
+from Rattle.measures.types use Counts, Fbeta, Precision, Recall
+from Rattle.reporting.types use Averages, Report
+from Rattle.weighed_scores.specs use confusion
+from Rattle.weighing.specs use usable
+from RattleIeee.Arithmetic use div
+from RattleIeee.Compare use eq
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use Float, binary64, is_nan
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub share : (part whole : Float) → Float
+share part whole = cond (eq whole zero) zero (div binary64 part whole)
+
+abbrev pub mean_rates : Counts → Averages
+mean_rates counts = record { precision = mean (rates Precision counts); recall = mean (rates Recall counts); f1 = mean (rates (Fbeta one) counts) }
+
+abbrev pub weighed_rate : (support rates : List Float) → Float
+weighed_rate support rates = share (dot support rates) (sum support)
+
+abbrev pub weighed_rates : Counts → Averages
+weighed_rates counts = record {
+  precision = weighed_rate counts.actual (rates Precision counts);
+  recall = weighed_rate counts.actual (rates Recall counts);
+  f1 = weighed_rate counts.actual (rates (Fbeta one) counts);
+}
+
+abbrev pub report_of : Counts → Report
+report_of counts = record {
+  precision = rates Precision counts;
+  recall = rates Recall counts;
+  f1 = rates (Fbeta one) counts;
+  support = counts.actual;
+  accuracy = share (sum counts.hits) (sum counts.actual);
+  plain = mean_rates counts;
+  weighted = weighed_rates counts;
+  total = sum counts.actual;
+}
+
+abbrev pub both_usable : (truth guess : List ℕ) → (classes : ℕ) → Bool
+both_usable truth guess classes = is_usable (length truth) truth classes && is_usable (length truth) guess classes
+
+abbrev pub classification_report : (truth guess : List ℕ) → (classes : ℕ) → Option Report
+classification_report truth guess classes = cond (both_usable truth guess classes) (some (report_of (counts_of truth guess classes))) none
+
+abbrev pub hit : (cells : List (List Float)) → ℕ → Float
+hit cells class = item class (line class cells)
+
+abbrev pub taken_for : (cells : List (List Float)) → ℕ → Float
+taken_for cells class = sum (column class cells)
+
+abbrev pub size_of : (cells : List (List Float)) → ℕ → Float
+size_of cells class = sum (line class cells)
+
+abbrev pub weighed_counts : (cells : List (List Float)) → Counts
+weighed_counts cells = record {
+  hits = table (hit cells) (length cells);
+  taken = table (taken_for cells) (length cells);
+  actual = table (size_of cells) (length cells);
+}
+
+abbrev pub classification_report_weighted : (truth guess : List ℕ) → (weights : List Float) → (classes : ℕ) → Option Report
+classification_report_weighted truth guess weights classes =
+  cond (both_usable truth guess classes && usable weights (length truth)) (some (report_of (weighed_counts (confusion truth guess weights classes)))) none
+
+-- ---- Numbers as texts
+
+abbrev pub greatest : ℕ
+greatest = 340282366920938463463374607431768211455
+
+abbrev pub capped : ℕ → ℕ
+capped n = cond (ltb greatest n) greatest n
+
+abbrev pub power : (base : ℕ) → (times : ℕ) → ℕ
+power base none_left = 1
+power base (suc times) = capped (power base times * base)
+
+abbrev pub digit : ℕ → ℕ
+digit n = 48 + n % 10
+
+abbrev pub last_digits : (n : ℕ) → (places : ℕ) → List ℕ
+last_digits n none_left = []
+last_digits n (suc places) = last_digits (n / 10) places ++ [ digit n ]
+
+abbrev pub digits : (n : ℕ) → (most : ℕ) → List ℕ
+digits n none_left = []
+digits n (suc most) = cond (ltb n 10) [] (digits (n / 10) most) ++ [ digit n ]
+
+abbrev pub divided : (all by : ℕ) → ℕ × ℕ
+divided all by = cond (eqb by 0) (0, 0) (all / by, all % by)
+
+abbrev pub rounded_up : (unit whole rest : ℕ) → Bool
+rounded_up unit whole rest = ltb (unit - rest) rest || (eqb (unit - rest) rest && eqb (whole % 2) 1)
+
+abbrev pub nearest : (unit : ℕ) → (found : ℕ × ℕ) → ℕ
+nearest unit found = cond (rounded_up unit found.0 found.1) (capped (found.0 + 1)) found.0
+
+abbrev pub halved : (all times : ℕ) → ℕ
+halved all times = nearest (power 2 times) (divided all (power 2 times))
+
+abbrev pub parts_of : (bits : ℕ) → ℕ × ℕ
+parts_of bits =
+  cond (eqb (bits / 4503599627370496) 0) (bits % 4503599627370496, 1) (bits % 4503599627370496 + 4503599627370496, bits / 4503599627370496)
+
+abbrev pub parts : Float → ℕ × ℕ
+parts x = cond (is_nan x) (0, 2047) (parts_of (to_bits binary64 x % 9223372036854775808))
+
+abbrev pub at_most : (most n : ℕ) → ℕ
+at_most most n = cond (ltb n most) n most
+
+abbrev pub pointed : (whole part places : ℕ) → List ℕ
+pointed whole part places = digits whole 39 ++ cond (ltb 0 places) (46 ∷ last_digits part places) []
+
+abbrev pub split_at_point : (unit all places : ℕ) → List ℕ
+split_at_point unit all places = pointed (divided all unit).0 (divided all unit).1 places
+
+abbrev pub sized : (parts : ℕ × ℕ) → (places : ℕ) → List ℕ
+sized parts places =
+  cond (ltb 1149 parts.1) [ 104, 117, 103, 101 ]
+    (cond (leb 1075 parts.1) (pointed (capped (parts.0 * power 2 (parts.1 - 1075))) 0 places)
+      (split_at_point (power 10 places) (halved (capped (parts.0 * power 10 places)) (1075 - parts.1)) places))
+
+abbrev pub decimal : Float → (places : ℕ) → List ℕ
+decimal x places = cond (is_nan x) [ 110, 97, 110 ] (sized (parts x) (at_most 22 places))
+
+abbrev pub is_whole_at : (parts : ℕ × ℕ) → Bool
+is_whole_at parts = leb 1075 parts.1 || eqb (divided parts.0 (power 2 (1075 - parts.1))).1 0
+
+abbrev pub is_whole : Float → Bool
+is_whole x = is_whole_at (parts x)
+
+abbrev pub tidy : Float → (places : ℕ) → List ℕ
+tidy x places = cond (is_whole x) (decimal x 0) (decimal x places)
+
+-- ---- The table
+
+abbrev pub starts_letter : (byte : ℕ) → Bool
+starts_letter byte = ltb byte 128 || ltb 191 byte
+
+abbrev pub short_of : ℕ → ℕ
+short_of n = at_most 18446744073709551615 n
+
+abbrev pub letters_from : (count : ℕ) → (text : List ℕ) → ℕ
+letters_from count [] = count
+letters_from count (byte ∷ text) = letters_from (cond (starts_letter byte) (short_of (count + 1)) count) text
+
+abbrev pub letters : (text : List ℕ) → ℕ
+letters text = letters_from 0 text
+
+abbrev pub spaces : ℕ → List ℕ
+spaces count = table (λ _. 32) count
+
+abbrev pub right : (text : List ℕ) → (width : ℕ) → List ℕ
+right text width = spaces (width - letters text) ++ text
+
+abbrev pub or_number : Option (List ℕ) → (class : ℕ) → List ℕ
+or_number none class = digits class 39
+or_number (some name) class = name
+
+abbrev pub name_of : (names : List (List ℕ)) → (class : ℕ) → List ℕ
+name_of names class = cond (ltb class (length names)) (or_number (get_elem? names class) class) (digits class 39)
+
+abbrev pub greater : (one other : ℕ) → ℕ
+greater one other = cond (ltb one other) other one
+
+abbrev pub at_least : (least n : ℕ) → ℕ
+at_least least n = cond (ltb n least) least n
+
+abbrev pub widest : (names : List (List ℕ)) → (least class : ℕ) → (supports : List Float) → ℕ
+widest names least class [] = least
+widest names least class (_ ∷ supports) = widest names (greater least (letters (name_of names class))) (class + 1) supports
+
+abbrev pub with_cell : (line text : List ℕ) → List ℕ
+with_cell line text = line ++ 32 ∷ right text 9
+
+abbrev pub row : (width : ℕ) → (name one two three four : List ℕ) → List ℕ
+row width name one two three four =
+  with_cell (with_cell (with_cell (with_cell (right name width ++ [ 32 ]) one) two) three) four ++ [ 10 ]
+
+abbrev pub rate_row : (width : ℕ) → (name : List ℕ) → Averages → (support : Float) → (places : ℕ) → List ℕ
+rate_row width name rates support places =
+  row width name (decimal rates.precision places) (decimal rates.recall places) (decimal rates.f1 places) (tidy support places)
+
+abbrev pub rates_at : Report → (class : ℕ) → Averages
+rates_at it class = record { precision = item class it.precision; recall = item class it.recall; f1 = item class it.f1 }
+
+abbrev pub class_rows : Report → (names : List (List ℕ)) → (width places class : ℕ) → (supports : List Float) → List ℕ
+class_rows it names width places class [] = []
+class_rows it names width places class (support ∷ supports) =
+  rate_row width (name_of names class) (rates_at it class) support places ++ class_rows it names width places (class + 1) supports
+
+abbrev pub table_of : Report → (names : List (List ℕ)) → (width places : ℕ) → List ℕ
+table_of it names width places =
+  row width [] [ 112, 114, 101, 99, 105, 115, 105, 111, 110 ] [ 114, 101, 99, 97, 108, 108 ] [ 102, 49, 45, 115, 99, 111, 114, 101 ] [ 115, 117, 112, 112, 111, 114, 116 ] ++ [ 10 ]
+    ++ class_rows it names width places 0 it.support ++ [ 10 ]
+    ++ row width [ 97, 99, 99, 117, 114, 97, 99, 121 ] [] [] (decimal it.accuracy places) (tidy it.total places)
+    ++ rate_row width [ 109, 97, 99, 114, 111, 32, 97, 118, 103 ] it.plain it.total places
+    ++ rate_row width [ 119, 101, 105, 103, 104, 116, 101, 100, 32, 97, 118, 103 ] it.weighted it.total places
+
+abbrev pub text_at : Report → (names : List (List ℕ)) → (places : ℕ) → List ℕ
+text_at it names places = table_of it names (widest names (at_least 12 places) 0 it.support) places
+
+abbrev pub text : Report → (names : List (List ℕ)) → (places : ℕ) → List ℕ
+text it names places = text_at it names (at_most 22 places)

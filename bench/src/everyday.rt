@@ -1,0 +1,93 @@
+//! Timings for discriminant analysis, baselines, and other everyday models.
+
+use baselines::{DummyClassifier, DummyRegressor, Middle, Strategy};
+use category_bayes::{BernoulliNB, CategoricalNB};
+use centroids::{CentroidChances, NearestCentroid};
+use chances::Chances;
+use discriminant::{DiscriminantDirections, LinearDiscriminantAnalysis, QuadraticDiscriminantAnalysis};
+use estimators::Ridge;
+use kernel_regression::{GaussianProcess, KernelRidge};
+use kernels::Kernel;
+use learning::{learning_curve, mean_curve};
+use math::F;
+use model::{Estimator, Predictor, R2, Transform, Weighted};
+use reporting::classification_report;
+use ridge_search::RidgeSearch;
+use selection::folds;
+use splits::from_folds;
+
+use super::{Words, show, show_counts, timed};
+
+pub fn run(name: &str, words: &mut Words<'_>, times: &mut Vec<u128>, out: &mut Vec<String>) {
+    match name {
+        "every-discriminant" => {
+            let (threads, classes, width) = (words.count(), words.count(), words.count());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let (shrinkage, tolerance) = (F::new(0.0), F::new(1e-4));
+            let line = LinearDiscriminantAnalysis { classes, shrinkage, tolerance, threads };
+            let model = timed(times, || line.fit(&rows, &labels, width)).unwrap();
+            show(out, &timed(times, || model.chances_all(&rows))[0]);
+            let directions = DiscriminantDirections { classes, count: classes, shrinkage, tolerance, threads };
+            show(out, &timed(times, || directions.fit(&rows, &labels, width).unwrap().transform_all(&rows))[0]);
+            let quadratic = QuadraticDiscriminantAnalysis { classes, shrinkage, tolerance, threads };
+            let model = timed(times, || quadratic.fit(&rows, &labels, width)).unwrap();
+            show(out, &timed(times, || model.chances_all(&rows))[0]);
+        }
+        "every-baseline" => {
+            let (classes, width) = (words.count(), words.count());
+            let (rows, labels, targets, weights) = (words.matrix(), words.counts(), words.floats(), words.floats());
+            let model = DummyClassifier { classes, strategy: Strategy::Prior };
+            show(out, &timed(times, || model.fit(&rows, &labels, width).unwrap().chances_all(&rows))[0]);
+            let middle = DummyRegressor { middle: Middle::Median };
+            show(out, &timed(times, || middle.fit(&rows, &targets, width).unwrap().predict_all(&rows))[..1]);
+            show(out, &timed(times, || middle.fit_weighted(&rows, &targets, &weights, width).unwrap().predict_all(&rows))[..1]);
+        }
+        "every-bayes" => {
+            let (threads, classes, width) = (words.count(), words.count(), words.count());
+            let (rows, codes, labels) = (words.matrix(), words.matrix(), words.counts());
+            let (alpha, even) = (F::new(1.0), false);
+            let yes_no = BernoulliNB { classes, alpha, limit: F::new(0.0), even, threads };
+            let model = timed(times, || yes_no.fit(&rows, &labels, width)).unwrap();
+            show(out, &timed(times, || model.chances_all(&rows))[0]);
+            let many = CategoricalNB { classes, alpha, least: 0, even, threads };
+            let model = timed(times, || many.fit(&codes, &labels, width)).unwrap();
+            show(out, &timed(times, || model.chances_all(&codes))[0]);
+        }
+        "every-center" => {
+            let (threads, classes, width) = (words.count(), words.count(), words.count());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let near = NearestCentroid { classes, shrink: F::new(0.5), threads };
+            let model = timed(times, || near.fit(&rows, &labels, width)).unwrap();
+            show_counts(out, &timed(times, || model.predict_all(&rows)));
+            let cloud = CentroidChances { classes, shrink: F::new(0.5), even: true, threads };
+            let model = cloud.fit(&rows, &labels, width).unwrap();
+            show(out, &timed(times, || model.chances_all(&rows))[0]);
+        }
+        "every-kernel" => {
+            let (threads, width) = (words.count(), words.count());
+            let (rows, targets, points) = (words.matrix(), words.floats(), words.matrix());
+            let kernel = Kernel::Rbf(F::new(0.05));
+            let ridge = KernelRidge { kernel, ridge: F::new(1.0), threads };
+            let model = timed(times, || ridge.fit(&rows, &targets, width)).unwrap();
+            show(out, &timed(times, || model.predict_all(&points)));
+            let process = GaussianProcess { kernel, height: F::new(1.0), noise: F::new(0.1), normalize: false, threads };
+            let model = timed(times, || process.fit(&rows, &targets, width)).unwrap();
+            show(out, &timed(times, || model.deviations(&points)));
+        }
+        "every-judge" => {
+            let (threads, classes, width) = (words.count(), words.count(), words.count());
+            let (rows, targets, labels, guess, sizes) = (words.matrix(), words.floats(), words.counts(), words.counts(), words.counts());
+            let report = timed(times, || classification_report(&labels, &guess, classes).unwrap().text(&[], 2));
+            out.push(report.iter().map(|byte| byte.to_string()).collect::<Vec<String>>().join(","));
+            let search = RidgeSearch { alphas: [0.1, 1.0, 10.0].map(F::new).to_vec(), tolerance: F::new(1e-9), threads };
+            let found = timed(times, || search.fit(&rows, &targets, width)).unwrap();
+            show(out, &found.errors);
+            show(out, &found.model.line.weights);
+            let splits = from_folds(&folds(rows.len(), 5), 5);
+            let ridge = Ridge { alpha: F::new(1.0), tolerance: F::new(1e-9), threads };
+            let curve = timed(times, || learning_curve(&ridge, &R2, &rows, &targets, width, &splits, &sizes));
+            show(out, &mean_curve(&curve).iter().map(|&(_, tested)| tested).collect::<Vec<F>>());
+        }
+        _ => {}
+    }
+}

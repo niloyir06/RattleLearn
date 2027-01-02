@@ -2,7 +2,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.tuning.crate.given use
-    best_of-given, cluster_search-given, mean_score-given, mean_scores-given, mean_scores_by_weight-given, mean_scores_weighted-given, silhouette_scores-given
+    best_of-given, cluster_search-given, mean_score-given, mean_scores-given, mean_scores_by_weight-given, mean_scores_weighted-given, silhouette_scores-given,
+    means_of-given, mean_scores_with-given, mean_scores_weighted_with-given, mean_scores_by_weight_with-given
+from Rattle.selection.types use Folding, FoldingByWeight, WeightedFolding
 use Rattle.tuning.specs as specs
 from RattleGenerated.Prelude use ℕ, Some, drop, false, length, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 from RattleIeee.Float use Float
@@ -59,4 +61,28 @@ cluster_search generics = record {
   loop-model = λ now.
     let answers = specs.labels_of generics.C-Model-Predictor.answer now.rows.now in
     now.labels ++ map answers now.model-iterator ≡ map answers now.models;
+}
+
+abbrev pub means_of {𝓁} : (generics : _) → means_of-given {𝓁, _} generics
+means_of generics = record { loop-scores = λ now. now.out ++ map specs.mean_score now.scores-iterator ≡ map specs.mean_score now.all }
+
+abbrev pub mean_scores_with {𝓁} : (generics : _) → mean_scores_with-given {𝓁, _} generics
+mean_scores_with generics = record {
+  loop-candidate = λ now.
+    let task : generics.E.Value → Folding generics.E.Value generics.S.Value generics.E-Item.Value generics.E-Target.Value = λ candidate. record { estimator = record { now = candidate }; score = now.score; rows = now.rows; targets = now.targets; width = now.width; folds = now.folds } in
+    now.tasks ++ map task now.candidate-iterator ≡ map task now.candidates.now;
+}
+
+abbrev pub mean_scores_weighted_with {𝓁} : (generics : _) → mean_scores_weighted_with-given {𝓁, _} generics
+mean_scores_weighted_with generics = record {
+  loop-candidate = λ now.
+    let task : generics.E.Value → WeightedFolding generics.E.Value generics.S.Value generics.E-Item.Value generics.E-Target.Value = λ candidate. record { estimator = record { now = candidate }; score = now.score; rows = now.rows; targets = now.targets; weights = now.weights; width = now.width; folds = now.folds } in
+    now.tasks ++ map task now.candidate-iterator ≡ map task now.candidates.now;
+}
+
+abbrev pub mean_scores_by_weight_with {𝓁} : (generics : _) → mean_scores_by_weight_with-given {𝓁, _} generics
+mean_scores_by_weight_with generics = record {
+  loop-candidate = λ now.
+    let task : generics.E.Value → FoldingByWeight generics.E.Value generics.S.Value generics.E-Item.Value generics.E-Target.Value = λ candidate. record { estimator = record { now = candidate }; score = now.score; rows = now.rows; targets = now.targets; weights = now.weights; width = now.width; folds = now.folds } in
+    now.tasks ++ map task now.candidate-iterator ≡ map task now.candidates.now;
 }

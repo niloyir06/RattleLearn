@@ -50,7 +50,7 @@ fn show_splits(splits: &[Split]) -> String {
 }
 
 /// Splits as they come from a request.
-fn read_splits(words: &mut Words) -> Vec<Split> {
+pub fn read_splits(words: &mut Words) -> Vec<Split> {
     (0..words.count()).map(|_| Split { train: words.counts(), test: words.counts() }).collect()
 }
 
@@ -79,7 +79,7 @@ fn ridge(alpha: f64) -> Ridge {
 }
 
 /// The class and the chances that a model has for each of these rows.
-fn told<E: Estimator<Item = F, Target = usize>>(estimator: &E, rows: &[Vec<F>], labels: &[usize], width: usize, points: &[Vec<F>]) -> String
+pub fn told<E: Estimator<Item = F, Target = usize>>(estimator: &E, rows: &[Vec<F>], labels: &[usize], width: usize, points: &[Vec<F>]) -> String
 where
     E::Model: Chances<Item = F>,
 {
@@ -89,7 +89,7 @@ where
     }
 }
 
-fn foretold<E: Estimator<Item = F, Target = F>>(estimator: &E, rows: &[Vec<F>], targets: &[F], width: usize, points: &[Vec<F>]) -> String {
+pub fn foretold<E: Estimator<Item = F, Target = F>>(estimator: &E, rows: &[Vec<F>], targets: &[F], width: usize, points: &[Vec<F>]) -> String {
     match estimator.fit(rows, targets, width) {
         None => "none".to_string(),
         Some(model) => show_all(&model.predict_all(points)),
@@ -115,7 +115,7 @@ pub fn kept<M: Saved>(model: Option<M>, answers: impl Fn(&M) -> String) -> Strin
     format!("{} | {} | {} {} {} {}", answers(&model), answers(&loaded), (pack(&loaded) == bytes) as usize, cut, damaged, wrong)
 }
 
-fn kept_classes<E: Estimator<Item = F, Target = usize>>(estimator: &E, rows: &[Vec<F>], labels: &[usize], width: usize, points: &[Vec<F>]) -> String
+pub fn kept_classes<E: Estimator<Item = F, Target = usize>>(estimator: &E, rows: &[Vec<F>], labels: &[usize], width: usize, points: &[Vec<F>]) -> String
 where
     E::Model: Chances<Item = F> + Saved,
 {
@@ -125,7 +125,7 @@ where
 }
 
 /// The class and the chances that a model has for each of these rows, after it learned from rows with weights.
-fn told_by_weight<E: Weighted<Item = F, Target = usize>>(
+pub fn told_by_weight<E: Weighted<Item = F, Target = usize>>(
     estimator: &E,
     rows: &[Vec<F>],
     labels: &[usize],
@@ -142,7 +142,7 @@ where
     }
 }
 
-fn foretold_by_weight<E: Weighted<Item = F, Target = F>>(
+pub fn foretold_by_weight<E: Weighted<Item = F, Target = F>>(
     estimator: &E,
     rows: &[Vec<F>],
     targets: &[F],
@@ -366,6 +366,13 @@ pub fn answer(name: &str, words: &mut Words) -> Option<String> {
                 _ => foretold(&Stacking { adviser, last: ridge(0.1), count: words.count() }, &rows, &targets, width, &points),
             }
         }
+        "heavy_samples" => {
+            let (weights, count, size, repeats, seed) = (words.floats(), words.count(), words.count(), words.count() == 1, words.count() as u32);
+            match teams::heavy_samples(&weights, count, size, repeats, seed) {
+                None => "none".to_string(),
+                Some(all) => all.iter().map(|one| show_counts(one)).collect::<Vec<String>>().join(" | "),
+            }
+        }
         "samples" => {
             let (rows, count, size, repeats, seed) = (words.count(), words.count(), words.count(), words.count() == 1, words.count() as u32);
             teams::samples(rows, count, size, repeats, seed).iter().map(|one| show_counts(one)).collect::<Vec<String>>().join(" | ")
@@ -457,6 +464,11 @@ pub fn answer(name: &str, words: &mut Words) -> Option<String> {
                 "soft" => {
                     let adviser = And { first: SaysChances { estimator: first, classes }, second: SaysChances { estimator: second, classes } };
                     told_by_weight(&Voting { adviser, classes, weights: vec![F::new(1.0), F::new(2.0)] }, &rows, &labels, &weights, width, &points)
+                }
+                "bagged" => {
+                    let member = SaysChances { estimator: second, classes };
+                    let adviser = Bagged { member, count: words.count(), size: words.count(), repeats: words.count() == 1, seed: words.count() as u32 };
+                    told_by_weight(&Voting { adviser, classes, weights: Vec::new() }, &rows, &labels, &weights, width, &points)
                 }
                 "stacked" => {
                     let adviser = And { first: SaysChance { estimator: first, class: 1 }, second: SaysChance { estimator: second, class: 1 } };

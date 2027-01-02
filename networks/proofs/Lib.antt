@@ -1,0 +1,57 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.chances.specs use both
+from Rattle.layers.specs use fronted, row_answers
+from Rattle.model.specs use map_twice
+from Rattle.networks.crate.needs use
+    impl-Rowwise-for-Answering-answer_all-loop-rest-preserved-goal, impl-Predictor-for-ClassNetwork-predict_all-returns-goal,
+    impl-Chances-for-ClassNetwork-chances_all-returns-goal, impl-Predictor-for-NumberNetwork-predict_all-returns-goal
+use Rattle.networks.specs as specs
+from Rattle.networks.specs use map_split, same_rows
+from Rattle.passes.types use Output
+from Rattle.training.specs use guess
+from RattleGenerated.Prelude use [], inl, inr, ◌≡◌, ◌++◌
+from native.List use drop, take
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub impl-Rowwise-for-Answering-answer_all-loop-rest-preserved {𝓁} : impl-Rowwise-for-Answering-answer_all-loop-rest-preserved-goal {𝓁}
+impl-Rowwise-for-Answering-answer_all-loop-rest-preserved known =
+  let net = known.args.self.now.network.now in
+  let f = specs.answers net in
+  let out = known.loop-rest.out in
+  let rows = known.loop-rest.rest.now in
+  let size = known.if-len.value in
+  (λ i. (known.append.ensures.elements ∙ ap (λ l. out ++ l) (known.all_answers-found.ensures.value ∙ ap (λ layers. map (λ row. row_answers net.activation net.output layers (fronted net.width row)) known.split_at-some.result.0.now) known.deref.ensures.value ∙ ap (map f) known.split_at-some.ensures.front)) i
+        ++ map f (known.split_at-some.ensures.rest i))
+    ∙ append_assoc out (map f (take size rows)) (map f (drop size rows))
+    ∙ ap (λ l. out ++ l) (map_split f rows size) ∙ known.loop-rest.invariant
+
+pub impl-Predictor-for-ClassNetwork-predict_all-returns {𝓁} : impl-Predictor-for-ClassNetwork-predict_all-returns-goal {𝓁}
+impl-Predictor-for-ClassNetwork-predict_all-returns known =
+  let net = known.args.self.now.network in
+  let rest : known.loop-answers.answers-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  sym (append-nil _) ∙ ap (λ l. known.loop-answers.out ++ map (guess net.output) l) (sym rest) ∙ known.loop-answers.invariant
+    ∙ ap (map (guess net.output)) known.answers_all-found.ensures.value ∙ map_twice (specs.answers net) (guess net.output) known.args.rows.now
+
+pub impl-Chances-for-ClassNetwork-chances_all-returns {𝓁} : impl-Chances-for-ClassNetwork-chances_all-returns-goal {𝓁}
+impl-Chances-for-ClassNetwork-chances_all-returns known =
+  let net = known.args.self.now.network in
+  let rows = known.args.rows.now in
+  let from = λ (output : Output). map (specs.chances_from output) known.answers_all-found.result in
+  let done : from net.output ≡ map (λ row. specs.chances_from net.output (specs.answers net row)) rows =
+    ap (map (specs.chances_from net.output)) known.answers_all-found.ensures.value ∙ map_twice (specs.answers net) (specs.chances_from net.output) rows in
+  elim known.match-output.branch [
+      inl way ↦ way.value-is ∙ way.both.ensures.value ∙ ap (map both) (way.deref-in-Chance.ensures.value ∙ way.firsts.ensures.value ∙ ap (map (specs.item 0)) way.deref.ensures.value)
+        ∙ map_twice (specs.item 0) both known.answers_all-found.result ∙ ap from (sym way.in-Chance.is) ∙ done
+    | inr way ↦ way.value-is ∙ same_rows known.answers_all-found.result ∙ elim way.in_default.is [ inl it ↦ ap from (sym it.is) | inr it ↦ ap from (sym it.is) ] ∙ done ]
+
+pub impl-Predictor-for-NumberNetwork-predict_all-returns {𝓁} : impl-Predictor-for-NumberNetwork-predict_all-returns-goal {𝓁}
+impl-Predictor-for-NumberNetwork-predict_all-returns known =
+  let net = known.args.self.now.network in
+  known.firsts.ensures.value ∙ ap (map (specs.item 0)) (known.deref.ensures.value ∙ known.answers_all.ensures.value)
+    ∙ map_twice (specs.answers net) (specs.item 0) known.args.rows.now

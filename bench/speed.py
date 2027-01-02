@@ -1,6 +1,6 @@
 """Times the library against scikit-learn, on the same data and the same machine.
 
-    python3 bench/speed.py PROGRAM [--threads COUNT] [--width COLUMNS] [--json FILE] [--only OPERATION] [--most ROWS]
+    python3 bench/speed.py PROGRAM [--threads COUNT] [--width COLUMNS] [--json FILE] [--only OPERATION] [--start OPERATION] [--most ROWS]
 
 PROGRAM is the built `bench`. For each operation and size this prints the median time of the library, of scikit-learn
 on one thread, and then of the library on some threads and of scikit-learn as it comes, which is on as many threads as it
@@ -20,6 +20,7 @@ import numpy as np
 import pandas
 from sklearn.cluster import AgglomerativeClustering, DBSCAN, KMeans, kmeans_plusplus
 from sklearn.compose import ColumnTransformer
+from sklearn.datasets import load_digits
 from sklearn.decomposition import PCA
 from sklearn.experimental import enable_halving_search_cv  # noqa: F401
 from sklearn.model_selection import HalvingGridSearchCV, TimeSeriesSplit, cross_val_score
@@ -42,11 +43,13 @@ from sklearn.multiclass import OneVsRestClassifier
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import OneHotEncoder, PolynomialFeatures, RobustScaler, StandardScaler
+from sklearn.neural_network import MLPClassifier, MLPRegressor
 from sklearn.svm import SVC, SVR, LinearSVC, LinearSVR
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from threadpoolctl import threadpool_limits
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "parity"))
+import everyday  # noqa: E402
 import features  # noqa: E402
 from harness import counts, matrix, of_word, to_word, vector  # noqa: E402
 
@@ -369,10 +372,11 @@ def tree_steps(d, program):
     return ["cost_complexity_pruning_path, depth 12"], theirs, mine
 
 
-def about_as_good(mine, theirs, slack=0.02):
+def about_as_good(rows, mine, theirs, slack=0.02):
     """What is random differs, or the bins, so only the scores on the training rows are compared. With 10,000 rows of 100
-    columns, boosting's accuracy on one data set was up to 0.01 above or below, and on average over 16 the same."""
-    assert mine > theirs - slack, (mine, theirs)
+    columns, boosting's accuracy on one data set was up to 0.01 above or below, and on average over 16 the same. With 100 rows,
+    one forest got up to 0.03 less or more, and on average over 1,400 with different seeds the same."""
+    assert mine > theirs - (max(slack, 0.04) if rows < 1000 else slack), (mine, theirs)
     return f"score {mine:.3f} and {theirs:.3f}"
 
 
@@ -386,7 +390,7 @@ def forest_classes(d, program):
 
     def mine(guess, threads):
         times, words = ours(program, "forest-classes", threads, 20, tries, WIDTH, CLASSES, matrix(d.x), counts(d.classes))
-        return times, about_as_good(np.mean(ints(words) == d.classes), np.mean(guess == d.classes))
+        return times, about_as_good(d.n, np.mean(ints(words) == d.classes), np.mean(guess == d.classes))
     return ["RandomForestClassifier fit", "RandomForestClassifier predict"], theirs, mine
 
 
@@ -398,7 +402,7 @@ def forest_numbers(d, program):
 
     def mine(guess, threads):
         times, words = ours(program, "forest-numbers", threads, 10, WIDTH, matrix(d.x), vector(d.y))
-        return times, about_as_good(r2_score(d.y, floats(words)), r2_score(d.y, guess))
+        return times, about_as_good(d.n, r2_score(d.y, floats(words)), r2_score(d.y, guess))
     return ["RandomForestRegressor fit", "RandomForestRegressor predict"], theirs, mine
 
 
@@ -412,7 +416,7 @@ def extra_classes(d, program):
 
     def mine(guess, threads):
         times, words = ours(program, "extra-classes", threads, 20, tries, WIDTH, CLASSES, matrix(d.x), counts(d.classes))
-        return times, about_as_good(np.mean(ints(words) == d.classes), np.mean(guess == d.classes))
+        return times, about_as_good(d.n, np.mean(ints(words) == d.classes), np.mean(guess == d.classes))
     return ["ExtraTreesClassifier fit", "ExtraTreesClassifier predict"], theirs, mine
 
 
@@ -424,7 +428,7 @@ def extra_numbers(d, program):
 
     def mine(guess, threads):
         times, words = ours(program, "extra-numbers", threads, 10, WIDTH, matrix(d.x), vector(d.y))
-        return times, about_as_good(r2_score(d.y, floats(words)), r2_score(d.y, guess))
+        return times, about_as_good(d.n, r2_score(d.y, floats(words)), r2_score(d.y, guess))
     return ["ExtraTreesRegressor fit", "ExtraTreesRegressor predict"], theirs, mine
 
 
@@ -442,9 +446,9 @@ def boosting(d, program, kind):
         shown = vector(y) if kind == "numbers" else counts(y)
         times, words = ours(program, "boosting", kind, threads, 20, 6, WIDTH, CLASSES, matrix(d.x), shown)
         if kind == "numbers":
-            return times, about_as_good(r2_score(y, floats(words)), r2_score(y, guess))
+            return times, about_as_good(d.n, r2_score(y, floats(words)), r2_score(y, guess))
         answers = floats(words) > 0.5 if kind == "chances" else ints(words)
-        return times, about_as_good(np.mean(answers == y), np.mean(guess == y))
+        return times, about_as_good(d.n, np.mean(answers == y), np.mean(guess == y))
     name = {"numbers": "HistGradientBoostingRegressor", "chances": "HistGradientBoosting, 2 classes",
             "classes": f"HistGradientBoosting, {CLASSES} classes"}[kind]
     return [f"{name} fit", f"{name} predict"], theirs, mine
@@ -471,7 +475,7 @@ def boosted_judged(d, program):
 
     def mine(guess, threads):
         times, words = ours(program, "judged", threads, 20, 6, WIDTH, matrix(d.x), counts(d.two))
-        return times, about_as_good(np.mean(ints(words) == d.two), np.mean(guess == d.two))
+        return times, about_as_good(d.n, np.mean(ints(words) == d.two), np.mean(guess == d.two))
     return ["HistGradientBoosting, judged by accuracy"], theirs, mine
 
 
@@ -656,6 +660,7 @@ def margin_tube(d, program):
     return ["LinearSVR fit"], theirs, mine
 
 
+ACTIVATIONS = ["identity", "logistic", "tanh", "relu"]
 KERNELS = {  # What scikit-learn calls each kernel, and our words for it.
     "linear": (dict(kernel="linear"), (0,)),
     "rbf": (dict(kernel="rbf", gamma=1 / 20), (1, to_word(1 / 20))),
@@ -684,6 +689,63 @@ def machine_classes(name, many, c=1):
 
 MACHINES = [machine_classes("rbf", False), machine_classes("rbf", True), machine_classes("linear", False), machine_classes("polynomial", False)]
 HARD = machine_classes("linear", False, 100)
+
+
+def network_classes(name, kind, hidden=(100,), rounds=10):
+    """10 rounds, since a whole run may stop a few rounds later or earlier than another one."""
+    def operation(d, program):
+        x, labels = load_digits(return_X_y=True) if kind == "digits" else (d.x, d.classes if kind == "many" else d.two)
+        x = x / 16 if kind == "digits" else x
+        classes = {"digits": 10, "many": CLASSES, "two": 2}[kind]
+
+        def theirs():
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fit, model = timed(lambda: MLPClassifier(hidden_layer_sizes=hidden, activation=name, max_iter=rounds, random_state=0).fit(x, labels))
+            use, guess = timed(lambda: model.predict(x))
+            return [fit, use], (model, guess)
+
+        def mine(result, threads):
+            model, guess = result
+            times, words = ours(program, "net-classes", threads, x.shape[1], classes, rounds, ACTIVATIONS.index(name), counts(hidden), matrix(x), counts(labels))
+            assert abs(floats(words[:1])[0] / model.loss_ - 1) < 1e-6
+            return times, agreement(ints(words[1:]), guess, 0.999)
+        title = f"MLPClassifier ({name}, {'digits' if kind == 'digits' else f'{classes} classes'}, {hidden})"
+        return [title + " fit", title + " predict"], theirs, mine
+    operation.__name__ = f"network_{kind}_{name}" + ("" if len(hidden) == 1 else "_deep")
+    return operation
+
+
+NETWORKS = [network_classes("relu", "many"), network_classes("relu", "two"), network_classes("tanh", "many"), network_classes("logistic", "many"),
+            network_classes("relu", "digits"), network_classes("relu", "digits", (100, 100))]
+
+
+def network_whole(d, program):
+    """L-BFGS for 50 rounds, or until a run is done. The runs part after some rounds, so only the losses are compared, and not closely."""
+    def theirs():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit, model = timed(lambda: MLPClassifier(solver="lbfgs", max_iter=50, random_state=0).fit(d.x, d.classes))
+        return [fit], model
+
+    def mine(model, threads):
+        times, words = ours(program, "net-whole", threads, WIDTH, CLASSES, 50, 3, counts([100]), matrix(d.x), counts(d.classes))
+        return times[:1], floats(words[:1])[0] < model.loss_ * 1.25 + 1e-3
+    return ["MLPClassifier (L-BFGS, relu, 3 classes) fit"], theirs, mine
+
+
+def network_numbers(d, program):
+    def theirs():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fit, model = timed(lambda: MLPRegressor(max_iter=10, random_state=0).fit(d.x, d.y))
+        use, guess = timed(lambda: model.predict(d.x))
+        return [fit, use], guess
+
+    def mine(guess, threads):
+        times, words = ours(program, "net-numbers", threads, WIDTH, 1, 10, 3, counts([100]), matrix(d.x), vector(d.y))
+        return times, close(floats(words), guess, 1e-6)
+    return ["MLPRegressor (relu) fit", "MLPRegressor (relu) predict"], theirs, mine
 
 
 def machine_numbers(d, program):
@@ -903,7 +965,7 @@ OPERATIONS = {
     boosted_judged: 100_000,
     prepare: 100_000, principal: 100_000, exact_principal: 100_000, lasso: 100_000, one_vs_rest: 100_000, multinomial: 100_000,
     margin_lines: 100_000, margin_two: 100_000, margin_tube: 100_000,
-    **{operation: 10_000 for operation in MACHINES}, HARD: 1000, machine_numbers: 10_000,
+    **{operation: 10_000 for operation in MACHINES}, HARD: 1000, machine_numbers: 10_000, **{operation: 10_000 for operation in NETWORKS}, network_numbers: 10_000, network_whole: 10_000,
     area: 100_000, spread: 100_000,
     mixed: 10_000, texts: 10_000, text_classes: 10_000, text_pairs: 10_000,
     density: 100_000, density_wide: 100_000,
@@ -914,12 +976,17 @@ OPERATIONS = {
 }
 THREADED = {
     squares, ridge, neighbors, neighbors_few, neighbors_many, neighbors_close, kmeans, kmeans_starts, kmeans_weighted, forest_classes, forest_numbers, extra_classes, extra_numbers, boosted_numbers, boosted_two, boosted_many, boosted_judged,
-    principal, exact_principal, lasso, one_vs_rest, multinomial, margin_lines, *MACHINES, HARD, machine_numbers, spread, mixed, texts, text_classes, text_pairs,
+    principal, exact_principal, lasso, one_vs_rest, multinomial, margin_lines, *MACHINES, HARD, machine_numbers, *NETWORKS, network_numbers, network_whole, spread, mixed, texts, text_classes, text_pairs,
     density, density_wide, joining, joining_average, joining_complete, joining_single, joining_grid, joining_coarse, silhouettes,
 }
 JOBS = {forest_classes, forest_numbers, extra_classes, extra_numbers, density, density_wide}  # These take scikit-learn's `n_jobs`.
 
+# The least rows to try, for each column. With no more rows than columns, least squares has many best answers, so there is nothing to
+# compare. With few more, Huber's best scale is 0, and a class has too few rows for a covariance of its own, so there are no answers.
+LEAST = {"squares": 1, "steady": 3, "discriminant": 2 * CLASSES}
+
 features.add(globals())
+everyday.add(globals())
 
 
 def pretty(seconds):
@@ -934,9 +1001,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("program")
     parser.add_argument("--threads", type=int, default=4)
-    parser.add_argument("--width", type=int, default=WIDTH)
+    parser.add_argument("--width", type=int, default=WIDTH, help="at least 5")
     parser.add_argument("--json")
     parser.add_argument("--only")
+    parser.add_argument("--start")
     parser.add_argument("--most", type=int, default=100_000)
     options = parser.parse_args()
     WIDTH = options.width
@@ -944,12 +1012,12 @@ def main():
     found = []
     print(f"| Operation | Rows | Library, 1 thread | sklearn, 1 thread | Ratio | Library, {options.threads} threads | sklearn | Ratio | Results |")
     print("|---|---|---|---|---|---|---|---|---|")
-    for operation, most in OPERATIONS.items():
+    order = [operation.__name__ for operation in OPERATIONS]
+    for operation, most in list(OPERATIONS.items())[order.index(options.start) if options.start else 0:]:
         if options.only and operation.__name__ != options.only:
             continue
         for n in (100, 1000, 10_000, 100_000):
-            # With no more rows than columns, least squares has many best answers, so there is nothing to compare.
-            if n > min(most, options.most) or (operation is squares and n <= WIDTH + 1):
+            if n > min(most, options.most) or n < LEAST.get(operation.__name__, 0) * WIDTH + 2:
                 continue
             names, theirs, mine = operation(Data(n), options.program)
             time.sleep(PAUSE)
@@ -961,12 +1029,13 @@ def main():
             usual, _ = theirs(-1) if operation in JOBS else theirs()
             time.sleep(PAUSE)
             times, verdict = mine(result, 1)
+            assert verdict, (operation.__name__, n)
             shared = mine(result, options.threads)[0] if operation in THREADED else times
             for name, a, b, c, d in zip(names, times, single, shared, usual, strict=True):
                 found.append(dict(name=name, rows=n, library=a, single=b, shared=c, usual=d, results=verdict))
                 print(f"| {name} | {n} | {pretty(a)} | {pretty(b)} | {a / b:.2g} | {pretty(c)} | {pretty(d)} | {c / d:.2g} | {verdict} |", flush=True)
     if options.json:
-        Path(options.json).write_text(json.dumps(found, indent=1))
+        Path(options.json).write_text(json.dumps(found, indent=1, default=str))
 
 
 main()

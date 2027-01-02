@@ -7,9 +7,11 @@
 #![total]
 
 ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.parallel.specs as of_parallel };
 
 use math::F;
 use model::{Estimator, Predictor, Score, Weighted};
+use parallel::Task;
 use random::Random;
 use weighed_scores::WeightedScore;
 
@@ -434,4 +436,183 @@ pub fn cross_val_score_by_weight<E: Weighted, S: WeightedScore<E::Target>>(
         fold += 1;
     }
     out
+}
+
+// ---- The same on several threads
+
+/// `score_fold` for each fold, as the parts of a task.
+pub struct Folding<'a, E, S, I, T> {
+    pub estimator: &'a E,
+    pub score: &'a S,
+    pub rows: &'a [Vec<I>],
+    pub targets: &'a [T],
+    pub width: usize,
+    pub folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<E, S, I, T> Drop for Folding<'_, E, S, I, T> {
+    fn drop(&mut self);
+}
+
+impl<E: Estimator, S: Score<E::Target>> Task for Folding<'_, E, S, E::Item, E::Target> {
+    type Out = Option<F>;
+
+    ghost made = {
+        λ it. specs.fold_score (E-Estimator.learned it.estimator.now) E-Model-Predictor.answer (S-Score.worth it.score.now)
+          it.rows.now it.targets.now it.width it.folds.now
+    };
+
+    fn make(&self, i: usize) -> Option<F> {
+        score_fold(self.estimator, self.score, self.rows, self.targets, self.width, self.folds, i)
+    }
+}
+
+/// `cross_val_score` on at most this many threads, as with `n_jobs`. The answers are the same for any number.
+///
+/// The estimator may use threads of its own as well. Then there are up to as many as the product of both numbers.
+pub fn cross_val_score_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<Option<F>>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ specs.table
+              (specs.fold_score (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now width folds.now)
+              count
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    parallel::run_tasks(&Folding { estimator, score, rows, targets, width, folds }, count, threads)
+}
+
+/// `score_fold_weighted` for each fold.
+pub struct WeightedFolding<'a, E, S, I, T> {
+    pub estimator: &'a E,
+    pub score: &'a S,
+    pub rows: &'a [Vec<I>],
+    pub targets: &'a [T],
+    pub weights: &'a [F],
+    pub width: usize,
+    pub folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<E, S, I, T> Drop for WeightedFolding<'_, E, S, I, T> {
+    fn drop(&mut self);
+}
+
+impl<E: Weighted, S: Score<E::Target>> Task for WeightedFolding<'_, E, S, E::Item, E::Target> {
+    type Out = Option<F>;
+
+    ghost made = {
+        λ it. specs.weighted_fold_score (E-Weighted.learned_weighted it.estimator.now) E-Model-Predictor.answer (S-Score.worth it.score.now)
+          it.rows.now it.targets.now it.weights.now it.width it.folds.now
+    };
+
+    fn make(&self, i: usize) -> Option<F> {
+        score_fold_weighted(self.estimator, self.score, self.rows, self.targets, self.weights, self.width, self.folds, i)
+    }
+}
+
+/// `cross_val_score_weighted` on at most this many threads.
+pub fn cross_val_score_weighted_with<E: Weighted + Sync, S: Score<E::Target> + Sync>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<Option<F>>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ specs.table
+              (specs.weighted_fold_score (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width folds.now)
+              count
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    parallel::run_tasks(&WeightedFolding { estimator, score, rows, targets, weights, width, folds }, count, threads)
+}
+
+/// `score_fold_by_weight` for each fold.
+pub struct FoldingByWeight<'a, E, S, I, T> {
+    pub estimator: &'a E,
+    pub score: &'a S,
+    pub rows: &'a [Vec<I>],
+    pub targets: &'a [T],
+    pub weights: &'a [F],
+    pub width: usize,
+    pub folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<E, S, I, T> Drop for FoldingByWeight<'_, E, S, I, T> {
+    fn drop(&mut self);
+}
+
+impl<E: Weighted, S: WeightedScore<E::Target>> Task for FoldingByWeight<'_, E, S, E::Item, E::Target> {
+    type Out = Option<F>;
+
+    ghost made = {
+        λ it. specs.fold_score_by_weight (E-Weighted.learned_weighted it.estimator.now) E-Model-Predictor.answer (S-WeightedScore.weighed_worth it.score.now)
+          it.rows.now it.targets.now it.weights.now it.width it.folds.now
+    };
+
+    fn make(&self, i: usize) -> Option<F> {
+        score_fold_by_weight(self.estimator, self.score, self.rows, self.targets, self.weights, self.width, self.folds, i)
+    }
+}
+
+/// `cross_val_score_by_weight` on at most this many threads.
+pub fn cross_val_score_by_weight_with<E: Weighted + Sync, S: WeightedScore<E::Target> + Sync>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    count: usize,
+    threads: usize,
+) -> Vec<Option<F>>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ specs.table
+              (specs.fold_score_by_weight (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-WeightedScore.weighed_worth score.now)
+                rows.now targets.now weights.now width folds.now)
+              count
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    parallel::run_tasks(&FoldingByWeight { estimator, score, rows, targets, weights, width, folds }, count, threads)
 }

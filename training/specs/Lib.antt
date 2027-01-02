@@ -1,0 +1,275 @@
+-- The training of a neural network.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌≤◌
+pub from Rattle.algebra.specs use columns, line
+from Rattle.bends.specs use all_joined, joined
+from Rattle.bends.types use Activation
+from Rattle.core.specs.Numbers.Unsigned use div_ceil
+from Rattle.flattening.specs use packed, unpacked
+from Rattle.layers.specs use answers, blank_layer, every, first_layers, is_finite, layer_finite, squares
+from Rattle.math.specs use argmax, count, exp, item, ln, mean, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.minimizing.specs use minimized
+from Rattle.minimizing.types use Lbfgs
+from Rattle.passes.specs use half, shrunk, sweep
+from Rattle.passes.types use Layer, Output, Swept
+from Rattle.random.specs use seeded, shuffled
+from Rattle.splits.specs use gathered, range
+from Rattle.steps.specs use adam, descent, layers_joined
+from Rattle.steps.types use Moving
+from Rattle.training.types use Part, Plan, Rows, Run, Schedule, Solver, Tally, Trained, Watch
+from Rattle.weighed_scores.specs use accuracy, r2
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc
+from native.List use drop, get_elem?, length, take
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub taken : (places : List ℕ) → List Float → List Float
+taken places line = gathered line places
+
+abbrev pub chosen : (places : List ℕ) → Rows → Rows
+chosen places rows = record { units = map (taken places) rows.units; goals = map (taken places) rows.goals; shares = gathered rows.shares places; }
+
+-- ---- One batch
+
+abbrev pub own_loss : Output → (loss total : Float) (outs : ℕ) → Float
+own_loss Output.Numbers loss total outs = div binary64 (div binary64 loss total) (count outs)
+own_loss Output.Chance loss total outs = div binary64 loss total
+own_loss Output.Chances loss total outs = div binary64 loss total
+
+abbrev pub batch_loss : Plan → (loss total : Float) (outs : ℕ) → List Layer → Float
+batch_loss plan loss total outs layers =
+  add binary64 (own_loss plan.output loss total outs) (div binary64 (mul binary64 (mul binary64 half plan.alpha) (squares layers)) total)
+
+abbrev pub step : Solver → (rate : Float) → Moving → (slopes : List Layer) → Moving
+step (Solver.Adam by) rate now slopes = adam by now slopes
+step (Solver.Descent by _ _) rate now slopes = descent by rate now slopes
+step (Solver.Lbfgs _) rate now slopes = now
+
+abbrev pub swept : Plan → List Layer → Rows → Swept
+swept plan layers rows = sweep plan.act plan.output plan.alpha (sum rows.shares) rows.goals rows.shares layers rows.units
+
+abbrev pub batch : Plan → (rate : Float) → Rows → (places : List ℕ) → Tally → Tally
+batch plan rate rows places tally =
+  let some_rows = chosen places rows in
+  let found = swept plan tally.now.layers some_rows in
+  cond (eq (sum some_rows.shares) zero) tally (record {
+    now = step plan.solver rate tally.now found.slopes;
+    loss = add binary64 tally.loss (mul binary64 (batch_loss plan found.loss (sum some_rows.shares) (length some_rows.goals) tally.now.layers) (count (length places)));
+  })
+
+-- ---- One round
+
+abbrev pub least_of : (x y : ℕ) → ℕ
+least_of x y = cond (ltb x y) x y
+
+abbrev pub batches_from : Plan → (rate : Float) → Rows → (size left : ℕ) → (order : List ℕ) → Tally → Tally
+batches_from plan rate rows size none order tally = tally
+batches_from plan rate rows size (suc left) order tally =
+  let end = least_of size (length order) in
+  batches_from plan rate rows size left (drop end order) (batch plan rate rows (take end order) tally)
+
+abbrev pub at_least_one : ℕ → ℕ
+at_least_one size = cond (eqb size 0) 1 size
+
+abbrev pub batches : Plan → (rate : Float) → Rows → (order : List ℕ) → Moving → Tally
+batches plan rate rows order now =
+  let size = at_least_one plan.batch in
+  batches_from plan rate rows size (div_ceil (length order) size) order (record { now = now; loss = zero; })
+
+abbrev pub guess : Output → List Float → ℕ
+guess Output.Numbers chances = argmax chances
+guess Output.Chance chances = cond (lt half (item 0 chances)) 1 0
+guess Output.Chances chances = argmax chances
+
+abbrev pub all_r2 : (goals found : List (List Float)) → (shares : List Float) → List Float
+all_r2 goals found shares = table (λ i. r2 (line i goals) (line i found) shares) (length goals)
+
+abbrev pub right : Output → (goals found : List (List Float)) → (shares : List Float) → Float
+right output goals found shares = accuracy (map (guess output) (columns goals (length shares))) (map (guess output) (columns found (length shares))) shares
+
+abbrev pub worth_of : Output → (goals found : List (List Float)) → (shares : List Float) → Float
+worth_of Output.Numbers goals found shares = mean (all_r2 goals found shares)
+worth_of Output.Chance goals found shares = right Output.Chance goals found shares
+worth_of Output.Chances goals found shares = right Output.Chances goals found shares
+
+abbrev pub worth : Plan → List Layer → Rows → Float
+worth plan layers rows = worth_of plan.output rows.goals (answers plan.act plan.output layers rows.units (length rows.shares)) rows.shares
+
+abbrev pub is_adaptive : Solver → Bool
+is_adaptive (Solver.Adam _) = false
+is_adaptive (Solver.Descent _ _ Schedule.Constant) = false
+is_adaptive (Solver.Descent _ _ (Schedule.Falling _)) = false
+is_adaptive (Solver.Descent _ _ Schedule.Adaptive) = true
+is_adaptive (Solver.Lbfgs _) = false
+
+abbrev pub scheduled : Solver → (rate : Float) (rounds size : ℕ) → Float
+scheduled (Solver.Adam _) rate rounds size = rate
+scheduled (Solver.Descent _ _ Schedule.Constant) rate rounds size = rate
+scheduled (Solver.Descent _ first (Schedule.Falling power)) rate rounds size =
+  div binary64 first (exp (mul binary64 power (ln (add binary64 (mul binary64 (count rounds) (count size)) one))))
+scheduled (Solver.Descent _ _ Schedule.Adaptive) rate rounds size = rate
+scheduled (Solver.Lbfgs _) rate rounds size = rate
+
+abbrev pub least_rate : Float
+least_rate = fin false 4722366482869645 (negsuc 71)
+
+abbrev pub watched : Plan → (best : Float) → (is_stale : Bool) → Watch → Watch
+watched plan best is_stale before =
+  cond (not is_stale) (record { best = best; left = plan.patience; rate = before.rate; stopped = false; })
+    (cond (ltb 0 before.left) (record { best = best; left = before.left - 1; rate = before.rate; stopped = false; })
+      (cond (is_adaptive plan.solver && lt least_rate before.rate)
+        (record { best = best; left = plan.patience; rate = div binary64 before.rate (count 5); stopped = false; })
+        (record { best = best; left = 0; rate = before.rate; stopped = true; })))
+
+abbrev pub mixed : (shuffle : Bool) → List ℕ → List ℕ → List ℕ × List ℕ
+mixed shuffle order words =
+  let new = shuffled (table (λ i. i) (length order)) words in
+  cond shuffle (gathered order new.0, new.1) (order, words)
+
+-- A round that is judged by its loss.
+abbrev pub by_loss : Plan → (order words : List ℕ) (tally : Tally) (loss rate : Float) → Run → Run
+by_loss plan order words tally loss rate run = record {
+  now = tally.now; best = run.best; random = words; order = order; losses = run.losses ++ [ loss ]; scores = run.scores;
+  watch = watched plan (cond (lt loss run.watch.best) loss run.watch.best) (lt (sub binary64 run.watch.best plan.tolerance) loss)
+    (record { best = run.watch.best; left = run.watch.left; rate = rate; stopped = run.watch.stopped; });
+}
+
+-- A round that is judged by its score.
+abbrev pub by_score : Plan → (order words : List ℕ) (tally : Tally) (loss rate score : Float) → Run → Run
+by_score plan order words tally loss rate score run = record {
+  now = tally.now; best = cond (lt run.watch.best score) tally.now.layers run.best; random = words; order = order;
+  losses = run.losses ++ [ loss ]; scores = run.scores ++ [ score ];
+  watch = watched plan (cond (lt run.watch.best score) score run.watch.best) (lt score (add binary64 run.watch.best plan.tolerance))
+    (record { best = run.watch.best; left = run.watch.left; rate = rate; stopped = run.watch.stopped; });
+}
+
+abbrev pub round : Plan → (rows held : Rows) → Run → Run
+round plan rows held run =
+  let order = mixed plan.shuffle run.order run.random in
+  let tally = batches plan run.watch.rate rows order.0 run.now in
+  let loss = div binary64 tally.loss (count (length run.order)) in
+  let rate = scheduled plan.solver run.watch.rate (length (run.losses ++ [ loss ])) (length run.order) in
+  cond (eqb (length held.shares) 0) (by_loss plan order.0 order.1 tally loss rate run)
+    (by_score plan order.0 order.1 tally loss rate (worth plan tally.now.layers held) run)
+
+abbrev pub rounds : Plan → (rows held : Rows) → (left : ℕ) → Run → Run
+rounds plan rows held none run = run
+rounds plan rows held (suc left) run = cond run.watch.stopped run (rounds plan rows held left (round plan rows held run))
+
+-- ---- All of it
+
+abbrev pub first_rate : Solver → Float
+first_rate (Solver.Adam by) = by.rate
+first_rate (Solver.Descent _ rate _) = rate
+first_rate (Solver.Lbfgs _) = zero
+
+abbrev pub start : Plan → List Layer → (words : List ℕ) → (size : ℕ) → (is_held : Bool) → Run
+start plan layers words size is_held = record {
+  now = record { layers = layers; first = map blank_layer layers; second = map blank_layer layers; power_1 = one; power_2 = one; };
+  best = layers; random = words; order = range 0 size; losses = []; scores = [];
+  watch = record { best = cond is_held (inf true) (inf false); left = plan.patience; rate = first_rate plan.solver; stopped = false; };
+}
+
+abbrev pub ended : Run → (is_held : Bool) → Trained
+ended run is_held = record { layers = cond is_held run.best run.now.layers; losses = run.losses; scores = run.scores; converged = run.watch.stopped; }
+
+abbrev pub has_zero : List ℕ → Bool
+has_zero [] = false
+has_zero (size ∷ sizes) = eqb size 0 || has_zero sizes
+
+abbrev pub watched_run : Plan → Rows → (held : ℕ) → List Layer → (words : List ℕ) → Run
+watched_run plan rows held layers words =
+  let order = shuffled (table (λ i. i) (length rows.shares)) words in
+  let end = least_of held (length order.0) in
+  rounds plan (chosen (drop end order.0) rows) (chosen (take end order.0) rows) plan.rounds (start plan layers order.1 (length (drop end order.0)) true)
+
+-- ---- All rows at once
+
+abbrev pub blocks_from : Rows → (left : ℕ) → (order : List ℕ) → List Rows
+blocks_from rows none order = []
+blocks_from rows (suc left) order = let end = least_of 256 (length order) in chosen (take end order) rows ∷ blocks_from rows left (drop end order)
+
+abbrev pub blocks : Rows → List Rows
+blocks rows = let order = range 0 (length rows.shares) in blocks_from rows (div_ceil (length order) 256) order
+
+abbrev pub part : Plan → List Layer → Rows → Part
+part plan layers rows =
+  let found = sweep plan.act plan.output zero one rows.goals rows.shares layers rows.units in
+  record { loss = found.loss; slopes = found.slopes; }
+
+abbrev pub part_at : Plan → List Layer → List Rows → ℕ → Part
+part_at plan layers [] i = record { loss = zero; slopes = []; }
+part_at plan layers (rows ∷ _) none = part plan layers rows
+part_at plan layers (_ ∷ blocks) (suc i) = part_at plan layers blocks i
+
+pub part_inside : (plan : Plan) (layers : List Layer) (blocks : List Rows) (i : ℕ) {rows : Rows} → get_elem? blocks i ≡ some rows → part plan layers rows ≡ part_at plan layers blocks i
+part_inside plan layers [] i found = absurd grind_qf
+part_inside plan layers (block ∷ blocks) none found = ap (part plan layers) (grind_qf only (found))
+part_inside plan layers (block ∷ blocks) (suc i) found = part_inside plan layers blocks i found
+
+pub part_outside : (plan : Plan) (layers : List Layer) (blocks : List Rows) (i : ℕ) → length blocks ≤ i → record { loss = zero; slopes = []; } ≡ part_at plan layers blocks i
+part_outside plan layers [] i past = refl
+part_outside plan layers (block ∷ blocks) none past = absurd omega
+part_outside plan layers (block ∷ blocks) (suc i) past = part_outside plan layers blocks i omega
+
+abbrev pub added_up : (loss : Float) → (slopes : List Layer) → List Part → Part
+added_up loss slopes [] = record { loss = loss; slopes = slopes; }
+added_up loss slopes (one_part ∷ parts) = added_up (add binary64 loss one_part.loss) (layers_joined (add binary64) slopes one_part.slopes) parts
+
+abbrev pub all_parts : List Layer → List Part → Part
+all_parts layers parts = added_up zero (map blank_layer layers) parts
+
+abbrev pub mean_slopes : (alpha total : Float) → (sums layers : List Layer) → List Layer
+mean_slopes alpha total [] layers = []
+mean_slopes alpha total (_ ∷ _) [] = []
+mean_slopes alpha total (sums ∷ rest) (layer ∷ layers) =
+  record { weights = all_joined (shrunk alpha total) sums.weights layer.weights; bases = joined (shrunk zero total) sums.bases []; } ∷ mean_slopes alpha total rest layers
+
+abbrev pub last_of : ℕ → List ℕ → ℕ
+last_of last [] = last
+last_of last (size ∷ sizes) = last_of size sizes
+
+-- The mean loss of all rows with these weights, and its slopes.
+abbrev pub whole : Plan → List Rows → (width : ℕ) → (sizes : List ℕ) → (total : Float) → (place : List Float) → Float × List Float
+whole plan blocks width sizes total place =
+  let layers = unpacked place width sizes in
+  let all = all_parts layers (table (part_at plan layers blocks) (length blocks)) in
+  (batch_loss plan all.loss total (last_of 0 sizes) layers, packed (mean_slopes plan.alpha total all.slopes layers))
+
+abbrev pub if_finite : Trained → Option Trained
+if_finite it = cond (every layer_finite it.layers) (some it) nothing
+
+abbrev pub whole_run : Plan → Lbfgs → Rows → (sizes : List ℕ) → List Layer → Option Trained
+whole_run plan by rows sizes layers =
+  let hill = whole plan (blocks rows) (length rows.units) sizes (sum rows.shares) in
+  let walk = minimized (λ place. (hill place).0) (λ place. (hill place).1) by plan.tolerance plan.rounds (packed layers) in
+  cond (not (is_finite walk.spot.height)) nothing
+    (if_finite (record { layers = unpacked walk.spot.place (length rows.units) sizes; losses = walk.heights; scores = []; converged = walk.converged; }))
+
+abbrev pub run_of : Plan → Rows → (held : ℕ) → List Layer → (words : List ℕ) → Trained
+run_of plan rows held layers words =
+  cond (eqb held 0) (ended (rounds plan rows (chosen [] rows) plan.rounds (start plan layers words (length rows.shares) false)) false)
+    (ended (watched_run plan rows held layers words) true)
+
+abbrev pub started : Plan → (sizes : List ℕ) → Rows → (held : ℕ) → List Layer → (words : List ℕ) → Solver → Option Trained
+started plan sizes rows held layers words (Solver.Lbfgs by) = whole_run plan by rows sizes layers
+started plan sizes rows held layers words (Solver.Adam _) = if_finite (run_of plan rows held layers words)
+started plan sizes rows held layers words (Solver.Descent _ _ _) = if_finite (run_of plan rows held layers words)
+
+abbrev pub from_start : Plan → (sizes : List ℕ) → Rows → (held : ℕ) → List Layer → (words : List ℕ) → Option Trained
+from_start plan sizes rows held layers words = started plan sizes rows held layers words plan.solver
+
+abbrev pub trained : Plan → (hidden : List ℕ) → Rows → (held : ℕ) → (seed : ℕ) → Option Trained
+trained plan hidden rows held seed =
+  let size = length rows.shares in
+  let sizes = hidden ++ [ length rows.goals ] in
+  let layers = first_layers plan.act (length rows.units) sizes (seeded seed) in
+  cond (has_zero sizes || leb size held || eqb held 1) nothing
+    (from_start plan sizes rows held layers.0 layers.1)

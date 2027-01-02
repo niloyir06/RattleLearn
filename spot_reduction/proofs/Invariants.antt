@@ -15,21 +15,38 @@ grade = record {
   loop-spot = λ now. specs.wider now.best now.spot-iterator ≡ specs.wider now.best-initial now.row.now;
 }
 
-abbrev pub put_row {𝓁} : given.put_row-given {𝓁, _}
-put_row = record { loop-spot = λ now. specs.row_put now.cols.old now.spot-iterator now.i ≡ specs.row_put now.args.cols.old now.row.now now.i }
+abbrev pub add_pushed {𝓁} : given.add_pushed-given {𝓁, _}
+add_pushed = record {
+  loop-rest = λ now. specs.pushed now.sums.old now.rest.now now.by now.line.now ≡ specs.pushed now.args.sums.old now.rows.now now.by now.line.now;
+  loop-rest-measure = λ now. length now.rest;
+}
 
-abbrev pub columns_of {𝓁} : given.columns_of-given {𝓁, _}
-columns_of = record {
-  loop-j = λ now. now.cols ++ over specs.no_spots now.j (now.width - now.j) ≡ table specs.no_spots now.width;
-  loop-j-measure = λ now. now.width - now.j;
-  loop-i = λ now. specs.rows_put now.cols now.i (drop now.i now.rows.now) ≡ specs.columns_of now.rows.now now.width;
-  loop-i-measure = λ now. length now.rows - now.i;
+abbrev pub add_pushed_each {𝓁} : given.add_pushed_each-given {𝓁, _}
+add_pushed_each = record {
+  loop-rest = λ now.
+    (specs.pushed now.first.old now.rest.now now.by now.p.now ≡ specs.pushed now.args.first.old now.rows.now now.by now.p.now)
+    × (specs.pushed now.second.old now.rest.now now.by now.q.now ≡ specs.pushed now.args.second.old now.rows.now now.by now.q.now)
+    × (specs.pushed now.third.old now.rest.now now.by now.r.now ≡ specs.pushed now.args.third.old now.rows.now now.by now.r.now)
+    × (specs.pushed now.fourth.old now.rest.now now.by now.s.now ≡ specs.pushed now.args.fourth.old now.rows.now now.by now.s.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub summed {𝓁} : given.summed-given {𝓁, _}
+summed = record { loop-some = λ now. specs.summed now.out now.some-iterator ≡ specs.summed (specs.zeros now.width) now.all.now }
+
+abbrev pub summed_each {𝓁} : given.summed_each-given {𝓁, _}
+summed_each = record {
+  loop-some = λ now.
+    (specs.summed now.first (map (λ some. some.0) now.some-iterator) ≡ specs.summed (specs.zeros now.width) (map (λ some. some.0) now.all.now))
+    × (specs.summed now.second (map (λ some. some.1) now.some-iterator) ≡ specs.summed (specs.zeros now.width) (map (λ some. some.1) now.all.now))
+    × (specs.summed now.third (map (λ some. some.2) now.some-iterator) ≡ specs.summed (specs.zeros now.width) (map (λ some. some.2) now.all.now))
+    × (specs.summed now.fourth (map (λ some. some.3) now.some-iterator) ≡ specs.summed (specs.zeros now.width) (map (λ some. some.3) now.all.now));
 }
 
 abbrev pub lengthened {𝓁} : given.lengthened-given {𝓁, _}
 lengthened = record {
-  loop-left = λ now. specs.lengthened now.rows.now now.cols.now now.width now.grade now.seed now.left now.basis
-    ≡ specs.lengthened now.rows.now now.cols.now now.width now.grade now.seed now.count now.args.start;
+  loop-left = λ now. specs.lengthened now.rows.now now.width now.grade now.seed now.left now.basis
+    ≡ specs.lengthened now.rows.now now.width now.grade now.seed now.count now.args.start;
   loop-left-measure = λ now. now.left;
 }
 
@@ -60,8 +77,13 @@ column_of = record { loop-line = λ now. now.out ++ map (specs.weight_at now.at)
 
 abbrev pub turned_lines {𝓁} : given.turned_lines-given {𝓁, _}
 turned_lines = record {
-  loop-j = λ now. let one = specs.column_of now.lines.now in now.out ++ over one now.j (now.width - now.j) ≡ table one now.width;
+  loop-j = λ now. now.out ++ specs.columns_from now.lines.now now.j (now.width - now.j) ≡ specs.turned_lines now.lines.now now.width;
   loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub add_column {𝓁} : given.add_column-given {𝓁, _}
+add_column = record {
+  loop-line = λ now. now.out.old ++ map (specs.weight_at now.at) now.line-iterator ≡ now.args.out.old ++ map (specs.weight_at now.at) now.lines.now;
 }
 
 abbrev pub raised {𝓁} : given.raised-given {𝓁, _}
@@ -75,23 +97,17 @@ no_sums = record { loop-_line = λ now. now.out ++ map specs.no_sum now._line-it
 
 abbrev pub heights_by {𝓁} : given.heights_by-given {𝓁, _}
 heights_by = record {
-  loop-spot = λ now. specs.sums_by now.lines.now now.turned.now now.sums now.spot-iterator
-    ≡ specs.sums_by now.lines.now now.turned.now (map specs.no_sum now.lines.now) now.row.now;
+  loop-spot = λ now. specs.sums_by now.lines.now now.turned.now now.width now.sums now.spot-iterator
+    ≡ specs.sums_by now.lines.now now.turned.now now.width (map specs.no_sum now.lines.now) now.row.now;
 }
 
 abbrev pub heights_turned {𝓁} : given.heights_turned-given {𝓁, _}
 heights_turned = record {
-  loop-row = λ now. let one = specs.heights_by now.lines.now now.turned.now in now.out ++ map one now.row-iterator ≡ map one now.rows.now;
+  loop-row = λ now. let one = specs.heights_by now.lines.now now.turned.now now.width in now.out ++ map one now.row-iterator ≡ map one now.rows.now;
 }
 
 abbrev pub heights_each {𝓁} : given.heights_each-given {𝓁, _}
 heights_each = record { loop-row = λ now. now.out ++ map (heights now.lines.now) now.row-iterator ≡ map (heights now.lines.now) now.rows.now }
-
-abbrev pub dots_on-size {𝓁} : given.dots_on-size-type {𝓁}
-dots_on-size rows line threads = 2 * threads + 1
-
-abbrev pub dots_on-closure-2-FnOnce-call_once-size {𝓁} : given.dots_on-closure-2-FnOnce-call_once-size-type {𝓁}
-dots_on-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2
 
 abbrev pub heights_on-size {𝓁} : given.heights_on-size-type {𝓁}
 heights_on-size lines rows threads = 2 * threads + 1
@@ -108,8 +124,8 @@ is_sure = record {
 
 abbrev pub settle {𝓁} : given.settle-given {𝓁, _}
 settle = record {
-  loop-left = λ now. specs.settle now.rows.now now.cols.now now.width now.grade now.by.now now.left now.basis
-    ≡ specs.settle now.rows.now now.cols.now now.width now.grade now.by.now now.by.now.rounds now.args.start;
+  loop-left = λ now. specs.settle now.rows.now now.width now.grade now.by.now now.left now.basis
+    ≡ specs.settle now.rows.now now.width now.grade now.by.now now.by.now.rounds now.args.start;
   loop-left-measure = λ now. now.left;
 }
 
@@ -120,7 +136,23 @@ noise = record {
 }
 
 abbrev pub moved_all {𝓁} : given.moved_all-given {𝓁, _}
-moved_all = record { loop-line = λ now. now.out ++ map (specs.moved now.rows.now now.cols.now now.grade) now.line-iterator ≡ map (specs.moved now.rows.now now.cols.now now.grade) now.lines.now }
+moved_all = record {
+  fours = λ now. (now.i ≤ length now.lines.now) × (now.out ++ map (specs.moved now.rows.now now.width now.grade) (drop now.i now.lines.now)
+    ≡ map (specs.moved now.rows.now now.width now.grade) now.lines.now);
+  fours-measure = λ now. length now.lines - now.i;
+  loop-i = λ now. (now.i ≤ length now.lines.now) × (now.out ++ map (specs.moved now.rows.now now.width now.grade) (drop now.i now.lines.now)
+    ≡ map (specs.moved now.rows.now now.width now.grade) now.lines.now);
+  loop-i-measure = λ now. length now.lines - now.i;
+}
+
+abbrev pub dots_each {𝓁} : given.dots_each-given {𝓁, _}
+dots_each = record {
+  loop-row = λ now.
+    (now.first ++ specs.dots now.row-iterator now.p.now ≡ specs.dots now.rows.now now.p.now)
+    × (now.second ++ specs.dots now.row-iterator now.q.now ≡ specs.dots now.rows.now now.q.now)
+    × (now.third ++ specs.dots now.row-iterator now.r.now ≡ specs.dots now.rows.now now.r.now)
+    × (now.fourth ++ specs.dots now.row-iterator now.s.now ≡ specs.dots now.rows.now now.s.now);
+}
 
 abbrev pub pair_dots {𝓁} : given.pair_dots-given {𝓁, _}
 pair_dots = record {

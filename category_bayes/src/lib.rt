@@ -1,0 +1,445 @@
+//! Naive Bayes for answers of yes or no and for categories, as `BernoulliNB` and `CategoricalNB` fit it.
+//!
+//! Both take the columns for independent within a class. So the chances of a row's items are multiplied, or rather, their
+//! logarithms are added up.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.linear.specs use constant };
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use length };
+ghost { from std.List use map };
+
+use algebra::{add_to, columns, copied, line};
+use baselines::is_usable;
+use bayes::gather_weighed;
+use chances::Chances;
+use discriminant::grouped;
+use estimators::{Highest, Softmaxed};
+use fixed::whole;
+use isotonic::totals;
+use linear::{Linear, constant, lines};
+use math::{F, argmax, chosen, item, ln, sum};
+use model::{Estimator, Piped, Predictor, Transform, Weighted};
+use parallel::{Job, Rowwise};
+use preparing::Threshold;
+use softmax::softmax;
+use weighing::usable;
+use word_bayes::{class_totals, log_shares, smoothed};
+
+/// The least number that may be added to a count. Below it, a logarithm of 0 would soon make a NaN of a sum.
+const LEAST: f64 = 1e-10;
+
+/// How many categories a column can have.
+const MOST: usize = 1048576;
+
+/// Whether this can be added to the counts.
+fn is_enough(alpha: F) -> bool
+    ensures { result ≡ specs.is_enough alpha }
+{
+    F::new(LEAST) <= alpha && alpha < F::new(f64::INFINITY)
+}
+
+/// Where the height of a class starts: the logarithm of its share, where `all` is the logarithm of what all classes weigh. If all
+/// classes are to be as likely, it is 0. A class without rows is never likely.
+fn start(even: bool, all: F, total: F) -> F
+    ensures { result ≡ specs.start even all total }
+{
+    if even && F::new(0.0) < total { F::new(0.0) } else { ln(total) - all }
+}
+
+fn starts(even: bool, totals: &[F]) -> Vec<F>
+    ensures { result ≡ specs.starts even totals.now }
+{
+    let all = ln(sum(totals));
+    let mut out = Vec::with_capacity(totals.len());
+    for &total in totals {
+        out.push(start(even, all, total));
+    }
+    out
+}
+
+// ---- Yes or no
+
+/// `BernoulliNB`: each column says yes or no.
+#[derive(Clone, Copy)]
+pub struct BernoulliNB {
+    pub classes: usize,
+    /// What is added to the number of times that a class says yes, and that it says no. It is at least 1e-10.
+    pub alpha: F,
+    /// A number above this is a yes, and any other one is a no (`binarize`).
+    pub limit: F,
+    /// Whether all classes that have rows are taken to be as likely (`fit_prior=False`).
+    pub even: bool,
+    pub threads: usize,
+}
+
+/// By how much a yes raises the height of a class more than a no: `yes` is how much its rows that say yes weigh, and `total` how
+/// much all of its rows do.
+fn yes_gain(alpha: F, total: F, yes: F) -> F
+    ensures { result ≡ specs.yes_gain alpha total yes }
+{
+    ln(yes + alpha) - ln(total - yes + alpha)
+}
+
+/// The logarithm of the chance of a no.
+fn no_height(alpha: F, total: F, yes: F) -> F
+    ensures { result ≡ specs.no_height alpha total yes }
+{
+    ln(total - yes + alpha) - ln(total + F::new(2.0) * alpha)
+}
+
+fn yes_gains(alpha: F, total: F, sums: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.yes_gain alpha total) sums.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    for &yes in sums {
+        out.push(yes_gain(alpha, total, yes));
+    }
+    out
+}
+
+fn no_heights(alpha: F, total: F, sums: &[F]) -> Vec<F>
+    ensures { result ≡ map (specs.no_height alpha total) sums.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    for &yes in sums {
+        out.push(no_height(alpha, total, yes));
+    }
+    out
+}
+
+/// What a class makes of a row: the height of a row that always says no, and what each yes adds.
+fn class_line(alpha: F, sums: &[F], total: F, start: F) -> Linear
+    ensures { result ≡ specs.class_line alpha sums.now total start }
+{
+    Linear { weights: yes_gains(alpha, total, sums), intercept: start + sum(&no_heights(alpha, total, sums)) }
+}
+
+fn class_lines(alpha: F, sums: &[Vec<F>], totals: &[F], starts: &[F]) -> Vec<Linear>
+    ensures { result ≡ specs.class_lines alpha sums.now totals.now starts.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    let mut class = 0;
+    for some in sums {
+        out.push(class_line(alpha, some, item(totals, class), item(starts, class)));
+        class += 1;
+    }
+    out
+}
+
+/// How much the rows of each class that say yes weigh.
+fn yes_sums(rows: &[Vec<F>], labels: &[usize], weights: &[F], classes: usize, width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.yes_sums rows.now labels.now weights.now classes width }
+{
+    let mut out = lines(classes, width);
+    gather_weighed(&mut out, labels, weights, rows);
+    out
+}
+
+impl BernoulliNB {
+    fn fit_by(&self, rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize) -> Option<Piped<Threshold, Softmaxed>>
+        ensures { result ≡ specs.fit_yes self.now rows.now labels.now weights.now width }
+    {
+        if !(is_usable(rows.len(), labels, self.classes) && is_enough(self.alpha)) {
+            return None;
+        }
+        let transform = Threshold { limit: self.limit };
+        let sums = yes_sums(&transform.transform_all(rows), labels, weights, self.classes, width);
+        let totals = class_totals(labels, weights, self.classes);
+        let lines = class_lines(self.alpha, &sums, &totals, &starts(self.even, &totals));
+        Some(Piped { transform, model: Softmaxed { highest: Highest { lines, threads: self.threads } } })
+    }
+}
+
+impl Estimator for BernoulliNB {
+    type Item = F;
+    type Target = usize;
+    type Model = Piped<Threshold, Softmaxed>;
+
+    ghost learned = { λ it rows targets width. specs.fit_yes it rows targets (constant specs.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Piped<Threshold, Softmaxed>> {
+        self.fit_by(rows, targets, &constant(F::new(1.0), targets.len()), width)
+    }
+}
+
+impl Weighted for BernoulliNB {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (specs.usable weights (length targets)) (specs.fit_yes it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<Piped<Threshold, Softmaxed>> {
+        if usable(weights, targets.len()) { self.fit_by(rows, targets, weights, width) } else { None }
+    }
+}
+
+// ---- Categories
+
+/// The category that a number stands for: its whole part. A NaN, a negative number and one of a million or so stand for none.
+pub fn category(x: F) -> usize
+    ensures { result ≡ specs.category x }
+{
+    if F::new(0.0) <= x && x < F::new(1048576.0) { whole(x, F::new(1.0)) as usize } else { MOST }
+}
+
+/// `CategoricalNB`: each column holds the numbers 0, 1, 2 and so on, for one category each.
+#[derive(Clone, Copy)]
+pub struct CategoricalNB {
+    pub classes: usize,
+    /// What is added to the number of times that a class has a category. It is at least 1e-10.
+    pub alpha: F,
+    /// How many categories each column has at least (`min_categories`). If a column has a greater number, it has more.
+    pub least: usize,
+    /// Whether all classes that have rows are taken to be as likely (`fit_prior=False`).
+    pub even: bool,
+    pub threads: usize,
+}
+
+/// What `CategoricalNB` learns.
+#[derive(Drop)]
+pub struct CategoryHeights {
+    /// For each column and each of its categories, the logarithm of its chance in each class. One that the column doesn't have
+    /// says nothing about the class.
+    pub tables: Vec<Vec<Vec<F>>>,
+    /// Where the height of each class starts.
+    pub starts: Vec<F>,
+    pub threads: usize,
+}
+
+fn categories(col: &[F]) -> Vec<usize>
+    ensures { result ≡ map specs.category col.now }
+{
+    let mut out = Vec::with_capacity(col.len());
+    for &x in col {
+        out.push(category(x));
+    }
+    out
+}
+
+/// The size of a table that has this category too. One that is none makes it too large.
+fn grown_size(size: usize, code: usize) -> usize
+    ensures { result ≡ specs.grown_size size code }
+{
+    if code < size {
+        size
+    } else if code < MOST {
+        code + 1
+    } else {
+        MOST + 1
+    }
+}
+
+/// The least number of categories, or more if there are more.
+fn size_of(codes: &[usize], least: usize) -> usize
+    ensures { result ≡ specs.size_of least codes.now }
+{
+    let mut out = least;
+    for &code in codes {
+        out = grown_size(out, code);
+    }
+    out
+}
+
+/// The categories of a column in each class.
+fn all_categories(groups: &[Vec<Vec<F>>], j: usize) -> Vec<Vec<usize>>
+    ensures { result ≡ map (specs.categories_at j) groups.now }
+{
+    let mut out = Vec::with_capacity(groups.len());
+    for cols in groups {
+        out.push(categories(line(cols, j)));
+    }
+    out
+}
+
+fn size_of_all(codes: &[Vec<usize>], least: usize) -> usize
+    ensures { result ≡ specs.size_of_all least codes.now }
+{
+    let mut out = least;
+    for some in codes {
+        out = size_of(some, out);
+    }
+    out
+}
+
+/// The logarithm of the chance of each category in each class.
+fn category_logs(codes: &[Vec<usize>], weights: &[Vec<F>], size: usize, alpha: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.category_logs codes.now weights.now size alpha }
+{
+    let mut out = Vec::with_capacity(codes.len());
+    let mut class = 0;
+    for some in codes {
+        out.push(log_shares(&smoothed(&totals(some, line(weights, class), size), alpha)));
+        class += 1;
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Tabling<'a> {
+    /// The columns of the rows of each class.
+    groups: &'a [Vec<Vec<F>>],
+    /// The weights of the rows of each class.
+    weights: &'a [Vec<F>],
+    alpha: F,
+    least: usize,
+}
+
+/// The table of a column, or an empty one if a number stands for no category.
+impl Job for Tabling<'_> {
+    type Out = Vec<Vec<F>>;
+
+    ghost made = { λ it j. specs.table_of it.groups.now it.weights.now it.alpha it.least j };
+
+    #[partial]
+    fn make(&self, j: usize) -> Vec<Vec<F>> {
+        let codes = all_categories(self.groups, j);
+        let size = size_of_all(&codes, self.least);
+        if MOST < size { Vec::new() } else { columns(&category_logs(&codes, self.weights, size, self.alpha), size) }
+    }
+}
+
+/// Whether no table is empty.
+fn are_full(tables: &[Vec<Vec<F>>]) -> bool
+    ensures { result ≡ specs.are_full tables.now }
+{
+    for table in tables {
+        if table.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The columns of the rows of each class.
+fn turned_groups(groups: &[Vec<Vec<F>>], width: usize) -> Vec<Vec<Vec<F>>>
+    ensures { result ≡ map (specs.turned_group width) groups.now }
+{
+    let mut out = Vec::with_capacity(groups.len());
+    for group in groups {
+        out.push(columns(group, width));
+    }
+    out
+}
+
+/// The weights of the rows of each class.
+fn grouped_weights(labels: &[usize], weights: &[F], classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.grouped_weights labels.now weights.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(chosen(weights, labels, class));
+        class += 1;
+    }
+    out
+}
+
+impl CategoricalNB {
+    fn fit_by(&self, rows: &[Vec<F>], labels: &[usize], weights: &[F], width: usize) -> Option<CategoryHeights>
+        ensures { result ≡ specs.fit_categories self.now rows.now labels.now weights.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !(is_usable(rows.len(), labels, self.classes) && is_enough(self.alpha)) {
+            return None;
+        }
+        let groups = turned_groups(&grouped(rows, labels, self.classes), width);
+        let heavy = grouped_weights(labels, weights, self.classes);
+        let job = Tabling { groups: &groups, weights: &heavy, alpha: self.alpha, least: self.least };
+        let tables = parallel::run(&job, width, self.threads);
+        if !are_full(&tables) {
+            return None;
+        }
+        let starts = starts(self.even, &class_totals(labels, weights, self.classes));
+        Some(CategoryHeights { tables, starts, threads: self.threads })
+    }
+}
+
+impl Estimator for CategoricalNB {
+    type Item = F;
+    type Target = usize;
+    type Model = CategoryHeights;
+
+    ghost learned = { λ it rows targets width. specs.fit_categories it rows targets (constant specs.one (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<CategoryHeights>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, &constant(F::new(1.0), targets.len()), width)
+    }
+}
+
+impl Weighted for CategoricalNB {
+    ghost learned_weighted = {
+        λ it rows targets weights width. cond (specs.usable weights (length targets)) (specs.fit_categories it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<CategoryHeights>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if usable(weights, targets.len()) { self.fit_by(rows, targets, weights, width) } else { None }
+    }
+}
+
+impl CategoryHeights {
+    /// How high each class is at a row: the logarithm of its chance, but for what all classes have in common.
+    pub fn heights(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.heights_at self.now row.now }
+    {
+        let mut out = copied(&self.starts);
+        let mut j = 0;
+        for table in &self.tables {
+            add_to(&mut out, line(table, category(item(row, j))));
+            j += 1;
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Likeliest<'a> {
+    model: &'a CategoryHeights,
+}
+
+impl Rowwise for Likeliest<'_> {
+    type Out = usize;
+
+    ghost answered = { λ it. specs.highest it.model.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(argmax(&self.model.heights(row)));
+        }
+        out
+    }
+}
+
+impl Predictor for CategoryHeights {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { specs.highest };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Likeliest { model: self }, rows, self.threads)
+    }
+}
+
+impl Chances for CategoryHeights {
+    type Item = F;
+
+    ghost chances = { specs.chances };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(softmax(&self.heights(row)));
+        }
+        out
+    }
+}

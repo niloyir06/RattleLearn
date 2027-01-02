@@ -8,7 +8,9 @@
 #![total]
 
 ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
+ghost { use Rattle.std.specs.Concurrency.Thread as threads_of };
 
 use math::F;
 
@@ -67,6 +69,373 @@ pub fn run<J: Job + Sync>(job: &J, count: usize, threads: usize) -> Vec<J::Out>
     panics_only_if { ⊥ }
 {
     run_split(job, 0, count, if threads < count { threads } else { count })
+}
+
+// ---- Parts that may start threads themselves
+
+/// Work in parts like a `Job`, but each part may start threads of its own, and it may be code that promises little about when it
+/// ends, as the `fit` of any model does.
+///
+/// So the functions below end and don't panic if the parts do, on this thread and on a new one. A new thread may wait for one level
+/// of locks less than the one that starts it.
+pub trait Task {
+    type Out: Drop + Send;
+
+    ghost made: { Self → ℕ → Self-Out };
+
+    /// Does part `i`.
+    fn make(&self, i: usize) -> Self::Out
+        ensures { result ≡ made self.now i };
+}
+
+/// These parts on one thread.
+fn tasks_here<T: Task>(task: &T, places: &[usize]) -> Vec<T::Out>
+    ensures { result ≡ map (T-Task.made task.now) places.now }
+    total_if { (i : ℕ) → T-Task.make-total_if this-call task i }
+    panics_only_if { (i : ℕ) × T-Task.make-allows this-call task i panic }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(task.make(place));
+    }
+    out
+}
+
+/// Every `step`th place from the first on, or all others.
+fn dealt(places: &[usize], step: usize, is_first: bool) -> Vec<usize>
+    ensures { result ≡ cond is_first (specs.firsts 0 step places.now) (specs.others 0 step places.now) }
+{
+    let mut out = Vec::with_capacity(places.len());
+    let mut wait = 0;
+    for &place in places {
+        if (wait == 0) == is_first {
+            out.push(place);
+        }
+        wait = if wait == 0 { step.saturating_sub(1) } else { wait - 1 };
+    }
+    out
+}
+
+/// Puts two lists that were dealt like that together again, in the old order.
+fn woven<A: Drop>(firsts: Vec<A>, others: Vec<A>, step: usize, count: usize) -> Vec<A>
+    ensures { result ≡ specs.woven 0 step count firsts others }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut ones = firsts.into_iter();
+    let mut rest = others.into_iter();
+    let mut wait = 0;
+    let mut i = 0;
+    while i < count {
+        let next = if wait == 0 { ones.next() } else { rest.next() };
+        if let Some(x) = next {
+            out.push(x);
+        }
+        wait = if wait == 0 { step.saturating_sub(1) } else { wait - 1 };
+        i += 1;
+    }
+    out
+}
+
+/// These parts. They are dealt out in turn, since neighbours often take about as long as each other, as in a search along a
+/// setting that makes models larger.
+fn tasks_split<T: Task + Sync>(task: &T, places: &[usize], threads: usize) -> Vec<T::Out>
+    ensures { result ≡ map (T-Task.made task.now) places.now }
+    total_if {
+        (2 < this-call.lock_limit)
+          × ((i : ℕ) → T-Task.make-total_if this-call task i)
+          × ((i : ℕ) → T-Task.make-total_if (threads_of.child_call this-call) task i)
+          × ((out : _) → T-Out-Drop.drop-total_if this-call out)
+    }
+    panics_only_if { ((call : _) × (i : ℕ) × T-Task.make-allows call task i panic) ⊎ ((call : _) × (out : _) × T-Out-Drop.drop-allows call out panic) }
+{
+    if (threads < 2) | (places.len() < 2) {
+        return tasks_here(task, places);
+    }
+    let (own, later) = (dealt(places, threads, true), dealt(places, threads, false));
+    let first: &[usize] = &own;
+    let rest: &[usize] = &later;
+    let left = threads - 1;
+    let (ones, others) = std::thread::join(
+        move || total_if { (i : ℕ) → T-Task.make-total_if this-call task i }
+            panics_only_if { (i : ℕ) × T-Task.make-allows this-call task i panic } { tasks_here(task, first) },
+        move || total_if {
+            (2 < this-call.lock_limit)
+              × ((i : ℕ) → T-Task.make-total_if this-call task i)
+              × ((i : ℕ) → T-Task.make-total_if (threads_of.child_call this-call) task i)
+          × ((out : _) → T-Out-Drop.drop-total_if this-call out)
+        } panics_only_if { ((call : _) × (i : ℕ) × T-Task.make-allows call task i panic) ⊎ ((call : _) × (out : _) × T-Out-Drop.drop-allows call out panic) } { tasks_split(task, rest, left) },
+    );
+    woven(ones, others, threads, places.len())
+}
+
+/// Does all parts of a task, on at most this many threads.
+pub fn run_tasks<T: Task + Sync>(task: &T, count: usize, threads: usize) -> Vec<T::Out>
+    ensures { result ≡ specs.table (T-Task.made task.now) count }
+    total_if {
+        (2 < this-call.lock_limit)
+          × ((i : ℕ) → T-Task.make-total_if this-call task i)
+          × ((i : ℕ) → T-Task.make-total_if (threads_of.child_call this-call) task i)
+          × ((out : _) → T-Out-Drop.drop-total_if this-call out)
+    }
+    panics_only_if { ((call : _) × (i : ℕ) × T-Task.make-allows call task i panic) ⊎ ((call : _) × (out : _) × T-Out-Drop.drop-allows call out panic) }
+{
+    let mut places = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        places.push(i);
+        i += 1;
+    }
+    tasks_split(task, &places, threads)
+}
+
+// ---- Several tasks at once
+
+/// Work that is a table, such as each setting of a search on each fold.
+trait Grid {
+    type Out: Drop + Send;
+
+    ghost made: { Self → (line place : ℕ) → Self-Out };
+
+    /// Does the part at this place of a line.
+    fn make(&self, line: usize, place: usize) -> Self::Out
+        ensures { result ≡ made self.now line place };
+}
+
+/// The parts of a table, counted line by line.
+struct Cells<'a, G> {
+    grid: &'a G,
+    width: usize,
+}
+
+/// It only borrows, whatever the work is.
+impl<G> Drop for Cells<'_, G> {
+    fn drop(&mut self);
+}
+
+impl<G: Grid> Task for Cells<'_, G> {
+    type Out = G::Out;
+
+    ghost made = { λ it p. specs.cell (G-Grid.made it.grid.now) it.width p };
+
+    fn make(&self, i: usize) -> G::Out
+        total_if { (line place : ℕ) → G-Grid.make-total_if this-call self.now.grid line place }
+        panics_only_if { (line place : ℕ) × G-Grid.make-allows this-call self.now.grid line place panic }
+    {
+        if self.width == 0 {
+            return self.grid.make(0, i);
+        }
+        self.grid.make(i / self.width, i % self.width)
+    }
+}
+
+/// The next items of a list, if it has that many.
+fn taken<A: Drop>(items: &mut std::vec::IntoIter<A>, count: usize) -> Vec<A>
+    ensures first { result ≡ take count items.old }
+    ensures rest { items.new ≡ drop count items.old }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        if let Some(x) = items.next() {
+            out.push(x);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `count` lines of these items.
+fn lines<A: Drop>(items: Vec<A>, count: usize, width: usize) -> Vec<Vec<A>>
+    ensures { result ≡ specs.cut width count items }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut rest = items.into_iter();
+    let mut i = 0;
+    while i < count {
+        out.push(taken(&mut rest, width));
+        i += 1;
+    }
+    out
+}
+
+fn line_here<G: Grid>(grid: &G, line: usize, width: usize) -> Vec<G::Out>
+    ensures { result ≡ specs.table (G-Grid.made grid.now line) width }
+    total_if { (line place : ℕ) → G-Grid.make-total_if this-call grid line place }
+    panics_only_if { (line place : ℕ) × G-Grid.make-allows this-call grid line place panic }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut place = 0;
+    while place < width {
+        out.push(grid.make(line, place));
+        place += 1;
+    }
+    out
+}
+
+/// The whole table on one thread.
+fn grid_here<G: Grid>(grid: &G, height: usize, width: usize) -> Vec<Vec<G::Out>>
+    ensures { result ≡ specs.grid (G-Grid.made grid.now) height width }
+    total_if { (line place : ℕ) → G-Grid.make-total_if this-call grid line place }
+    panics_only_if { (line place : ℕ) × G-Grid.make-allows this-call grid line place panic }
+{
+    let mut out = Vec::with_capacity(height);
+    let mut line = 0;
+    while line < height {
+        out.push(line_here(grid, line, width));
+        line += 1;
+    }
+    out
+}
+
+/// Does all parts of a table of `height` lines with `width` parts each, on at most this many threads. All parts are shared out, and
+/// not only the lines.
+fn run_grid<G: Grid + Sync>(grid: &G, height: usize, width: usize, threads: usize) -> Vec<Vec<G::Out>>
+    ensures { result ≡ specs.grid (G-Grid.made grid.now) height width }
+    total_if {
+        (2 < this-call.lock_limit)
+          × ((line place : ℕ) → G-Grid.make-total_if this-call grid line place)
+          × ((line place : ℕ) → G-Grid.make-total_if (threads_of.child_call this-call) grid line place)
+          × ((out : _) → G-Out-Drop.drop-total_if this-call out)
+    }
+    panics_only_if {
+        ((call : _) × (line place : ℕ) × G-Grid.make-allows call grid line place panic) ⊎ ((call : _) × (out : _) × G-Out-Drop.drop-allows call out panic)
+    }
+{
+    let Some(count) = height.checked_mul(width) else {
+        return grid_here(grid, height, width);
+    };
+    if threads < 2 {
+        return grid_here(grid, height, width);
+    }
+    lines(run_tasks(&Cells { grid, width }, count, threads), height, width)
+}
+
+/// The items that are there.
+fn kept<A: Drop>(items: Vec<Option<A>>) -> Vec<A>
+    ensures { result ≡ specs.kept items }
+{
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(x) = item {
+            out.push(x);
+        }
+    }
+    out
+}
+
+/// Tasks with as many parts each.
+struct Every<'a, T> {
+    tasks: &'a [T],
+}
+
+/// It only borrows.
+impl<T> Drop for Every<'_, T> {
+    fn drop(&mut self);
+}
+
+impl<T: Task> Grid for Every<'_, T> {
+    type Out = Option<T::Out>;
+
+    ghost made = { λ it line place. specs.mapped (λ task. T-Task.made task place) (item_at it.tasks.now line) };
+
+    fn make(&self, line: usize, place: usize) -> Option<T::Out>
+        total_if { (task : _) (i : ℕ) → T-Task.make-total_if this-call task i }
+        panics_only_if { (task : _) × (i : ℕ) × T-Task.make-allows this-call task i panic }
+    {
+        match self.tasks.get(line) {
+            None => None,
+            Some(task) => Some(task.make(place)),
+        }
+    }
+}
+
+/// Does the first `count` parts of each of these tasks, on at most this many threads. All parts of all tasks are shared out, so it helps to have
+/// more threads than tasks, or more than parts.
+pub fn run_all<T: Task + Sync>(tasks: &[T], count: usize, threads: usize) -> Vec<Vec<T::Out>>
+    ensures { result ≡ map (λ task. specs.table (T-Task.made task) count) tasks.now }
+    total_if {
+        (2 < this-call.lock_limit)
+          × ((task : _) (i : ℕ) → T-Task.make-total_if this-call task i)
+          × ((task : _) (i : ℕ) → T-Task.make-total_if (threads_of.child_call this-call) task i)
+          × ((out : _) → T-Out-Drop.drop-total_if this-call out)
+    }
+    panics_only_if {
+        ((call : _) × (task : _) × (i : ℕ) × T-Task.make-allows call task i panic) ⊎ ((call : _) × (out : _) × T-Out-Drop.drop-allows call out panic)
+    }
+{
+    let mut out = Vec::with_capacity(tasks.len());
+    for line in run_grid(&Every { tasks }, tasks.len(), count, threads) {
+        out.push(kept(line));
+    }
+    out
+}
+
+/// Does two different things at once if there are two threads for them. Of each task it does part 0.
+pub fn run_both<A: Task + Sync, B: Task>(first: &A, second: &B, threads: usize) -> (A::Out, B::Out)
+    ensures first { result.0 ≡ A-Task.made first.now 0 }
+    ensures second { result.1 ≡ B-Task.made second.now 0 }
+    total_if {
+        (2 < this-call.lock_limit)
+          × A-Task.make-total_if this-call first 0
+          × A-Task.make-total_if (threads_of.child_call this-call) first 0
+          × B-Task.make-total_if this-call second 0
+    }
+    panics_only_if { ((call : _) × A-Task.make-allows call first 0 panic) ⊎ B-Task.make-allows this-call second 0 panic }
+{
+    if threads < 2 {
+        return (first.make(0), second.make(0));
+    }
+    std::thread::join(
+        move || total_if { A-Task.make-total_if this-call first 0 } panics_only_if { A-Task.make-allows this-call first 0 panic } { first.make(0) },
+        move || total_if { B-Task.make-total_if this-call second 0 } panics_only_if { B-Task.make-allows this-call second 0 panic } { second.make(0) },
+    )
+}
+
+/// One task and the parts of another as the parts of one. Part 0 is the one task.
+struct Beside<'a, A, B> {
+    one: &'a A,
+    parts: &'a B,
+}
+
+/// It only borrows.
+impl<A, B> Drop for Beside<'_, A, B> {
+    fn drop(&mut self);
+}
+
+impl<A: Task, B: Task> Task for Beside<'_, A, B> {
+    type Out = (Option<A::Out>, Option<B::Out>);
+
+    ghost made = { λ it. specs.beside (A-Task.made it.one.now 0) (B-Task.made it.parts.now) };
+
+    fn make(&self, i: usize) -> (Option<A::Out>, Option<B::Out>) {
+        if i == 0 { (Some(self.one.make(0)), None) } else { (None, Some(self.parts.make(i - 1))) }
+    }
+}
+
+/// Part 0 of a task, and the first `count` parts of another one, all shared out together on at most this many threads.
+pub fn run_beside<A: Task + Sync, B: Task + Sync>(one: &A, parts: &B, count: usize, threads: usize) -> (A::Out, Vec<B::Out>)
+    ensures one { result.0 ≡ A-Task.made one.now 0 }
+    ensures parts { result.1 ≡ specs.table (B-Task.made parts.now) count }
+    spec {
+        λ run. total_if (λ call _ _ _ _. specs.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _. panics_only_if (specs.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let Some(all) = count.checked_add(1) else {
+        return (one.make(0), run_tasks(parts, count, threads));
+    };
+    let mut found = run_tasks(&Beside { one, parts }, all, threads).into_iter();
+    let first = match found.next() {
+        Some((Some(first), _)) => first,
+        _ => one.make(0),
+    };
+    let mut rest = Vec::with_capacity(count);
+    for pair in found {
+        if let (_, Some(part)) = pair {
+            rest.push(part);
+        }
+    }
+    (first, rest)
 }
 
 // ---- Four parts at once

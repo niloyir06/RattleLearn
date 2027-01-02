@@ -1,0 +1,114 @@
+-- Layers of a neural network.
+
+pub mod Rows
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use columns, line, zeros
+from Rattle.bends.specs use bent
+from Rattle.bends.types use Activation
+from Rattle.math.specs use count, dot, dot_from, item, sum, two
+from Rattle.math.specs.Tables use table
+from Rattle.passes.specs use above, ended, softmax
+from Rattle.passes.types use Layer, Output
+from Rattle.linear.specs use sigmoid
+from Rattle.random.specs use step, uniform
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use lt
+from RattleIeee.Float use Float, binary64, inf
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+
+-- ---- The first weights. Each draw gives its numbers and the random words that are left.
+
+abbrev pub drawn : (bound chance : Float) → Float
+drawn bound chance = sub binary64 (mul binary64 (add binary64 bound bound) chance) bound
+
+abbrev pub draws : (bound : Float) (size : ℕ) → List ℕ → List Float × List ℕ
+draws bound none words = ([], words)
+draws bound (suc left) words =
+  let later = draws bound left (step (step words)) in
+  (drawn bound (uniform words) ∷ later.0, later.1)
+
+abbrev pub drawn_lines : (bound : Float) (count size : ℕ) → List ℕ → List (List Float) × List ℕ
+drawn_lines bound none size words = ([], words)
+drawn_lines bound (suc left) size words =
+  let line = draws bound size words in
+  let later = drawn_lines bound left size line.1 in
+  (line.0 ∷ later.0, later.1)
+
+abbrev pub factor : Activation → Float
+factor Activation.Identity = count 6
+factor Activation.Logistic = two
+factor Activation.Tanh = count 6
+factor Activation.Relu = count 6
+
+abbrev pub bound : Activation → (before size : ℕ) → Float
+bound act before size = sqrt binary64 (div binary64 (factor act) (add binary64 (count before) (count size)))
+
+abbrev pub first_layer : Activation → (before size : ℕ) → List ℕ → Layer × List ℕ
+first_layer act before size words =
+  let lines = drawn_lines (bound act before size) before size words in
+  let bases = draws (bound act before size) size lines.1 in
+  (record { weights = columns lines.0 size; bases = bases.0; }, bases.1)
+
+abbrev pub first_layers : Activation → (before : ℕ) (sizes : List ℕ) → List ℕ → List Layer × List ℕ
+first_layers act before [] words = ([], words)
+first_layers act before (size ∷ sizes) words =
+  let layer = first_layer act before size words in
+  let later = first_layers act size sizes layer.1 in
+  (layer.0 ∷ later.0, later.1)
+
+-- ---- Sizes and copies
+
+abbrev pub blank_line : List Float → List Float
+blank_line line = zeros (length line)
+
+abbrev pub blank_layer : Layer → Layer
+blank_layer layer = record { weights = map blank_line layer.weights; bases = zeros (length layer.bases); }
+
+abbrev pub every : {A : Type 0} → (A → Bool) → List A → Bool
+every test [] = true
+every test (x ∷ xs) = cond (test x) (every test xs) false
+
+abbrev pub is_finite : Float → Bool
+is_finite x = lt (inf true) x && lt x (inf false)
+
+abbrev pub are_finite : List Float → Bool
+are_finite xs = every is_finite xs
+
+abbrev pub layer_finite : Layer → Bool
+layer_finite layer = every are_finite layer.weights && are_finite layer.bases
+
+abbrev pub line_squares : List (List Float) → Float
+line_squares lines = sum (map (λ line. dot line line) lines)
+
+abbrev pub squares : List Layer → Float
+squares layers = sum (map (λ layer. line_squares layer.weights) layers)
+
+-- ---- The answers
+
+abbrev pub answers : Activation → Output → List Layer → (units : List (List Float)) → (size : ℕ) → List (List Float)
+answers act output [] units size = []
+answers act output (layer ∷ []) units size = ended output (above layer units size) size
+answers act output (layer ∷ next ∷ rest) units size = answers act output (next ∷ rest) (map (map (bent act)) (above layer units size)) size
+
+-- The answers for one row alone.
+
+-- The sums of a layer's units for a row.
+abbrev pub raised : Layer → List Float → List Float
+raised layer row = table (λ i. dot_from (item i layer.bases) (line i layer.weights) row) (length layer.weights)
+
+abbrev pub row_ended : Output → List Float → List Float
+row_ended Output.Numbers sums = sums
+row_ended Output.Chance sums = map sigmoid sums
+row_ended Output.Chances sums = softmax sums
+
+abbrev pub row_answers : Activation → Output → List Layer → List Float → List Float
+row_answers act output [] row = []
+row_answers act output (layer ∷ []) row = row_ended output (raised layer row)
+row_answers act output (layer ∷ next ∷ rest) row = row_answers act output (next ∷ rest) (map (bent act) (raised layer row))
+
+-- The first `width` items of a row, where a missing one is a 0.
+abbrev pub fronted : (width : ℕ) → List Float → List Float
+fronted width row = table (λ j. item j row) width

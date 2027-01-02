@@ -6,15 +6,17 @@ from sklearn.datasets import load_breast_cancer, load_diabetes, load_wine
 from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor, RandomForestClassifier, RandomForestRegressor
 from sklearn.metrics import accuracy_score, r2_score
 
+import histogram as plain
 from harness import close, counts, matrix, of_word, run, vector
-from test_extra_trees import PLAN, drawn, request
+from test_extra_trees import PLAN, request
 from test_forest import FOREST, forest_request, of_words, tables, tree_of
 
 
-def left_request(family, kind, plan, classes, x, answers, threads):
+def left_request(family, kind, plan, classes, x, answers, threads, weights=None):
     whole = forest_request(kind, plan, classes, x, answers, x[:0], threads) if family == "forest" else request(kind, plan, classes, x, answers, x[:0], threads)
     settings = whole.split()[2 : 2 + 7 + 3]
-    return f"left-out {family} {kind} {' '.join(settings)} {matrix(x)} {counts(answers) if kind == 'classes' else vector(answers)}"
+    name, own = ("left-out", "") if weights is None else ("left-out-weighted", f"{vector(weights)} ")
+    return f"{name} {family} {kind} {' '.join(settings)} {matrix(x)} {own}{counts(answers) if kind == 'classes' else vector(answers)}"
 
 
 def leaf(tree, row):
@@ -39,21 +41,26 @@ def read(line, kind, classes, size):
 
 @pytest.mark.parametrize("family", ["forest", "extra"])
 @pytest.mark.parametrize("kind", ["classes", "numbers"])
-def test_by_its_definition(kind, family):
+@pytest.mark.parametrize("weighted", [False, True])
+def test_by_its_definition(kind, family, weighted):
     cases, requests, alone = [], [], 0
     for rng, index, x in tables(70 + len(kind), 120):
         classes = int(rng.integers(1, 5)) if kind == "classes" else 1
         answers = rng.integers(0, classes, size=len(x)) if kind == "classes" else np.round(rng.normal(size=len(x)) * 4) / 4
         plan = dict(FOREST if family == "forest" else PLAN, trees=int(rng.choice([0, 1, 3, 12])), seed=int(rng.integers(0, 2**32)), bootstrap=True)
+        weights = None
+        if weighted and len(x):
+            weights = np.where(rng.random(len(x)) < 0.3, 0.0, rng.random(len(x)) ** 3 + 0.01)
+            weights[0] = 1.0
         whole = forest_request if family == "forest" else request
-        requests += [left_request(family, kind, plan, classes, x, answers, 1 + index % 3), whole(kind, plan, classes, x, answers, x[:0])]
-        cases.append((x, answers, classes, plan))
+        requests += [left_request(family, kind, plan, classes, x, answers, 1 + index % 3, weights), whole(kind, plan, classes, x, answers, x[:0], weights=weights)]
+        cases.append((x, answers, classes, plan, weights))
     lines = run(requests)
-    for (x, answers, classes, plan), line, grown in zip(cases, lines[::2], lines[1::2]):
+    for (x, answers, classes, plan, weights), line, grown in zip(cases, lines[::2], lines[1::2]):
         words = iter(grown.split())
         base = 0.0 if kind == "classes" else of_word(next(words))
         trees = [tree_of(words, classes) for _ in range(plan["trees"])]
-        times = [drawn(plan["seed"], i, len(x)) for i in range(len(trees))]
+        times = [plain.tree_weights(np.ones(len(x)) if weights is None else weights, plan, i) if len(x) else [] for i in range(len(trees))]
         score, rows = read(line, kind, classes, len(x))
         truth, guesses = [], []
         for place, (row, ours) in enumerate(zip(x, rows)):

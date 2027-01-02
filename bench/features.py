@@ -4,14 +4,19 @@ import warnings
 
 import numpy as np
 from scipy.sparse import csr_matrix
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.decomposition import TruncatedSVD
-from sklearn.ensemble import IsolationForest, RandomForestClassifier
+from sklearn.ensemble import BaggingClassifier, IsolationForest, RandomForestClassifier, StackingClassifier
 from sklearn.feature_selection import VarianceThreshold, chi2, f_classif, f_regression
 from sklearn.impute import KNNImputer
-from sklearn.linear_model import GammaRegressor, HuberRegressor, PoissonRegressor, QuantileRegressor
+from sklearn.inspection import permutation_importance
+from sklearn.linear_model import GammaRegressor, HuberRegressor, PoissonRegressor, QuantileRegressor, Ridge
 from sklearn.mixture import GaussianMixture
+from sklearn.model_selection import GridSearchCV, KFold, cross_val_score
+from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import LocalOutlierFactor
 from sklearn.preprocessing import KBinsDiscretizer, PowerTransformer, QuantileTransformer, TargetEncoder
+from sklearn.tree import DecisionTreeClassifier
 
 from harness import counts, matrix, vector
 
@@ -43,14 +48,45 @@ def add(tools):
         def theirs(jobs):
             fit, model = timed(lambda: RandomForestClassifier(100, random_state=0, n_jobs=jobs).fit(d.x, d.classes))
             use, found = timed(lambda: model.feature_importances_)
-            return [fit, use], found
+            return [fit, use, fit + use], found
 
         def mine(result, threads):
             times, words = ours(program, "gains", threads, classes, d.x.shape[1], 100, tries, matrix(d.x), counts(d.classes))
-            far = np.abs(floats(words) - result).max()
+            later, learned = floats(words).reshape(2, -1)
+            assert np.allclose(later, learned, rtol=1e-6, atol=1e-9)
+            far = np.abs(later - result).max()
             assert far < 0.05, far
             return times, f"at most {far:.3f} apart"
-        return ["RandomForestClassifier (100) fit", "feature_importances_"], theirs, mine
+        return ["RandomForestClassifier (100) fit", "feature_importances_", "both at once"], theirs, mine
+
+    def shared(d, program):
+        strengths = [10 ** (i * 0.5 - 5) for i in range(20)]
+        tree = DecisionTreeClassifier(max_depth=6)
+        # The same folds as in the library, which are the rows in turn.
+        folds = KFold(5)
+
+        def theirs(jobs):
+            ridge = GridSearchCV(Ridge(), {"alpha": strengths}, scoring="neg_mean_squared_error", cv=folds, n_jobs=jobs)
+            work = [
+                lambda: ridge.fit(d.x, d.y),
+                lambda: cross_val_score(tree, d.x, d.two, cv=folds, n_jobs=jobs),
+                lambda: BaggingClassifier(tree, 20, random_state=0, n_jobs=jobs).fit(d.x, d.two),
+                lambda: StackingClassifier([("tree", tree)], GaussianNB(), n_jobs=jobs).fit(d.x, d.two),
+                lambda: CalibratedClassifierCV(tree, method="isotonic", cv=5, n_jobs=jobs).fit(d.x, d.two),
+            ]
+            times = [timed(one)[0] for one in work]
+            model = tree.fit(d.x, d.two)
+            times.append(timed(lambda: permutation_importance(model, d.x, d.two, n_repeats=5, random_state=0, n_jobs=jobs))[0])
+            return times, -ridge.cv_results_["mean_test_score"]
+
+        def mine(result, threads):
+            times, words = ours(program, "shared", threads, d.x.shape[1], matrix(d.x), counts(d.two), vector(d.y))
+            return times, close(floats(words)[:20], result, 1e-4)
+        names = [
+            "GridSearchCV, Ridge, 20 strengths, 5 folds, fit", "cross_val_score, tree, 5 folds", "BaggingClassifier, 20 trees, fit",
+            "StackingClassifier, tree, 5 folds, fit", "CalibratedClassifierCV, tree, isotonic, 5 folds, fit", "permutation_importance, tree, 5 repeats",
+        ]
+        return names, theirs, mine
 
     def shaping(d, program):
         ways = [
@@ -210,7 +246,8 @@ def add(tools):
 
         def mine(result, threads):
             times, words = ours(program, "quantiles", threads, d.x.shape[1], matrix(d.x), vector(targets))
-            return times, np.allclose(floats(words), result, atol=1e-5)
+            # The loss is flat near its least value: with 10,000 rows of 100 columns, weights 2e-5 apart had losses 5e-12 apart.
+            return times, np.allclose(floats(words), result, atol=1e-4)
         return ["QuantileRegressor fit"], theirs, mine
 
     def directions(d, program):
@@ -233,8 +270,8 @@ def add(tools):
             return times, close(floats(words), result)
         return ["TruncatedSVD fit", "TruncatedSVD transform"], theirs, mine
 
-    many = {choosing, gains, shaping, undoing, encoding, near_fill, mixing, mixing_diagonal, isolating, local, curves, curves_gamma, steady, quantiles, directions}
+    many = {choosing, gains, shared, shaping, undoing, encoding, near_fill, mixing, mixing_diagonal, isolating, local, curves, curves_gamma, steady, quantiles, directions}
     tools["OPERATIONS"].update({one: 100_000 for one in many})
     tools["OPERATIONS"].update({near_fill: 10_000})
     tools["THREADED"].update(many)
-    tools["JOBS"].update({gains})
+    tools["JOBS"].update({gains, shared})

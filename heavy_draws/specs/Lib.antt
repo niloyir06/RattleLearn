@@ -1,0 +1,72 @@
+-- Draws of rows by their weights.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from Rattle.random.specs use output, step
+from Rattle.scores.specs use below
+from native.Bool use eqb, ltb
+from native.List use get_or, length, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+
+pub from Rattle.random.specs use seeded
+
+abbrev pub limited : ℕ → ℕ
+limited n = cond (ltb n 18446744073709551616) n 18446744073709551615
+
+abbrev pub sums : (total : ℕ) → (weights : List ℕ) → List ℕ
+sums total [] = []
+sums total (weight ∷ weights) = limited (total + weight) ∷ sums (limited (total + weight)) weights
+
+abbrev pub last_of : (last : ℕ) → List ℕ → ℕ
+last_of last [] = last
+last_of last (x ∷ xs) = last_of x xs
+
+-- A number below 2⁶⁴ by two words, and what the words are after that.
+abbrev pub word : List ℕ → ℕ
+word words = output words * 4294967296 + output (step words)
+
+abbrev pub after : List ℕ → List ℕ
+after words = step (step words)
+
+-- The first row whose sum is above a random number, which is below the last sum.
+abbrev pub place : (sums : List ℕ) → List ℕ → ℕ × List ℕ
+place sums words = (below true (word words * last_of 0 sums / 18446744073709551616) sums, after words)
+
+abbrev pub nones : ℕ → List ℕ
+nones zero = []
+nones (suc size) = 0 ∷ nones size
+
+abbrev pub bumped : List ℕ → ℕ → List ℕ
+bumped counts i = set counts i ((get_or counts i 0 + 1) % 18446744073709551616)
+
+abbrev pub counts : (left : ℕ) → (sums : List ℕ) → (words counts : List ℕ) → List ℕ
+counts zero sums words counted = counted
+counts (suc left) sums words counted = counts left sums (place sums words).1 (bumped counted (place sums words).0)
+
+abbrev pub places : (left : ℕ) → (sums : List ℕ) → List ℕ → List ℕ × List ℕ
+places zero sums words = ([], words)
+places (suc left) sums words = ((place sums words).0 ∷ (places left sums (place sums words).1).0, (places left sums (place sums words).1).1)
+
+-- The places that still weigh something, each once, and what is left without them.
+abbrev pub fresh : (places left : List ℕ) → List ℕ × List ℕ
+fresh [] left = ([], left)
+fresh (at ∷ rest) left =
+  cond (eqb (get_or left at 0) 0) (fresh rest left) (at ∷ (fresh rest (set left at 0)).0, (fresh rest (set left at 0)).1)
+
+-- Rows without repeats, in rounds. Each draws as many as are missing.
+abbrev pub unrepeated : (rounds wanted : ℕ) → (left words : List ℕ) → List ℕ × List ℕ
+unrepeated zero wanted left words = ([], words)
+unrepeated (suc rounds) zero left words = ([], words)
+unrepeated (suc rounds) (suc more) left words =
+  let drawn = places (suc more) (sums 0 left) words in
+  let found = fresh drawn.0 left in
+  let rest = unrepeated rounds (suc more - length found.0) found.1 drawn.1 in
+  cond (eqb (length found.0) 0) ([], drawn.1) (found.0 ++ rest.0, rest.1)
+
+abbrev pub all_are : (one : ℕ) → List ℕ → Bool
+all_are one [] = true
+all_are one (x ∷ xs) = cond (eqb x one) (all_are one xs) false
+
+abbrev pub alike : List ℕ → Bool
+alike [] = true
+alike (x ∷ xs) = all_are x xs

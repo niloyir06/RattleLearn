@@ -1,0 +1,204 @@
+//! Products of matrices, four lines at a time.
+//!
+//! A line of the result is a sum of the second matrix's rows, each times one item of the first matrix's line. The sums go from the first
+//! row to the last, and each product and the sum with it are rounded just once.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.algebra.specs use column };
+ghost { from Rattle.math.specs use dot, item };
+ghost { from native.List use replicate };
+ghost { from std.List use map };
+
+use algebra::{add_combination, add_lines, line};
+use math::{F, dot, four_dots, item, lanes, plain};
+use std::simd::Simd;
+
+/// The items of four lines, place by place.
+fn woven(a: &[F], b: &[F], c: &[F], d: &[F]) -> Vec<[f64; 4]>
+    ensures first { specs.Alike a.now b.now c.now d.now → specs.parts 0 result ≡ a.now }
+    ensures second { specs.Alike a.now b.now c.now d.now → specs.parts 1 result ≡ b.now }
+    ensures third { specs.Alike a.now b.now c.now d.now → specs.parts 2 result ≡ c.now }
+    ensures fourth { specs.Alike a.now b.now c.now d.now → specs.parts 3 result ≡ d.now }
+{
+    let mut out = Vec::with_capacity(a.len());
+    let mut k = 0;
+    while (k < a.len()) & (k < b.len()) & (k < c.len()) & (k < d.len()) {
+        out.push([plain(a[k]), plain(b[k]), plain(c[k]), plain(d[k])]);
+        k += 1;
+    }
+    out
+}
+
+/// `size` times the same number.
+pub fn repeated(x: F, size: usize) -> Vec<F>
+    ensures { result ≡ replicate size x }
+{
+    vec![x; size]
+}
+
+/// Adds to `size` times the number `base` the rows, each times its factor.
+fn one_product(base: F, factors: &[F], rows: &[Vec<F>], size: usize) -> Vec<F>
+    ensures { result ≡ specs.summed rows.now size base factors.now }
+{
+    let mut out = repeated(base, size);
+    add_combination(&mut out, factors, rows);
+    out
+}
+
+/// The same for four numbers and lists of factors, which takes hardly longer than for one.
+fn four_products(bases: [F; 4], p: &[F], q: &[F], r: &[F], s: &[F], rows: &[Vec<F>], size: usize) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ specs.summed rows.now size (item 0 bases) p.now }
+    ensures second { result.1 ≡ specs.summed rows.now size (item 1 bases) q.now }
+    ensures third { result.2 ≡ specs.summed rows.now size (item 2 bases) r.now }
+    ensures fourth { result.3 ≡ specs.summed rows.now size (item 3 bases) s.now }
+{
+    let [w, x, y, z] = bases;
+    if (q.len() != p.len()) | (r.len() != p.len()) | (s.len() != p.len()) {
+        return (one_product(w, p, rows, size), one_product(x, q, rows, size), one_product(y, r, rows, size), one_product(z, s, rows, size));
+    }
+    let (mut a, mut b, mut c, mut d) = (repeated(w, size), repeated(x, size), repeated(y, size), repeated(z, size));
+    add_lines(&mut a, &mut b, &mut c, &mut d, &woven(p, q, r, s), rows, 0);
+    (a, b, c, d)
+}
+
+/// A line of `size` numbers for each list of factors: the rows, each times its factor, and the base at the list's place, which is 0 if it
+/// is missing. So this is a product of two matrices, plus a number in each line.
+pub fn products(bases: &[F], factors: &[Vec<F>], rows: &[Vec<F>], size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.products bases.now factors.now rows.now size }
+{
+    let mut out = Vec::with_capacity(factors.len());
+    let mut i = 0;
+    'fours: while 4 <= factors.len() - i {
+        let starts = [item(bases, i), item(bases, i + 1), item(bases, i + 2), item(bases, i + 3)];
+        let (a, b, c, d) = four_products(starts, &factors[i], &factors[i + 1], &factors[i + 2], &factors[i + 3], rows, size);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < factors.len() {
+        out.push(one_product(item(bases, i), line(factors, i), rows, size));
+        i += 1;
+    }
+    out
+}
+
+/// The dot products of four lines with each row.
+fn four_lines(a: &[F], b: &[F], c: &[F], d: &[F], rows: &[Vec<F>]) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ map (dot a.now) rows.now }
+    ensures second { result.1 ≡ map (dot b.now) rows.now }
+    ensures third { result.2 ≡ map (dot c.now) rows.now }
+    ensures fourth { result.3 ≡ map (dot d.now) rows.now }
+{
+    let count = rows.len();
+    let mut p = Vec::with_capacity(count);
+    let mut q = Vec::with_capacity(count);
+    let mut r = Vec::with_capacity(count);
+    let mut s = Vec::with_capacity(count);
+    for row in rows {
+        let (w, x, y, z) = four_dots(a, b, c, d, row);
+        p.push(w);
+        q.push(x);
+        r.push(y);
+        s.push(z);
+    }
+    (p, q, r, s)
+}
+
+fn one_line(a: &[F], rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map (dot a.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(dot(a, row));
+    }
+    out
+}
+
+/// The dot product of each line with each row.
+pub fn dots(lines: &[Vec<F>], rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.dots lines.now rows.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    'fours: while 4 <= lines.len() - i {
+        let (a, b, c, d) = four_lines(&lines[i], &lines[i + 1], &lines[i + 2], &lines[i + 3], rows);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < lines.len() {
+        out.push(one_line(line(lines, i), rows));
+        i += 1;
+    }
+    out
+}
+
+/// Four neighbouring columns of a matrix.
+fn four_columns(rows: &[Vec<F>], j: usize) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ column j rows.now }
+    ensures second { result.1 ≡ column (j + 1) rows.now }
+    ensures third { result.2 ≡ column (j + 2) rows.now }
+    ensures fourth { result.3 ≡ column (j + 3) rows.now }
+{
+    let count = rows.len();
+    let mut a = Vec::with_capacity(count);
+    let mut b = Vec::with_capacity(count);
+    let mut c = Vec::with_capacity(count);
+    let mut d = Vec::with_capacity(count);
+    for row in rows {
+        let some: Simd<f64, 4> = lanes(row, j);
+        let four = some.to_array();
+        a.push(F::new(four[0]));
+        b.push(F::new(four[1]));
+        c.push(F::new(four[2]));
+        d.push(F::new(four[3]));
+    }
+    (a, b, c, d)
+}
+
+fn one_column(rows: &[Vec<F>], j: usize) -> Vec<F>
+    ensures { result ≡ column j rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(item(row, j));
+    }
+    out
+}
+
+/// The columns of a matrix. For the sizes of a batch this is faster than `algebra::columns`.
+pub fn turned(rows: &[Vec<F>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.columns rows.now width }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    'fours: while 4 <= width - j {
+        let (a, b, c, d) = four_columns(rows, j);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        j += 4;
+    }
+    'ones: while j < width {
+        out.push(one_column(rows, j));
+        j += 1;
+    }
+    out
+}
+
+/// The dot product of each line with each row of `size` items.
+///
+/// From eight lines on it is worth turning the rows, and each sum then goes over the items from the first to the last. With fewer lines the
+/// sums are those of `dot`. These are the same up to rounding.
+pub fn crossed(lines: &[Vec<F>], rows: &[Vec<F>], size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.crossed lines.now rows.now size }
+{
+    if lines.len() < 8 { dots(lines, rows) } else { products(&[], lines, &turned(rows, size), rows.len()) }
+}

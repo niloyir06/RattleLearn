@@ -1,0 +1,140 @@
+-- Neural networks as estimators.
+
+from Prim.Native.Nat use suc, zero as nil, ℕ
+from Rattle.algebra.specs use columns
+from Rattle.bends.types use Activation
+from Rattle.chances.specs use both
+from Rattle.core.specs.Numbers.Unsigned use div_ceil
+from Rattle.layers.specs use fronted, row_answers
+pub from Rattle.math.specs use item
+from Rattle.math.specs use one, zero
+from Rattle.math.specs.Tables use table
+from Rattle.networks.types use ClassNetwork, MLPClassifier, MLPRegressor, Network, NumberNetwork, Settings
+from Rattle.passes.types use Output
+from Rattle.steps.types use Adam
+from Rattle.training.specs use guess, trained
+from Rattle.training.types use Plan, Rows, Solver, Trained
+from RattleIeee.Float use Float, fin
+from RattleIntegers.Integer use negsuc
+from RattleOwnership.References use RefValue
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+-- 0.001, 0.9, 0.999, 0.00000001 and 0.0001
+abbrev pub default_adam : Adam
+default_adam = record {
+  rate = fin false 1152921504606847 (negsuc 59);
+  beta_1 = fin false 8106479329266893 (negsuc 52);
+  beta_2 = fin false 8998192055486251 (negsuc 52);
+  epsilon = fin false 3022314549036573 (negsuc 77);
+}
+
+abbrev pub small : Float
+small = fin false 7378697629483821 (negsuc 65)
+
+abbrev pub defaults : RefValue (List ℕ) → Settings
+defaults hidden = record {
+  hidden = hidden; activation = Activation.Relu; solver = Solver.Adam default_adam; alpha = small; batch = 200; rounds = 200; tolerance = small;
+  patience = 10; shuffle = true; one_held_of = 0; seed = 0; threads = 1;
+}
+
+abbrev pub answers : Network → List Float → List Float
+answers it row = row_answers it.activation it.output it.layers (fronted it.width row)
+
+abbrev pub plan_of : Settings → Output → Plan
+plan_of it output = record {
+  act = it.activation; output = output; solver = it.solver; alpha = it.alpha; batch = it.batch; rounds = it.rounds; tolerance = it.tolerance;
+  patience = it.patience; shuffle = it.shuffle; threads = it.threads;
+}
+
+abbrev pub held_of : (one_of size : ℕ) → ℕ
+held_of one_of size = cond (eqb one_of 0) 0 (div_ceil size one_of)
+
+abbrev pub network_of : Settings → Output → (width : ℕ) → Option Trained → Option Network
+network_of settings output width none = none
+network_of settings output width (some it) = some (record {
+  activation = settings.activation; output = output; layers = it.layers; width = width; losses = it.losses; scores = it.scores;
+  converged = it.converged; threads = settings.threads;
+})
+
+abbrev pub takes_all : Solver → Bool
+takes_all (Solver.Lbfgs _) = true
+takes_all (Solver.Adam _) = false
+takes_all (Solver.Descent _ _ _) = false
+
+abbrev pub fit_network : Settings → Output → (rows goals : List (List Float)) → (shares : List Float) → (width : ℕ) → Option Network
+fit_network settings output rows goals shares width =
+  network_of settings output width
+    (trained (plan_of settings output) settings.hidden.now (record { units = columns rows width; goals = goals; shares = shares; })
+      (cond (takes_all settings.solver) 0 (held_of settings.one_held_of (length shares))) settings.seed)
+
+-- The same weight for all rows.
+abbrev pub same : (size : ℕ) → List Float
+same size = replicate size one
+
+abbrev pub fit_numbers : Settings → (rows targets : List (List Float)) → (width count : ℕ) → Option Network
+fit_numbers settings rows targets width count =
+  cond (eqb (length rows) (length targets)) (fit_network settings Output.Numbers rows (columns targets count) (same (length rows)) width) none
+
+-- ---- Classes
+
+abbrev pub mark : (class label : ℕ) → Float
+mark class label = cond (eqb label class) one zero
+
+abbrev pub all_marks : (labels : List ℕ) → (classes : ℕ) → List (List Float)
+all_marks labels classes = cond (eqb classes 2) (map (mark 1) labels ∷ []) (table (λ class. map (mark class) labels) classes)
+
+abbrev pub all_below : (classes : ℕ) → List ℕ → Bool
+all_below classes [] = true
+all_below classes (label ∷ labels) = cond (leb classes label) false (all_below classes labels)
+
+abbrev pub output_for : (classes : ℕ) → Output
+output_for classes = cond (eqb classes 2) Output.Chance Output.Chances
+
+abbrev pub as_classes : Option Network → Option ClassNetwork
+as_classes none = none
+as_classes (some it) = some (record { network = it; })
+
+abbrev pub class_network : MLPClassifier → (rows : List (List Float)) → (targets : List ℕ) → (shares : List Float) → (width : ℕ) → Option ClassNetwork
+class_network it rows targets shares width =
+  cond (ltb it.classes 2 || not (eqb (length rows) (length targets)) || not (all_below it.classes targets)) none
+    (as_classes (fit_network it.settings (output_for it.classes) rows (all_marks targets it.classes) shares width))
+
+abbrev pub class_of : ClassNetwork → List Float → ℕ
+class_of it row = guess it.network.output (answers it.network row)
+
+abbrev pub chances_from : Output → List Float → List Float
+chances_from Output.Numbers found = found
+chances_from Output.Chance found = both (item 0 found)
+chances_from Output.Chances found = found
+
+abbrev pub chances : ClassNetwork → List Float → List Float
+chances it row = chances_from it.network.output (answers it.network row)
+
+-- ---- Numbers
+
+abbrev pub as_numbers : Option Network → Option NumberNetwork
+as_numbers none = none
+as_numbers (some it) = some (record { network = it; })
+
+abbrev pub number_network : MLPRegressor → (rows : List (List Float)) → (targets shares : List Float) → (width : ℕ) → Option NumberNetwork
+number_network it rows targets shares width =
+  cond (eqb (length rows) (length targets)) (as_numbers (fit_network it.settings Output.Numbers rows (targets ∷ []) shares width)) none
+
+abbrev pub number_of : NumberNetwork → List Float → Float
+number_of it row = item 0 (answers it.network row)
+
+-- ---- Rows in parts
+
+pub map_split : {A B : Type 0} (f : A → B) (rows : List A) (n : ℕ) → map f (take n rows) ++ map f (drop n rows) ≡ map f rows
+map_split f rows nil = refl
+map_split f [] (suc n) = refl
+map_split f (row ∷ rows) (suc n) = ap (λ l. f row ∷ l) (map_split f rows n)
+
+pub same_rows : (rows : List (List Float)) → rows ≡ map (λ row. row) rows
+same_rows [] = refl
+same_rows (row ∷ rows) = ap (λ l. row ∷ l) (same_rows rows)

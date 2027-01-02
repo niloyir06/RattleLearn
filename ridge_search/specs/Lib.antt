@@ -1,0 +1,71 @@
+-- How well a ridge regression foretells each row from all others.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.estimators.specs use ridge
+from Rattle.estimators.types use Regression
+from Rattle.linear.specs use first_slopes, ridge_matrix, shifted
+from Rattle.linear.types use Weighed
+from Rattle.math.specs use dot, item, mean, one, zero
+from Rattle.ridge_search.types use BestRidge, RidgeSearch
+from Rattle.triangles.specs use front_of, lower
+from Rattle.tuning.specs use best_of
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, inf, is_nan
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+-- With the lines L of Cholesky's decomposition and a row x, `solution` is L⁻¹x. The length of it squared is xᵀ(LLᵀ)⁻¹x.
+abbrev pub measure : (front solution : List Float) → Float × Float
+measure front solution = (dot solution solution, dot solution front)
+
+abbrev pub pull : (those : List (List Float)) → (front centers row : List Float) → Float × Float
+pull those front centers row = measure front (front_of those (shifted centers row))
+
+abbrev pub squared : (share miss : Float) → Float
+squared share miss = mul binary64 share (mul binary64 miss miss)
+
+-- If a row pulls the fit by h, it is missed by 1 / (1 - h) times as much once the model hasn't seen it.
+abbrev pub loss : (target share total : Float) → (known : Float × Float) → Float
+loss target share total known =
+  squared share
+    (div binary64 (sub binary64 target known.1)
+      (sub binary64 one (mul binary64 share (add binary64 (div binary64 one total) known.0))))
+
+abbrev pub losses_from : (targets : List Float) → (by : Weighed) → (i : ℕ) → (known : List (Float × Float)) → List Float
+losses_from targets by i [] = []
+losses_from targets by i (those ∷ known) =
+  loss (sub binary64 (item i targets) by.height) (item i by.shares) by.total those ∷ losses_from targets by (i + 1) known
+
+abbrev pub error_by : List (List Float) → (targets : List Float) → (by : Weighed) → (slopes : List Float) → Option (List (List Float)) → Float
+error_by rows targets by slopes none = canonical_nan
+error_by rows targets by slopes (some those) =
+  mean (losses_from targets by 0 (map (pull those (front_of those slopes) by.centers) rows))
+
+abbrev pub error_at : List (List Float) → (targets : List Float) → (by : Weighed) → (square : List (List Float)) → (slopes : List Float) → (alpha : Float) → Float
+error_at rows targets by square slopes alpha =
+  cond (le zero alpha && lt alpha (inf false)) (error_by rows targets by slopes (lower alpha square)) canonical_nan
+
+abbrev pub errors : List (List Float) → (targets : List Float) → (by : Weighed) → (alphas : List Float) → List Float
+errors rows targets by alphas = map (error_at rows targets by (ridge_matrix rows targets by zero) (first_slopes rows targets by zero)) alphas
+
+abbrev pub best_among : (alphas errors : List Float) → (at : ℕ) → Option (Float × List Float)
+best_among alphas errors at = cond (eqb (length errors) 0 || is_nan (item at errors)) none (some (item at alphas, errors))
+
+abbrev pub best : RidgeSearch → List (List Float) → (targets : List Float) → (by : Weighed) → Option (Float × List Float)
+best it rows targets by = best_among it.alphas (errors rows targets by it.alphas) (best_of true (errors rows targets by it.alphas))
+
+abbrev pub if_fitted : (alpha : Float) → (errors : List Float) → Option Regression → Option BestRidge
+if_fitted alpha errors none = none
+if_fitted alpha errors (some model) = some (record { model = model; alpha = alpha; errors = errors })
+
+abbrev pub if_best : RidgeSearch → List (List Float) → (targets : List Float) → (by : Weighed) → Option (Float × List Float) → Option BestRidge
+if_best it rows targets by none = none
+if_best it rows targets by (some found) = if_fitted found.0 found.1 (ridge found.0 it.tolerance rows targets by)
+
+abbrev pub searched : RidgeSearch → List (List Float) → (targets : List Float) → (by : Weighed) → Option BestRidge
+searched it rows targets by =
+  cond (eqb (length rows) (length targets)) (cond (eqb (length rows) 0) none (if_best it rows targets by (best it rows targets by))) none

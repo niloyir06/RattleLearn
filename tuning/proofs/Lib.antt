@@ -4,13 +4,17 @@ pub mod Order
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.tuning.crate.needs use
-    best_of-loop-i-preserved-goal, best_of-returns-clause-best-goal, cluster_search-fit-allowed-goal, cluster_search-predict_all-allowed-goal
+    best_of-loop-i-preserved-goal, best_of-returns-clause-best-goal, cluster_search-fit-allowed-goal, cluster_search-predict_all-allowed-goal,
+    mean_scores_with-returns-goal, mean_scores_weighted_with-returns-goal, mean_scores_by_weight_with-returns-goal,
+    means_of-returns-goal, means_of-run_all-all-allowed-goal, grid_search_with-is_loss-allowed-goal, grid_search_with-fit-model-allowed-goal, grid_search_weighted_with-is_loss-allowed-goal, grid_search_weighted_with-fit_weighted-model-allowed-goal, grid_search_by_weight_with-is_loss-allowed-goal, grid_search_by_weight_with-fit_weighted-model-allowed-goal
 from Rattle.tuning.crate.proofs.Order use best_step, never, stays
+from Rattle.model.specs use map_twice
+from Rattle.parallel.specs.Items use finished
 use Rattle.tuning.specs as specs
-from RattleGenerated.Prelude use Bool, Some, cond, false, inl, inr, length, true, ℕ, ◌+◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleGenerated.Prelude use Bool, Some, [], cond, false, inl, inr, length, true, ℕ, ◌+◌, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
 from RattleIeee.Float use Float
 from native.List use drop, get_elem?, get_elem?-eq-none
-from std.List use List, append-nil, append_assoc
+from std.List use List, map, append-nil, append_assoc
 from std.Path use ap, refl, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
@@ -68,3 +72,52 @@ cluster_search-fit-allowed generics known panics = inl (known.in-Some.field-0, p
 
 pub cluster_search-predict_all-allowed {𝓁} : cluster_search-predict_all-allowed-goal {𝓁}
 cluster_search-predict_all-allowed generics known panics = inr (known.in-Some-next.field-0, panics)
+
+-- ---- On several threads
+
+pub means_of-returns {𝓁} : means_of-returns-goal {𝓁}
+means_of-returns generics known =
+  let made = generics.T-Task.made in
+  let read : known.loop-scores.out ≡ map specs.mean_score known.run_all-all.result = grind only (known.loop-scores.invariant, known.in-None.is, known.next.ensures.value, append-nil known.loop-scores.out) in
+  read ∙ ap (map specs.mean_score) known.run_all-all.ensures.value
+    ∙ map_twice (λ task. specs.table (made task) known.args.count) specs.mean_score known.args.tasks.now
+
+pub means_of-run_all-all-allowed {𝓁} : means_of-run_all-all-allowed-goal {𝓁}
+means_of-run_all-all-allowed generics known (inl (call, task, i, allowed)) = (call, inr (inl (inl (task, (i, allowed)))))
+means_of-run_all-all-allowed generics known (inr (call, out, allowed)) = (call, inl (inl (out, allowed)))
+
+pub grid_search_with-is_loss-allowed {𝓁} : grid_search_with-is_loss-allowed-goal {𝓁}
+grid_search_with-is_loss-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inr (inl (_, panics)))))))))))))))))
+
+pub grid_search_with-fit-model-allowed {𝓁} : grid_search_with-fit-model-allowed-goal {𝓁}
+grid_search_with-fit-model-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (_, (_, (_, (_, panics))))))))))))))))
+
+pub grid_search_weighted_with-is_loss-allowed {𝓁} : grid_search_weighted_with-is_loss-allowed-goal {𝓁}
+grid_search_weighted_with-is_loss-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inr (inl (_, panics))))))))))))))))))
+
+pub grid_search_weighted_with-fit_weighted-model-allowed {𝓁} : grid_search_weighted_with-fit_weighted-model-allowed-goal {𝓁}
+grid_search_weighted_with-fit_weighted-model-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (_, (_, (_, (_, (_, panics))))))))))))))))))
+
+pub grid_search_by_weight_with-is_loss-allowed {𝓁} : grid_search_by_weight_with-is_loss-allowed-goal {𝓁}
+grid_search_by_weight_with-is_loss-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inr (inl (_, panics))))))))))))))))))
+
+pub grid_search_by_weight_with-fit_weighted-model-allowed {𝓁} : grid_search_by_weight_with-fit_weighted-model-allowed-goal {𝓁}
+grid_search_by_weight_with-fit_weighted-model-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (_, (_, (_, (_, (_, panics))))))))))))))))))
+
+pub mean_scores_with-returns {𝓁} : mean_scores_with-returns-goal {𝓁}
+mean_scores_with-returns generics known =
+  known.means_of.ensures.value
+    ∙ finished _ _ _ known.loop-candidate.tasks known.loop-candidate.candidate-iterator known.args.candidates.now
+        known.deref.ensures.value (grind only (known.in-None.is, known.next.ensures.value)) known.loop-candidate.invariant
+
+pub mean_scores_weighted_with-returns {𝓁} : mean_scores_weighted_with-returns-goal {𝓁}
+mean_scores_weighted_with-returns generics known =
+  known.means_of.ensures.value
+    ∙ finished _ _ _ known.loop-candidate.tasks known.loop-candidate.candidate-iterator known.args.candidates.now
+        known.deref.ensures.value (grind only (known.in-None.is, known.next.ensures.value)) known.loop-candidate.invariant
+
+pub mean_scores_by_weight_with-returns {𝓁} : mean_scores_by_weight_with-returns-goal {𝓁}
+mean_scores_by_weight_with-returns generics known =
+  known.means_of.ensures.value
+    ∙ finished _ _ _ known.loop-candidate.tasks known.loop-candidate.candidate-iterator known.args.candidates.now
+        known.deref.ensures.value (grind only (known.in-None.is, known.next.ensures.value)) known.loop-candidate.invariant

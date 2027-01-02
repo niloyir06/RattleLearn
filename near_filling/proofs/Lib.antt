@@ -4,16 +4,37 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.math.specs use item
 from Rattle.math.specs.Reading use item_found
-from Rattle.math.specs.Tables use fill_next, fill_reads
-from Rattle.near_filling.crate.needs use add_gaps-long-preserved-goal, add_gaps-short-preserved-goal
+from Rattle.math.specs.Tables use fill_done, fill_length, fill_next, fill_reads, over_shift, table
+from Rattle.near_filling.crate.needs use add_gaps-long-preserved-goal, add_gaps-short-preserved-goal, plug-loop-i-preserved-goal, plug-returns-goal
 use Rattle.near_filling.specs as specs
-from RattleGenerated.Prelude use length, ℕ, ◌<◌, ◌≡◌
+from RattleGenerated.Prelude use inl, inr, length, ℕ, ◌<◌, ◌≡◌
 from RattleIeee.Arithmetic use add, mul, sub
 from RattleIeee.Float use Float, binary64
-from std.List use List, append-nil, append_assoc
-from std.Path use ap, sym, ◌∙◌
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+mapped : (g : Float → Float) (xs : List Float) → table (λ i. g (item i xs)) (length xs) ≡ map g xs
+mapped g [] = refl
+mapped g (x ∷ xs) = ap (λ rest. g x ∷ rest) (over_shift (λ i. g (item i (x ∷ xs))) 0 (length xs) ∙ mapped g xs)
+
+pub plug-loop-i-preserved {𝓁} : plug-loop-i-preserved-goal {𝓁}
+plug-loop-i-preserved known =
+  let old : List Float = known.args.col.old in
+  let i : ℕ = known.loop-i.i in
+  let one : ℕ → Float = λ i. specs.plug (item i old) in
+  let inside : i < length old = grind only (known.loop-i-test.is, known.len.ensures.value, fill_length one known.loop-i.col old i known.loop-i.invariant) in
+  let same : known.element-col.value ≡ item i old = item_found old i (sym (fill_reads one known.loop-i.col old i known.loop-i.invariant inside) ∙ known.element-col.is) in
+  fill_next one known.loop-i.col old i known.i.result _ known.loop-i.invariant inside
+    (elim known.if-is_nan.branch [ inl way ↦ grind_qf only (way.value-is, way.if-is_nan.is, known.is_nan.ensures.value, way.new-col.ensures.value, same) | inr way ↦ grind_qf only (way.value-is, way.if-is_nan.is, known.is_nan.ensures.value, same) ]) known.i.is
+
+pub plug-returns {𝓁} : plug-returns-goal {𝓁}
+plug-returns known =
+  let old : List Float = known.args.col.old in
+  let one : ℕ → Float = λ i. specs.plug (item i old) in
+  known.end-col ∙ fill_done one known.loop-i.col old known.loop-i.i known.loop-i.invariant
+    (grind only (known.loop-i-test.is, known.len.ensures.value, fill_length one known.loop-i.col old known.loop-i.i known.loop-i.invariant)) ∙ mapped specs.plug old
 
 pub add_gaps-short-preserved {𝓁} : add_gaps-short-preserved-goal {𝓁}
 add_gaps-short-preserved known =

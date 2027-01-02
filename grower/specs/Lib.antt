@@ -5,7 +5,7 @@ pub mod Counting
 from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from Rattle.algebra.specs use line
 pub from Rattle.fixed.specs use value
-from Rattle.grower.types use Cell, Cut, Limits, Room, Sample
+from Rattle.grower.types use Cell, Cut, Gain, Limits, Room, Sample
 from Rattle.math.specs use count, item, zero
 from Rattle.math.specs.Tables use every, table
 pub from Rattle.random.specs use drawn_at, key_after, mix, swapped
@@ -235,6 +235,21 @@ grow codes cuts slots limits (suc depth) key samples =
         (grow codes cuts slots limits depth (key_after key 1) (side (bins_at best.feature codes) best.bin true samples))
         (grow codes cuts slots limits depth (key_after key 2) (side (bins_at best.feature codes) best.bin false samples)))
       (leaf limits (totals slots samples)))
+
+-- What each cut of that tree gains, from the root on and the lower side first.
+abbrev pub gain_of : Limits → List Cell → Cut → Gain
+gain_of limits all best = record { feature = best.feature; worth = sub binary64 best.score (worth limits all) }
+
+abbrev pub gains : List (List ℕ) → (slots : ℕ) → Limits → (depth key : ℕ) → List Sample → List Gain
+gains codes slots limits none key samples = []
+gains codes slots limits (suc depth) key samples =
+  let best : Cut = best_split limits codes samples (totals slots samples) key in
+  cond (is_pure limits samples) []
+    (cond (is_worth_it limits (totals slots samples) best)
+      (gain_of limits (totals slots samples) best
+        ∷ (gains codes slots limits depth (key_after key 1) (side (bins_at best.feature codes) best.bin true samples)
+            ++ gains codes slots limits depth (key_after key 2) (side (bins_at best.feature codes) best.bin false samples)))
+      [])
 
 -- ---- What is in the room for one feature's sums
 

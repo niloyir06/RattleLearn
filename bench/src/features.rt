@@ -1,12 +1,15 @@
 //! Timings for choosing columns, more ways to change them, mixtures, outliers and generalized linear models.
 
+use calibration::{CalibratedClassifier, Method};
 use chances::Chances;
 use choosing::{Best, ByClasses, ByCounts, ByLines, Ranker, VarianceThreshold};
-use estimators::RandomForestClassifier;
-use gains::Grows;
+use estimators::{DecisionTree, GaussianNB, RandomForestClassifier, Ridge};
+use gains::{Grows, LearnsGains};
 use guided::GuidedTransformer;
 use math::F;
-use model::{Estimator, Predictor, Transform, Transformer};
+use model::{Accuracy, Estimator, MeanSquaredError, Predictor, Transform, Transformer};
+use sharing::Threads;
+use teams::{Bagged, SaysChance, SaysChances, Stacking, Voting};
 use undoing::Undo;
 
 use super::{Words, show, timed};
@@ -22,6 +25,32 @@ pub fn run(name: &str, words: &mut Words<'_>, times: &mut Vec<u128>, out: &mut V
             show(out, &timed(times, || ByLines { threads }.scores(&rows, &targets, width)).unwrap());
             show(out, &timed(times, || ByCounts { classes, threads }.scores(&counted, &labels, width)).unwrap());
         }
+        // Whole fits side by side.
+        "shared" => {
+            let (threads, width) = (words.count(), words.count());
+            let (rows, labels, targets) = (words.matrix(), words.counts(), words.floats());
+            let folds = selection::folds(rows.len(), 5);
+            let ridges: Vec<Ridge> =
+                (0..20).map(|i| Ridge { alpha: F::new(10f64.powf(i as f64 * 0.5 - 5.0)), tolerance: F::new(1e-6), threads: 1 }).collect();
+            let search = timed(times, || tuning::grid_search_with(&ridges, &MeanSquaredError, &rows, &targets, width, &folds, 5, threads));
+            show(out, &search.means);
+            let plan = tree::Plan { depth: 6, least: 1, split: 2, tries: width, alpha: F::new(0.0), seed: 0 };
+            let tree = DecisionTree { classes: 2, plan };
+            let scores = timed(times, || selection::cross_val_score_with(&tree, &Accuracy, &rows, &labels, width, &folds, 5, threads));
+            show(out, &[scores[0].unwrap()]);
+            let member = SaysChances { estimator: tree, classes: 2 };
+            let bagged = Bagged { member, count: 20, size: 0, repeats: true, seed: 0 };
+            let voting = Voting { adviser: Threads { of: bagged, threads }, classes: 2, weights: Vec::new() };
+            timed(times, || voting.fit(&rows, &labels, width).unwrap());
+            let last = GaussianNB { classes: 2, smoothing: F::new(1e-9) };
+            let first = SaysChance { estimator: tree, class: 1 };
+            let stacked = Threads { of: Stacking { adviser: first, last, count: 5 }, threads };
+            timed(times, || stacked.fit(&rows, &labels, width).unwrap());
+            let corrected = Threads { of: CalibratedClassifier { estimator: tree, method: Method::Isotonic, classes: 2, count: 5 }, threads };
+            timed(times, || corrected.fit(&rows, &labels, width).unwrap());
+            let model = tree.fit(&rows, &labels, width).unwrap();
+            timed(times, || inspecting::permutation_importance_with(&model, &Accuracy, &rows, &labels, width, 5, 0, threads));
+        }
         "gains" => {
             let (threads, classes, width, trees, tries) = (words.count(), words.count(), words.count(), words.count(), words.count());
             let (rows, labels) = (words.matrix(), words.counts());
@@ -30,6 +59,7 @@ pub fn run(name: &str, words: &mut Words<'_>, times: &mut Vec<u128>, out: &mut V
             let model = timed(times, || estimator.fit(&rows, &labels, width)).unwrap();
             let ones = linear::constant(F::new(1.0), rows.len());
             show(out, &timed(times, || estimator.gains(&model, &rows, &labels, &ones, width)));
+            show(out, &timed(times, || estimator.fit_gains(&rows, &labels, &ones, width)).unwrap().1);
         }
         "shaping" => {
             let (threads, width, rows) = (words.count(), words.count(), words.matrix());

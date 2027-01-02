@@ -1,0 +1,330 @@
+//! The class with the nearest center, as scikit-learn's `NearestCentroid` finds it.
+//!
+//! The centers can be drawn towards the center of all rows. In a column where a class differs little from all others, its center
+//! is then the same as theirs, so that the column says nothing about the class.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use length };
+ghost { from std.List use map };
+ghost { use Rattle.cluster.specs as of_cluster };
+
+use algebra::{copied, line, zeros};
+use baselines::{all_finite, is_usable};
+use cluster::labels;
+use estimators::{Highest, Softmaxed};
+use linear::{Linear, constant, means};
+use math::{F, count, item, ln, sum};
+use model::{Estimator, Predictor};
+use preparing::{median, ordered};
+
+/// How much the columns vary within the classes.
+fn part(share: F, variance: F) -> F
+    ensures { result ≡ specs.part share variance }
+{
+    if F::new(0.0) < share { share * variance } else { F::new(0.0) }
+}
+
+/// The mean over the rows of how far they are from the center of their class, squared.
+fn pooled(shares: &[F], variances: &[Vec<F>], j: usize) -> F
+    ensures { result ≡ specs.pooled shares.now variances.now j }
+{
+    let mut out = Vec::with_capacity(shares.len());
+    let mut class = 0;
+    while class < shares.len() {
+        out.push(part(item(shares, class), item(line(variances, class), j)));
+        class += 1;
+    }
+    sum(&out)
+}
+
+/// How many classes have rows.
+fn present(shares: &[F]) -> F
+    ensures { result ≡ specs.present shares.now }
+{
+    let mut out = Vec::with_capacity(shares.len());
+    for &share in shares {
+        out.push(if F::new(0.0) < share { F::new(1.0) } else { F::new(0.0) });
+    }
+    sum(&out)
+}
+
+/// What makes the mean over all rows one over as many as are left, once each class has its center.
+fn correction(size: F, classes: F) -> F
+    ensures { result ≡ specs.correction size classes }
+{
+    if classes < size { size / (size - classes) } else { F::new(0.0) }
+}
+
+/// The standard deviation of each column within the classes. It is 0 if there are only as many rows as classes.
+fn spreads(shares: &[F], variances: &[Vec<F>], size: F, width: usize) -> Vec<F>
+    ensures { result ≡ specs.spreads shares.now variances.now size width }
+{
+    let more = correction(size, present(shares));
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push((pooled(shares, variances, j) * more).sqrt());
+        j += 1;
+    }
+    out
+}
+
+/// One item of a center that is drawn towards the center of all rows, by `room` and no further than there.
+fn drawn(own: F, all: F, room: F) -> F
+    ensures { result ≡ specs.drawn own all room }
+{
+    let gap = own - all;
+    if room == F::new(0.0) {
+        own
+    } else if gap.abs() <= room {
+        all
+    } else if F::new(0.0) < gap {
+        own - room
+    } else {
+        own + room
+    }
+}
+
+/// How far an item of a center moves at most.
+fn room_of(spread: F, least: F, by: F) -> F
+    ensures { result ≡ specs.room_of spread least by }
+{
+    by * (spread + least)
+}
+
+/// A center that is drawn towards the center of all rows. `least` is the median of the spreads.
+fn drawn_center(own: &[F], all: &[F], spreads: &[F], least: F, by: F) -> Vec<F>
+    ensures { result ≡ specs.drawn_center own.now all.now spreads.now least by }
+{
+    let mut out = Vec::with_capacity(own.len());
+    let mut j = 0;
+    for &x in own {
+        out.push(drawn(x, item(all, j), room_of(item(spreads, j), least, by)));
+        j += 1;
+    }
+    out
+}
+
+/// How far the center of a class would be from that of all rows by chance, if the spread is 1.
+fn by_chance(share: F, size: F) -> F
+    ensures { result ≡ specs.by_chance share size }
+{
+    (F::new(1.0) / (share * size) - F::new(1.0) / size).sqrt()
+}
+
+/// The center of a class. One without rows has it infinitely far away, so that no row is near it.
+fn center(own: &[F], all: &[F], spreads: &[F], least: F, share: F, size: F, shrink: F) -> Vec<F>
+    ensures { result ≡ specs.center own.now all.now spreads.now least share size shrink }
+{
+    if !(F::new(0.0) < share) {
+        constant(F::new(f64::INFINITY), all.len())
+    } else if shrink == F::new(0.0) {
+        copied(own)
+    } else {
+        drawn_center(own, all, spreads, least, shrink * by_chance(share, size))
+    }
+}
+
+fn centers(own: &[Vec<F>], all: &[F], spreads: &[F], shares: &[F], size: F, shrink: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.centers own.now all.now spreads.now shares.now size shrink }
+{
+    let least = median(&ordered(spreads));
+    let mut out = Vec::with_capacity(shares.len());
+    let mut class = 0;
+    while class < shares.len() {
+        out.push(center(line(own, class), all, spreads, least, item(shares, class), size, shrink));
+        class += 1;
+    }
+    out
+}
+
+/// What both models are made of.
+#[derive(Drop)]
+struct Settled {
+    centers: Vec<Vec<F>>,
+    /// The center of all rows.
+    all: Vec<F>,
+    spreads: Vec<F>,
+    shares: Vec<F>,
+}
+
+/// Whether this is a number from 0 on.
+fn is_shrink(shrink: F) -> bool
+    ensures { result ≡ specs.is_shrink shrink }
+{
+    F::new(0.0) <= shrink && shrink < F::new(f64::INFINITY)
+}
+
+/// The centers and the spreads, or nothing if there are no columns, or if an item is a NaN, infinite or too large.
+fn settle(rows: &[Vec<F>], labels: &[usize], width: usize, classes: usize, shrink: F) -> Option<Settled>
+    ensures { result ≡ specs.settle rows.now labels.now width classes shrink }
+{
+    if !(is_usable(rows.len(), labels, classes) && 0 < width && is_shrink(shrink)) {
+        return None;
+    }
+    let all = means(rows, width);
+    let found = bayes::fit(rows, labels, width, classes, F::new(0.0));
+    let size = count(rows.len());
+    let spreads = spreads(&found.priors, &found.variances, size, width);
+    if !(all_finite(&all) && all_finite(&spreads)) {
+        return None;
+    }
+    let centers = centers(&found.means, &all, &spreads, &found.priors, size, shrink);
+    Some(Settled { centers, all, spreads, shares: found.priors })
+}
+
+// ---- The nearest center
+
+/// `NearestCentroid`: a row gets the class whose center is nearest.
+#[derive(Clone, Copy)]
+pub struct NearestCentroid {
+    pub classes: usize,
+    /// How far the centers are drawn towards the center of all rows, in standard deviations of their distance from it. If it is 0,
+    /// they stay where they are (`shrink_threshold`).
+    pub shrink: F,
+    pub threads: usize,
+}
+
+/// The centers of the classes.
+#[derive(Drop)]
+pub struct ClassCenters {
+    pub centers: Vec<Vec<F>>,
+    pub threads: usize,
+}
+
+impl Estimator for NearestCentroid {
+    type Item = F;
+    type Target = usize;
+    type Model = ClassCenters;
+
+    ghost learned = { λ it rows targets width. specs.nearest it.threads (specs.settle rows targets width it.classes it.shrink) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<ClassCenters> {
+        match settle(rows, targets, width, self.classes, self.shrink) {
+            None => None,
+            Some(found) => Some(ClassCenters { centers: found.centers, threads: self.threads }),
+        }
+    }
+}
+
+impl Predictor for ClassCenters {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { λ it. of_cluster.assigned it.centers };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        labels(&self.centers, rows, self.threads)
+    }
+}
+
+// ---- With chances
+
+/// `NearestCentroid` with chances: each class as a cloud of the same shape around its center. The distances are measured in the
+/// standard deviations of the columns, and what is nearer to a center is more likely of its class.
+///
+/// scikit-learn's `predict_proba` does this. So does its `predict` if the classes aren't as likely, but otherwise that one measures
+/// the distances as they are, as `NearestCentroid` does here.
+#[derive(Clone, Copy)]
+pub struct CentroidChances {
+    pub classes: usize,
+    /// How far the centers are drawn towards the center of all rows, as in `NearestCentroid`.
+    pub shrink: F,
+    /// Whether all classes that have rows are taken to be as likely (`priors="uniform"`). Otherwise their shares count.
+    pub even: bool,
+    pub threads: usize,
+}
+
+/// What a column is divided by. One that doesn't vary stays.
+fn scale(spread: F) -> F
+    ensures { result ≡ specs.scale spread }
+{
+    if spread == F::new(0.0) { F::new(1.0) } else { spread }
+}
+
+/// What a column adds to the height of a class for each unit.
+fn slope(center: F, all: F, spread: F) -> F
+    ensures { result ≡ specs.slope center all spread }
+{
+    let by = scale(spread);
+    F::new(2.0) * ((center - all) / by) / by
+}
+
+fn slopes(center: &[F], all: &[F], spreads: &[F]) -> Vec<F>
+    ensures { result ≡ specs.slopes center.now all.now spreads.now }
+{
+    let mut out = Vec::with_capacity(all.len());
+    let mut j = 0;
+    while j < all.len() {
+        out.push(slope(item(center, j), item(all, j), item(spreads, j)));
+        j += 1;
+    }
+    out
+}
+
+/// What a column takes from the height of a class at the origin.
+fn fall(center: F, all: F, spread: F) -> F
+    ensures { result ≡ specs.fall center all spread }
+{
+    let by = scale(spread);
+    (center - all) / by * ((center + all) / by)
+}
+
+fn falls(center: &[F], all: &[F], spreads: &[F]) -> Vec<F>
+    ensures { result ≡ specs.falls center.now all.now spreads.now }
+{
+    let mut out = Vec::with_capacity(all.len());
+    let mut j = 0;
+    while j < all.len() {
+        out.push(fall(item(center, j), item(all, j), item(spreads, j)));
+        j += 1;
+    }
+    out
+}
+
+/// The height of a class: how much nearer its center is than that of all rows, and twice the logarithm of its share. A class
+/// without rows is never likely.
+fn class_line(center: &[F], all: &[F], spreads: &[F], share: F, even: bool) -> Linear
+    ensures { result ≡ specs.class_line center.now all.now spreads.now share even }
+{
+    if !(F::new(0.0) < share) {
+        return Linear { weights: zeros(all.len()), intercept: F::new(f64::NEG_INFINITY) };
+    }
+    let start = if even { F::new(0.0) } else { F::new(2.0) * ln(share) };
+    Linear { weights: slopes(center, all, spreads), intercept: start - sum(&falls(center, all, spreads)) }
+}
+
+fn class_lines(centers: &[Vec<F>], all: &[F], spreads: &[F], shares: &[F], even: bool) -> Vec<Linear>
+    ensures { result ≡ specs.class_lines centers.now all.now spreads.now shares.now even }
+{
+    let mut out = Vec::with_capacity(centers.len());
+    let mut class = 0;
+    for center in centers {
+        out.push(class_line(center, all, spreads, item(shares, class), even));
+        class += 1;
+    }
+    out
+}
+
+impl Estimator for CentroidChances {
+    type Item = F;
+    type Target = usize;
+    type Model = Softmaxed;
+
+    ghost learned = { λ it rows targets width. specs.likeliest it.even it.threads (specs.settle rows targets width it.classes it.shrink) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Softmaxed> {
+        match settle(rows, targets, width, self.classes, self.shrink) {
+            None => None,
+            Some(found) => {
+                let lines = class_lines(&found.centers, &found.all, &found.spreads, &found.shares, self.even);
+                Some(Softmaxed { highest: Highest { lines, threads: self.threads } })
+            }
+        }
+    }
+}

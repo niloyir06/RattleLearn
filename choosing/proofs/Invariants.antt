@@ -3,15 +3,17 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 use Rattle.choosing.crate.given as given
 use Rattle.choosing.specs as specs
+from Rattle.choosing.types use Strip
 from Rattle.choosing.specs use zero
 from Rattle.core.specs.Numbers.F64 use abs
-from Rattle.math.specs use count, item, mean
-from Rattle.math.specs.Tables use over, table
+from Rattle.choosing.specs.Passes use Laned, so_far
+from Rattle.math.specs use count, fused, item, mean
+from Rattle.math.specs.Tables use Filled, over, table
 from Rattle.metrics.specs use tally
-from RattleGenerated.Prelude use length, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌
-from RattleIeee.Arithmetic use div, mul
-from RattleIeee.Float use binary64
-from std.List use map
+from RattleGenerated.Prelude use cond, length, ltb, ℕ, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, mul
+from RattleIeee.Float use Float, binary64
+from std.List use List, map
 
 abbrev pub above {𝓁} : given.above-given {𝓁, _}
 above = record {
@@ -27,6 +29,115 @@ abbrev pub impl-Transformer-for-VarianceThreshold-fit {𝓁} : given.impl-Transf
 impl-Transformer-for-VarianceThreshold-fit = record {
   loop-col = λ now. let one = specs.spread_of now.self.now.limit in now.spreads ++ map one now.col-iterator ≡ map one now.cols;
 }
+
+-- ---- All columns at once
+
+abbrev pub added_rise : (first row sums : List Float) → ℕ → Float
+added_rise first row sums j = add binary64 (item j sums) (specs.rise first row j)
+
+abbrev pub added_own : (first means row sums : List Float) → ℕ → Float
+added_own first means row sums j = fused (specs.off first means row j) (specs.off first means row j) (item j sums)
+
+abbrev pub added_both : (first means : List Float) → (aim : Float) → (row sums : List Float) → ℕ → Float
+added_both first means aim row sums j = fused (specs.off first means row j) aim (item j sums)
+
+abbrev pub added_miss : (first means slopes : List Float) → (aim : Float) → (row sums : List Float) → ℕ → Float
+added_miss first means slopes aim row sums j = fused (specs.miss first means slopes aim row j) (specs.miss first means slopes aim row j) (item j sums)
+
+-- The items of column j, of the targets, and of what a line leaves of them, by their row.
+abbrev pub at_row : (rows : List (List Float)) → Strip → (means : List Float) → (j i : ℕ) → Float
+at_row rows strip means j i = specs.off (specs.strip strip (specs.line 0 rows)) means (specs.strip strip (specs.line i rows)) j
+
+abbrev pub aim_at : (aims : List Float) → (j i : ℕ) → Float
+aim_at aims j i = item i aims
+
+abbrev pub miss_at : (rows : List (List Float)) → Strip → (means slopes aims : List Float) → (j i : ℕ) → Float
+miss_at rows strip means slopes aims j i =
+  specs.miss (specs.strip strip (specs.line 0 rows)) means slopes (item i aims) (specs.strip strip (specs.line i rows)) j
+
+abbrev pub add_rises {𝓁} : given.add_rises-given {𝓁, _}
+add_rises = record {
+  short = λ now. let old = now.args.sums.old in Filled (added_rise now.first.now now.row.now old) now.sums.old old now.j × (now.size ≡ length old);
+  short-measure = λ now. now.size - now.j;
+  long = λ now. let old = now.args.sums.old in Filled (added_rise now.first.now now.row.now old) now.sums.old old now.j × (now.size ≡ length old);
+  long-measure = λ now. now.size - now.j;
+}
+
+abbrev pub mean_rises {𝓁} : given.mean_rises-given {𝓁, _}
+mean_rises = record {
+  loop-row = λ now.
+    specs.add_rows (specs.strip now.strip) now.first.now now.sums now.row-iterator ≡ specs.add_rows (specs.strip now.strip) now.first.now (specs.zeros now.width) now.rows.now;
+}
+
+abbrev pub add_products {𝓁} : given.add_products-given {𝓁, _}
+add_products = record {
+  short = λ now. let own = now.args.own.old in let both = now.args.both.old in
+    Filled (added_own now.first.now now.means.now now.row.now own) now.own.old own now.j × (now.size ≡ length own)
+    × (length both ≡ length own → Filled (added_both now.first.now now.means.now now.aim now.row.now both) now.both.old both now.j);
+  short-measure = λ now. now.size - now.j;
+  long = λ now. let own = now.args.own.old in let both = now.args.both.old in
+    Filled (added_own now.first.now now.means.now now.row.now own) now.own.old own now.j × (now.size ≡ length own)
+    × (length now.both.old ≡ length both)
+    × (length both ≡ length own → Filled (added_both now.first.now now.means.now now.aim now.row.now both) now.both.old both now.j);
+  long-measure = λ now. now.size - now.j;
+}
+
+abbrev pub add_misses {𝓁} : given.add_misses-given {𝓁, _}
+add_misses = record {
+  short = λ now. let old = now.args.sums.old in
+    Filled (added_miss now.first.now now.means.now now.slopes.now now.aim now.row.now old) now.sums.old old now.j × (now.size ≡ length old);
+  short-measure = λ now. now.size - now.j;
+  long = λ now. let old = now.args.sums.old in
+    Filled (added_miss now.first.now now.means.now now.slopes.now now.aim now.row.now old) now.sums.old old now.j × (now.size ≡ length old);
+  long-measure = λ now. now.size - now.j;
+}
+
+abbrev pub eight_lines {𝓁} : given.eight_lines-given {𝓁, _}
+eight_lines = record {
+  loop-r = λ now. now.out ++ over (λ _. specs.zeros now.width) now.r (8 - now.r) ≡ table (λ _. specs.zeros now.width) 8;
+  loop-r-measure = λ now. 8 - now.r;
+}
+
+abbrev pub eight_together {𝓁} : given.eight_together-given {𝓁, _}
+eight_together = record {
+  loop-j = λ now. let one = specs.together now.sums.now in now.out ++ over one now.j (now.width - now.j) ≡ table one now.width;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+abbrev pub column_products {𝓁} : given.column_products-given {𝓁, _}
+column_products = record {
+  eights = λ now. let xs = at_row now.rows.now now.strip now.means.now in
+    Laned xs xs now.width now.i now.owns × Laned xs (aim_at now.aims.now) now.width now.i now.boths × (now.i ≤ now.whole);
+  eights-measure = λ now. now.whole - now.i;
+  rest = λ now. let xs = at_row now.rows.now now.strip now.means.now in let n = length now.rows.now in
+    (now.own ≡ table (λ j. so_far (xs j) (xs j) (n / 8) (now.i - n / 8 * 8)) now.width)
+    × (now.both ≡ table (λ j. so_far (xs j) (aim_at now.aims.now j) (n / 8) (now.i - n / 8 * 8)) now.width)
+    × (n / 8 * 8 ≤ now.i) × (now.i ≤ n);
+  rest-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub column_misses {𝓁} : given.column_misses-given {𝓁, _}
+column_misses = record {
+  eights = λ now. let xs = miss_at now.rows.now now.strip now.means.now now.slopes.now now.aims.now in
+    Laned xs xs now.width now.i now.lines × (now.i ≤ now.whole);
+  eights-measure = λ now. now.whole - now.i;
+  rest = λ now. let xs = miss_at now.rows.now now.strip now.means.now now.slopes.now now.aims.now in let n = length now.rows.now in
+    (now.sums ≡ table (λ j. so_far (xs j) (xs j) (n / 8) (now.i - n / 8 * 8)) now.width) × (n / 8 * 8 ≤ now.i) × (now.i ≤ n);
+  rest-measure = λ now. length now.rows - now.i;
+}
+
+abbrev pub strip_ratios {𝓁} : given.strip_ratios-given {𝓁, _}
+strip_ratios = record {
+  loop-j = λ now. let one = specs.ratio_at now.slopes now.both now.misses now.free in now.out ++ over one now.j (now.width - now.j) ≡ table one now.width;
+  loop-j-measure = λ now. now.width - now.j;
+}
+
+-- The strip is split between the threads, so it is the threads that get fewer.
+abbrev pub all_ratios-size {𝓁} : given.all_ratios-size-type {𝓁}
+all_ratios-size _ _ _ threads = 2 * threads + 1
+
+abbrev pub all_ratios-closure-2-FnOnce-call_once-size {𝓁} : given.all_ratios-closure-2-FnOnce-call_once-size-type {𝓁}
+all_ratios-closure-2-FnOnce-call_once-size _ it _ = 2 * it.others + 2
 
 abbrev pub class_sums {𝓁} : given.class_sums-given {𝓁, _}
 class_sums = record {

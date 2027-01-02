@@ -1,0 +1,560 @@
+//! The training of a neural network: rounds through the rows in batches, with a step down the slope for each batch.
+//!
+//! All that is random follows from one `Random`, in scikit-learn's order: the first weights, which rows are held out, and each round's
+//! order of the rows. So the same seed gives scikit-learn's weights, up to rounding.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Arithmetic use add };
+ghost { from RattleIeee.Float use Float, binary64 };
+ghost { from std.List use List, map };
+
+use algebra::columns;
+use bends::{Activation, Pair, all_joined, joined};
+use flattening::{packed, unpacked};
+use layers::{answers, blank, copied_layers, first_layers, layers_finite, squares};
+use math::{F, argmax, count, exp, ln, mean, sum};
+use minimizing::{Hill, Lbfgs, minimized};
+use parallel::Job;
+use passes::{Layer, Output, Shrunk, sweep};
+use random::Random;
+use splits::gathered;
+use steps::{Adam, Descent, Moving, adam, descent, layers_joined};
+use weighed_scores::{accuracy_score, r2_score};
+
+/// How the length of the steps of gradient descent changes, `learning_rate` in scikit-learn.
+#[derive(Clone, Copy)]
+pub enum Schedule {
+    Constant,
+    /// The first rate over a power of the number of rows seen so far, `invscaling` in scikit-learn.
+    Falling(F),
+    /// A fifth of the rate, whenever a run would stop. It stops once the rate is at 0.000001 or below.
+    Adaptive,
+}
+
+/// How to go down the slope.
+#[derive(Clone, Copy)]
+pub enum Solver {
+    Adam(Adam),
+    /// Stochastic gradient descent with this rate at first.
+    Descent(Descent, F, Schedule),
+    /// L-BFGS, which looks at all rows for each step and takes far fewer of them. It is the best one for up to a few thousand rows, and
+    /// takes no batches. The run is done once no slope is greater than the plan's `tolerance`.
+    Lbfgs(Lbfgs),
+}
+
+/// All settings of a run but its random numbers.
+#[derive(Clone, Copy)]
+pub struct Plan {
+    pub act: Activation,
+    pub output: Output,
+    pub solver: Solver,
+    /// How strongly large weights are held down.
+    pub alpha: F,
+    /// How many rows go into a step. 0 counts as 1.
+    pub batch: usize,
+    /// How many rounds there are at most.
+    pub rounds: usize,
+    /// By how much a round has to be better than the best one so far.
+    pub tolerance: F,
+    /// How many rounds in a row may be no better.
+    pub patience: usize,
+    /// Whether each round takes the rows in a new random order.
+    pub shuffle: bool,
+    /// How many threads share the work of a step at most. Only L-BFGS uses more than one: a batch is too small to share.
+    pub threads: usize,
+}
+
+/// Some rows. The matrices hold a line for each column.
+#[derive(Drop)]
+pub struct Rows {
+    pub units: Vec<Vec<F>>,
+    pub goals: Vec<Vec<F>>,
+    pub shares: Vec<F>,
+}
+
+fn gathered_lines(lines: &[Vec<F>], places: &[usize]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.taken places.now) lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(gathered(line, places));
+    }
+    out
+}
+
+/// The rows at some places, in their order.
+pub fn chosen(rows: &Rows, places: &[usize]) -> Rows
+    ensures { result ≡ specs.chosen places.now rows.now }
+{
+    Rows {
+        units: gathered_lines(&rows.units, places),
+        goals: gathered_lines(&rows.goals, places),
+        shares: gathered(&rows.shares, places),
+    }
+}
+
+/// The mean loss of a batch, with the part for large weights.
+fn batch_loss(plan: &Plan, loss: F, total: F, outs: usize, layers: &[Layer]) -> F
+    ensures { result ≡ specs.batch_loss plan.now loss total outs layers.now }
+{
+    let own = match plan.output {
+        Output::Numbers => loss / total / count(outs),
+        _ => loss / total,
+    };
+    own + F::new(0.5) * plan.alpha * squares(layers) / total
+}
+
+/// Where a round is: the network, and the sum of the losses of the rows so far.
+#[derive(Drop)]
+pub struct Tally {
+    pub now: Moving,
+    pub loss: F,
+}
+
+/// One step, by the rows at some places. If they have no weight at all, nothing happens.
+fn batch(plan: &Plan, rate: F, rows: &Rows, places: &[usize], tally: Tally) -> Tally
+    ensures { result ≡ specs.batch plan.now rate rows.now places.now tally }
+{
+    let some = chosen(rows, places);
+    let total = sum(&some.shares);
+    if total == 0.0 {
+        return tally;
+    }
+    let Tally { now, loss } = tally;
+    let swept = sweep(plan.act, plan.output, plan.alpha, total, &some.goals, &some.shares, &now.layers, &some.units);
+    let own = batch_loss(plan, swept.loss, total, some.goals.len(), &now.layers);
+    let now = match plan.solver {
+        Solver::Adam(by) => adam(by, now, &swept.slopes),
+        Solver::Descent(by, _, _) => descent(by, rate, now, &swept.slopes),
+        Solver::Lbfgs(_) => now,
+    };
+    Tally { now, loss: loss + own * count(places.len()) }
+}
+
+/// A step for each batch of the rows in this order.
+pub fn batches(plan: &Plan, rate: F, rows: &Rows, order: &[usize], now: Moving) -> Tally
+    ensures { result ≡ specs.batches plan.now rate rows.now order.now now }
+{
+    let size = if plan.batch == 0 { 1 } else { plan.batch };
+    let mut tally = Tally { now, loss: 0.0 };
+    let mut rest = order;
+    let mut left = order.len().div_ceil(size);
+    while 0 < left {
+        let (some, later) = rest.split_at(if size < rest.len() { size } else { rest.len() });
+        tally = batch(plan, rate, rows, some, tally);
+        rest = later;
+        left -= 1;
+    }
+    tally
+}
+
+/// Which class each row's answers stand for.
+pub fn guesses(output: Output, lines: &[Vec<F>], size: usize) -> Vec<usize>
+    ensures { result ≡ map (specs.guess output) (specs.columns lines.now size) }
+{
+    let rows = columns(lines, size);
+    let mut out = Vec::with_capacity(rows.len());
+    for row in &rows {
+        out.push(guess(output, row));
+    }
+    out
+}
+
+/// The class that a row's answers stand for: the one with the greatest chance, or whether the only chance is above a half.
+pub fn guess(output: Output, chances: &[F]) -> usize
+    ensures { result ≡ specs.guess output chances.now }
+{
+    match output {
+        Output::Chance => if F::new(0.5) < math::item(chances, 0) { 1 } else { 0 },
+        _ => argmax(chances),
+    }
+}
+
+/// How good the network is on some rows: the share of right classes, or the mean coefficient of determination.
+pub fn worth(plan: &Plan, layers: &[Layer], rows: &Rows) -> F
+    ensures { result ≡ specs.worth plan.now layers.now rows.now }
+{
+    let size = rows.shares.len();
+    let found = answers(plan.act, plan.output, layers, &rows.units, size);
+    match plan.output {
+        Output::Numbers => mean(&all_r2(&rows.goals, &found, &rows.shares)),
+        _ => accuracy_score(&guesses(plan.output, &rows.goals, size), &guesses(plan.output, &found, size), &rows.shares),
+    }
+}
+
+fn all_r2(goals: &[Vec<F>], found: &[Vec<F>], shares: &[F]) -> Vec<F>
+    ensures { result ≡ specs.all_r2 goals.now found.now shares.now }
+{
+    let mut out = Vec::with_capacity(goals.len());
+    let mut i = 0;
+    while i < goals.len() {
+        out.push(r2_score(algebra::line(goals, i), algebra::line(found, i), shares));
+        i += 1;
+    }
+    out
+}
+
+/// Whether to go on.
+#[derive(Clone, Copy)]
+pub struct Watch {
+    /// The best loss or score so far.
+    pub best: F,
+    /// How many more rounds in a row may be no better.
+    pub left: usize,
+    pub rate: F,
+    pub stopped: bool,
+}
+
+/// What follows from a round that was good enough or not.
+fn watched(plan: &Plan, best: F, is_stale: bool, before: Watch) -> Watch
+    ensures { result ≡ specs.watched plan.now best is_stale before }
+{
+    if !is_stale {
+        return Watch { best, left: plan.patience, rate: before.rate, stopped: false };
+    }
+    if 0 < before.left {
+        return Watch { best, left: before.left - 1, rate: before.rate, stopped: false };
+    }
+    if is_adaptive(plan.solver) & (F::new(0.000001) < before.rate) {
+        return Watch { best, left: plan.patience, rate: before.rate / F::new(5.0), stopped: false };
+    }
+    Watch { best, left: 0, rate: before.rate, stopped: true }
+}
+
+fn is_adaptive(solver: Solver) -> bool
+    ensures { result ≡ specs.is_adaptive solver }
+{
+    match solver {
+        Solver::Descent(_, _, Schedule::Adaptive) => true,
+        _ => false,
+    }
+}
+
+/// The rate after so many rounds, each of `size` rows.
+fn scheduled(solver: Solver, rate: F, rounds: usize, size: usize) -> F
+    ensures { result ≡ specs.scheduled solver rate rounds size }
+{
+    match solver {
+        Solver::Descent(_, first, Schedule::Falling(power)) => first / exp(power * ln(count(rounds) * count(size) + F::new(1.0))),
+        _ => rate,
+    }
+}
+
+/// A run after some rounds.
+#[derive(Drop)]
+pub struct Run {
+    pub now: Moving,
+    /// The network with the best score on the rows held out, if there are any.
+    pub best: Vec<Layer>,
+    pub random: Random,
+    pub order: Vec<usize>,
+    /// The mean loss of each round.
+    pub losses: Vec<F>,
+    /// The score after each round on the rows held out.
+    pub scores: Vec<F>,
+    pub watch: Watch,
+}
+
+/// One more round.
+fn round(plan: &Plan, rows: &Rows, held: &Rows, run: Run) -> Run
+    ensures { result ≡ specs.round plan.now rows.now held.now run }
+{
+    let Run { now, best, random, order, losses, scores, watch } = run;
+    let mut random = random;
+    let mut losses = losses;
+    let mut scores = scores;
+    let size = order.len();
+    let order = if plan.shuffle { gathered(&order, &random.order(size)) } else { order };
+    let Tally { now, loss } = batches(plan, watch.rate, rows, &order, now);
+    let loss = loss / count(size);
+    losses.push(loss);
+    let rate = scheduled(plan.solver, watch.rate, losses.len(), size);
+    let watch = Watch { best: watch.best, left: watch.left, rate, stopped: watch.stopped };
+    if held.shares.len() == 0 {
+        let lowest = if loss < watch.best { loss } else { watch.best };
+        let watch = watched(plan, lowest, watch.best - plan.tolerance < loss, watch);
+        return Run { now, best, random, order, losses, scores, watch };
+    }
+    let score = worth(plan, &now.layers, held);
+    scores.push(score);
+    let is_stale = score < watch.best + plan.tolerance;
+    if watch.best < score {
+        let best = copied_layers(&now.layers);
+        return Run { now, best, random, order, losses, scores, watch: watched(plan, score, is_stale, watch) };
+    }
+    Run { now, best, random, order, losses, scores, watch: watched(plan, watch.best, is_stale, watch) }
+}
+
+fn rounds(plan: &Plan, rows: &Rows, held: &Rows, run: Run) -> Run
+    ensures { result ≡ specs.rounds plan.now rows.now held.now plan.now.rounds run }
+{
+    let mut run = run;
+    let mut left = plan.rounds;
+    while 0 < left {
+        if run.watch.stopped {
+            return run;
+        }
+        run = round(plan, rows, held, run);
+        left -= 1;
+    }
+    run
+}
+
+/// A trained network, and how its training went.
+#[derive(Drop)]
+pub struct Trained {
+    pub layers: Vec<Layer>,
+    /// The mean loss of each round, so there are as many as there were rounds.
+    pub losses: Vec<F>,
+    /// The score after each round on the rows held out, if there are any.
+    pub scores: Vec<F>,
+    /// Whether the last rounds got no better. Or else there were just no more rounds, and a longer run may be better.
+    pub converged: bool,
+}
+
+fn start(plan: &Plan, layers: Vec<Layer>, random: Random, size: usize, is_held: bool) -> Run
+    ensures { result ≡ specs.start plan.now layers random size is_held }
+{
+    let rate = match plan.solver {
+        Solver::Adam(by) => by.rate,
+        Solver::Descent(_, rate, _) => rate,
+        Solver::Lbfgs(_) => F::new(0.0),
+    };
+    Run {
+        best: copied_layers(&layers),
+        now: Moving { first: blank(&layers), second: blank(&layers), layers, power_1: 1.0, power_2: 1.0 },
+        random,
+        order: splits::range(0, size),
+        losses: Vec::new(),
+        scores: Vec::new(),
+        watch: Watch { best: if is_held { F::new(f64::NEG_INFINITY) } else { F::new(f64::INFINITY) }, left: plan.patience, rate, stopped: false },
+    }
+}
+
+fn ended(run: Run, is_held: bool) -> Trained
+    ensures { result ≡ specs.ended run is_held }
+{
+    let Run { now, best, losses, scores, watch, .. } = run;
+    Trained { layers: if is_held { best } else { now.layers }, losses, scores, converged: watch.stopped }
+}
+
+fn has_zero(sizes: &[usize]) -> bool
+    ensures { result ≡ specs.has_zero sizes.now }
+{
+    for &size in sizes {
+        if size == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// The rounds with `held` random rows held out to judge them.
+fn watched_run(plan: &Plan, rows: &Rows, held: usize, layers: Vec<Layer>, random: Random) -> Run
+    ensures { result ≡ specs.watched_run plan.now rows.now held layers random }
+{
+    let mut random = random;
+    let order = random.order(rows.shares.len());
+    let (out, own) = order.split_at(if held < order.len() { held } else { order.len() });
+    let some = chosen(rows, own);
+    rounds(plan, &some, &chosen(rows, out), start(plan, layers, random, own.len(), true))
+}
+
+/// How many rows go through a network at once where a step looks at all rows. That much stays in a processor's cache.
+const BLOCK: usize = 256;
+
+/// The rows in blocks of 256.
+fn blocks(rows: &Rows) -> Vec<Rows>
+    ensures { result ≡ specs.blocks rows.now }
+{
+    let order = splits::range(0, rows.shares.len());
+    let mut left = order.len().div_ceil(BLOCK);
+    let mut rest: &[usize] = &order;
+    let mut out = Vec::with_capacity(left);
+    while 0 < left {
+        let (some, later) = rest.split_at(if BLOCK < rest.len() { BLOCK } else { rest.len() });
+        out.push(chosen(rows, some));
+        rest = later;
+        left -= 1;
+    }
+    out
+}
+
+/// The sum of the losses of some rows, and that of the slopes. Large weights don't count yet.
+#[derive(Drop)]
+pub struct Part {
+    pub loss: F,
+    pub slopes: Vec<Layer>,
+}
+
+fn part(plan: &Plan, layers: &[Layer], rows: &Rows) -> Part
+    ensures { result ≡ specs.part plan.now layers.now rows.now }
+{
+    let swept = sweep(plan.act, plan.output, 0.0, 1.0, &rows.goals, &rows.shares, layers, &rows.units);
+    Part { loss: swept.loss, slopes: swept.slopes }
+}
+
+#[derive(Drop)]
+struct Parts<'a> {
+    plan: &'a Plan,
+    layers: &'a [Layer],
+    blocks: &'a [Rows],
+}
+
+impl Job for Parts<'_> {
+    type Out = Part;
+
+    ghost made = { λ it i. specs.part_at it.plan.now it.layers.now it.blocks.now i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Part {
+        if i < self.blocks.len() { part(self.plan, self.layers, &self.blocks[i]) } else { Part { loss: 0.0, slopes: Vec::new() } }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Plus;
+
+impl Pair for Plus {
+    ghost of = { λ self x y. add binary64 x y };
+
+    fn of(&self, x: F, y: F) -> F {
+        x + y
+    }
+}
+
+/// The sums over all parts, from the first to the last.
+fn all_parts(layers: &[Layer], parts: &[Part]) -> Part
+    ensures { result ≡ specs.all_parts layers.now parts.now }
+{
+    let mut loss: F = 0.0;
+    let mut slopes = blank(layers);
+    for one in parts {
+        loss = loss + one.loss;
+        slopes = layers_joined(&Plus, slopes, &one.slopes);
+    }
+    Part { loss, slopes }
+}
+
+/// The slopes of the mean loss, with the part for large weights, from the sums over all rows.
+fn mean_slopes(alpha: F, total: F, sums: Vec<Layer>, layers: &[Layer]) -> Vec<Layer>
+    ensures { result ≡ specs.mean_slopes alpha total sums layers.now }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    let mut rest = layers;
+    for sum in sums {
+        let Some((layer, later)) = rest.split_first() else {
+            return out;
+        };
+        let Layer { weights, bases } = sum;
+        out.push(Layer { weights: all_joined(&Shrunk { alpha, total }, weights, &layer.weights), bases: joined(&Shrunk { alpha: 0.0, total }, bases, &[]) });
+        rest = later;
+    }
+    out
+}
+
+/// The last of some numbers, or 0.
+fn last_of(sizes: &[usize]) -> usize
+    ensures { result ≡ specs.last_of 0 sizes.now }
+{
+    let mut last = 0;
+    for &size in sizes {
+        last = size;
+    }
+    last
+}
+
+/// The mean loss of all rows, as a function of all weights.
+#[derive(Drop)]
+struct Whole<'a> {
+    plan: &'a Plan,
+    blocks: &'a [Rows],
+    /// How many numbers come into the network, and how many units each layer has.
+    width: usize,
+    sizes: &'a [usize],
+    /// The sum of the rows' weights.
+    total: F,
+    threads: usize,
+}
+
+impl<'a> Hill for Whole<'a> {
+    ghost height = { λ self place. (specs.whole self.plan.now self.blocks.now self.width self.sizes.now self.total place).0 };
+    ghost slopes = { λ self place. (specs.whole self.plan.now self.blocks.now self.width self.sizes.now self.total place).1 };
+
+    fn at(&self, place: &[F]) -> (F, Vec<F>)
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (plan, sizes) = (self.plan, self.sizes);
+        let layers = unpacked(place, self.width, sizes);
+        let parts = parallel::run(&Parts { plan, layers: &layers, blocks: self.blocks }, self.blocks.len(), self.threads);
+        let Part { loss, slopes } = all_parts(&layers, &parts);
+        (batch_loss(plan, loss, self.total, last_of(sizes), &layers), packed(&mean_slopes(plan.alpha, self.total, slopes, &layers)))
+    }
+}
+
+/// A trained network, or none if its weights aren't all finite.
+fn if_finite(trained: Trained) -> Option<Trained>
+    ensures { result ≡ specs.if_finite trained }
+{
+    if layers_finite(&trained.layers) { Some(trained) } else { None }
+}
+
+/// A run of L-BFGS on all rows. There is none if the loss isn't finite even at the start, which says that the rows aren't either.
+fn whole_run(plan: &Plan, by: Lbfgs, rows: &Rows, sizes: &[usize], layers: &[Layer]) -> Option<Trained>
+    ensures { result ≡ specs.whole_run plan.now by rows.now sizes.now layers.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let blocks = blocks(rows);
+    // Fewer blocks than this take less time than starting the threads for them.
+    let threads = if blocks.len() < 16 { 1 } else { plan.threads };
+    let hill = Whole { plan, blocks: &blocks, width: rows.units.len(), sizes, total: sum(&rows.shares), threads };
+    let walk = minimized(&hill, by, plan.tolerance, plan.rounds, packed(layers));
+    if !((F::new(f64::NEG_INFINITY) < walk.spot.height) & (walk.spot.height < F::new(f64::INFINITY))) {
+        return None;
+    }
+    if_finite(Trained { layers: unpacked(&walk.spot.place, rows.units.len(), sizes), losses: walk.heights, scores: Vec::new(), converged: walk.converged })
+}
+
+/// A run by batches, with `held` rows held out.
+fn run_of(plan: &Plan, rows: &Rows, held: usize, layers: Vec<Layer>, random: Random) -> Trained
+    ensures { result ≡ specs.run_of plan.now rows.now held layers random }
+{
+    if held == 0 {
+        return ended(rounds(plan, rows, &chosen(rows, &[]), start(plan, layers, random, rows.shares.len(), false)), false);
+    }
+    ended(watched_run(plan, rows, held, layers, random), true)
+}
+
+fn from_start(plan: &Plan, sizes: &[usize], rows: &Rows, held: usize, layers: Vec<Layer>, random: Random) -> Option<Trained>
+    ensures { result ≡ specs.from_start plan.now sizes.now rows.now held layers random }
+    total_if { 2 < this-call.lock_limit }
+{
+    match plan.solver {
+        Solver::Lbfgs(by) => whole_run(plan, by, rows, sizes, &layers),
+        _ => if_finite(run_of(plan, rows, held, layers, random)),
+    }
+}
+
+/// Trains a network with hidden layers of these sizes. Of `held` rows, 1 or more, the score is watched instead of the loss, and none of them
+/// is learned from. L-BFGS holds none out.
+///
+/// There is none if a layer has no units, no row is left to learn from, just one is held out, or the weights end up not finite.
+pub fn trained(plan: &Plan, hidden: &[usize], rows: &Rows, held: usize, seed: u32) -> Option<Trained>
+    ensures { result ≡ specs.trained plan.now hidden.now rows.now held seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    let size = rows.shares.len();
+    let mut sizes = Vec::with_capacity(hidden.len());
+    for &units in hidden {
+        sizes.push(units);
+    }
+    sizes.push(rows.goals.len());
+    if has_zero(&sizes) | (size <= held) | (held == 1) {
+        return None;
+    }
+    let mut random = Random::new(seed);
+    let layers = first_layers(plan.act, rows.units.len(), &sizes, &mut random);
+    from_start(plan, &sizes, rows, held, layers, random)
+}

@@ -1,0 +1,211 @@
+//! Finds the best penalty of a ridge regression, as `RidgeCV` does.
+//!
+//! Each row is foretold by the model that learns from all others. That doesn't take a fit for each row: what a row misses by in
+//! the fit on all rows tells it, together with how much the row pulls that fit towards itself.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { from std.Option use none };
+ghost { from std.Bool use cond };
+ghost { use Rattle.linear.specs as of_linear };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::copied;
+use estimators::{Regression, Ridge};
+use linear::{Weighed, constant, evenly, shift_into, square_system, weighed};
+use math::{F, dot, item, mean};
+use model::{Estimator, Predictor, Weighted};
+use parallel::Rowwise;
+use triangles::{down, fronts, lower_split};
+use tuning::best_of;
+use weighing::usable;
+
+/// The rows with the centers taken from them.
+fn centered(rows: &[Vec<F>], centers: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map (of_linear.shifted centers.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(shifted(row, centers));
+    }
+    out
+}
+
+fn shifted(row: &[F], centers: &[F]) -> Vec<F>
+    ensures { result ≡ of_linear.shifted centers.now row.now }
+{
+    let mut out = constant(0.0, centers.len());
+    shift_into(&mut out, centers, row);
+    out
+}
+
+/// For each solution that belongs to a row, how much the row pulls the fit, and what the fit says for it.
+fn measured(solutions: &[Vec<F>], front: &[F]) -> Vec<(F, F)>
+    ensures { result ≡ map (specs.measure front.now) solutions.now }
+{
+    let mut out = Vec::with_capacity(solutions.len());
+    for some in solutions {
+        out.push((dot(some, some), dot(some, front)));
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Pulling<'a> {
+    lower: &'a [Vec<F>],
+    front: &'a [F],
+    centers: &'a [F],
+}
+
+impl Rowwise for Pulling<'_> {
+    type Out = (F, F);
+
+    ghost answered = { λ it. specs.pull it.lower.now it.front.now it.centers.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<(F, F)> {
+        measured(&fronts(self.lower, &centered(rows, self.centers)), self.front)
+    }
+}
+
+/// The square of what the model misses a row by that learns from all other rows, as often as the row counts.
+fn loss(target: F, share: F, total: F, known: (F, F)) -> F
+    ensures { result ≡ specs.loss target share total known }
+{
+    let (pull, guess) = known;
+    let miss = (target - guess) / (F::new(1.0) - share * (F::new(1.0) / total + pull));
+    share * (miss * miss)
+}
+
+/// `loss` for each row.
+fn losses(targets: &[F], by: &Weighed, known: &[(F, F)]) -> Vec<F>
+    ensures { result ≡ specs.losses_from targets.now by.now 0 known.now }
+{
+    let mut out = Vec::with_capacity(known.len());
+    let mut i = 0;
+    for &some in known {
+        out.push(loss(item(targets, i) - by.height, item(&by.shares, i), by.total, some));
+        i += 1;
+    }
+    out
+}
+
+/// The mean loss with a penalty, or a NaN if the penalty isn't a finite number from 0 on, or if the equations have no single
+/// solution.
+fn error_at(rows: &[Vec<F>], targets: &[F], by: &Weighed, square: &[Vec<F>], slopes: &[F], alpha: F, threads: usize) -> F
+    ensures { result ≡ specs.error_at rows.now targets.now by.now square.now slopes.now alpha }
+    total_if { 2 < this-call.lock_limit }
+{
+    if !(F::new(0.0) <= alpha && alpha < F::new(f64::INFINITY)) {
+        return F::new(f64::NAN);
+    }
+    match lower_split(square, alpha, threads) {
+        None => F::new(f64::NAN),
+        Some(lower) => {
+            let front = down(&lower, slopes);
+            let known = parallel::each(&Pulling { lower: &lower, front: &front, centers: &by.centers }, rows, threads);
+            mean(&losses(targets, by, &known))
+        }
+    }
+}
+
+/// The mean loss with each penalty.
+fn errors(rows: &[Vec<F>], targets: &[F], by: &Weighed, alphas: &[F], threads: usize) -> Vec<F>
+    ensures { result ≡ specs.errors rows.now targets.now by.now alphas.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (slopes, square, _) = square_system(rows, targets, by, F::new(0.0), F::new(0.0), threads);
+    let mut out = Vec::with_capacity(alphas.len());
+    for &alpha in alphas {
+        out.push(error_at(rows, targets, by, &square, &slopes, alpha, threads));
+    }
+    out
+}
+
+/// `RidgeCV`: a ridge regression that finds its penalty among some by itself.
+#[derive(Drop)]
+pub struct RidgeSearch {
+    /// The penalties to compare (`alphas`).
+    pub alphas: Vec<F>,
+    /// How flat the final fit's slope has to be, as for `Ridge`.
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// The fit with the best penalty.
+#[derive(Drop)]
+pub struct BestRidge {
+    pub model: Regression,
+    /// The penalty (`alpha_`).
+    pub alpha: F,
+    /// For each penalty, the mean square of what a row is missed by that the model hasn't seen. The least of them is
+    /// `-best_score_`. It is a NaN if there is no such model.
+    pub errors: Vec<F>,
+}
+
+impl RidgeSearch {
+    /// The best penalty, and the mean loss with each.
+    fn best(&self, rows: &[Vec<F>], targets: &[F], by: &Weighed) -> Option<(F, Vec<F>)>
+        ensures { result ≡ specs.best self.now rows.now targets.now by.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let errors = errors(rows, targets, by, &self.alphas, self.threads);
+        let at = best_of(&errors, true);
+        if errors.is_empty() || item(&errors, at).is_nan() {
+            return None;
+        }
+        Some((item(&self.alphas, at), errors))
+    }
+}
+
+impl Estimator for RidgeSearch {
+    type Item = F;
+    type Target = F;
+    type Model = BestRidge;
+
+    ghost learned = { λ it rows targets width. specs.searched it rows targets (of_linear.evenly rows targets width) };
+
+    /// It is `None` if there are no rows, if not each has a target, or if no penalty gives a good model.
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<BestRidge>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.len() != targets.len() || rows.is_empty() {
+            return None;
+        }
+        let (alpha, errors) = self.best(rows, targets, &evenly(rows, targets, width))?;
+        let model = (Ridge { alpha, tolerance: self.tolerance, threads: self.threads }).fit(rows, targets, width)?;
+        Some(BestRidge { model, alpha, errors })
+    }
+}
+
+impl Weighted for RidgeSearch {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets)) (specs.searched it rows targets (of_linear.weighed rows targets weights width)) none
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<BestRidge>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) || rows.len() != targets.len() || rows.is_empty() {
+            return None;
+        }
+        let (alpha, errors) = self.best(rows, targets, &weighed(rows, targets, copied(weights), width))?;
+        let model = (Ridge { alpha, tolerance: self.tolerance, threads: self.threads }).fit_weighted(rows, targets, weights, width)?;
+        Some(BestRidge { model, alpha, errors })
+    }
+}
+
+impl Predictor for BestRidge {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. of_linear.prediction it.model.line.weights it.model.line.intercept row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        self.model.predict_all(rows)
+    }
+}

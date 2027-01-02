@@ -1,0 +1,213 @@
+-- What a selection leaves in the middle, and which numbers of the sorted list these are.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use inserted, key_at, of_key, sorted
+from Rattle.math.specs use item
+from Rattle.math.specs.Tables use over
+from RattleIeee.Float use Float
+from native.Bool use leb, ltb
+from native.List use get_elem?, length, length-append
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub greater : ℕ → ℕ → ℕ
+greater x y = cond (ltb x y) y x
+
+-- The greatest number, or `most` if there is none above it.
+abbrev pub greatest_key : (most : ℕ) → List ℕ → ℕ
+greatest_key most [] = most
+greatest_key most (x ∷ xs) = greatest_key (greater most x) xs
+
+abbrev pub AtMost : ℕ → List ℕ → Type 0
+AtMost m [] = Unit
+AtMost m (x ∷ xs) = (x ≤ m) × AtMost m xs
+
+abbrev pub AtLeast : ℕ → List ℕ → Type 0
+AtLeast m [] = Unit
+AtLeast m (x ∷ xs) = (m ≤ x) × AtLeast m xs
+
+pub at_most_all : (m : ℕ) (xs : List ℕ) → ((i x : ℕ) → get_elem? xs i ≡ some x → x ≤ m) → AtMost m xs
+at_most_all m [] _ = tt
+at_most_all m (x ∷ xs) each = (each 0 x refl, at_most_all m xs (λ i y at. each (suc i) y at))
+
+pub at_least_all : (m : ℕ) (xs : List ℕ) → ((i x : ℕ) → get_elem? xs i ≡ some x → m ≤ x) → AtLeast m xs
+at_least_all m [] _ = tt
+at_least_all m (x ∷ xs) each = (each 0 x refl, at_least_all m xs (λ i y at. each (suc i) y at))
+
+inserted_least : (m : ℕ) (xs : List ℕ) → AtLeast m xs → inserted m xs ≡ m ∷ xs
+inserted_least m [] _ = refl
+inserted_least m (x ∷ xs) (first, _) = grind only (first)
+
+least_inserted : (m x : ℕ) (xs : List ℕ) → m ≤ x → AtLeast m xs → AtLeast m (inserted x xs)
+least_inserted m x [] below _ = (below, tt)
+least_inserted m x (y ∷ xs) below (first, rest) =
+  either (leb x y) (x ∷ y ∷ xs) (y ∷ inserted x xs) (below, (first, rest)) (first, least_inserted m x xs below rest)
+  where
+    either : (t : _) (a b : List ℕ) → AtLeast m a → AtLeast m b → AtLeast m (cond t a b)
+    either true a b first _ = first
+    either false a b _ second = second
+
+least_sorted : (m : ℕ) (xs : List ℕ) → AtLeast m xs → AtLeast m (sorted xs)
+least_sorted m [] _ = tt
+least_sorted m (x ∷ xs) (first, rest) = least_inserted m x (sorted xs) first (least_sorted m xs rest)
+
+inserted_before : (x m : ℕ) (xs ys : List ℕ) → x ≤ m → inserted x (xs ++ m ∷ ys) ≡ inserted x xs ++ m ∷ ys
+inserted_before x m [] ys below = grind only (below)
+inserted_before x m (y ∷ xs) ys below = either (leb x y) (inserted_before x m xs ys below)
+  where
+    either : (t : _) → inserted x (xs ++ m ∷ ys) ≡ inserted x xs ++ m ∷ ys →
+      cond t (x ∷ y ∷ (xs ++ m ∷ ys)) (y ∷ inserted x (xs ++ m ∷ ys)) ≡ cond t (x ∷ y ∷ xs) (y ∷ inserted x xs) ++ m ∷ ys
+    either true _ = refl
+    either false same = ap (λ rest. y ∷ rest) same
+
+-- With nothing greater before a number and nothing less after it, both sides can be sorted for themselves.
+pub sorted_sides : (m : ℕ) (xs ys : List ℕ) → AtMost m xs → AtLeast m ys → sorted (xs ++ m ∷ ys) ≡ sorted xs ++ m ∷ sorted ys
+sorted_sides m [] ys _ above = inserted_least m (sorted ys) (least_sorted m ys above)
+sorted_sides m (x ∷ xs) ys (first, below) above = ap (inserted x) (sorted_sides m xs ys below above) ∙ inserted_before x m (sorted xs) (sorted ys) first
+
+length_inserted : (x : ℕ) (xs : List ℕ) → length (inserted x xs) ≡ suc (length xs)
+length_inserted x [] = refl
+length_inserted x (y ∷ xs) = either (leb x y) (length_inserted x xs)
+  where
+    either : (t : _) → length (inserted x xs) ≡ suc (length xs) → length (cond t (x ∷ y ∷ xs) (y ∷ inserted x xs)) ≡ suc (suc (length xs))
+    either true _ = refl
+    either false same = ap suc same
+
+pub length_sorted : (xs : List ℕ) → length (sorted xs) ≡ length xs
+length_sorted [] = refl
+length_sorted (x ∷ xs) = length_inserted x (sorted xs) ∙ ap suc (length_sorted xs)
+
+-- The number at the end, or `before` if there is none.
+abbrev pub last_of : (before : ℕ) → List ℕ → ℕ
+last_of before [] = before
+last_of before (x ∷ xs) = last_of x xs
+
+pub key_last : (x : ℕ) (xs : List ℕ) → key_at (length xs) (x ∷ xs) ≡ last_of x xs
+key_last x [] = refl
+key_last x (y ∷ xs) = key_last y xs
+
+pub key_front : (i : ℕ) (xs ys : List ℕ) → i < length xs → key_at i (xs ++ ys) ≡ key_at i xs
+key_front i [] ys inside = absurd omega
+key_front none (x ∷ xs) ys inside = refl
+key_front (suc i) (x ∷ xs) ys inside = key_front i xs ys omega
+
+pub key_back : (i : ℕ) (xs ys : List ℕ) → key_at (length xs + i) (xs ++ ys) ≡ key_at i ys
+key_back i [] ys = ap (λ n. key_at n ys) (let e : 0 + i ≡ i = omega in e)
+key_back i (x ∷ xs) ys = ap (λ n. key_at n (x ∷ (xs ++ ys))) (let e : suc (length xs) + i ≡ suc (length xs + i) = omega in e) ∙ key_back i xs ys
+
+greater_twice : (a b c : ℕ) → greater (greater a b) c ≡ greater a (greater b c)
+greater_twice a b c = grind
+
+greater_swap : (a b c : ℕ) → greater (greater a b) c ≡ greater (greater a c) b
+greater_swap a b c =
+  let cases : (b < c) ⊎ (b ≡ c) ⊎ (c < b) = omega in
+  elim cases [ inl _ ↦ grind | inr rest ↦ elim rest [ inl _ ↦ grind | inr _ ↦ grind ] ]
+
+greatest_greater : (a b : ℕ) (xs : List ℕ) → greatest_key (greater a b) xs ≡ greater (greatest_key a xs) b
+greatest_greater a b [] = refl
+greatest_greater a b (x ∷ xs) = ap (λ m. greatest_key m xs) (greater_swap a b x) ∙ greatest_greater (greater a x) b xs
+
+abbrev pub Steady : ℕ → List ℕ → Type 0
+Steady before [] = Unit
+Steady before (x ∷ xs) = (before ≤ x) × Steady x xs
+
+steady_inserted : (before x : ℕ) (xs : List ℕ) → before ≤ x → Steady before xs → Steady before (inserted x xs)
+steady_inserted before x [] below _ = (below, tt)
+steady_inserted before x (y ∷ xs) below (first, rest) =
+  let cases : (x ≤ y) ⊎ (y < x) = omega in
+  elim cases [
+    inl low ↦ subst (Steady before) (let e : x ∷ y ∷ xs ≡ inserted x (y ∷ xs) = grind only (low) in e) (below, (low, rest))
+  | inr high ↦ subst (Steady before) (let e : y ∷ inserted x xs ≡ inserted x (y ∷ xs) = grind only (high) in e) (first, steady_inserted y x xs omega rest)
+  ]
+
+steady_sorted : (xs : List ℕ) → Steady 0 (sorted xs)
+steady_sorted [] = tt
+steady_sorted (x ∷ xs) = steady_inserted 0 x (sorted xs) omega (steady_sorted xs)
+
+last_inserted : (before x : ℕ) (xs : List ℕ) → before ≤ x → Steady before xs → last_of before (inserted x xs) ≡ greater (last_of before xs) x
+last_inserted before x [] below _ = let cases : (before < x) ⊎ (before ≡ x) = omega in elim cases [ inl _ ↦ grind | inr _ ↦ grind ]
+last_inserted before x (y ∷ xs) below (first, rest) =
+  let cases : (x ≤ y) ⊎ (y < x) = omega in
+  elim cases [
+    inl low ↦ (let e : last_of before (inserted x (y ∷ xs)) ≡ last_of y xs = grind only (low) in e) ∙ sym (last_above y x xs low rest)
+  | inr high ↦ (let e : last_of before (inserted x (y ∷ xs)) ≡ last_of y (inserted x xs) = grind only (high) in e) ∙ last_inserted y x xs omega rest
+  ]
+  where
+    last_above : (y x : ℕ) (xs : List ℕ) → x ≤ y → Steady y xs → greater (last_of y xs) x ≡ last_of y xs
+    last_above y x [] low _ = grind only (low)
+    last_above y x (z ∷ xs) low (first, rest) = last_above z x xs omega rest
+
+-- The last of the sorted numbers is the greatest one.
+last_sorted : (xs : List ℕ) → last_of 0 (sorted xs) ≡ greatest_key 0 xs
+last_sorted [] = refl
+last_sorted (x ∷ xs) = last_inserted 0 x (sorted xs) omega (steady_sorted xs) ∙ ap (λ m. greater m x) (last_sorted xs) ∙ sym (greatest_greater 0 x xs)
+
+abbrev last_any : (a b : ℕ) (xs : List ℕ) → 0 < length xs → last_of a xs ≡ last_of b xs
+last_any a b [] there = absurd omega
+last_any a b (x ∷ xs) _ = refl
+
+greatest_from : (m : ℕ) (xs : List ℕ) → AtLeast m xs → 0 < length xs → greatest_key 0 xs ≡ greatest_key m xs
+greatest_from m [] _ there = absurd omega
+greatest_from m (x ∷ xs) (first, _) _ = ap (λ n. greatest_key n xs) (let cases : (m < x) ⊎ (m ≡ x) = omega in elim cases [ inl _ ↦ grind | inr _ ↦ grind ])
+
+-- The number just before the middle.
+pub low_is : (m : ℕ) (xs ys : List ℕ) → AtMost m xs → AtLeast m ys → 0 < length xs →
+  key_at (length xs - 1) (sorted (xs ++ m ∷ ys)) ≡ greatest_key 0 xs
+low_is m xs ys below above there =
+  let size : length (sorted xs) ≡ length xs = length_sorted xs in
+  ap (key_at (length xs - 1)) (sorted_sides m xs ys below above) ∙ key_front (length xs - 1) (sorted xs) (m ∷ sorted ys) (omega only (size, there))
+    ∙ ends (sorted xs) (omega only (size, there)) (sym size) ∙ last_sorted xs
+  where
+    ends : {size : ℕ} (zs : List ℕ) → 0 < length zs → size ≡ length zs → key_at (size - 1) zs ≡ last_of 0 zs
+    ends [] there _ = absurd omega
+    ends {size = size} (z ∷ zs) _ same = ap (λ n. key_at n (z ∷ zs)) (let e : size - 1 ≡ length zs = omega only (same) in e) ∙ key_last z zs
+
+-- The middle itself.
+pub high_is : (m : ℕ) (xs ys : List ℕ) → AtMost m xs → AtLeast m ys → key_at (length xs) (sorted (xs ++ m ∷ ys)) ≡ m
+high_is m xs ys below above =
+  ap (key_at (length xs)) (sorted_sides m xs ys below above)
+    ∙ ap (λ n. key_at n (sorted xs ++ m ∷ sorted ys)) (let size : length (sorted xs) ≡ length xs = length_sorted xs in let e : length xs ≡ length (sorted xs) + 0 = omega only (size) in e)
+    ∙ key_back 0 (sorted xs) (m ∷ sorted ys)
+
+-- The greatest of all.
+pub top_is : (m : ℕ) (xs ys : List ℕ) → AtMost m xs → AtLeast m ys → key_at (length xs + length ys) (sorted (xs ++ m ∷ ys)) ≡ greatest_key m ys
+top_is m xs ys below above =
+  ap (key_at (length xs + length ys)) (sorted_sides m xs ys below above)
+    ∙ (λ i. key_at (sym (length_sorted xs) i + sym (length_sorted ys) i) (sorted xs ++ m ∷ sorted ys))
+    ∙ key_back (length (sorted ys)) (sorted xs) (m ∷ sorted ys) ∙ key_last m (sorted ys) ∙ last ys above
+  where
+    last : (ys : List ℕ) → AtLeast m ys → last_of m (sorted ys) ≡ greatest_key m ys
+    last [] _ = refl
+    last (y ∷ ys) above =
+      last_any m 0 (sorted (y ∷ ys)) (let size : length (sorted (y ∷ ys)) ≡ length (y ∷ ys) = length_sorted (y ∷ ys) in omega only (size))
+        ∙ last_sorted (y ∷ ys) ∙ greatest_from m (y ∷ ys) above omega
+
+-- What a selection of the number in the middle leaves.
+pub all_middles : (keys below above : List ℕ) (m : ℕ) → sorted keys ≡ sorted (below ++ m ∷ above) → length below ≡ length keys / 2 → AtMost m below → AtLeast m above →
+  ((0 < length below) → greatest_key 0 below ≡ key_at (length keys / 2 - 1) (sorted keys)) × ((length below ≡ 0) → m ≡ key_at (length keys / 2 - 1) (sorted keys))
+    × (m ≡ key_at (length keys / 2) (sorted keys)) × (greatest_key m above ≡ key_at (length keys - 1) (sorted keys))
+all_middles keys below above m same half under over =
+  let size : length keys ≡ length below + suc (length above) =
+    sym (length_sorted keys) ∙ ap length same ∙ length_sorted (below ++ m ∷ above) ∙ length-append below (m ∷ above) in
+  let high : m ≡ key_at (length keys / 2) (sorted keys) = sym (ap (key_at (length keys / 2)) same ∙ ap (λ n. key_at n (sorted (below ++ m ∷ above))) (sym half) ∙ high_is m below above under over) in
+  ((λ there. sym (ap (key_at (length keys / 2 - 1)) same ∙ ap (λ n. key_at (n - 1) (sorted (below ++ m ∷ above))) (sym half) ∙ low_is m below above under over there)),
+   (λ empty. high ∙ ap (λ n. key_at n (sorted keys)) (let e : length keys / 2 ≡ length keys / 2 - 1 = omega only (empty, half) in e)),
+   high,
+   sym (ap (key_at (length keys - 1)) same ∙ ap (λ n. key_at n (sorted (below ++ m ∷ above))) (let e : length keys - 1 ≡ length below + length above = omega only (size) in e)
+     ∙ top_is m below above under over))
+
+pub map_over : {A B : Type 0} (g : A → B) (f : ℕ → A) (start count : ℕ) → map g (over f start count) ≡ over (λ i. g (f i)) start count
+map_over g f start none = refl
+map_over g f start (suc count) = ap (λ rest. g (f start) ∷ rest) (map_over g f (start + 1) count)
+
+pub item_keys : (keys : List ℕ) (i : ℕ) → i < length keys → item i (map of_key keys) ≡ of_key (key_at i keys)
+item_keys [] i inside = absurd omega
+item_keys (key ∷ keys) none _ = refl
+item_keys (key ∷ keys) (suc i) inside = item_keys keys i omega
+
+pub length_of_keys : (keys : List ℕ) → length (map of_key keys) ≡ length keys
+length_of_keys [] = refl
+length_of_keys (key ∷ keys) = ap suc (length_of_keys keys)

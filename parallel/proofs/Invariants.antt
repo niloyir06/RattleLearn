@@ -1,16 +1,17 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
+from Rattle.alloc.contracts use vec-into_iter-IntoIter-read-Hidden
 use Rattle.core.contracts as core
 use Rattle.parallel.contracts as contracts
 from Rattle.parallel.crate.closures use run_split-closure-2-Value
 from Rattle.parallel.crate.given use each_here-given, quads_here-given, run_here-given
 use Rattle.parallel.crate.given as given
 use Rattle.parallel.specs as specs
-from RattleGenerated.Prelude use ℕ, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌*◌
+from RattleGenerated.Prelude use Option, cond, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌*◌
 from RattleIeee.Float use Float
 from RattleOwnership.References use RefValue
-from native.List use length
+from native.List use drop, get_elem?, length, take
 from std.List use List, map
 
 abbrev pub run_here {𝓁} : (generics : _) → run_here-given {𝓁, _} generics
@@ -53,3 +54,84 @@ quads_split-size _ _ _ _ _ threads = 2 * threads + 1
 
 abbrev pub quads_split-closure-2-FnOnce-call_once-size {𝓁} : given.quads_split-closure-2-FnOnce-call_once-size-type {𝓁}
 quads_split-closure-2-FnOnce-call_once-size _ _ _ it _ = 2 * it.others + 2
+
+-- ---- Parts that may start threads themselves
+
+abbrev pub tasks_here {𝓁} : (generics : _) → given.tasks_here-given {𝓁, _} generics
+tasks_here generics = record {
+  loop-place = λ now.
+    now.out ++ map (generics.T-Task.made now.task.now) now.place-iterator ≡ map (generics.T-Task.made now.task.now) now.places.now;
+}
+
+abbrev pub dealt {𝓁} : given.dealt-given {𝓁, _}
+dealt = record {
+  loop-place = λ now.
+    now.out ++ cond now.is_first (specs.firsts now.wait now.step now.place-iterator) (specs.others now.wait now.step now.place-iterator)
+      ≡ cond now.is_first (specs.firsts 0 now.step now.places.now) (specs.others 0 now.step now.places.now);
+}
+
+abbrev pub woven {𝓁} : (generics : _) → given.woven-given {𝓁, _} generics
+woven generics = record {
+  loop-i = λ now.
+    now.out ++ specs.woven now.wait now.step (now.count - now.i) now.ones now.rest ≡ specs.woven 0 now.step now.count now.args.firsts now.args.others;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub run_tasks {𝓁} : (generics : _) → given.run_tasks-given {𝓁, _} generics
+run_tasks generics = record {
+  loop-i = λ now. now.places ++ specs.over (λ i. i) now.i (now.count - now.i) ≡ specs.over (λ i. i) 0 now.count;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub tasks_split-size {𝓁} : given.tasks_split-size-type {𝓁}
+tasks_split-size _ _ _ _ _ _ threads = 2 * threads + 1
+
+abbrev pub tasks_split-closure-2-FnOnce-call_once-size {𝓁} : given.tasks_split-closure-2-FnOnce-call_once-size-type {𝓁}
+tasks_split-closure-2-FnOnce-call_once-size _ _ _ _ _ it _ = 2 * it.left + 2
+
+abbrev pub taken {𝓁} : ⦃hidden : vec-into_iter-IntoIter-read-Hidden {𝓁}⦄ (generics : _) → given.taken-given {𝓁, _} generics
+taken generics = record {
+  loop-i = λ now.
+    (now.out ++ take (now.count - now.i) now.items.old ≡ take now.count now.args.items.old)
+    × (drop (now.count - now.i) now.items.old ≡ drop now.count now.args.items.old);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub lines {𝓁} : (generics : _) → given.lines-given {𝓁, _} generics
+lines generics = record {
+  loop-i = λ now. now.out ++ specs.cut now.width (now.count - now.i) now.rest ≡ specs.cut now.width now.count now.args.items;
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub line_here {𝓁} : (generics : _) → given.line_here-given {𝓁, _} generics
+line_here generics = record {
+  loop-place = λ now.
+    now.out ++ specs.over (generics.G-Grid.made now.grid.now now.line) now.place (now.width - now.place)
+      ≡ specs.table (generics.G-Grid.made now.grid.now now.line) now.width;
+  loop-place-measure = λ now. now.width - now.place;
+}
+
+abbrev pub grid_here {𝓁} : (generics : _) → given.grid_here-given {𝓁, _} generics
+grid_here generics = record {
+  loop-line = λ now.
+    now.out ++ specs.over (λ line. specs.table (generics.G-Grid.made now.grid.now line) now.width) now.line (now.height - now.line)
+      ≡ specs.grid (generics.G-Grid.made now.grid.now) now.height now.width;
+  loop-line-measure = λ now. now.height - now.line;
+}
+
+abbrev pub kept {𝓁} : (generics : _) → given.kept-given {𝓁, _} generics
+kept generics = record { loop-item = λ now. now.out ++ specs.kept now.item-iterator ≡ specs.kept now.args.items }
+
+abbrev pub run_all {𝓁} : (generics : _) → given.run_all-given {𝓁, _} generics
+run_all generics = record {
+  loop-line = λ now.
+    now.out ++ map specs.kept now.line-iterator
+      ≡ map specs.kept (specs.grid (λ line place. specs.mapped (λ task. generics.T-Task.made task place) (get_elem? now.tasks.now line)) (length now.tasks.now) now.count);
+}
+
+abbrev pub run_beside {𝓁} : (generics : _) → given.run_beside-given {𝓁, _} generics
+run_beside generics = record {
+  loop-pair = λ now.
+    now.rest ++ specs.kept (map (λ (pair : Option generics.A-Out.Value × Option generics.B-Out.Value). pair.1) now.pair-iterator)
+      ≡ specs.table (generics.B-Task.made now.args.parts.now) now.args.count;
+}

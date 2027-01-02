@@ -14,6 +14,7 @@
 ghost { from RattleIeee.Float use Float };
 ghost { from std.List use map };
 ghost { use Rattle.isotonic.specs as of_isotonic };
+ghost { use Rattle.parallel.specs as of_parallel };
 ghost { use Rattle.selection.specs as of_selection };
 ghost { use Rattle.teams.specs as of_teams };
 ghost { use Rattle.weighing.specs as of_weighing };
@@ -24,10 +25,12 @@ use isotonic::{Curve, IsotonicRegression};
 use linear::{constant, fit_logistic, grown, indicators, sigmoid};
 use math::{F, argmax, item, sum};
 use model::{Estimator, Predictor, Transform, Weighted};
-use signals::Signals;
+use parallel::Task;
 use selection::{picked, picked_rows, stratified_folds};
+use sharing::{SharesFits, SharesWeightedFits};
+use signals::Signals;
 use splits::range;
-use teams::{All, ChancesOf, Voted};
+use teams::{All, ChancesOf, Voted, all_there};
 use weighing::usable;
 
 /// What kind of curve is learned.
@@ -482,6 +485,188 @@ where
         }
         let folds = stratified_folds(labels, self.count);
         match fit_weighted_folds(self, rows, labels, weights, width, &folds) {
+            None => None,
+            Some(models) => Some(Voted { members: All { models }, classes: self.classes, weights: Vec::new() }),
+        }
+    }
+}
+
+// ---- On several threads
+
+/// The model that learns from all folds but one, with curves from that one.
+fn fit_fold<E: Estimator<Target = usize> + Drop>(
+    it: &CalibratedClassifier<E>,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<ChancesOf<Calibrated<E::Model>>>
+where
+    E::Model: Signals<Item = E::Item>,
+    ensures {
+        result
+          ≡ specs.fit_fold (λ model curves. record { model = record { model = model; curves = curves }; classes = it.now.classes })
+              (E-Estimator.learned it.now.estimator) E-Model-Signals.signals it.now.method it.now.classes rows.now labels.now width folds.now fold
+    }
+{
+    match it.estimator.fit(&picked_rows(rows, folds, fold, false), &picked(labels, folds, fold, false), width) {
+        None => None,
+        Some(model) => {
+            match calibrated(model, it.method, it.classes, &picked_rows(rows, folds, fold, true), &picked(labels, folds, fold, true)) {
+                None => None,
+                Some(model) => Some(ChancesOf { model, classes: it.classes }),
+            }
+        }
+    }
+}
+
+/// `fit_fold` for each fold, as the parts of a task.
+struct Folds<'a, E: Drop, I> {
+    it: &'a CalibratedClassifier<E>,
+    rows: &'a [Vec<I>],
+    labels: &'a [usize],
+    width: usize,
+    folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<E: Drop, I> Drop for Folds<'_, E, I> {
+    fn drop(&mut self);
+}
+
+impl<E: Estimator<Target = usize> + Drop> Task for Folds<'_, E, E::Item>
+where
+    E::Model: Signals<Item = E::Item> + Send,
+{
+    type Out = Option<ChancesOf<Calibrated<E::Model>>>;
+
+    ghost made = {
+        λ all. specs.fit_fold (λ model curves. record { model = record { model = model; curves = curves }; classes = all.it.now.classes })
+          (E-Estimator.learned all.it.now.estimator) E-Model-Signals.signals all.it.now.method all.it.now.classes
+          all.rows.now all.labels.now all.width all.folds.now
+    };
+
+    fn make(&self, fold: usize) -> Option<ChancesOf<Calibrated<E::Model>>> {
+        fit_fold(self.it, self.rows, self.labels, self.width, self.folds, fold)
+    }
+}
+
+/// Each fold is work for one of the threads.
+impl<E: Estimator<Target = usize> + Sync + Drop> SharesFits for CalibratedClassifier<E>
+where
+    E::Model: Signals<Item = E::Item> + Send,
+    E::Item: Sync,
+{
+    fn fit_with(
+        &self,
+        rows: &[Vec<E::Item>],
+        labels: &[usize],
+        width: usize,
+        threads: usize,
+    ) -> Option<Voted<All<ChancesOf<Calibrated<E::Model>>>>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let folds = stratified_folds(labels, self.count);
+        let all = Folds { it: self, rows, labels, width, folds: &folds };
+        match all_there(parallel::run_tasks(&all, self.count, threads)) {
+            None => None,
+            Some(models) => Some(Voted { members: All { models }, classes: self.classes, weights: Vec::new() }),
+        }
+    }
+}
+
+/// The model that learns from all folds but one, with curves from that one, where each row counts as much as its weight says.
+fn fit_weighted_fold<E: Weighted<Target = usize> + Drop>(
+    it: &CalibratedClassifier<E>,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<ChancesOf<Calibrated<E::Model>>>
+where
+    E::Model: Signals<Item = E::Item>,
+    ensures {
+        result
+          ≡ specs.fit_weighted_fold (λ model curves. record { model = record { model = model; curves = curves }; classes = it.now.classes })
+              (E-Weighted.learned_weighted it.now.estimator) E-Model-Signals.signals it.now.method it.now.classes rows.now labels.now weights.now width folds.now fold
+    }
+{
+    let own = picked(weights, folds, fold, false);
+    match it.estimator.fit_weighted(&picked_rows(rows, folds, fold, false), &picked(labels, folds, fold, false), &own, width) {
+        None => None,
+        Some(model) => {
+            let (held, answers) = (picked_rows(rows, folds, fold, true), picked(labels, folds, fold, true));
+            match calibrated_weighted(model, it.method, it.classes, &held, &answers, &picked(weights, folds, fold, true)) {
+                None => None,
+                Some(model) => Some(ChancesOf { model, classes: it.classes }),
+            }
+        }
+    }
+}
+
+/// `fit_weighted_fold` for each fold, as the parts of a task.
+struct WeightedFolds<'a, E: Drop, I> {
+    it: &'a CalibratedClassifier<E>,
+    rows: &'a [Vec<I>],
+    labels: &'a [usize],
+    weights: &'a [F],
+    width: usize,
+    folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<E: Drop, I> Drop for WeightedFolds<'_, E, I> {
+    fn drop(&mut self);
+}
+
+impl<E: Weighted<Target = usize> + Drop> Task for WeightedFolds<'_, E, E::Item>
+where
+    E::Model: Signals<Item = E::Item> + Send,
+{
+    type Out = Option<ChancesOf<Calibrated<E::Model>>>;
+
+    ghost made = {
+        λ all. specs.fit_weighted_fold (λ model curves. record { model = record { model = model; curves = curves }; classes = all.it.now.classes })
+          (E-Weighted.learned_weighted all.it.now.estimator) E-Model-Signals.signals all.it.now.method all.it.now.classes
+          all.rows.now all.labels.now all.weights.now all.width all.folds.now
+    };
+
+    fn make(&self, fold: usize) -> Option<ChancesOf<Calibrated<E::Model>>> {
+        fit_weighted_fold(self.it, self.rows, self.labels, self.weights, self.width, self.folds, fold)
+    }
+}
+
+/// Each fold is work for one of the threads.
+impl<E: Weighted<Target = usize> + Sync + Drop> SharesWeightedFits for CalibratedClassifier<E>
+where
+    E::Model: Signals<Item = E::Item> + Send,
+    E::Item: Sync,
+{
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<E::Item>],
+        labels: &[usize],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<Voted<All<ChancesOf<Calibrated<E::Model>>>>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        if !usable(weights, labels.len()) {
+            return None;
+        }
+        let folds = stratified_folds(labels, self.count);
+        let all = WeightedFolds { it: self, rows, labels, weights, width, folds: &folds };
+        match all_there(parallel::run_tasks(&all, self.count, threads)) {
             None => None,
             Some(models) => Some(Voted { members: All { models }, classes: self.classes, weights: Vec::new() }),
         }

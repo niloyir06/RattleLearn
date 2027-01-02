@@ -29,6 +29,10 @@ def parts(line, width, slots, trees):
     return found, grown
 
 
+def first(line, count):
+    return np.array([of_word(word) for word in line.split()[:count]])
+
+
 def spread(places, slots, weights, targets):
     """What the rows weigh times their impurity, straight from its definition."""
     w = weights[places]
@@ -75,12 +79,55 @@ def test_by_its_definition(kind):
         found, trees = parts(line, rows.shape[1], slots, plan["trees"])
         each = []
         for i, tree in enumerate(trees):
-            times = np.ones(len(rows))
-            if plan["bootstrap"] and kind[0] != "t":
-                random = np.random.RandomState(plain.tree_key(plan["seed"], i) % 2**32)
-                times = np.bincount([random.randint(len(rows)) for _ in rows], minlength=len(rows))
-            each.append(by_definition(tree, rows, slots, weights * times, answers))
+            own = weights if kind[0] == "t" else plain.tree_weights(weights, plan, i)
+            each.append(by_definition(tree, rows, slots, own, answers))
         close(found, shares(np.sum(each, axis=0)), rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("kind", ["forest", "forest-mean", "extra", "extra-mean"])
+def test_gains_that_are_kept_while_the_forest_grows(kind):
+    """The model is the same (the program checks it), and the shares only differ by rounding."""
+    rng, plain_ones, kept = np.random.default_rng(len(kind)), [], []
+    for index in range(80):
+        size, width, classes = int(rng.integers(1, 200)), int(rng.integers(1, 6)), int(rng.integers(1, 5))
+        rows = rng.normal(size=(size, width)) if index % 2 else rng.integers(0, 6, size=(size, width)) / 2.0
+        labels, targets = rng.integers(0, classes, size), rng.normal(size=size) * 10.0 ** rng.integers(-3, 4) + rows[:, 0]
+        weights = np.array(weights_for(rng, size)) if index % 3 == 0 else np.ones(size)
+        plan = dict(trees=4, depth=int(rng.integers(0, 9)), least=int(rng.integers(1, 4)), tries=int(rng.integers(1, 6)), seed=index, bootstrap=index % 4 > 1)
+        for name, requests in ((kind, plain_ones), (kind + "-kept", kept)):
+            for threads in (1, 4):
+                requests.append(request(name, plan, rows, labels, targets, weights, classes, threads))
+    for later, learned, asked in zip(run(plain_ones), run(kept), kept):
+        width = int(asked.split()[4])
+        assert later.split()[width:] == learned.split()[width:]
+        close(first(learned, width), first(later, width), rtol=1e-6, atol=1e-7)
+
+
+def test_kept_gains_of_real_data():
+    for name, way in ((name, way) for name in LABELED for way in ("forest", "extra")):
+        rows, labels = LABELED[name](return_X_y=True)
+        plan = dict(trees=20, tries=3, bootstrap=1)
+        lines = run([request(kind, plan, rows, labels, [], np.ones(len(rows)), labels.max() + 1, 4) for kind in (way, way + "-kept")])
+        width = rows.shape[1]
+        close(first(lines[1], width), first(lines[0], width), rtol=1e-9, atol=1e-12)
+    rows, targets = load_diabetes(return_X_y=True)
+    lines = run([request(kind, dict(trees=20, bootstrap=1), rows, [], targets, np.ones(len(rows)), 1, 4) for kind in ("forest-mean", "forest-mean-kept")])
+    close(first(lines[1], 10), first(lines[0], 10), rtol=1e-6, atol=1e-9)
+
+
+def test_kept_gains_of_hard_input():
+    """A weight that can't be used gives no model, and a table with holes and wild numbers gives shares."""
+    rows = np.arange(6.0).reshape(3, 2)
+    for kind in ("forest-kept", "forest-mean-kept", "extra-kept", "extra-mean-kept"):
+        for bad in (-1.0, np.nan, np.inf):
+            assert run([request(kind, {}, rows, [0, 1, 1], [0.0, 1.0, 2.0], [1.0, bad, 1.0], 2)]) == ["none"]
+        assert run([request(kind, {}, rows, [0, 1, 1], [0.0, 1.0, 2.0], [1.0, 1.0], 2)]) == ["none"]
+    rng = np.random.default_rng(4)
+    for seed in range(30):
+        rows, labels = rng.choice(SPECIAL, size=(20, 3)), rng.integers(0, 3, 20)
+        for way in ("forest", "extra"):
+            lines = run([request(kind, dict(seed=seed, tries=2, bootstrap=1), rows, labels, [], np.ones(20), 3) for kind in (way, way + "-kept")])
+            close(first(lines[1], 3), first(lines[0], 3), rtol=1e-6, atol=1e-7)
 
 
 @pytest.mark.parametrize("depth", [1, 3, 30])

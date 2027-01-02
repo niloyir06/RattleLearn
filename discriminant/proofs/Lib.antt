@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.discriminant.crate.needs use class_lines-loop-k-preserved-goal, members-loop-i-preserved-goal, members-returns-goal
+use Rattle.discriminant.specs as specs
+from Rattle.math.specs.Tables use table_push
+from RattleGenerated.Prelude use Some, inl, inr, length, refl, ◌+◌, ◌++◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?
+from std.Bool use cond, true, false
+from native.Bool use eqb
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+next_member : (class : ℕ) (rows : List (List Float)) (labels : List ℕ) (i next : ℕ) {row : List Float} {label : ℕ} →
+  get_elem? rows i ≡ Some row → get_elem? labels i ≡ Some label → next ≡ i + 1 →
+  specs.members class (drop i rows) (drop i labels)
+    ≡ cond (eqb label class) (row ∷ specs.members class (drop next rows) (drop next labels)) (specs.members class (drop next rows) (drop next labels))
+next_member class rows labels i next {row = row} {label = label} here there step =
+  (λ k. specs.members class (drop_next rows i here k) (drop_next labels i there k))
+    ∙ (λ k. cond (eqb label class) (row ∷ specs.members class (drop (sym step k) rows) (drop (sym step k) labels))
+        (specs.members class (drop (sym step k) rows) (drop (sym step k) labels)))
+
+own_class : {label class : ℕ} {A : Type 0} {a b : A} → label ≡ class → cond (eqb label class) a b ≡ a
+own_class same = grind
+
+other_class : {label class : ℕ} {A : Type 0} {a b : A} → (label ≡ class → ⊥) → cond (eqb label class) a b ≡ b
+other_class other = grind
+
+no_more : (class : ℕ) (rows : List (List Float)) (labels : List ℕ) (i : ℕ) → (length rows ≤ i) ⊎ (length labels ≤ i) →
+  specs.members class (drop i rows) (drop i labels) ≡ []
+no_more class [] labels none past = refl
+no_more class [] labels (suc i) past = refl
+no_more class (row ∷ rows) [] none past = refl
+no_more class (row ∷ rows) (label ∷ labels) none past = absurd omega
+no_more class (row ∷ rows) [] (suc i) past = grind
+no_more class (row ∷ rows) (label ∷ labels) (suc i) past = no_more class rows labels i omega
+
+pub members-loop-i-preserved {𝓁} : members-loop-i-preserved-goal {𝓁}
+members-loop-i-preserved known =
+  let step = next_member known.args.class known.args.rows.now known.args.labels.now known.loop-i.i known.i.result known.element-rows.is known.element-labels.is known.i.is in
+  let class : ℕ = known.args.class in
+  let out : List (List Float) = known.loop-i.out in
+  let rest = specs.members class (drop known.i.result known.args.rows.now) (drop known.i.result known.args.labels.now) in
+  elim known.if-labels-class.branch [
+      inl way ↦ (λ k. (way.out-is ∙ way.push.ensures.value ∙ ap (λ r. out ++ [ r ]) (way.copied.ensures.value ∙ way.deref.ensures.value)) k ++ rest)
+        ∙ append_assoc out [ known.element-rows.value ] rest ∙ ap (λ l. out ++ l) (sym (step ∙ own_class way.if-labels-class.is)) ∙ known.loop-i.invariant
+    | inr way ↦ (λ k. way.out-is k ++ rest) ∙ ap (λ l. out ++ l) (sym (step ∙ other_class way.if-labels-class.is)) ∙ known.loop-i.invariant
+    ]
+
+pub members-returns {𝓁} : members-returns-goal {𝓁}
+members-returns known =
+  sym (append-nil known.loop-i.out)
+    ∙ ap (λ l. known.loop-i.out ++ l) (sym (no_more known.args.class known.args.rows.now known.args.labels.now known.loop-i.i
+        (grind only (known.loop-i-test.is, known.len.ensures.value, known.len-2.ensures.value))))
+    ∙ known.loop-i.invariant
+
+pub class_lines-loop-k-preserved {𝓁} : class_lines-loop-k-preserved-goal {𝓁}
+class_lines-loop-k-preserved known =
+  let common = known.args.common.now in
+  table_push (specs.class_line_at common known.args.width) known.loop-k.out known.borrow-push.new known.loop-k.k known.k.result (length common.places)
+    known.class_line.result (omega only (known.loop-k-test.is, known.len-2.ensures.value)) known.k.is known.push.ensures.value
+    (known.class_line.ensures.value ∙ (λ i. specs.class_line common known.args.width
+      ((known.item.ensures.value ∙ ap (specs.item known.loop-k.k) known.deref.ensures.value) i)
+      ((known.line.ensures.value ∙ ap (specs.line known.loop-k.k) known.deref-2.ensures.value) i))) known.loop-k.invariant

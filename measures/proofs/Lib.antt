@@ -1,22 +1,144 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use ◌+◌, ◌-◌
+from Prim.Native.Nat use ◌%◌, ◌+◌, ◌-◌, ◌/◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.math.specs.Tables use length-over, over, table_done, table_push
 from Rattle.measures.crate.needs use
+    distances-returns-goal, mean_pinball_loss-returns-goal, median_absolute_error-returns-goal, median_of_keys-returns-goal, middle_keys-returns-clause-high-goal, middle_keys-returns-clause-last-goal, middle_keys-returns-clause-low-goal,
     agreed-loop-i-preserved-goal, agreed-returns-goal, costs-loop-class-preserved-goal, paid-loop-i-preserved-goal,
     tallies-loop-label-init-goal, tallies-loop-label-preserved-goal, tallies-overflow_add-deref_mut-goal, tallies-returns-goal
 use Rattle.measures.specs as specs
 from Rattle.measures.specs.Counting use Counted, agreed_done, agreed_next, count_next, count_past, is_over, tally_fits, zeros_count
+from Rattle.binning.specs.Sorting use sorted_moves
+from Rattle.binning.specs use key_at, key_of, of_key, sorted
+from Rattle.core.specs.Traits.Cmp use Greater, by_tests
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use count, item, mean, sum, sum_from, two
+from Rattle.measures.specs.Middles use AtLeast, AtMost, all_middles, at_least_all, at_most_all, item_keys, length_of_keys, length_sorted, map_over
 from Rattle.metrics.specs use tally
 from Rattle.neighbors.specs use label_at
-from RattleGenerated.Prelude use [], Some, cond, eqb, false, inl, inr, length, true, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ℕ
+from RattleGenerated.Prelude use [], Some, cond, eqb, false, inl, inr, length, true, ◌++◌, ◌∷◌, ◌<◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ℕ
+from RattleIeee.Arithmetic use add, div, sub
+from RattleIeee.Float use Float, binary64, canonical_nan, is_nan
+from native.Bool use ltb
 from native.List use drop, get_elem?, length-set, set
-from std.List use List, append-nil, append_assoc
+from std.List use List, append-nil, append_assoc, map
 from std.Path use ap, subst, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+at_most : (x y : ℕ) → by_tests (ltb x y) (ltb y x) ≢ Greater → x ≤ y
+at_most x y fits = let cases : (x ≤ y) ⊎ (y < x) = omega in elim cases [ inl order ↦ order | inr over ↦ absurd (fits grind) ]
+
+pub middle_keys-returns-clause-high {𝓁} : middle_keys-returns-clause-high-goal {𝓁}
+middle_keys-returns-clause-high known =
+  let parts = known.select_nth_unstable-below.result in
+  let same : sorted known.args.keys ≡ sorted (parts.0.old ++ parts.1.old ∷ parts.2.old) =
+    ap sorted (sym known.deref_mut.ensures.before) ∙ sorted_moves known.select_nth_unstable-below.ensures.moves in
+  (all_middles known.args.keys parts.0.old parts.2.old parts.1.old same
+    (known.select_nth_unstable-below.ensures.splits.0 ∙ known.half.is ∙ ap (λ n. n / 2) known.len.ensures.value)
+    (at_most_all _ _ (λ i x at. at_most x _ (known.select_nth_unstable-below.ensures.selects.0 i x at)))
+    (at_least_all _ _ (λ i x at. at_most _ x (known.select_nth_unstable-below.ensures.selects.1 i x at)))).2
+
+pub middle_keys-returns-clause-last {𝓁} : middle_keys-returns-clause-last-goal {𝓁}
+middle_keys-returns-clause-last known =
+  let parts = known.select_nth_unstable-below.result in
+  let same : sorted known.args.keys ≡ sorted (parts.0.old ++ parts.1.old ∷ parts.2.old) =
+    ap sorted (sym known.deref_mut.ensures.before) ∙ sorted_moves known.select_nth_unstable-below.ensures.moves in
+  known.greatest_key.ensures.value ∙ (all_middles known.args.keys parts.0.old parts.2.old parts.1.old same
+    (known.select_nth_unstable-below.ensures.splits.0 ∙ known.half.is ∙ ap (λ n. n / 2) known.len.ensures.value)
+    (at_most_all _ _ (λ i x at. at_most x _ (known.select_nth_unstable-below.ensures.selects.0 i x at)))
+    (at_least_all _ _ (λ i x at. at_most _ x (known.select_nth_unstable-below.ensures.selects.1 i x at)))).3
+
+pub middle_keys-returns-clause-low {𝓁} : middle_keys-returns-clause-low-goal {𝓁}
+middle_keys-returns-clause-low known =
+  let parts = known.select_nth_unstable-below.result in
+  let same : sorted known.args.keys ≡ sorted (parts.0.old ++ parts.1.old ∷ parts.2.old) =
+    ap sorted (sym known.deref_mut.ensures.before) ∙ sorted_moves known.select_nth_unstable-below.ensures.moves in
+  let all = all_middles known.args.keys parts.0.old parts.2.old parts.1.old same
+    (known.select_nth_unstable-below.ensures.splits.0 ∙ known.half.is ∙ ap (λ n. n / 2) known.len.ensures.value)
+    (at_most_all _ _ (λ i x at. at_most x _ (known.select_nth_unstable-below.ensures.selects.0 i x at)))
+    (at_least_all _ _ (λ i x at. at_most _ x (known.select_nth_unstable-below.ensures.selects.1 i x at))) in
+  let half : length parts.0.old ≡ known.half.result = known.select_nth_unstable-below.ensures.splits.0 in
+  elim known.if-half-eq0.branch [
+      inl way ↦ way.low-is ∙ all.1 (omega only (half, way.if-half-eq0.is))
+    | inr way ↦ way.low-is ∙ way.greatest_key-low.ensures.value ∙ all.0 (omega only (half, way.if-half-eq0.is))
+    ]
+
+pub distances-returns {𝓁} : distances-returns-goal {𝓁}
+distances-returns known =
+  let one : ℕ → Float = λ i. abs (sub binary64 (item i known.args.truth.now) (item i known.args.guess.now)) in
+  sym (table_done one known.loop-i.out known.loop-i.i known.shorter-size.result (omega only (known.loop-i-test.is))) ∙ known.loop-i.invariant
+    ∙ ap (over one 0) (known.shorter-size.ensures.value ∙ (λ k. specs.shorter (known.len.ensures.value k) (known.len-2.ensures.value k))) ∙ sym (map_over abs (λ i. sub binary64 (item i known.args.truth.now) (item i known.args.guess.now)) 0 _)
+
+pub mean_pinball_loss-returns {𝓁} : mean_pinball_loss-returns-goal {𝓁}
+mean_pinball_loss-returns known =
+  let share : Float = known.args.share in
+  let gap : ℕ → Float = λ i. sub binary64 (item i known.args.truth.now) (item i known.args.guess.now) in
+  let cost : ℕ → Float = λ i. specs.pinball share (gap i) in
+  let size : known.shorter-size.result ≡ specs.shorter (length known.args.truth.now) (length known.args.guess.now) =
+    known.shorter-size.ensures.value ∙ (λ k. specs.shorter (known.len.ensures.value k) (known.len-2.ensures.value k)) in
+  let total : known.loop-i.total ≡ sum (over cost 0 known.shorter-size.result) =
+    sym (ap (λ n. sum_from known.loop-i.total (over cost known.loop-i.i n)) (let e : known.shorter-size.result - known.loop-i.i ≡ 0 = omega only (known.loop-i-test.is) in e))
+      ∙ known.loop-i.invariant in
+  let costs : over cost 0 known.shorter-size.result ≡ specs.pinballs share (specs.gaps known.args.truth.now known.args.guess.now) =
+    ap (over cost 0) size ∙ sym (map_over (specs.pinball share) gap 0 _) in
+  (λ k. div binary64 (total k) ((known.count.ensures.value ∙ ap count (sym (length-over cost 0 known.shorter-size.result))) k))
+    ∙ ap mean costs
+
+-- The median by its two keys in the middle and the last one.
+median_is : (keys : List ℕ) (size low high last : ℕ) (value : Float) → length keys ≡ size → size ≢ 0 → low ≡ key_at (size / 2 - 1) keys → high ≡ key_at (size / 2) keys →
+  last ≡ key_at (size - 1) keys →
+  value ≡ cond (is_nan (of_key last)) (of_key last) (cond (eqb (size % 2) 1) (of_key high) (div binary64 (add binary64 (of_key low) (of_key high)) two)) →
+  value ≡ specs.middle_of (map of_key keys)
+median_is keys size low high last value size_is some low_is high_is last_is value_is =
+  let xs : List Float = map of_key keys in
+  let count : length xs ≡ size = length_of_keys keys ∙ size_is in
+  let at : (i j k : ℕ) → k ≡ key_at i keys → i < size → j ≡ i → of_key k ≡ item j xs =
+    λ i j k is inside same. ap of_key is ∙ sym (item_keys keys i (omega only (inside, size_is))) ∙ ap (λ n. item n xs) (sym same) in
+  let l : of_key low ≡ item (length xs / 2 - 1) xs = at (size / 2 - 1) _ low low_is (omega only (some)) (omega only (count)) in
+  let h : of_key high ≡ item (length xs / 2) xs = at (size / 2) _ high high_is (omega only (some)) (omega only (count)) in
+  let e : of_key last ≡ item (length xs - 1) xs = at (size - 1) _ last last_is (omega only (some)) (omega only (count)) in
+  value_is
+    ∙ (λ k. cond (is_nan (e k)) (e k) (cond (eqb (sym count k % 2) 1) (h k) (div binary64 (add binary64 (l k) (h k)) two)))
+    ∙ sym (ap (λ t. cond t canonical_nan (cond (is_nan (item (length xs - 1) xs)) (item (length xs - 1) xs) (specs.middle xs)))
+        (let none : eqb (length xs) 0 ≡ false = grind only (count, some) in none))
+
+pub median_of_keys-returns {𝓁} : median_of_keys-returns-goal {𝓁}
+median_of_keys-returns known =
+  let keys : List ℕ = known.args.keys in
+  let low : Float = known.of_key.result in
+  let high : Float = known.of_key-2.result in
+  let last : Float = known.of_key-3.result in
+  let size : known.len-size.result ≡ length keys = known.len-size.ensures.value in
+  let value : known.if-is_nan.value ≡ cond (is_nan last) last (cond (eqb (length keys % 2) 1) high (div binary64 (add binary64 low high) two)) =
+    elim known.if-is_nan.branch [
+        inl way ↦ way.value-is ∙ ap (λ t. cond t last (cond (eqb (length keys % 2) 1) high (div binary64 (add binary64 low high) two))) (sym way.if-is_nan.is ∙ known.is_nan.ensures.value)
+      | inr way ↦
+          let half : Float = div binary64 (add binary64 low high) two in
+          let odd : way.if-size-eq1.value ≡ cond (eqb (length keys % 2) 1) high half = elim way.if-size-eq1.branch [
+              inl it ↦ it.value-is ∙ ap (λ t. cond t high half) (let e : true ≡ eqb (length keys % 2) 1 = grind only (it.if-size-eq1.is, size) in e)
+            | inr it ↦ it.value-is ∙ ap (div binary64 (add binary64 low high)) it.new-else-size-eq1.ensures.value
+                ∙ ap (λ t. cond t high half) (let e : false ≡ eqb (length keys % 2) 1 = grind only (it.if-size-eq1.is, size) in e)
+            ] in
+          way.value-is ∙ odd ∙ ap (λ t. cond t last (cond (eqb (length keys % 2) 1) high half)) (sym way.if-is_nan.is ∙ known.is_nan.ensures.value)
+      ] in
+  median_is (sorted keys) (length keys) known.middle_keys-low.result.0 known.middle_keys-low.result.1 known.middle_keys-low.result.2 known.if-is_nan.value
+    (length_sorted keys) (omega only (size, known.if-size-eq0.is))
+    known.middle_keys-low.ensures.low known.middle_keys-low.ensures.high known.middle_keys-low.ensures.last
+    (value ∙ (λ k. cond (is_nan (known.of_key-3.ensures.value k)) (known.of_key-3.ensures.value k)
+        (cond (eqb (length keys % 2) 1) (known.of_key-2.ensures.value k) (div binary64 (add binary64 (known.of_key.ensures.value k) (known.of_key-2.ensures.value k)) two))))
+
+pub median_absolute_error-returns {𝓁} : median_absolute_error-returns-goal {𝓁}
+median_absolute_error-returns known =
+  let gap : ℕ → Float = λ i. sub binary64 (item i known.args.truth.now) (item i known.args.guess.now) in
+  let one : ℕ → ℕ = λ i. key_of (abs (gap i)) in
+  let keys : known.loop-i.keys ≡ map key_of (specs.sizes (specs.gaps known.args.truth.now known.args.guess.now)) =
+    sym (table_done one known.loop-i.keys known.loop-i.i known.shorter-size.result (omega only (known.loop-i-test.is))) ∙ known.loop-i.invariant
+      ∙ ap (over one 0) (known.shorter-size.ensures.value ∙ (λ k. specs.shorter (known.len.ensures.value k) (known.len-2.ensures.value k)))
+      ∙ sym (ap (map key_of) (map_over abs gap 0 _) ∙ map_over key_of (λ i. abs (gap i)) 0 _) in
+  known.median_of_keys.ensures.value ∙ ap (λ keys. specs.middle_of (map of_key (sorted keys))) keys
 
 pub tallies-loop-label-init {𝓁} : tallies-loop-label-init-goal {𝓁}
 tallies-loop-label-init known =

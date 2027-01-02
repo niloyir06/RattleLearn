@@ -1,0 +1,305 @@
+-- The sums of `dot`, taken over the rows of a table for all columns at once.
+--
+-- `dot` adds up every eighth product first, then these eight sums, and then the products that are left. So this has eight lines of
+-- sums, and row i goes to line i % 8.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.algebra.specs use columns, line, quotients, zeros
+from Rattle.choosing.specs use add_rows, centered, left_by, line_ratio, miss, near_first, off, offs, over_each, ratio_at, rise, rises, square_length, strip, strip_width
+from Rattle.choosing.types use Strip
+from Rattle.linear.specs use lowered
+from Rattle.math.specs use column, common, count, dot, dot_blocks, dot_from, fused, gathered, item, lane_sum, mean, sum_from, two, zero
+from Rattle.math.specs.Parts use item_part
+from Rattle.math.specs.Reading use item_over
+from Rattle.math.specs.Tables use length-over, over, over_shift, table, table_same
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Float use Float, binary64
+from native.Bool use ltb
+from native.List use drop, get_elem?, length, length-map, length-set, set
+from std.Bool use cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- The sums of one column, from its items by their index
+
+abbrev pub lane : (f g : ℕ → Float) → (blocks r : ℕ) → Float
+lane f g none r = zero
+lane f g (suc blocks) r = fused (f (8 * blocks + r)) (g (8 * blocks + r)) (lane f g blocks r)
+
+-- The eight sums together, and then `count` more products.
+abbrev pub so_far : (f g : ℕ → Float) → (blocks count : ℕ) → Float
+so_far f g blocks none = gathered (lane f g blocks)
+so_far f g blocks (suc count) = fused (f (8 * blocks + count)) (g (8 * blocks + count)) (so_far f g blocks count)
+
+abbrev pub Reads : (f : ℕ → Float) → List Float → Type 0
+Reads f xs = (i : ℕ) → i < length xs → f i ≡ item i xs
+
+lane_is : (f g : ℕ → Float) (xs ys : List Float) (blocks r : ℕ) → Reads f xs → Reads g ys → 8 * blocks ≤ length xs → 8 * blocks ≤ length ys → r < 8 →
+  lane f g blocks r ≡ lane_sum xs ys blocks r
+lane_is f g xs ys none r _ _ _ _ _ = refl
+lane_is f g xs ys (suc blocks) r fs gs in_xs in_ys inside =
+  λ k. fused (fs (8 * blocks + r) (omega only (in_xs, inside)) k) (gs (8 * blocks + r) (omega only (in_ys, inside)) k)
+    (lane_is f g xs ys blocks r fs gs (omega only in_xs) (omega only in_ys) inside k)
+
+drop_item : (i : ℕ) (xs : List Float) → i < length xs → drop i xs ≡ item i xs ∷ drop (suc i) xs
+drop_item i [] inside = absurd omega
+drop_item none (x ∷ xs) _ = refl
+drop_item (suc i) (x ∷ xs) inside = drop_item i xs omega
+
+rest_is : (f g : ℕ → Float) (xs ys : List Float) (blocks count : ℕ) → Reads f xs → Reads g ys → 8 * blocks + count ≤ length xs → 8 * blocks + count ≤ length ys →
+  dot_from (so_far f g blocks count) (drop (8 * blocks + count) xs) (drop (8 * blocks + count) ys) ≡ dot_blocks xs ys blocks
+rest_is f g xs ys blocks none fs gs in_xs in_ys =
+  let is : (r : ℕ) → r < 8 → lane f g blocks r ≡ lane_sum xs ys blocks r =
+    λ r inside. lane_is f g xs ys blocks r fs gs (omega only in_xs) (omega only in_ys) inside in
+  (λ k. dot_from
+      (add binary64 (add binary64 (add binary64 (is 0 omega k) (is 4 omega k)) (add binary64 (is 2 omega k) (is 6 omega k)))
+        (add binary64 (add binary64 (is 1 omega k) (is 5 omega k)) (add binary64 (is 3 omega k) (is 7 omega k))))
+      (drop (8 * blocks + none) xs) (drop (8 * blocks + none) ys))
+    ∙ ap (λ n. dot_from (gathered (lane_sum xs ys blocks)) (drop n xs) (drop n ys)) (let e : 8 * blocks + none ≡ 8 * blocks = omega in e)
+rest_is f g xs ys blocks (suc count) fs gs in_xs in_ys =
+  let i : ℕ = 8 * blocks + count in
+  let next : 8 * blocks + suc count ≡ suc i = omega in
+  let x_in : i < length xs = omega only in_xs in
+  let y_in : i < length ys = omega only in_ys in
+  ap (λ n. dot_from (so_far f g blocks (suc count)) (drop n xs) (drop n ys)) next
+    ∙ (λ k. dot_from (fused (fs i x_in k) (gs i y_in k) (so_far f g blocks count)) (drop (suc i) xs) (drop (suc i) ys))
+    ∙ sym (λ k. dot_from (so_far f g blocks count) (drop_item i xs x_in k) (drop_item i ys y_in k))
+    ∙ rest_is f g xs ys blocks count fs gs (omega only in_xs) (omega only in_ys)
+
+drop_all : (n : ℕ) (xs : List Float) → length xs ≤ n → drop n xs ≡ []
+drop_all none [] _ = refl
+drop_all none (x ∷ xs) past = absurd omega
+drop_all (suc n) [] _ = refl
+drop_all (suc n) (x ∷ xs) past = drop_all n xs omega
+
+common_same : (xs ys : List Float) → length xs ≡ length ys → common xs ys ≡ length xs
+common_same xs ys same = ap (λ t. cond t (length xs) (length ys)) (let e : ltb (length xs) (length ys) ≡ false = grind only same in e) ∙ sym same
+
+-- After the last row, a column's sum is `dot`.
+pub all_is : (f g : ℕ → Float) (xs ys : List Float) (n count : ℕ) → Reads f xs → Reads g ys → length xs ≡ n → length ys ≡ n → count ≡ n - n / 8 * 8 →
+  so_far f g (n / 8) count ≡ dot xs ys
+all_is f g xs ys n count fs gs x_size y_size count_is =
+  let whole : 8 * (n / 8) + count ≡ n = omega only count_is in
+  sym (ap (λ rest. dot_from (so_far f g (n / 8) count) rest (drop (8 * (n / 8) + count) ys)) (drop_all (8 * (n / 8) + count) xs (omega only (whole, x_size))))
+    ∙ rest_is f g xs ys (n / 8) count fs gs (omega only (whole, x_size)) (omega only (whole, y_size))
+    ∙ ap (λ m. dot_blocks xs ys (m / 8)) (sym (common_same xs ys (x_size ∙ sym y_size) ∙ x_size))
+
+-- ---- The sums of all columns. `f j i` is the item of column j in row i.
+
+abbrev pub Laned : (f g : ℕ → ℕ → Float) → (width i : ℕ) → List (List Float) → Type 0
+Laned f g width i lines = (length lines ≡ 8) × ((r : ℕ) → r < 8 → line r lines ≡ table (λ j. lane (f j) (g j) ((i + 7 - r) / 8) r) width)
+
+line_table : (row : ℕ → List Float) (start count r : ℕ) → r < count → line r (over row start count) ≡ row (start + r)
+line_table row start none r inside = absurd omega
+line_table row start (suc count) none inside = ap row (let e : start ≡ start + 0 = omega in e)
+line_table row start (suc count) (suc r) inside = line_table row (start + 1) count r omega ∙ ap row (let e : start + 1 + r ≡ start + suc r = omega in e)
+
+pub laned_start : (f g : ℕ → ℕ → Float) (width : ℕ) (lines : List (List Float)) → lines ≡ table (λ _. zeros width) 8 → Laned f g width 0 lines
+laned_start f g width lines is =
+  (ap length is,
+   λ r inside. ap (line r) is ∙ line_table (λ _. zeros width) 0 8 r inside
+     ∙ ap (λ blocks. table (λ j. lane (f j) (g j) blocks r) width) (let e : 0 ≡ (0 + 7 - r) / 8 = omega in e))
+
+reads : (f : ℕ → Float) (count t : ℕ) → t < count → item t (table f count) ≡ f t
+reads f count t inside = item_over f 0 count t inside ∙ ap f (let e : 0 + t ≡ t = omega in e)
+
+line_same : (lines : List (List Float)) (r : ℕ) (new : List Float) → r < length lines → line r (set lines r new) ≡ new
+line_same [] r new inside = absurd omega
+line_same (l ∷ lines) none new _ = refl
+line_same (l ∷ lines) (suc r) new inside = line_same lines r new omega
+
+line_other : (lines : List (List Float)) (r s : ℕ) (new : List Float) → r ≢ s → line s (set lines r new) ≡ line s lines
+line_other [] r s new _ = refl
+line_other (l ∷ lines) none none new other = absurd (other refl)
+line_other (l ∷ lines) none (suc s) new _ = refl
+line_other (l ∷ lines) (suc r) none new _ = refl
+line_other (l ∷ lines) (suc r) (suc s) new other = line_other lines r s new (λ same. other (ap suc same))
+
+-- Row i goes to line i % 8.
+pub laned_next : (f g : ℕ → ℕ → Float) (p q : ℕ → Float) (width i next r : ℕ) (lines after : List (List Float)) (new : List Float) → Laned f g width i lines →
+  next ≡ i + 1 → r ≡ i % 8 → after ≡ set lines r new → new ≡ table (λ j. fused (p j) (q j) (item j (line r lines))) (length (line r lines)) →
+  ((j : ℕ) → j < width → (p j ≡ f j i) × (q j ≡ g j i)) → Laned f g width next after
+laned_next f g p q width i next r lines after new so next_is r_is after_is new_is same =
+  let before : line r lines ≡ table (λ j. lane (f j) (g j) ((i + 7 - r) / 8) r) width = so.1 r (omega only r_is) in
+  let inside : r < length lines = omega only (r_is, so.0) in
+  let old : (j : ℕ) → j < width → item j (line r lines) ≡ lane (f j) (g j) ((i + 7 - r) / 8) r =
+    λ j in_width. ap (item j) before ∙ reads (λ j. lane (f j) (g j) ((i + 7 - r) / 8) r) width j in_width in
+  let at : 8 * ((i + 7 - r) / 8) + r ≡ i = omega only r_is in
+  let grows : (next + 7 - r) / 8 ≡ suc ((i + 7 - r) / 8) = omega only (r_is, next_is) in
+  let own : line r after ≡ table (λ j. lane (f j) (g j) ((next + 7 - r) / 8) r) width =
+    ap (line r) after_is ∙ line_same lines r new inside ∙ new_is
+      ∙ ap (table (λ j. fused (p j) (q j) (item j (line r lines)))) (ap length before ∙ length-over (λ j. lane (f j) (g j) ((i + 7 - r) / 8) r) 0 width)
+      ∙ table_same _ _ width (λ j in_width k.
+          fused (((same j in_width).0 ∙ ap (f j) (sym at)) k) (((same j in_width).1 ∙ ap (g j) (sym at)) k) (old j in_width k))
+      ∙ ap (λ blocks. table (λ j. lane (f j) (g j) blocks r) width) (sym grows) in
+  (ap length after_is ∙ length-set lines r new ∙ so.0,
+   λ s in_eight.
+     let cases : (s ≡ r) ⊎ (s ≢ r) = omega in
+     elim cases [
+         inl is ↦ ap (λ s. line s after) is ∙ own ∙ ap (λ s. table (λ j. lane (f j) (g j) ((next + 7 - s) / 8) s) width) (sym is)
+       | inr other ↦
+           ap (line s) after_is ∙ line_other lines r s new (λ same. other (sym same)) ∙ so.1 s in_eight
+             ∙ ap (λ blocks. table (λ j. lane (f j) (g j) blocks s) width) (let e : (i + 7 - s) / 8 ≡ (next + 7 - s) / 8 = omega only (r_is, next_is, other, in_eight) in e)
+       ])
+
+-- The lines together.
+pub laned_done : (f g : ℕ → ℕ → Float) (width i blocks : ℕ) (lines : List (List Float)) → Laned f g width i lines → i ≡ blocks * 8 →
+  table (λ j. gathered (λ r. item j (line r lines))) width ≡ table (λ j. so_far (f j) (g j) blocks 0) width
+laned_done f g width i blocks lines so end =
+  table_same _ _ width (λ j inside.
+    let is : (r : ℕ) → r < 8 → item j (line r lines) ≡ lane (f j) (g j) blocks r =
+      λ r in_eight. ap (item j) (so.1 r in_eight) ∙ reads (λ j. lane (f j) (g j) ((i + 7 - r) / 8) r) width j inside
+        ∙ ap (λ blocks. lane (f j) (g j) blocks r) (let e : (i + 7 - r) / 8 ≡ blocks = omega only (end, in_eight) in e) in
+    λ k. add binary64 (add binary64 (add binary64 (is 0 omega k) (is 4 omega k)) (add binary64 (is 2 omega k) (is 6 omega k)))
+      (add binary64 (add binary64 (is 1 omega k) (is 5 omega k)) (add binary64 (is 3 omega k) (is 7 omega k))))
+
+-- One more row after them.
+pub rest_next : (f g : ℕ → ℕ → Float) (p q : ℕ → Float) (width blocks i next : ℕ) (sums new : List Float) →
+  sums ≡ table (λ j. so_far (f j) (g j) blocks (i - blocks * 8)) width → blocks * 8 ≤ i → next ≡ i + 1 →
+  new ≡ table (λ j. fused (p j) (q j) (item j sums)) (length sums) → ((j : ℕ) → j < width → (p j ≡ f j i) × (q j ≡ g j i)) →
+  new ≡ table (λ j. so_far (f j) (g j) blocks (next - blocks * 8)) width
+rest_next f g p q width blocks i next sums new before past next_is new_is same =
+  let at : 8 * blocks + (i - blocks * 8) ≡ i = omega only past in
+  new_is ∙ ap (table (λ j. fused (p j) (q j) (item j sums))) (ap length before ∙ length-over (λ j. so_far (f j) (g j) blocks (i - blocks * 8)) 0 width)
+    ∙ table_same _ _ width (λ j inside k.
+        fused (((same j inside).0 ∙ ap (f j) (sym at)) k) (((same j inside).1 ∙ ap (g j) (sym at)) k)
+          ((ap (item j) before ∙ reads (λ j. so_far (f j) (g j) blocks (i - blocks * 8)) width j inside) k))
+    ∙ ap (λ count. table (λ j. so_far (f j) (g j) blocks count) width) (let e : suc (i - blocks * 8) ≡ next - blocks * 8 = omega only (past, next_is) in e)
+
+pub rest_done : (f g : ℕ → ℕ → Float) (xs ys : ℕ → List Float) (width n i : ℕ) (sums : List Float) →
+  sums ≡ table (λ j. so_far (f j) (g j) (n / 8) (i - n / 8 * 8)) width → i ≡ n →
+  ((j : ℕ) → j < width → Reads (f j) (xs j) × Reads (g j) (ys j) × (length (xs j) ≡ n) × (length (ys j) ≡ n)) →
+  sums ≡ table (λ j. dot (xs j) (ys j)) width
+rest_done f g xs ys width n i sums before end each =
+  before ∙ table_same _ _ width (λ j inside.
+    let it = each j inside in
+    all_is (f j) (g j) (xs j) (ys j) n (i - n / 8 * 8) it.0 it.1 it.2 it.3 (ap (λ m. m - n / 8 * 8) end))
+
+-- ---- The items of a list by their index
+
+pub item_line : (f : List Float → Float) (rows : List (List Float)) (i : ℕ) → i < length rows → item i (map f rows) ≡ f (line i rows)
+item_line f [] i inside = absurd omega
+item_line f (row ∷ rows) none _ = refl
+item_line f (row ∷ rows) (suc i) inside = item_line f rows i omega
+
+map_over : (g : Float → Float) (f : ℕ → Float) (start count : ℕ) → map g (over f start count) ≡ over (λ i. g (f i)) start count
+map_over g f start none = refl
+map_over g f start (suc count) = ap (λ rest. g (f start) ∷ rest) (map_over g f (start + 1) count)
+
+-- ---- The means
+
+pub add_rows_is : (of : List Float → List Float) (first sums : List Float) (rows : List (List Float)) →
+  add_rows of first sums rows ≡ table (λ j. sum_from (item j sums) (map (λ row. rise first (of row) j) rows)) (length sums)
+add_rows_is of first sums [] = itself sums
+  where
+    itself : (sums : List Float) → sums ≡ table (λ j. item j sums) (length sums)
+    itself [] = refl
+    itself (x ∷ sums) = ap (λ rest. x ∷ rest) (itself sums ∙ sym (over_shift (λ j. item j (x ∷ sums)) 0 (length sums)))
+add_rows_is of first sums (row ∷ rows) =
+  let one : ℕ → Float = λ j. add binary64 (item j sums) (rise first (of row) j) in
+  add_rows_is of first (table one (length sums)) rows
+    ∙ ap (table (λ j. sum_from (item j (table one (length sums))) (map (λ row. rise first (of row) j) rows))) (length-over one 0 (length sums))
+    ∙ table_same _ _ (length sums) (λ j inside. ap (λ x. sum_from x (map (λ row. rise first (of row) j) rows)) (reads one (length sums) j inside))
+
+pub means_are : (rows : List (List Float)) (it : Strip) →
+  quotients (add_rows (strip it) (strip it (line 0 rows)) (zeros (strip_width it)) rows) (length rows) ≡ table (λ j. mean (rises rows it j)) (strip_width it)
+means_are rows it =
+  let width : ℕ = strip_width it in
+  let one : ℕ → Float = λ j. rise_sum (item j (zeros width)) j in
+  ap (λ sums. quotients sums (length rows)) (add_rows_is (strip it) (strip it (line 0 rows)) (zeros width) rows ∙ ap (table one) (length-over (λ _. zero) 0 width))
+    ∙ map_over (λ x. div binary64 x (count (length rows))) one 0 width
+    ∙ table_same _ _ width (λ j inside k. div binary64 (rise_sum (reads (λ _. zero) width j inside k) j) (count (sym (length-map rows (λ row. rise (strip it (line 0 rows)) (strip it row) j)) k)))
+  where
+    rise_sum : Float → ℕ → Float
+    rise_sum start j = sum_from start (rises rows it j)
+
+-- ---- The columns that these sums are of
+
+item_strip : (it : Strip) (row : List Float) (j : ℕ) → j < strip_width it → item j (strip it row) ≡ item (it.from + j) row
+item_strip it row j inside = item_part it.from it.to j row (omega only (inside))
+
+rises_are : (rows : List (List Float)) (it : Strip) (j : ℕ) → j < strip_width it → rises rows it j ≡ near_first (column (it.from + j) rows)
+rises_are rows it j inside =
+  map_same rows (λ row k. sub binary64 (item_strip it row j inside k) ((item_strip it (line 0 rows) j inside ∙ top rows) k))
+    ∙ sym (map_map rows)
+  where
+    top : (rows : List (List Float)) → item (it.from + j) (line 0 rows) ≡ item 0 (column (it.from + j) rows)
+    top [] = refl
+    top (row ∷ rows) = refl
+    map_same : (rest : List (List Float)) → ((row : List Float) → rise (strip it (line 0 rows)) (strip it row) j ≡ sub binary64 (item (it.from + j) row) (item 0 (column (it.from + j) rows))) →
+      map (λ row. rise (strip it (line 0 rows)) (strip it row) j) rest ≡ map (λ row. sub binary64 (item (it.from + j) row) (item 0 (column (it.from + j) rows))) rest
+    map_same [] _ = refl
+    map_same (row ∷ rest) same = λ k. same row k ∷ map_same rest same k
+    map_map : (rest : List (List Float)) → map (λ x. sub binary64 x (item 0 (column (it.from + j) rows))) (column (it.from + j) rest)
+      ≡ map (λ row. sub binary64 (item (it.from + j) row) (item 0 (column (it.from + j) rows))) rest
+    map_map [] = refl
+    map_map (row ∷ rest) = ap (λ rest. sub binary64 (item (it.from + j) row) (item 0 (column (it.from + j) rows)) ∷ rest) (map_map rest)
+
+offs_are : (rows : List (List Float)) (it : Strip) (means : List Float) (j : ℕ) → j < strip_width it → item j means ≡ mean (rises rows it j) →
+  offs rows it means j ≡ centered (column (it.from + j) rows)
+offs_are rows it means j inside mean_is =
+  lower rows ∙ (λ k. lowered (rises_are rows it j inside k) ((mean_is ∙ ap mean (rises_are rows it j inside)) k))
+  where
+    lower : (rest : List (List Float)) → map (λ row. off (strip it (line 0 rows)) means (strip it row) j) rest
+      ≡ lowered (map (λ row. rise (strip it (line 0 rows)) (strip it row) j) rest) (item j means)
+    lower [] = refl
+    lower (row ∷ rest) = ap (λ rest. off (strip it (line 0 rows)) means (strip it row) j ∷ rest) (lower rest)
+
+-- What is left of the sums is `line_ratio`.
+pub ratios_are : (rows : List (List Float)) (aims : List Float) (it : Strip) (means own both slopes misses : List Float) (free : Float) →
+  means ≡ table (λ j. mean (rises rows it j)) (strip_width it) →
+  own ≡ table (λ j. dot (offs rows it means j) (offs rows it means j)) (strip_width it) →
+  both ≡ table (λ j. dot (offs rows it means j) aims) (strip_width it) → slopes ≡ over_each both own →
+  misses ≡ table (λ j. square_length (left_by aims (offs rows it means j) (item j slopes))) (strip_width it) →
+  free ≡ sub binary64 (count (length aims)) two →
+  table (ratio_at slopes both misses free) (strip_width it) ≡ over (λ j. line_ratio aims (centered (column j rows))) it.from (strip_width it)
+ratios_are rows aims it means own both slopes misses free means_is own_is both_is slopes_is misses_is free_is =
+  table_same _ _ width each ∙ over_from 0 width ∙ ap (λ s. over (λ j. line_ratio aims (centered (column j rows))) s width) (let e : it.from + 0 ≡ it.from = omega in e)
+  where
+    width : ℕ
+    width = strip_width it
+    xs : ℕ → List Float
+    xs = offs rows it means
+    slope_is : (j : ℕ) → j < width → item j slopes ≡ div binary64 (dot (xs j) aims) (dot (xs j) (xs j))
+    slope_is j inside =
+      ap (item j) (slopes_is ∙ ap (table (λ k. div binary64 (item k both) (item k own))) (ap length own_is ∙ length-over (λ j. dot (xs j) (xs j)) 0 width))
+        ∙ reads (λ k. div binary64 (item k both) (item k own)) width j inside
+        ∙ (λ k. div binary64 ((ap (item j) both_is ∙ reads (λ j. dot (xs j) aims) width j inside) k) ((ap (item j) own_is ∙ reads (λ j. dot (xs j) (xs j)) width j inside) k))
+    each : (j : ℕ) → j < width → ratio_at slopes both misses free j ≡ line_ratio aims (centered (column (it.from + j) rows))
+    each j inside =
+      (λ k. div binary64 (mul binary64 (slope_is j inside k) ((ap (item j) both_is ∙ reads (λ j. dot (xs j) aims) width j inside) k))
+          (div binary64
+            ((ap (item j) misses_is ∙ reads (λ j. square_length (left_by aims (xs j) (item j slopes))) width j inside
+              ∙ ap (λ slope. square_length (left_by aims (xs j) slope)) (slope_is j inside)) k) (free_is k)))
+        ∙ ap (line_ratio aims) (offs_are rows it means j inside (ap (item j) means_is ∙ reads (λ j. mean (rises rows it j)) width j inside))
+    over_from : (start count : ℕ) → over (λ j. line_ratio aims (centered (column (it.from + j) rows))) start count ≡ over (λ j. line_ratio aims (centered (column j rows))) (it.from + start) count
+    over_from start none = refl
+    over_from start (suc count) =
+      ap (λ rest. line_ratio aims (centered (column (it.from + start) rows)) ∷ rest)
+        (over_from (start + 1) count ∙ ap (λ s. over (λ j. line_ratio aims (centered (column j rows))) s count) (let e : it.from + (start + 1) ≡ it.from + start + 1 = omega in e))
+
+pub line_found : (rows : List (List Float)) (i : ℕ) {row : List Float} → get_elem? rows i ≡ some row → row ≡ line i rows
+line_found [] i found = absurd grind_qf
+line_found (x ∷ rows) none found = grind_qf only (found)
+line_found (x ∷ rows) (suc i) found = line_found rows i found
+
+-- The items of a centered column, and of what its line leaves of the targets, by their row.
+pub offs_read : (rows : List (List Float)) (it : Strip) (means : List Float) (j : ℕ) →
+  Reads (λ i. off (strip it (line 0 rows)) means (strip it (line i rows)) j) (offs rows it means j)
+offs_read rows it means j i inside =
+  sym (item_line (λ row. off (strip it (line 0 rows)) means (strip it row) j) rows i (omega only (inside, length-map rows (λ row. off (strip it (line 0 rows)) means (strip it row) j))))
+
+pub misses_read : (rows : List (List Float)) (it : Strip) (means slopes aims : List Float) (j : ℕ) → length rows ≡ length aims →
+  Reads (λ i. miss (strip it (line 0 rows)) means slopes (item i aims) (strip it (line i rows)) j) (left_by aims (offs rows it means j) (item j slopes))
+misses_read rows it means slopes aims j same i inside =
+  let factor : Float = sub binary64 zero (item j slopes) in
+  let xs : List Float = offs rows it means j in
+  let in_aims : i < length aims = omega only (inside, length-over (λ i. fused factor (item i xs) (item i aims)) 0 (length aims)) in
+  sym (reads (λ i. fused factor (item i xs) (item i aims)) (length aims) i in_aims
+    ∙ ap (λ x. fused factor x (item i aims))
+        (sym (offs_read rows it means j i (omega only (in_aims, same, length-map rows (λ row. off (strip it (line 0 rows)) means (strip it row) j))))))
+
+pub column_line : (rows : List (List Float)) (width j : ℕ) → j < width → line j (columns rows width) ≡ column j rows
+column_line rows width j inside = line_table (λ j. column j rows) 0 width j inside ∙ ap (λ j. column j rows) (let e : 0 + j ≡ j = omega in e)

@@ -1,0 +1,386 @@
+//! Cholesky's decomposition: a symmetric matrix as a matrix with zeros above the diagonal times the mirror image of this one.
+//! With it a system of equations is solved line by line.
+//!
+//! Of a symmetric matrix this reads only the items up to the diagonal. A line may be longer, or end there. The lines of a
+//! decomposition do end there.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { from Rattle.core.specs.Numbers.F64 use abs };
+ghost { from native.List use take };
+
+use algebra::{add_combination, copied, line, product, zeros};
+use batches::with_last;
+use math::{F, dot, four_dots, fused, item, ln, maximum, sum};
+
+/// The item of the decomposition that comes after `out` in its line, where `above` is the line with the same number as the
+/// item's column.
+fn next_item(out: &[F], row: &[F], above: &[F], j: usize) -> F
+    ensures { result ≡ specs.next_item row.now out.now above.now j }
+{
+    (item(row, j) - dot(out, above)) / item(above, j)
+}
+
+/// Goes on with a line of the decomposition, by the lines above it that come after those that made its first items.
+fn front_on(start: Vec<F>, later: &[Vec<F>], row: &[F]) -> Vec<F>
+    ensures { result ≡ specs.front_from row.now (length start) start later.now }
+{
+    let mut out = start;
+    for above in later {
+        let next = next_item(&out, row, above, out.len());
+        out.push(next);
+    }
+    out
+}
+
+/// A line of the decomposition up to the diagonal, from the lines above it.
+fn front_line(done: &[Vec<F>], row: &[F]) -> Vec<F>
+    ensures { result ≡ specs.front_of done.now row.now }
+{
+    front_on(Vec::with_capacity(done.len().saturating_add(1)), done, row)
+}
+
+/// The first items, so many or as many as there are.
+fn cut(xs: &[F], size: usize) -> &[F]
+    ensures { result.now ≡ take size xs.now }
+{
+    if size < xs.len() { xs.split_at(size).0 } else { xs }
+}
+
+/// `front_line` for four rows. This is faster than one after the other.
+fn four_fronts(done: &[Vec<F>], one: &[F], two: &[F], three: &[F], four: &[F]) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ specs.front_of done.now one.now }
+    ensures second { result.1 ≡ specs.front_of done.now two.now }
+    ensures third { result.2 ≡ specs.front_of done.now three.now }
+    ensures fourth { result.3 ≡ specs.front_of done.now four.now }
+{
+    let size = done.len().saturating_add(1);
+    let (mut a, mut b) = (Vec::with_capacity(size), Vec::with_capacity(size));
+    let (mut c, mut d) = (Vec::with_capacity(size), Vec::with_capacity(size));
+    let mut j = 0;
+    for above in done {
+        let (p, q, r, s) = four_dots(&a, &b, &c, &d, cut(above, a.len()));
+        let size = item(above, j);
+        a.push((item(one, j) - p) / size);
+        b.push((item(two, j) - q) / size);
+        c.push((item(three, j) - r) / size);
+        d.push((item(four, j) - s) / size);
+        j += 1;
+    }
+    (a, b, c, d)
+}
+
+/// `front_line` for each row. This too solves a system of equations for each row, as `down` does.
+pub fn fronts(done: &[Vec<F>], rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.front_of done.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    'fours: while 4 <= rows.len() - i {
+        let (a, b, c, d) = four_fronts(done, &rows[i], &rows[i + 1], &rows[i + 2], &rows[i + 3]);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < rows.len() {
+        out.push(front_line(done, &rows[i]));
+        i += 1;
+    }
+    out
+}
+
+/// How many products are enough work for a thread.
+const SHARE: usize = 262144;
+
+/// How many of the threads have enough to do.
+fn useful(threads: usize, rows: usize, size: usize) -> usize
+    ensures { result ≤ threads }
+{
+    let most = rows.saturating_mul(size).saturating_mul(size) / SHARE;
+    if most < threads { most } else { threads }
+}
+
+/// `fronts` on several threads, which share the rows out.
+fn fronts_split(done: &[Vec<F>], rows: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.front_of done.now) rows.now }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+{
+    let threads = useful(threads, rows.len(), done.len());
+    if threads < 2 {
+        return fronts(done, rows);
+    }
+    let (front, back) = rows.split_at(rows.len() / threads);
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || total_if { ⊤ } { fronts(done, front) },
+        move || total_if { 1 < others → 2 < this-call.lock_limit } { fronts_split(done, back, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
+/// What is left on the diagonal for a line, before its root is taken.
+fn rest_of(front: &[F], row: &[F], ridge: F) -> F
+    ensures { result ≡ specs.rest_of ridge row.now front.now }
+{
+    item(row, front.len()) + ridge - dot(front, front)
+}
+
+/// How many lines are made at a time.
+const BLOCK: usize = 32;
+
+/// A copy with room for `more` items.
+fn roomy(xs: &[F], more: usize) -> Vec<F>
+    ensures { result ≡ xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len().saturating_add(more));
+    for &x in xs {
+        out.push(x);
+    }
+    out
+}
+
+/// The next lines of a decomposition, where `starts` has what follows for each of them from the lines that are done.
+fn next_lines(done: &[Vec<F>], starts: &[Vec<F>], rows: &[Vec<F>], ridge: F) -> Option<Vec<Vec<F>>>
+    ensures {
+        starts.now ≡ map (specs.front_of done.now) rows.now → specs.after done.now result ≡ specs.lower_from ridge done.now rows.now
+    }
+{
+    let mut out: Vec<Vec<F>> = Vec::with_capacity(rows.len());
+    let mut i = 0;
+    while i < rows.len() {
+        let row = &rows[i];
+        let front = front_on(roomy(line(starts, i), rows.len()), &out, row);
+        let rest = rest_of(&front, row, ridge);
+        if !(F::new(0.0) < rest) {
+            return None;
+        }
+        out.push(with_last(front, rest.sqrt()));
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The decomposition of a symmetric matrix that has `ridge` added on its diagonal. It is `None` if the matrix isn't positive
+/// definite, up to rounding, or if a number isn't one.
+pub fn lower(square: &[Vec<F>], ridge: F) -> Option<Vec<Vec<F>>>
+    ensures { result ≡ specs.lower ridge square.now }
+{
+    lower_split(square, ridge, 1)
+}
+
+/// `lower` on several threads.
+pub fn lower_split(square: &[Vec<F>], ridge: F, threads: usize) -> Option<Vec<Vec<F>>>
+    ensures { result ≡ specs.lower ridge square.now }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+{
+    let mut out: Vec<Vec<F>> = Vec::with_capacity(square.len());
+    let mut rest = square;
+    while 0 < rest.len() {
+        let (block, later) = rest.split_at(if BLOCK < rest.len() { BLOCK } else { rest.len() });
+        let starts = fronts_split(&out, block, threads);
+        match next_lines(&out, &starts, block, ridge) {
+            None => return None,
+            Some(mut lines) => out.append(&mut lines),
+        }
+        rest = later;
+    }
+    Some(out)
+}
+
+/// What the decomposition's lines have to be multiplied by to make these numbers.
+pub fn down(lower: &[Vec<F>], targets: &[F]) -> Vec<F>
+    ensures { result ≡ specs.down lower.now targets.now }
+{
+    front_line(lower, targets)
+}
+
+/// The first items without a multiple of a line.
+fn without(xs: &[F], factor: F, line: &[F], size: usize) -> Vec<F>
+    ensures { result ≡ specs.without xs.now factor line.now size }
+{
+    let back = F::new(0.0) - factor;
+    let mut out = Vec::with_capacity(size);
+    let mut j = 0;
+    while j < size {
+        out.push(fused(back, item(line, j), item(xs, j)));
+        j += 1;
+    }
+    out
+}
+
+/// The items of a list from the last one to the first.
+fn turned_back(xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.turned_back xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = xs.len();
+    while 0 < i {
+        i -= 1;
+        out.push(item(xs, i));
+    }
+    out
+}
+
+/// What the lines of the decomposition have to be multiplied by and added up to make these numbers, from the last one on.
+fn up_back(lower: &[Vec<F>], targets: &[F]) -> Vec<F>
+    ensures { result ≡ specs.up_from lower.now (length lower.now) targets.now }
+{
+    let mut out = Vec::with_capacity(lower.len());
+    let mut left = copied(targets);
+    let mut i = lower.len();
+    while 0 < i {
+        i -= 1;
+        let some = line(lower, i);
+        let x = item(&left, i) / item(some, i);
+        out.push(x);
+        left = without(&left, x, some, i);
+    }
+    out
+}
+
+/// What the lines of the decomposition have to be multiplied by and added up to make these numbers.
+pub fn up(lower: &[Vec<F>], targets: &[F]) -> Vec<F>
+    ensures { result ≡ specs.up lower.now targets.now }
+{
+    turned_back(&up_back(lower, targets))
+}
+
+/// The logarithm of the items on the diagonal, added up. Twice this is the logarithm of the matrix's determinant.
+pub fn log_size(lower: &[Vec<F>]) -> F
+    ensures { result ≡ specs.log_size lower.now }
+{
+    let mut logs = Vec::with_capacity(lower.len());
+    for &x in &diagonal(lower) {
+        logs.push(ln(x));
+    }
+    sum(&logs)
+}
+
+/// The next line of the inverse, where `sums` has the lines above it, each times the item in its column.
+fn inverse_line(sums: &[F], size: F, i: usize) -> Vec<F>
+    ensures { result ≡ specs.inverse_line sums.now size i }
+{
+    let mut out = Vec::with_capacity(sums.len());
+    let mut j = 0;
+    while j < sums.len() {
+        let one = if i == j { F::new(1.0) } else { F::new(0.0) };
+        out.push((one - item(sums, j)) / size);
+        j += 1;
+    }
+    out
+}
+
+/// The inverse of a decomposition. It has zeros above the diagonal too, and these are written out.
+pub fn inverse(lower: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.inverse_from (length lower.now) [] lower.now }
+{
+    let mut out: Vec<Vec<F>> = Vec::with_capacity(lower.len());
+    for some in lower {
+        let i = out.len();
+        let mut sums = zeros(lower.len());
+        add_combination(&mut sums, some, &out);
+        out.push(inverse_line(&sums, item(some, i), i));
+    }
+    out
+}
+
+// ---- Equations
+
+/// A symmetric matrix with `ridge` added on its diagonal, times a vector. Each line has to end at the diagonal.
+pub fn mirrored_product(lines: &[Vec<F>], ridge: F, xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.mirrored_product lines.now ridge xs.now }
+{
+    let left = product(lines, xs);
+    let mut right = zeros(lines.len());
+    add_combination(&mut right, xs, lines);
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        // Both have the item on the diagonal.
+        out.push(item(&left, i) + item(&right, i) + (ridge - item(line(lines, i), i)) * item(xs, i));
+        i += 1;
+    }
+    out
+}
+
+/// The sizes of some numbers.
+fn sizes(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map abs xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x.abs());
+    }
+    out
+}
+
+/// The items on the diagonal.
+fn diagonal(lines: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ specs.diagonal lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        out.push(item(line(lines, i), i));
+        i += 1;
+    }
+    out
+}
+
+/// Whether two lists are nowhere further apart than `most`. A NaN is.
+pub fn is_near(xs: &[F], ys: &[F], most: F) -> bool
+    ensures { result ≡ specs.is_near xs.now ys.now most }
+{
+    let mut i = 0;
+    while i < ys.len() {
+        if !((item(xs, i) - item(ys, i)).abs() <= most) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// How far off a solution may be: `tolerance` times about how much is added up.
+fn slack(lines: &[Vec<F>], ridge: F, xs: &[F], targets: &[F], tolerance: F) -> F
+    ensures { result ≡ specs.slack lines.now ridge xs.now targets.now tolerance }
+{
+    let most = maximum(&sizes(&diagonal(lines))) + ridge;
+    tolerance * (most * sum(&sizes(xs)) + maximum(&sizes(targets)))
+}
+
+/// Whether some numbers solve the equations of a symmetric matrix, but for rounding.
+pub fn is_solution(lines: &[Vec<F>], ridge: F, xs: &[F], targets: &[F], tolerance: F) -> bool
+    ensures { result ≡ specs.is_solution lines.now ridge xs.now targets.now tolerance }
+{
+    is_near(&mirrored_product(lines, ridge, xs), targets, slack(lines, ridge, xs, targets, tolerance))
+}
+
+/// A matrix's decomposition, and what solves its equations.
+#[derive(Drop)]
+pub struct Solved {
+    pub lower: Vec<Vec<F>>,
+    pub weights: Vec<F>,
+}
+
+/// Solves the equations of a symmetric matrix that has `ridge` added on its diagonal. Each line has to end at the diagonal.
+///
+/// It is `None` if the matrix isn't positive definite, or if what was found doesn't solve the equations, as when an input
+/// isn't finite.
+pub fn solve(lines: &[Vec<F>], ridge: F, targets: &[F], tolerance: F, threads: usize) -> Option<Solved>
+    ensures { result ≡ specs.solve lines.now ridge targets.now tolerance }
+    total_if { 1 < threads → 2 < this-call.lock_limit }
+{
+    let lower = lower_split(lines, ridge, threads)?;
+    let weights = up(&lower, &down(&lower, targets));
+    if !is_solution(lines, ridge, &weights, targets, tolerance) {
+        return None;
+    }
+    Some(Solved { lower, weights })
+}

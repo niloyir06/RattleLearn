@@ -120,6 +120,14 @@ def test_columns_outside_and_twice():
     close(one[3], two[3], atol=1e-12)
 
 
+def test_threads_change_nothing_with_many_rows():
+    """The rows are worked on in parts here, as many as there are for any number of threads."""
+    table = random_sparse(9000, 60, density=0.08, random_state=9, format="csr")
+    answers = run([directions(pairs(table), 60, 5, pairs(table[:40]), threads=threads) for threads in (1, 2, 4, 9)])
+    assert len(set(answers)) == 1
+    compare(answers[0], table, 5, 40)
+
+
 def test_threads_change_nothing_and_seeds_little():
     table = random_sparse(300, 80, density=0.1, random_state=4, format="csr")
     answers = run([directions(pairs(table), 80, 4, pairs(table), threads=threads) for threads in (0, 1, 2, 5)])

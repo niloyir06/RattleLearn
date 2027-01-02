@@ -112,6 +112,20 @@ def test_scores_against_fractions():
         close(floats(line), want, rtol=slack)
 
 
+def test_line_scores_by_threads_and_columns():
+    """A column's score doesn't depend on the columns beside it, nor on the threads, and short rows count as having zeros."""
+    rng = np.random.default_rng(8)
+    for index in range(40):
+        size, width = int(rng.integers(1, 40)), int(rng.integers(1, 12))
+        rows, targets = ragged(rng, wild(rng, size, width), width), rng.normal(size=size)
+        full = [[row[j] if j < len(row) else 0.0 for j in range(width)] for row in rows]
+        lines = run([request("scores", "lines", rows, targets=targets, width=width, threads=threads) for threads in (0, 1, 2, 3, 7, 40)]
+                    + [request("scores", "lines", [[row[j]] for row in full], targets=targets) for j in range(width)])
+        for line in lines[1:6]:
+            same_bits(floats(line), floats(lines[0]))
+        same_bits(np.concatenate([floats(line) for line in lines[6:]]), floats(lines[0]))
+
+
 def test_columns_of_equal_numbers_never_look_good():
     """scikit-learn gives some of these a large F value by rounding errors alone."""
     rng = np.random.default_rng(4)

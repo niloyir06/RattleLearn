@@ -5,12 +5,15 @@ pub mod Steps
 from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
 from Rattle.algebra.specs use line
 from Rattle.drawing.specs use picks, whole_draws
+from Rattle.forest.specs use draw_weights
+from Rattle.heavy_draws.specs use places, sums, unrepeated
 from Rattle.math.specs use one
 use Rattle.math.specs as of_math
 from Rattle.math.specs.Tables use table
 from Rattle.random.specs use seeded
 from Rattle.selection.specs use picked
 from Rattle.splits.specs use again, capped, gathered
+from Rattle.weighing.specs use usable
 from RattleIeee.Arithmetic use add, div, mul
 from RattleIeee.Float use Float, binary64
 from native.Bool use eqb
@@ -74,9 +77,37 @@ or_all rows size = cond (eqb size 0) rows size
 abbrev pub samples : (rows count size : ℕ) → (repeats : Bool) → (seed : ℕ) → List (List ℕ)
 samples rows count size repeats seed = (again (sample rows (or_all rows size) repeats) count (seeded seed)).0
 
+abbrev pub heavy_sample : (heavies : List ℕ) → (size : ℕ) → (repeats : Bool) → List ℕ → List ℕ × List ℕ
+heavy_sample heavies size true words = places size (sums 0 heavies) words
+heavy_sample heavies size false words = unrepeated size size heavies words
+
+abbrev pub all_full : (size : ℕ) → List (List ℕ) → Bool
+all_full size [] = true
+all_full size (places ∷ rest) = cond (eqb (length places) size) (all_full size rest) false
+
+abbrev pub if_full : (size : ℕ) → List (List ℕ) → Option (List (List ℕ))
+if_full size all = cond (all_full size all) (some all) none
+
+-- The samples of rows with weights. Rows that weigh the same are drawn as rows without weights are.
+abbrev pub heavy_samples : (weights : List Float) → (count size : ℕ) → (repeats : Bool) → (seed : ℕ) → Option (List (List ℕ))
+heavy_samples weights count size repeats seed =
+  cond (eqb (length (draw_weights true weights)) 0) (some (samples (length weights) count size repeats seed))
+    (if_full (or_all (length weights) size)
+      (again (heavy_sample (draw_weights true weights) (or_all (length weights) size) repeats) count (seeded seed)).0)
+
+abbrev pub chained : {A B : Type 0} → (A → Option B) → Option A → Option B
+chained f none = none
+chained f (some x) = f x
+
 abbrev pub taught_on : {Item Target M : Type 0} → (taught : List (List Item) → List Target → ℕ → Option M) →
   List (List Item) → List Target → ℕ → (places : List ℕ) → Option M
 taught_on taught rows targets width places = taught (gathered rows places) (gathered targets places) width
+
+abbrev pub taught_heavy : {Item Target M Team : Type 0} → (taught : List (List Item) → List Target → ℕ → Option M) → (team : List M → Team) →
+  List (List Item) → List Target → (weights : List Float) → (width count size : ℕ) → (repeats : Bool) → (seed : ℕ) → Option Team
+taught_heavy taught team rows targets weights width count size repeats seed =
+  cond (usable weights (length rows))
+    (chained (λ all. mapped team (all_there (map (taught_on taught rows targets width) all))) (heavy_samples weights count size repeats seed)) none
 
 -- ---- Votes and means
 
@@ -177,3 +208,45 @@ abbrev pub stacked_weighted : {Item Target T M P : Type 0} → (made : T → M �
   List (List Item) → List Target → (weights : List Float) → ℕ → (folds : List ℕ) → (count : ℕ) → Option P
 stacked_weighted made taught changed new_width learned rows targets weights width folds count =
   last_weighted made new_width learned width (weighted_from taught changed rows targets weights width folds 0 count) (taught rows targets weights width)
+
+-- ---- The same in parts
+
+-- Advice about the rows of one fold by a model that learned from the others.
+abbrev pub fold_said : {Item Target M : Type 0} → (changed : M → List Item → List Float) → List (List Item) → List Target → (folds : List ℕ) → (fold : ℕ) →
+  Option M → Option (List (List Float) × List Target)
+fold_said changed rows targets folds fold none = none
+fold_said changed rows targets folds fold (some model) = some (map (changed model) (picked fold true folds rows), picked fold true folds targets)
+
+abbrev pub fold_advice : {Item Target M : Type 0} → (taught : List (List Item) → List Target → ℕ → Option M) → (changed : M → List Item → List Float) →
+  List (List Item) → List Target → ℕ → (folds : List ℕ) → (fold : ℕ) → Option (List (List Float) × List Target)
+fold_advice taught changed rows targets width folds fold =
+  fold_said changed rows targets folds fold (taught (picked fold false folds rows) (picked fold false folds targets) width)
+
+abbrev pub joined : {Target : Type 0} → Option (List (List Float) × List Target) → Option (List (List Float) × List Target) → Option (List (List Float) × List Target)
+joined none rest = none
+joined (some part) rest = before_others part.0 part.1 rest
+
+-- The advice of all folds, or nothing if that of one is missing.
+abbrev pub together : {Target : Type 0} → List (Option (List (List Float) × List Target)) → Option (List (List Float) × List Target)
+together [] = some ([], [])
+together (part ∷ parts) = joined part (together parts)
+
+abbrev pub fold_said_weighted : {Item Target M : Type 0} → (changed : M → List Item → List Float) → List (List Item) → List Target → (weights : List Float) →
+  (folds : List ℕ) → (fold : ℕ) → Option M → Option (Weighed Target)
+fold_said_weighted changed rows targets weights folds fold none = none
+fold_said_weighted changed rows targets weights folds fold (some model) =
+  some (map (changed model) (picked fold true folds rows), (picked fold true folds targets, picked fold true folds weights))
+
+abbrev pub fold_advice_weighted : {Item Target M : Type 0} → (taught : List (List Item) → List Target → List Float → ℕ → Option M) →
+  (changed : M → List Item → List Float) → List (List Item) → List Target → (weights : List Float) → ℕ → (folds : List ℕ) → (fold : ℕ) → Option (Weighed Target)
+fold_advice_weighted taught changed rows targets weights width folds fold =
+  fold_said_weighted changed rows targets weights folds fold
+    (taught (picked fold false folds rows) (picked fold false folds targets) (picked fold false folds weights) width)
+
+abbrev pub joined_weighted : {Target : Type 0} → Option (Weighed Target) → Option (Weighed Target) → Option (Weighed Target)
+joined_weighted none rest = none
+joined_weighted (some part) rest = before_weighted part.0 part.1.0 part.1.1 rest
+
+abbrev pub together_weighted : {Target : Type 0} → List (Option (Weighed Target)) → Option (Weighed Target)
+together_weighted [] = some ([], ([], []))
+together_weighted (part ∷ parts) = joined_weighted part (together_weighted parts)

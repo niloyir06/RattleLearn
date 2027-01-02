@@ -6,8 +6,12 @@
 #![dialect(Rust)]
 
 mod choosing;
+mod everyday;
 mod features;
 mod files;
+mod judging;
+mod networks;
+mod shared;
 mod vectors;
 
 use boosting::{Boosted, Held, Judge, ManyBoosted, ManyJudge};
@@ -1018,7 +1022,7 @@ fn answer(line: &str) -> String {
             }
         }
         // What a forest says of its own rows, by the trees that didn't get them, and a score of that.
-        "left-out" => {
+        name @ ("left-out" | "left-out-weighted") => {
             let (family, kind) = (words.text().to_string(), words.text().to_string());
             let (plan, extra) = if family == "forest" {
                 (forest_plan(&mut words), None)
@@ -1028,15 +1032,20 @@ fn answer(line: &str) -> String {
             };
             let (classes, width, threads) = (words.count(), words.count(), words.count());
             let rows = words.matrix();
-            let ones = vec![F::new(1.0); rows.len()];
+            let weighted = name == "left-out-weighted";
+            let weights = if weighted { words.floats() } else { vec![F::new(1.0); rows.len()] };
             if kind == "classes" {
                 let labels = words.counts();
                 let grown = match extra {
-                    None => forest::fit_classes(&rows, &labels, &ones, width, classes, plan, threads),
-                    Some(plan) => extra_trees::fit_classes(&rows, &labels, &ones, width, classes, plan, threads),
+                    None => forest::fit_classes(&rows, &labels, &weights, width, classes, plan, threads),
+                    Some(plan) => extra_trees::fit_classes(&rows, &labels, &weights, width, classes, plan, threads),
                 };
-                let shares = left_out::shares(&grown, &rows, plan.seed, threads);
-                let answers = left_out::classes(&grown, &rows, plan.seed, threads);
+                let (shares, answers) = if weighted {
+                    let shares = left_out::shares_weighted(&grown, &rows, &weights, plan.seed, threads);
+                    (shares, left_out::classes_weighted(&grown, &rows, &weights, plan.seed, threads))
+                } else {
+                    (left_out::shares(&grown, &rows, plan.seed, threads), left_out::classes(&grown, &rows, plan.seed, threads))
+                };
                 let (truth, known) = left_out::known(&labels, &answers);
                 let show_one = |(one, class): (&Option<Vec<F>>, &Option<usize>)| match (one, class) {
                     (Some(shares), Some(class)) => format!("some {} {}", class, show_all(shares)),
@@ -1047,10 +1056,14 @@ fn answer(line: &str) -> String {
             } else {
                 let targets = words.floats();
                 let grown = match extra {
-                    None => forest::fit_numbers(&rows, &targets, &ones, width, plan, threads),
-                    Some(plan) => extra_trees::fit_numbers(&rows, &targets, &ones, width, plan, threads),
+                    None => forest::fit_numbers(&rows, &targets, &weights, width, plan, threads),
+                    Some(plan) => extra_trees::fit_numbers(&rows, &targets, &weights, width, plan, threads),
                 };
-                let answers = left_out::numbers(&grown, &rows, plan.seed, threads);
+                let answers = if weighted {
+                    left_out::numbers_weighted(&grown, &rows, &weights, plan.seed, threads)
+                } else {
+                    left_out::numbers(&grown, &rows, plan.seed, threads)
+                };
                 let (truth, known) = left_out::known(&targets, &answers);
                 let show_one = |one: &Option<F>| match one {
                     Some(x) => format!("some {}", show(*x)),
@@ -2069,7 +2082,11 @@ fn answer(line: &str) -> String {
             out.push(show_counts(&model.predict_all(&rows)));
             out.join(" ")
         }
+        name if name.starts_with("net-") => networks::answer(name, &mut words),
         name if name.starts_with("vector-") => vectors::answer(name, &mut words),
+        name if name.starts_with("every-") => everyday::answer(name, &mut words),
+        name if name.starts_with("judge-") => judging::answer(name, &mut words),
+        "shared" => shared::answer(&mut words),
         name => choosing::answer(name, &mut words).unwrap_or_else(|| features::answer(name, &mut words)),
     }
 }

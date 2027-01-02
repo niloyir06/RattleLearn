@@ -1,0 +1,684 @@
+//! Discriminant analysis: each class as a normal distribution around its own center, as in scikit-learn's
+//! `LinearDiscriminantAnalysis` and `QuadraticDiscriminantAnalysis`.
+//!
+//! In the linear one all classes share one covariance. So what tells two of them apart is a line. In the quadratic one each
+//! class has a covariance of its own.
+//!
+//! The directions in which the rows vary come from an iterative method. What it finds is checked anew, and there is no model
+//! if it isn't right.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::{add_combination, add_scaled, columns, copied, line, product, times, zeros};
+use batches::plus_lines;
+use estimators::{Highest, Softmaxed};
+use guided::GuidedTransformer;
+use linear::{Linear, evenly, grown, means, square_system};
+use math::{F, count, dot, item, ln, maximum, sum};
+use mixtures::{Mixture, Part, Shape};
+use model::{Estimator, Transform};
+use parallel::Rowwise;
+use reduction::{Turning, greatest, turned, unit, upright};
+use triangles::{inverse, is_near, log_size, lower};
+
+/// The distance from 1 to the next float.
+const EPSILON: f64 = 2.220446049250313e-16;
+
+// ---- Classes
+
+/// Whether each label is that of one of the classes.
+pub fn are_labels(labels: &[usize], classes: usize) -> bool
+    ensures { result ≡ specs.are_labels classes labels.now }
+{
+    for &label in labels {
+        if classes <= label {
+            return false;
+        }
+    }
+    true
+}
+
+/// The rows of one class.
+fn members(rows: &[Vec<F>], labels: &[usize], class: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.members class rows.now labels.now }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while (i < rows.len()) & (i < labels.len()) {
+        let row = &rows[i];
+        if labels[i] == class {
+            out.push(copied(row));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// The rows of each class.
+pub fn grouped(rows: &[Vec<F>], labels: &[usize], classes: usize) -> Vec<Vec<Vec<F>>>
+    ensures { result ≡ specs.grouped rows.now labels.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    let mut class = 0;
+    while class < classes {
+        out.push(members(rows, labels, class));
+        class += 1;
+    }
+    out
+}
+
+/// How many classes have rows.
+fn present(groups: &[Vec<Vec<F>>]) -> usize
+    ensures { result ≡ specs.present groups.now }
+{
+    let mut out: usize = 0;
+    for group in groups {
+        out = if group.is_empty() { out } else { out.wrapping_add(1) };
+    }
+    out
+}
+
+/// The center of a class. One without rows gets the center of all rows.
+fn middle(group: &[Vec<F>], centers: &[F], width: usize) -> Vec<F>
+    ensures { result ≡ specs.middle centers.now width group.now }
+{
+    if group.is_empty() { copied(centers) } else { means(group, width) }
+}
+
+fn middles(groups: &[Vec<Vec<F>>], centers: &[F], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.middle centers.now width) groups.now }
+{
+    let mut out = Vec::with_capacity(groups.len());
+    for group in groups {
+        out.push(middle(group, centers, width));
+    }
+    out
+}
+
+/// The products of each two columns, both taken from their means, and one more column that means nothing.
+fn scatter(rows: &[Vec<F>], width: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.square_of rows.now width }
+    total_if { 2 < this-call.lock_limit }
+{
+    let nothing = zeros(rows.len());
+    let by = evenly(rows, &nothing, width);
+    let (_, square, _) = square_system(rows, &nothing, &by, F::new(0.0), F::new(0.0), threads);
+    square
+}
+
+/// The products of all classes, each around its own center.
+fn within(groups: &[Vec<Vec<F>>], width: usize, threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.within_from width (specs.lines width width) groups.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = linear::lines(width, width);
+    for group in groups {
+        out = plus_lines(&out, &scatter(group, width, threads));
+    }
+    out
+}
+
+// ---- Covariances
+
+/// The sum of the diagonal.
+fn trace(square: &[Vec<F>], width: usize) -> F
+    ensures { result ≡ specs.trace square.now width }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut i = 0;
+    while i < width {
+        out.push(item(line(square, i), i));
+        i += 1;
+    }
+    sum(&out)
+}
+
+/// One item of a matrix that is drawn towards the unit matrix: `keep` times what it was, and `more` on the diagonal.
+fn drawn_item(row: &[F], keep: F, more: F, i: usize, j: usize) -> F
+    ensures { result ≡ specs.drawn_item row.now keep more i j }
+{
+    let some = keep * item(row, j);
+    if i == j { some + more } else { some }
+}
+
+fn drawn_line(row: &[F], width: usize, keep: F, more: F, i: usize) -> Vec<F>
+    ensures { result ≡ specs.drawn_line row.now width keep more i }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push(drawn_item(row, keep, more, i, j));
+        j += 1;
+    }
+    out
+}
+
+/// A matrix that is drawn towards the unit matrix.
+fn drawn(square: &[Vec<F>], width: usize, keep: F, more: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.drawn square.now width keep more }
+{
+    let mut out = Vec::with_capacity(width);
+    let mut i = 0;
+    while i < width {
+        out.push(drawn_line(line(square, i), width, keep, more, i));
+        i += 1;
+    }
+    out
+}
+
+/// The covariance of so many rows, of which `shrinkage` is taken from the mean variance of all columns.
+fn covariance(square: &[Vec<F>], width: usize, size: F, shrinkage: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.covariance square.now width size shrinkage }
+{
+    let mean = trace(square, width) / size / count(width);
+    drawn(square, width, (F::new(1.0) - shrinkage) / size, shrinkage * mean)
+}
+
+/// What a column is divided by, so that its variance is 1. A column that varies no more than its rounding does stays.
+fn scale(variance: F, center: F, size: F) -> F
+    ensures { result ≡ specs.scale variance center size }
+{
+    let noise = size * F::new(EPSILON) * center;
+    if variance <= noise * noise { F::new(1.0) } else { variance.sqrt() }
+}
+
+fn scales(square: &[Vec<F>], centers: &[F], size: F) -> Vec<F>
+    ensures { result ≡ specs.scales square.now centers.now size }
+{
+    let mut out = Vec::with_capacity(square.len());
+    let mut j = 0;
+    while j < square.len() {
+        out.push(scale(item(line(square, j), j), item(centers, j), size));
+        j += 1;
+    }
+    out
+}
+
+fn scaled_line(row: &[F], scales: &[F], own: F) -> Vec<F>
+    ensures { result ≡ specs.scaled_line row.now scales.now own }
+{
+    let mut out = Vec::with_capacity(scales.len());
+    let mut j = 0;
+    while j < scales.len() {
+        out.push(item(row, j) / (own * item(scales, j)));
+        j += 1;
+    }
+    out
+}
+
+/// The covariances of the columns, each divided by its scale.
+fn scaled(square: &[Vec<F>], scales: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.scaled square.now scales.now }
+{
+    let mut out = Vec::with_capacity(scales.len());
+    let mut i = 0;
+    while i < scales.len() {
+        out.push(scaled_line(line(square, i), scales, item(scales, i)));
+        i += 1;
+    }
+    out
+}
+
+// ---- Directions
+
+/// The sizes of some numbers.
+fn sizes(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map specs.widest rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(dot(row, row).sqrt());
+    }
+    out
+}
+
+/// Whether a matrix only stretches some directions, each as much as `at` says, and whether they are at right angles and of
+/// length 1. All this is up to rounding.
+fn is_turning(square: &[Vec<F>], at: &Turning, size: usize) -> bool
+    ensures { result ≡ specs.is_turning square.now at.now size }
+{
+    let most = F::new(1e-10) * maximum(&sizes(square));
+    let units = unit(size);
+    let mut i = 0;
+    while i < size {
+        let along = line(&at.turns, i);
+        if !is_near(&product(square, along), &grown(item(&at.lengths, i), along), most) {
+            return false;
+        }
+        if !is_near(&product(&at.turns, along), line(&units, i), F::new(1e-10)) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `reduction::turned`, if the result is right.
+fn surely_turned(square: &[Vec<F>], size: usize) -> Option<Turning>
+    ensures { result ≡ specs.surely_turned square.now size }
+{
+    let at = turned(square, size);
+    if is_turning(square, &at, size) { Some(at) } else { None }
+}
+
+/// A direction in the scaled columns as weights for the columns themselves, such that the rows have the variance 1 along it.
+fn whitening_line(along: &[F], scales: &[F], length: F) -> Vec<F>
+    ensures { result ≡ specs.whitening_line along.now scales.now length }
+{
+    let root = length.sqrt();
+    let mut out = Vec::with_capacity(scales.len());
+    let mut j = 0;
+    while j < scales.len() {
+        out.push(item(along, j) / (item(scales, j) * root));
+        j += 1;
+    }
+    out
+}
+
+/// The weights for each direction along which the rows vary by more than `least`.
+fn whitening(at: &Turning, scales: &[F], least: F) -> Vec<Vec<F>>
+    ensures { result ≡ specs.whitening_from at.now scales.now least 0 (length at.now.lengths) }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < at.lengths.len() {
+        let length = item(&at.lengths, i);
+        if least < length {
+            out.push(whitening_line(line(&at.turns, i), scales, length));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// What the classes have in common, and where each is.
+#[derive(Drop)]
+struct Common {
+    /// The center of all rows.
+    centers: Vec<F>,
+    /// The part of the rows that each class has.
+    shares: Vec<F>,
+    whitening: Vec<Vec<F>>,
+    /// Where the center of each class is, from that of all rows on and along the lines of the whitening.
+    places: Vec<Vec<F>>,
+}
+
+fn shares(groups: &[Vec<Vec<F>>], size: F) -> Vec<F>
+    ensures { result ≡ map (specs.share size) groups.now }
+{
+    let mut out = Vec::with_capacity(groups.len());
+    for group in groups {
+        out.push(count(group.len()) / size);
+    }
+    out
+}
+
+/// How far a center is from another one, along each line.
+fn place(whitening: &[Vec<F>], middle: &[F], centers: &[F]) -> Vec<F>
+    ensures { result ≡ specs.place whitening.now centers.now middle.now }
+{
+    let mut gap = copied(middle);
+    add_scaled(&mut gap, F::new(-1.0), centers);
+    product(whitening, &gap)
+}
+
+fn places(whitening: &[Vec<F>], middles: &[Vec<F>], centers: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.place whitening.now centers.now) middles.now }
+{
+    let mut out = Vec::with_capacity(middles.len());
+    for middle in middles {
+        out.push(place(whitening, middle, centers));
+    }
+    out
+}
+
+/// It is `None` if no row differs from the center of its class, or if a number isn't finite.
+fn common(rows: &[Vec<F>], groups: &[Vec<Vec<F>>], width: usize, shrinkage: F, tolerance: F, threads: usize) -> Option<Common>
+    ensures { result ≡ specs.common_for rows.now groups.now width shrinkage tolerance }
+    total_if { 2 < this-call.lock_limit }
+{
+    let size = count(rows.len());
+    let centers = means(rows, width);
+    let square = covariance(&within(groups, width, threads), width, size, shrinkage);
+    let scales = scales(&square, &centers, size);
+    let at = surely_turned(&scaled(&square, &scales), width)?;
+    let whitening = whitening(&at, &scales, tolerance * tolerance);
+    if whitening.is_empty() {
+        return None;
+    }
+    let places = places(&whitening, &middles(groups, &centers, width), &centers);
+    Some(Common { centers, shares: shares(groups, size), whitening, places })
+}
+
+// ---- Lines
+
+/// The sum of some lines, each times a factor.
+fn blend(factors: &[F], lines: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.blend lines.now width factors.now }
+{
+    let mut out = zeros(width);
+    add_combination(&mut out, factors, lines);
+    out
+}
+
+/// How likely a class is at each row, as a logarithm and but for what is the same for all classes.
+fn class_line(common: &Common, share: F, place: &[F], width: usize) -> Linear
+    ensures { result ≡ specs.class_line common.now width share place.now }
+{
+    let weights = blend(place, &common.whitening, width);
+    let intercept = ln(share) - F::new(0.5) * dot(place, place) - dot(&weights, &common.centers);
+    Linear { weights, intercept }
+}
+
+fn class_lines(common: &Common, width: usize) -> Vec<Linear>
+    ensures { result ≡ specs.class_lines common.now width }
+{
+    let mut out = Vec::with_capacity(common.places.len());
+    let mut k = 0;
+    while k < common.places.len() {
+        out.push(class_line(common, item(&common.shares, k), line(&common.places, k), width));
+        k += 1;
+    }
+    out
+}
+
+/// `LinearDiscriminantAnalysis` as a classifier.
+#[derive(Clone, Copy, Drop)]
+pub struct LinearDiscriminantAnalysis {
+    pub classes: usize,
+    /// How much of the covariance is taken from the mean variance of all columns, from 0 to 1.
+    pub shrinkage: F,
+    /// Directions along which the scaled rows spread less than this don't count: `tol`.
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+fn is_usable(rows: &[Vec<F>], labels: &[usize], classes: usize) -> bool
+    ensures { result ≡ specs.is_usable rows.now labels.now classes }
+{
+    rows.len() == labels.len() && are_labels(labels, classes)
+}
+
+impl Estimator for LinearDiscriminantAnalysis {
+    type Item = F;
+    type Target = usize;
+    type Model = Softmaxed;
+
+    ghost learned = { λ it rows labels width. specs.classifier it rows labels width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Softmaxed>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_usable(rows, targets, self.classes) {
+            return None;
+        }
+        let groups = grouped(rows, targets, self.classes);
+        let common = common(rows, &groups, width, self.shrinkage, self.tolerance, self.threads)?;
+        Some(Softmaxed { highest: Highest { lines: class_lines(&common, width), threads: self.threads } })
+    }
+}
+
+// ---- Fewer columns
+
+/// The products of each two columns, each row counted by its share.
+fn spread(cols: &[Vec<F>], shares: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.spread_line cols.now shares.now) cols.now }
+{
+    let mut out = Vec::with_capacity(cols.len());
+    for col in cols {
+        out.push(product(cols, &times(shares, col)));
+    }
+    out
+}
+
+/// A direction between the centers of the classes, as a line that is 0 at the center of all rows.
+fn direction(common: &Common, along: &[F], width: usize) -> Linear
+    ensures { result ≡ specs.direction common.now width along.now }
+{
+    let weights = upright(&blend(along, &common.whitening, width));
+    let intercept = F::new(0.0) - dot(&weights, &common.centers);
+    Linear { weights, intercept }
+}
+
+/// The places of the lengths that are above `least`.
+fn above(lengths: &[F], places: &[usize], least: F) -> Vec<usize>
+    ensures { result ≡ specs.above lengths.now least places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        if least < item(lengths, place) {
+            out.push(place);
+        }
+    }
+    out
+}
+
+fn directions(common: &Common, at: &Turning, places: &[usize], width: usize) -> Vec<Linear>
+    ensures { result ≡ map (specs.direction_at common.now at.now width) places.now }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(direction(common, line(&at.turns, place), width));
+    }
+    out
+}
+
+/// What part of all lengths those at these places are.
+fn parts(lengths: &[F], places: &[usize]) -> Vec<F>
+    ensures { result ≡ map (specs.length_part lengths.now) places.now }
+{
+    let all = sum(lengths);
+    let mut out = Vec::with_capacity(places.len());
+    for &place in places {
+        out.push(item(lengths, place) / all);
+    }
+    out
+}
+
+/// `LinearDiscriminantAnalysis` as a transformer: keeps `count` columns at most, and always fewer than there are classes.
+/// They are those along which the centers of the classes are the furthest apart, compared to the rows of one class.
+#[derive(Clone, Copy, Drop)]
+pub struct DiscriminantDirections {
+    pub classes: usize,
+    pub count: usize,
+    pub shrinkage: F,
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// The directions that tell the classes apart, from the best one on.
+#[derive(Drop)]
+pub struct Apart {
+    pub lines: Vec<Linear>,
+    /// What part of the variance between the centers is along each: `explained_variance_ratio_`.
+    pub parts: Vec<F>,
+    pub threads: usize,
+}
+
+impl Apart {
+    /// How far a row is along each line.
+    pub fn change(&self, row: &[F]) -> Vec<F>
+        ensures { result ≡ specs.projected self.now.lines row.now }
+    {
+        let mut out = Vec::with_capacity(self.lines.len());
+        for line in &self.lines {
+            out.push(dot(&line.weights, row) + line.intercept);
+        }
+        out
+    }
+}
+
+#[derive(Drop)]
+struct Changing<'a> {
+    by: &'a Apart,
+}
+
+impl Rowwise for Changing<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it. specs.projected it.by.now.lines };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.by.change(row));
+        }
+        out
+    }
+}
+
+impl Transform for Apart {
+    type Input = F;
+    type Output = F;
+    ghost changed = { λ it. specs.projected it.lines };
+    ghost new_width = { λ it _. length it.lines };
+
+    fn transform_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Changing { by: self }, rows, self.threads)
+    }
+
+    fn width_after(&self, width: usize) -> usize {
+        self.lines.len()
+    }
+}
+
+fn lesser(a: usize, b: usize) -> usize
+    ensures { result ≡ specs.lesser a b }
+{
+    if a < b { a } else { b }
+}
+
+/// The directions between the centers of the classes, `most` of them at most.
+fn apart(common: &Common, most: usize, tolerance: F, width: usize, threads: usize) -> Option<Apart>
+    ensures { result ≡ specs.apart common.now most tolerance width threads }
+{
+    let height = common.whitening.len();
+    let at = surely_turned(&spread(&columns(&common.places, height), &common.shares), height)?;
+    let least = tolerance * tolerance * maximum(&at.lengths);
+    let places = above(&at.lengths, &greatest(&at.lengths, most), least);
+    Some(Apart { lines: directions(common, &at, &places, width), parts: parts(&at.lengths, &places), threads })
+}
+
+impl DiscriminantDirections {
+    /// It is `None` in the same cases as the classifier.
+    pub fn fit(&self, rows: &[Vec<F>], labels: &[usize], width: usize) -> Option<Apart>
+        ensures { result ≡ specs.fit self.now rows.now labels.now width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_usable(rows, labels, self.classes) {
+            return None;
+        }
+        let groups = grouped(rows, labels, self.classes);
+        let common = common(rows, &groups, width, self.shrinkage, self.tolerance, self.threads)?;
+        let most = lesser(self.count, present(&groups).saturating_sub(1));
+        apart(&common, most, self.tolerance, width, self.threads)
+    }
+}
+
+impl GuidedTransformer for DiscriminantDirections {
+    type Input = F;
+    type Target = usize;
+    type Output = F;
+    type Fitted = Apart;
+
+    ghost guided = { λ it rows labels width. specs.fitted rows (specs.fit it rows labels width) };
+
+    fn fit_transform(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<(Apart, Vec<Vec<F>>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self.fit(rows, targets, width) {
+            None => None,
+            Some(model) => {
+                let changed = model.transform_all(rows);
+                Some((model, changed))
+            }
+        }
+    }
+}
+
+// ---- A covariance for each class
+
+/// `QuadraticDiscriminantAnalysis`. It learns a `Mixture` that has a normal distribution for each class.
+#[derive(Clone, Copy, Drop)]
+pub struct QuadraticDiscriminantAnalysis {
+    pub classes: usize,
+    /// How much of each covariance is taken from the unit matrix, from 0 to 1: `reg_param`.
+    pub shrinkage: F,
+    /// There is no model if a class varies by no more than this in some direction: `tol`.
+    pub tolerance: F,
+    pub threads: usize,
+}
+
+/// A class that has no rows. It never is the likeliest one.
+fn no_part(centers: &[F]) -> Part
+    ensures { result ≡ specs.no_part centers.now }
+{
+    Part { share: F::new(0.0), center: copied(centers), covariance: Vec::new(), whitening: Vec::new(), height: F::new(f64::NEG_INFINITY) }
+}
+
+/// The logarithm of the density at the center, times the share. ln(2 pi) = 1.8378770664093453.
+fn height(share: F, width: usize, log_size: F) -> F
+    ensures { result ≡ specs.height share width log_size }
+{
+    ln(share) - (F::new(0.5) * (count(width) * F::new(1.8378770664093453)) + log_size)
+}
+
+/// The distribution of one class, if its covariance is positive in each direction.
+fn part(it: &QuadraticDiscriminantAnalysis, group: &[Vec<F>], centers: &[F], width: usize, size: F) -> Option<Part>
+    ensures { result ≡ specs.part it.now centers.now width size group.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if group.is_empty() {
+        return Some(no_part(centers));
+    }
+    let own = count(group.len());
+    let keep = (F::new(1.0) - it.shrinkage) / own;
+    let covariance = drawn(&scatter(group, width, it.threads), width, keep, it.shrinkage);
+    // It varies by more than this in each direction if what is left without it is still positive.
+    lower(&covariance, F::new(0.0) - it.tolerance)?;
+    let lower = lower(&covariance, F::new(0.0))?;
+    let share = own / size;
+    let height = height(share, width, log_size(&lower));
+    Some(Part { share, center: means(group, width), covariance, whitening: inverse(&lower), height })
+}
+
+/// The distribution of each class, if all have one.
+fn parts_of(it: &QuadraticDiscriminantAnalysis, groups: &[Vec<Vec<F>>], centers: &[F], width: usize, size: F) -> Option<Vec<Part>>
+    ensures { result ≡ specs.parts_from it.now centers.now width size [] groups.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = Vec::with_capacity(groups.len());
+    for group in groups {
+        match part(it, group, centers, width, size) {
+            None => return None,
+            Some(part) => out.push(part),
+        }
+    }
+    Some(out)
+}
+
+impl Estimator for QuadraticDiscriminantAnalysis {
+    type Item = F;
+    type Target = usize;
+    type Model = Mixture;
+
+    ghost learned = { λ it rows labels width. specs.quadratic it rows labels width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<Mixture>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_usable(rows, targets, self.classes) || rows.is_empty() {
+            return None;
+        }
+        let groups = grouped(rows, targets, self.classes);
+        let parts = parts_of(self, &groups, &means(rows, width), width, count(rows.len()))?;
+        Some(Mixture { parts, shape: Shape::Full, width, measure: F::new(0.0), threads: self.threads })
+    }
+}

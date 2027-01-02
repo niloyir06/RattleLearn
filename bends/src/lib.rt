@@ -1,0 +1,276 @@
+//! The curves that a neural network bends its numbers with, and how steep they are.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::line;
+use linear::sigmoids;
+use math::{F, item, plain};
+use std::simd::Simd;
+
+/// A function of one number.
+pub trait Curve {
+    ghost at: { Self → Float → Float };
+
+    fn at(&self, x: F) -> F
+        ensures { result ≡ at self.now x };
+}
+
+/// A function of two numbers.
+pub trait Pair {
+    ghost of: { Self → (x y : Float) → Float };
+
+    fn of(&self, x: F, y: F) -> F
+        ensures { result ≡ of self.now x y };
+}
+
+/// The curve's height at each number. It overwrites the numbers.
+pub fn curved<C: Curve>(by: &C, xs: Vec<F>) -> Vec<F>
+    ensures { result ≡ map (C-Curve.at by.now) xs }
+{
+    let mut out = xs;
+    let size = out.len();
+    let mut i = 0;
+    while i < size {
+        out[i] = by.at(out[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The function of each number and the one at the same place of another list, where a missing one is a 0. It overwrites the numbers.
+pub fn joined<P: Pair>(by: &P, xs: Vec<F>, ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.joined (P-Pair.of by.now) xs ys.now }
+{
+    let mut out = xs;
+    let size = out.len();
+    let mut i = 0;
+    if ys.len() < size {
+        'short: while i < size {
+            out[i] = by.of(out[i], item(ys, i));
+            i += 1;
+        }
+        return out;
+    }
+    'long: while i < size {
+        out[i] = by.of(out[i], ys[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A function of three numbers.
+pub trait Triple {
+    ghost of: { Self → (x y z : Float) → Float };
+
+    fn of(&self, x: F, y: F, z: F) -> F
+        ensures { result ≡ of self.now x y z };
+}
+
+/// The function of each number and the two at the same place of other lists, where a missing one is a 0. It overwrites the numbers.
+pub fn tripled<T: Triple>(by: &T, xs: Vec<F>, ys: &[F], zs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.tripled (T-Triple.of by.now) xs ys.now zs.now }
+{
+    let mut out = xs;
+    let size = out.len();
+    let mut i = 0;
+    if (ys.len() < size) | (zs.len() < size) {
+        'short: while i < size {
+            out[i] = by.of(out[i], item(ys, i), item(zs, i));
+            i += 1;
+        }
+        return out;
+    }
+    'long: while i < size {
+        out[i] = by.of(out[i], ys[i], zs[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The same for each line of a matrix and the line at its place in another.
+pub fn all_joined<P: Pair>(by: &P, lines: Vec<Vec<F>>, others: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_joined (P-Pair.of by.now) lines others.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    for xs in lines {
+        out.push(joined(by, xs, line(others, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The same for each line of a matrix and one list.
+pub fn each_joined<P: Pair>(by: &P, lines: Vec<Vec<F>>, ys: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ map (λ xs. specs.joined (P-Pair.of by.now) xs ys.now) lines }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for xs in lines {
+        out.push(joined(by, xs, ys));
+    }
+    out
+}
+
+/// The same for each line of a matrix and the lines at its place in two others.
+pub fn all_tripled<T: Triple>(by: &T, lines: Vec<Vec<F>>, others: &[Vec<F>], more: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_tripled (T-Triple.of by.now) lines others.now more.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    for xs in lines {
+        out.push(tripled(by, xs, line(others, i), line(more, i)));
+        i += 1;
+    }
+    out
+}
+
+/// The hyperbolic tangent: one of the two floats around the real value, and always the same one. That of a NaN is a NaN.
+pub fn tanh(x: F) -> F
+    ensures { result ≡ specs.tanh x }
+{
+    if x.is_nan() {
+        return F::new(f64::NAN);
+    }
+    let lane: Simd<f64, 1> = Simd::splat(plain(x));
+    F::new(lane.tanh_faithful().to_array()[0])
+}
+
+/// That of each of four numbers, which takes hardly longer than one.
+pub fn four_tanhs(a: F, b: F, c: F, d: F) -> (F, F, F, F)
+    ensures first { result.0 ≡ specs.tanh a }
+    ensures second { result.1 ≡ specs.tanh b }
+    ensures third { result.2 ≡ specs.tanh c }
+    ensures fourth { result.3 ≡ specs.tanh d }
+{
+    if a.is_nan() | b.is_nan() | c.is_nan() | d.is_nan() {
+        return (tanh(a), tanh(b), tanh(c), tanh(d));
+    }
+    let lanes: Simd<f64, 4> = Simd::from_array([plain(a), plain(b), plain(c), plain(d)]);
+    let [p, q, r, s] = lanes.tanh_faithful().to_array();
+    (F::new(p), F::new(q), F::new(r), F::new(s))
+}
+
+/// That of each number.
+pub fn tanhs(xs: &[F]) -> Vec<F>
+    ensures { result ≡ map specs.tanh xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    'fours: while 4 <= xs.len() - i {
+        let (a, b, c, d) = four_tanhs(xs[i], xs[i + 1], xs[i + 2], xs[i + 3]);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    'ones: while i < xs.len() {
+        out.push(tanh(item(xs, i)));
+        i += 1;
+    }
+    out
+}
+
+/// What a hidden layer does with each of its sums.
+#[derive(Clone, Copy)]
+pub enum Activation {
+    /// Nothing.
+    Identity,
+    /// The logistic function, `1 / (1 + e^-x)`.
+    Logistic,
+    Tanh,
+    /// 0 for numbers below 0, and else nothing.
+    Relu,
+}
+
+struct Relu;
+
+impl Curve for Relu {
+    ghost at = { λ _ x. specs.relu x };
+
+    fn at(&self, x: F) -> F {
+        if x < 0.0 { 0.0 } else { x }
+    }
+}
+
+/// The curve at each sum.
+pub fn bent(by: Activation, sums: Vec<F>) -> Vec<F>
+    ensures { result ≡ map (specs.bent by) sums }
+{
+    match by {
+        Activation::Identity => sums,
+        Activation::Logistic => sigmoids(&sums),
+        Activation::Tanh => tanhs(&sums),
+        Activation::Relu => curved(&Relu, sums),
+    }
+}
+
+struct LogisticSlope;
+
+impl Pair for LogisticSlope {
+    ghost of = { λ _ error value. specs.logistic_slope error value };
+
+    fn of(&self, error: F, value: F) -> F {
+        error * value * (F::new(1.0) - value)
+    }
+}
+
+struct TanhSlope;
+
+impl Pair for TanhSlope {
+    ghost of = { λ _ error value. specs.tanh_slope error value };
+
+    fn of(&self, error: F, value: F) -> F {
+        error * (F::new(1.0) - value * value)
+    }
+}
+
+struct ReluSlope;
+
+impl Pair for ReluSlope {
+    ghost of = { λ _ error value. specs.relu_slope error value };
+
+    fn of(&self, error: F, value: F) -> F {
+        if value == 0.0 { 0.0 } else { error }
+    }
+}
+
+/// Each error times the slope of the curve, which follows from the curve's height there.
+pub fn steep(by: Activation, errors: Vec<F>, values: &[F]) -> Vec<F>
+    ensures { result ≡ specs.joined (specs.steep by) errors values.now }
+{
+    match by {
+        Activation::Identity => errors,
+        Activation::Logistic => joined(&LogisticSlope, errors, values),
+        Activation::Tanh => joined(&TanhSlope, errors, values),
+        Activation::Relu => joined(&ReluSlope, errors, values),
+    }
+}
+
+/// The curve at each sum of a matrix.
+pub fn all_bent(by: Activation, lines: Vec<Vec<F>>) -> Vec<Vec<F>>
+    ensures { result ≡ map (map (specs.bent by)) lines }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for sums in lines {
+        out.push(bent(by, sums));
+    }
+    out
+}
+
+/// Each error of a matrix times the slope of the curve there.
+pub fn all_steep(by: Activation, lines: Vec<Vec<F>>, values: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_joined (specs.steep by) lines values.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    for errors in lines {
+        out.push(steep(by, errors, line(values, i)));
+        i += 1;
+    }
+    out
+}

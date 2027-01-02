@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.algebra.specs use line
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.kernel_regression.crate.needs use impl-Rowwise-for-Deviating-answer_all-loop-i-preserved-goal
+use Rattle.kernel_regression.specs as specs
+from Rattle.triangles.specs use front_of
+from RattleGenerated.Prelude use ◌+◌, ◌++◌, ◌≡◌
+from RattleIeee.Float use Float
+from native.List use drop, get_elem?
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+line_mapped : {A : Type 0} (f : A → List Float) (rows : List A) (i : ℕ) {row : A} → get_elem? rows i ≡ some row → line i (map f rows) ≡ f row
+line_mapped f [] i found = absurd (grind only (found))
+line_mapped f (x ∷ rows) none found = grind only (found)
+line_mapped f (x ∷ rows) (suc i) found = line_mapped f rows i found
+
+twice : {A B : Type 0} (f : B → List Float) (g : A → B) (rows : List A) → map f (map g rows) ≡ map (λ row. f (g row)) rows
+twice f g [] = refl
+twice f g (x ∷ rows) = ap (λ l. f (g x) ∷ l) (twice f g rows)
+
+pub impl-Rowwise-for-Deviating-answer_all-loop-i-preserved {𝓁} : impl-Rowwise-for-Deviating-answer_all-loop-i-preserved-goal {𝓁}
+impl-Rowwise-for-Deviating-answer_all-loop-i-preserved known =
+  let it = known.args.self.now.model.now in
+  let rows = known.args.rows.now in
+  let i : ℕ = known.loop-i.i in
+  let out = known.loop-i.out in
+  let one = specs.deviation it in
+  let all : known.fronts-known.result ≡ map (λ row. front_of it.lower (specs.process_line it row)) rows =
+    known.fronts-known.ensures.value
+      ∙ (λ k. map (front_of (known.deref.ensures.value k)) ((known.deref-2.ensures.value ∙ known.process_lines.ensures.value) k))
+      ∙ twice (front_of it.lower) (specs.process_line it) rows in
+  let seen : known.line.result.now ≡ front_of it.lower (specs.process_line it known.element-rows.value) =
+    known.line.ensures.value ∙ ap (line i) (known.deref-4.ensures.value ∙ all) ∙ line_mapped _ rows i known.element-rows.is in
+  let made : known.deviation.result ≡ one known.element-rows.value =
+    known.deviation.ensures.value ∙ (λ k. specs.deviation_of it (known.deref-3.ensures.value k) (seen k)) in
+  (λ k. known.push.ensures.value k ++ map one (drop (known.i.is k) rows)) ∙ append_assoc out [ _ ] _
+    ∙ ap (λ x. out ++ x ∷ map one (drop (i + 1) rows)) made ∙ ap (λ l. out ++ map one l) (sym (drop_next rows i known.element-rows.is))
+    ∙ known.loop-i.invariant

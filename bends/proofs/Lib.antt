@@ -1,0 +1,281 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Lanes
+
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.algebra.specs.Sums use table_items
+from Rattle.bends.crate.needs use
+    curved-in_bounds-value-goal, curved-in_bounds-value-2-goal, curved-loop-i-preserved-goal, curved-returns-goal, joined-in_bounds-value-goal, joined-in_bounds-value-2-goal, joined-short-preserved-goal, joined-in_bounds-value-3-goal, joined-in_bounds-value-4-goal, joined-long-preserved-goal, tripled-in_bounds-value-goal, tripled-in_bounds-value-2-goal, tripled-short-preserved-goal, tripled-in_bounds-value-3-goal, tripled-in_bounds-value-4-goal, tripled-long-preserved-goal, tripled-returns-then-len-len-goal, tripled-returns-goal, tanh-returns-goal, four_tanhs-returns-clause-first-goal, four_tanhs-returns-clause-second-goal, four_tanhs-returns-clause-third-goal, four_tanhs-returns-clause-fourth-goal, tanhs-fours-preserved-goal, tanhs-ones-preserved-goal, tanhs-returns-goal, joined-returns-then-len-size-goal, joined-returns-goal, bent-returns-goal, steep-returns-goal, all_joined-loop-xs-preserved-goal, each_joined-loop-xs-preserved-goal, all_tripled-loop-xs-preserved-goal, all_steep-loop-errors-preserved-goal
+from Rattle.bends.crate.proofs.Lanes use lane_at, one_lane
+use Rattle.bends.specs as specs
+from Rattle.bends.types use Activation
+from Rattle.bends.specs use left_first, left_inside, left_next, map_nothing, table_each
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.core.specs.Numbers.Elementary.Faithful.Model as Model
+from Rattle.linear.specs use sigmoid
+from Rattle.math.specs use item
+from Rattle.math.specs.Reading use item_found
+from Rattle.math.specs.Tables use Filled, fill_done, fill_length, fill_next, fill_reads, table_done, table_push, table_push_four
+from RattleGenerated.Prelude use [], drop, inl, inr, length, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌++◌, ◌∷◌
+from RattleIeee.Float use Float, binary64
+from native.List use get_elem?, set
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub curved-in_bounds-value {𝓁} : curved-in_bounds-value-goal {𝓁}
+curved-in_bounds-value generics known =
+  grind_qf only (known.deref.ensures.value, fill_length _ known.loop-i.out known.args.xs known.loop-i.i known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is)
+
+pub curved-in_bounds-value-2 {𝓁} : curved-in_bounds-value-2-goal {𝓁}
+curved-in_bounds-value-2 generics known =
+  grind_qf only (known.deref_mut.ensures.before, fill_length _ known.loop-i.out known.args.xs known.loop-i.i known.loop-i.invariant.0, known.loop-i.invariant.1, known.loop-i-test.is)
+
+pub curved-loop-i-preserved {𝓁} : curved-loop-i-preserved-goal {𝓁}
+curved-loop-i-preserved generics known =
+  let xs = known.args.xs in
+  let i = known.loop-i.i in
+  let f = λ (j : ℕ). generics.C-Curve.at known.args.by.now (item j xs) in
+  let inside : i < length xs = grind_qf only (known.loop-i.invariant.1, known.loop-i-test.is) in
+  let read = item_found xs i (sym (fill_reads f known.loop-i.out xs i known.loop-i.invariant.0 inside) ∙ ap (λ l. get_elem? l i) (sym known.deref.ensures.value) ∙ known.element-value.is) in
+  (subst (λ l. Filled f l xs known.i.result) (ap (λ l. set l i known.at-deref_mut.result) (sym known.deref_mut.ensures.before) ∙ sym known.end-value ∙ known.deref_mut.ensures.after)
+     (fill_next f known.loop-i.out xs i known.i.result known.at-deref_mut.result known.loop-i.invariant.0 inside
+       (known.at-deref_mut.ensures.value ∙ ap (generics.C-Curve.at known.args.by.now) read) known.i.is),
+   known.loop-i.invariant.1)
+
+pub curved-returns {𝓁} : curved-returns-goal {𝓁}
+curved-returns generics known =
+  fill_done (λ (j : ℕ). generics.C-Curve.at known.args.by.now (item j known.args.xs)) known.loop-i.out known.args.xs known.loop-i.i known.loop-i.invariant.0 (grind_qf only (known.loop-i.invariant.1, known.loop-i-test.is))
+    ∙ table_each (generics.C-Curve.at known.args.by.now) known.args.xs
+
+pub joined-in_bounds-value {𝓁} : joined-in_bounds-value-goal {𝓁}
+joined-in_bounds-value generics known =
+  grind_qf only (known.deref.ensures.value, fill_length _ known.short.out known.args.xs known.short.i known.short.invariant.0, known.short.invariant.1, known.short-test.is)
+
+pub joined-in_bounds-value-2 {𝓁} : joined-in_bounds-value-2-goal {𝓁}
+joined-in_bounds-value-2 generics known =
+  grind_qf only (known.deref_mut.ensures.before, fill_length _ known.short.out known.args.xs known.short.i known.short.invariant.0, known.short.invariant.1, known.short-test.is)
+
+pub joined-short-preserved {𝓁} : joined-short-preserved-goal {𝓁}
+joined-short-preserved generics known =
+  let xs = known.args.xs in
+  let i = known.short.i in
+  let of = generics.P-Pair.of known.args.by.now in
+  let f = λ (j : ℕ). of (item j xs) (item j known.args.ys.now) in
+  let inside : i < length xs = grind_qf only (known.short.invariant.1, known.short-test.is) in
+  let read = item_found xs i (sym (fill_reads f known.short.out xs i known.short.invariant.0 inside) ∙ ap (λ l. get_elem? l i) (sym known.deref.ensures.value) ∙ known.element-value.is) in
+  (subst (λ l. Filled f l xs known.i.result) (ap (λ l. set l i known.of-deref_mut.result) (sym known.deref_mut.ensures.before) ∙ sym known.end-value ∙ known.deref_mut.ensures.after)
+     (fill_next f known.short.out xs i known.i.result known.of-deref_mut.result known.short.invariant.0 inside
+       (known.of-deref_mut.ensures.value ∙ (λ k. of (read k) ((known.item.ensures.value) k))) known.i.is),
+   known.short.invariant.1)
+
+pub joined-in_bounds-value-3 {𝓁} : joined-in_bounds-value-3-goal {𝓁}
+joined-in_bounds-value-3 generics known =
+  grind_qf only (known.deref-2.ensures.value, fill_length _ known.long.out known.args.xs known.long.i known.long.invariant.0, known.long.invariant.1, known.long-test.is)
+
+pub joined-in_bounds-value-4 {𝓁} : joined-in_bounds-value-4-goal {𝓁}
+joined-in_bounds-value-4 generics known =
+  grind_qf only (known.deref_mut-2.ensures.before, fill_length _ known.long.out known.args.xs known.long.i known.long.invariant.0, known.long.invariant.1, known.long-test.is)
+
+pub joined-long-preserved {𝓁} : joined-long-preserved-goal {𝓁}
+joined-long-preserved generics known =
+  let xs = known.args.xs in
+  let i = known.long.i in
+  let of = generics.P-Pair.of known.args.by.now in
+  let f = λ (j : ℕ). of (item j xs) (item j known.args.ys.now) in
+  let inside : i < length xs = grind_qf only (known.long.invariant.1, known.long-test.is) in
+  let read = item_found xs i (sym (fill_reads f known.long.out xs i known.long.invariant.0 inside) ∙ ap (λ l. get_elem? l i) (sym known.deref-2.ensures.value) ∙ known.element-value.is) in
+  (subst (λ l. Filled f l xs known.i.result) (ap (λ l. set l i known.of-deref_mut-2.result) (sym known.deref_mut-2.ensures.before) ∙ sym known.end-value ∙ known.deref_mut-2.ensures.after)
+     (fill_next f known.long.out xs i known.i.result known.of-deref_mut-2.result known.long.invariant.0 inside
+       (known.of-deref_mut-2.ensures.value ∙ (λ k. of (read k) ((item_found known.args.ys.now i known.element-ys.is) k))) known.i.is),
+   known.long.invariant.1)
+
+pub tripled-in_bounds-value {𝓁} : tripled-in_bounds-value-goal {𝓁}
+tripled-in_bounds-value generics known =
+  grind_qf only (known.deref.ensures.value, fill_length _ known.short.out known.args.xs known.short.i known.short.invariant.0, known.short.invariant.1, known.short-test.is)
+
+pub tripled-in_bounds-value-2 {𝓁} : tripled-in_bounds-value-2-goal {𝓁}
+tripled-in_bounds-value-2 generics known =
+  grind_qf only (known.deref_mut.ensures.before, fill_length _ known.short.out known.args.xs known.short.i known.short.invariant.0, known.short.invariant.1, known.short-test.is)
+
+pub tripled-short-preserved {𝓁} : tripled-short-preserved-goal {𝓁}
+tripled-short-preserved generics known =
+  let xs = known.args.xs in
+  let i = known.short.i in
+  let of = generics.T-Triple.of known.args.by.now in
+  let f = λ (j : ℕ). of (item j xs) (item j known.args.ys.now) (item j known.args.zs.now) in
+  let inside : i < length xs = grind_qf only (known.short.invariant.1, known.short-test.is) in
+  let read = item_found xs i (sym (fill_reads f known.short.out xs i known.short.invariant.0 inside) ∙ ap (λ l. get_elem? l i) (sym known.deref.ensures.value) ∙ known.element-value.is) in
+  (subst (λ l. Filled f l xs known.i.result) (ap (λ l. set l i known.of-deref_mut.result) (sym known.deref_mut.ensures.before) ∙ sym known.end-value ∙ known.deref_mut.ensures.after)
+     (fill_next f known.short.out xs i known.i.result known.of-deref_mut.result known.short.invariant.0 inside
+       (known.of-deref_mut.ensures.value ∙ (λ k. of (read k) (known.item.ensures.value k) (known.item-then-len-len.ensures.value k))) known.i.is),
+   known.short.invariant.1)
+
+pub tripled-in_bounds-value-3 {𝓁} : tripled-in_bounds-value-3-goal {𝓁}
+tripled-in_bounds-value-3 generics known =
+  grind_qf only (known.deref-2.ensures.value, fill_length _ known.long.out known.args.xs known.long.i known.long.invariant.0, known.long.invariant.1, known.long-test.is)
+
+pub tripled-in_bounds-value-4 {𝓁} : tripled-in_bounds-value-4-goal {𝓁}
+tripled-in_bounds-value-4 generics known =
+  grind_qf only (known.deref_mut-2.ensures.before, fill_length _ known.long.out known.args.xs known.long.i known.long.invariant.0, known.long.invariant.1, known.long-test.is)
+
+pub tripled-long-preserved {𝓁} : tripled-long-preserved-goal {𝓁}
+tripled-long-preserved generics known =
+  let xs = known.args.xs in
+  let i = known.long.i in
+  let of = generics.T-Triple.of known.args.by.now in
+  let f = λ (j : ℕ). of (item j xs) (item j known.args.ys.now) (item j known.args.zs.now) in
+  let inside : i < length xs = grind_qf only (known.long.invariant.1, known.long-test.is) in
+  let read = item_found xs i (sym (fill_reads f known.long.out xs i known.long.invariant.0 inside) ∙ ap (λ l. get_elem? l i) (sym known.deref-2.ensures.value) ∙ known.element-value.is) in
+  (subst (λ l. Filled f l xs known.i.result) (ap (λ l. set l i known.of-deref_mut-2.result) (sym known.deref_mut-2.ensures.before) ∙ sym known.end-value ∙ known.deref_mut-2.ensures.after)
+     (fill_next f known.long.out xs i known.i.result known.of-deref_mut-2.result known.long.invariant.0 inside
+       (known.of-deref_mut-2.ensures.value ∙ (λ k. of (read k) (item_found known.args.ys.now i known.element-ys.is k) (item_found known.args.zs.now i known.element-zs.is k))) known.i.is),
+   known.long.invariant.1)
+
+pub tripled-returns-then-len-len {𝓁} : tripled-returns-then-len-len-goal {𝓁}
+tripled-returns-then-len-len generics known =
+  fill_done _ known.short.out known.args.xs known.short.i known.short.invariant.0 (grind_qf only (known.short.invariant.1, known.short-test.is))
+
+pub tripled-returns {𝓁} : tripled-returns-goal {𝓁}
+tripled-returns generics known =
+  fill_done _ known.long.out known.args.xs known.long.i known.long.invariant.0 (grind_qf only (known.long.invariant.1, known.long-test.is))
+
+pub tanh-returns {𝓁} : tanh-returns-goal {𝓁}
+tanh-returns known =
+  known.new-2.ensures.value
+  ∙ one_lane (Model.tanh binary64) known.plain.result known.args.x known.element-value.value known.splat-lane.result
+      known.tanh_faithful.result known.to_array.result known.splat-lane.ensures.value known.tanh_faithful.ensures.same
+      known.to_array.ensures.value known.element-value.is (grind_qf) (grind_qf)
+
+pub four_tanhs-returns-clause-first {𝓁} : four_tanhs-returns-clause-first-goal {𝓁}
+four_tanhs-returns-clause-first known =
+  known.new.ensures.value
+  ∙ lane_at (Model.tanh binary64) known.from_array-lanes.result known.tanh_faithful.result known.to_array-p.result 0 known.plain.result known.args.a known.element-value.value
+      known.tanh_faithful.ensures.same known.to_array-p.ensures.value known.element-value.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan.ensures.value))
+
+pub four_tanhs-returns-clause-second {𝓁} : four_tanhs-returns-clause-second-goal {𝓁}
+four_tanhs-returns-clause-second known =
+  known.new-2.ensures.value
+  ∙ lane_at (Model.tanh binary64) known.from_array-lanes.result known.tanh_faithful.result known.to_array-p.result 1 known.plain-2.result known.args.b known.element-value-2.value
+      known.tanh_faithful.ensures.same known.to_array-p.ensures.value known.element-value-2.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain-2.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan-2.ensures.value))
+
+pub four_tanhs-returns-clause-third {𝓁} : four_tanhs-returns-clause-third-goal {𝓁}
+four_tanhs-returns-clause-third known =
+  known.new-3.ensures.value
+  ∙ lane_at (Model.tanh binary64) known.from_array-lanes.result known.tanh_faithful.result known.to_array-p.result 2 known.plain-3.result known.args.c known.element-value-3.value
+      known.tanh_faithful.ensures.same known.to_array-p.ensures.value known.element-value-3.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain-3.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan-3.ensures.value))
+
+pub four_tanhs-returns-clause-fourth {𝓁} : four_tanhs-returns-clause-fourth-goal {𝓁}
+four_tanhs-returns-clause-fourth known =
+  known.new-4.ensures.value
+  ∙ lane_at (Model.tanh binary64) known.from_array-lanes.result known.tanh_faithful.result known.to_array-p.result 3 known.plain-4.result known.args.d known.element-value-4.value
+      known.tanh_faithful.ensures.same known.to_array-p.ensures.value known.element-value-4.is (grind_qf only (known.from_array-lanes.ensures.value)) (grind_qf only (known.from_array-lanes.ensures.value)) known.plain-4.ensures.value
+      (grind_qf only (known.if-is_nan-is_nan.is, known.is_nan-4.ensures.value))
+
+pub tanhs-fours-preserved {𝓁} : tanhs-fours-preserved-goal {𝓁}
+tanhs-fours-preserved known =
+  let xs = known.args.xs.now in
+  let i = known.fours.i in
+  let one = λ (i : ℕ). specs.tanh (item i xs) in
+  let room : 4 ≤ length xs - i = grind_qf only (known.fours-test.is, known.len-2.ensures.value) in
+  (omega only (known.i.is, room),
+   table_push_four one known.fours.out known.borrow-push.new known.borrow-push-2.new known.borrow-push-3.new known.borrow-push-4.new
+     i known.i.result (length xs) _ _ _ _ room known.i.is
+     known.push.ensures.value known.push-2.ensures.value known.push-3.ensures.value known.push-4.ensures.value
+     (known.four_tanhs-a.ensures.first ∙ ap specs.tanh (item_found xs i known.element-xs.is))
+     (known.four_tanhs-a.ensures.second ∙ ap specs.tanh (item_found xs (i + 1) known.element-xs-2.is))
+     (known.four_tanhs-a.ensures.third ∙ ap specs.tanh (item_found xs (i + 2) known.element-xs-3.is))
+     (known.four_tanhs-a.ensures.fourth ∙ ap specs.tanh (item_found xs (i + 3) known.element-xs-4.is))
+     known.fours.invariant.1)
+
+pub tanhs-ones-preserved {𝓁} : tanhs-ones-preserved-goal {𝓁}
+tanhs-ones-preserved known =
+  let xs = known.args.xs.now in
+  let inside : known.ones.i < length xs = grind_qf only (known.ones-test.is, known.len-3.ensures.value) in
+  (omega only (known.i.is, inside),
+   table_push (λ (i : ℕ). specs.tanh (item i xs)) known.ones.out known.borrow-push-5.new known.ones.i known.i.result (length xs) _ inside known.i.is
+     known.push-5.ensures.value (known.tanh.ensures.value ∙ ap specs.tanh known.item.ensures.value) known.ones.invariant.1)
+
+pub tanhs-returns {𝓁} : tanhs-returns-goal {𝓁}
+tanhs-returns known =
+  let xs = known.args.xs.now in
+  sym (table_done (λ (i : ℕ). specs.tanh (item i xs)) known.ones.out known.ones.i (length xs) (grind_qf only (known.ones-test.is, known.len-3.ensures.value))) ∙ known.ones.invariant.1
+    ∙ table_each specs.tanh xs
+
+pub joined-returns-then-len-size {𝓁} : joined-returns-then-len-size-goal {𝓁}
+joined-returns-then-len-size generics known =
+  fill_done _ known.short.out known.args.xs known.short.i known.short.invariant.0 (grind_qf only (known.short.invariant.1, known.short-test.is))
+
+pub joined-returns {𝓁} : joined-returns-goal {𝓁}
+joined-returns generics known =
+  fill_done _ known.long.out known.args.xs known.long.i known.long.invariant.0 (grind_qf only (known.long.invariant.1, known.long-test.is))
+
+pub bent-returns {𝓁} : bent-returns-goal {𝓁}
+bent-returns known =
+  let sums = known.args.sums in
+  let at = λ (by : Activation). map (specs.bent by) sums in
+  elim known.match-by.branch [
+      inl way ↦ way.value-is ∙ sym (map_nothing sums) ∙ ap at (sym way.in-Identity.is)
+    | inr rest ↦ elim rest [
+          inl way ↦ way.value-is ∙ way.sigmoids.ensures.value ∙ table_each sigmoid _ ∙ ap (map sigmoid) way.deref.ensures.value ∙ ap at (sym way.in-Logistic.is)
+        | inr rest ↦ elim rest [
+              inl way ↦ way.value-is ∙ way.tanhs.ensures.value ∙ ap (map specs.tanh) way.deref-in-Tanh.ensures.value ∙ ap at (sym way.in-Tanh.is)
+            | inr way ↦ way.value-is ∙ way.curved.ensures.value ∙ ap at (sym way.in-Relu.is) ] ] ]
+
+pub steep-returns {𝓁} : steep-returns-goal {𝓁}
+steep-returns known =
+  let errors = known.args.errors in
+  let at = λ (by : Activation). specs.joined (specs.steep by) errors known.args.values.now in
+  elim known.match-by.branch [
+      inl way ↦ way.value-is ∙ sym (table_items errors) ∙ ap at (sym way.in-Identity.is)
+    | inr rest ↦ elim rest [
+          inl way ↦ way.value-is ∙ way.joined.ensures.value ∙ ap at (sym way.in-Logistic.is)
+        | inr rest ↦ elim rest [
+              inl way ↦ way.value-is ∙ way.joined-in-Tanh.ensures.value ∙ ap at (sym way.in-Tanh.is)
+            | inr way ↦ way.value-is ∙ way.joined-in-Relu.ensures.value ∙ ap at (sym way.in-Relu.is) ] ] ]
+
+pub all_joined-loop-xs-preserved {𝓁} : all_joined-loop-xs-preserved-goal {𝓁}
+all_joined-loop-xs-preserved generics known =
+  let lines = known.args.lines in
+  let i = known.loop-xs.i in
+  let one = λ (i : ℕ). specs.joined (generics.P-Pair.of known.args.by.now) (specs.line i lines) (specs.line i known.args.others.now) in
+  let split : known.in-Some.field-0 ∷ known.borrow-next.new ≡ drop i lines = grind_qf only (known.next.ensures.value, known.in-Some.is, known.loop-xs.invariant.0) in
+  let inside = left_inside lines _ i split in
+  (left_next lines _ i known.i.result split known.i.is, omega only (known.i.is, inside),
+   table_push one known.loop-xs.out known.borrow-push.new i known.i.result (length lines) _ inside known.i.is known.push.ensures.value
+     (known.joined.ensures.value ∙ (λ k. specs.joined (generics.P-Pair.of known.args.by.now) (line_found lines i (left_first lines _ i split) k) (known.line.ensures.value k))) known.loop-xs.invariant.2)
+
+pub all_tripled-loop-xs-preserved {𝓁} : all_tripled-loop-xs-preserved-goal {𝓁}
+all_tripled-loop-xs-preserved generics known =
+  let lines = known.args.lines in
+  let i = known.loop-xs.i in
+  let one = λ (i : ℕ). specs.tripled (generics.T-Triple.of known.args.by.now) (specs.line i lines) (specs.line i known.args.others.now) (specs.line i known.args.more.now) in
+  let split : known.in-Some.field-0 ∷ known.borrow-next.new ≡ drop i lines = grind_qf only (known.next.ensures.value, known.in-Some.is, known.loop-xs.invariant.0) in
+  let inside = left_inside lines _ i split in
+  (left_next lines _ i known.i.result split known.i.is, omega only (known.i.is, inside),
+   table_push one known.loop-xs.out known.borrow-push.new i known.i.result (length lines) _ inside known.i.is known.push.ensures.value
+     (known.tripled.ensures.value ∙ (λ k. specs.tripled (generics.T-Triple.of known.args.by.now) (line_found lines i (left_first lines _ i split) k) (known.line.ensures.value k) (known.line-2.ensures.value k))) known.loop-xs.invariant.2)
+
+pub all_steep-loop-errors-preserved {𝓁} : all_steep-loop-errors-preserved-goal {𝓁}
+all_steep-loop-errors-preserved known =
+  let lines = known.args.lines in
+  let i = known.loop-errors.i in
+  let one = λ (i : ℕ). specs.joined (specs.steep known.args.by) (specs.line i lines) (specs.line i known.args.values.now) in
+  let split : known.in-Some.field-0 ∷ known.borrow-next.new ≡ drop i lines = grind_qf only (known.next.ensures.value, known.in-Some.is, known.loop-errors.invariant.0) in
+  let inside = left_inside lines _ i split in
+  (left_next lines _ i known.i.result split known.i.is, omega only (known.i.is, inside),
+   table_push one known.loop-errors.out known.borrow-push.new i known.i.result (length lines) _ inside known.i.is known.push.ensures.value
+     (known.steep.ensures.value ∙ (λ k. specs.joined (specs.steep known.args.by) (line_found lines i (left_first lines _ i split) k) (known.line.ensures.value k))) known.loop-errors.invariant.2)
+
+pub each_joined-loop-xs-preserved {𝓁} : each_joined-loop-xs-preserved-goal {𝓁}
+each_joined-loop-xs-preserved generics known =
+  let one = λ (xs : List Float). specs.joined (generics.P-Pair.of known.args.by.now) xs known.args.ys.now in
+  let xs = known.in-Some.field-0 in
+  let split : known.loop-xs.xs-iterator ≡ xs ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  (λ k. (known.push.ensures.value ∙ ap (λ y. known.loop-xs.out ++ [ y ]) known.joined.ensures.value) k ++ map one known.borrow-next.new)
+    ∙ append_assoc known.loop-xs.out [ one xs ] _ ∙ ap (λ l. known.loop-xs.out ++ map one l) (sym split) ∙ known.loop-xs.invariant

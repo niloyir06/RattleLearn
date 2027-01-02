@@ -1,0 +1,48 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.heavy_draws.crate.given use alike-given, counts-given, fresh-given, places-given, sums-given, unrepeated-given
+use Rattle.heavy_draws.specs as specs
+from RattleGenerated.Prelude use drop, length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ℕ
+from native.List use get_or
+from std.List use List
+
+abbrev pub sums {𝓁} : sums-given {𝓁, _}
+sums = record { loop-weight = λ now. now.out ++ specs.sums now.total now.weight-iterator ≡ specs.sums 0 now.weights.now }
+
+abbrev pub counts {𝓁} : counts-given {𝓁, _}
+counts = record {
+  loop-i = λ now. (now.i ≤ now.size) × (now.counts ≡ specs.nones now.i);
+  loop-i-measure = λ now. now.size - now.i;
+  loop-left = λ now. 
+    specs.counts now.left now.sums now.random now.counts ≡ specs.counts now.size (specs.sums 0 now.weights.now) (specs.seeded now.seed) (specs.nones now.size);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub places {𝓁} : places-given {𝓁, _}
+places = record {
+  loop-left = λ now.
+    let all = specs.places now.count (specs.sums 0 now.weights.now) now.args.random.old in
+    (now.out ++ (specs.places now.left now.sums now.random.old).0 ≡ all.0) × ((specs.places now.left now.sums now.random.old).1 ≡ all.1);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub alike {𝓁} : alike-given {𝓁, _}
+alike = record {
+  loop-i = λ now. specs.all_are (get_or now.weights.now 0 0) (drop now.i now.weights.now) ≡ specs.alike now.weights.now;
+  loop-i-measure = λ now. length now.weights - now.i;
+}
+
+abbrev pub fresh {𝓁} : fresh-given {𝓁, _}
+fresh = record {
+  loop-at = λ now. let rest = specs.fresh now.at-iterator now.left.old in let all = specs.fresh now.places.now now.args.left.old in
+    (now.out ++ rest.0 ≡ all.0) × (rest.1 ≡ all.1);
+}
+
+abbrev pub unrepeated {𝓁} : unrepeated-given {𝓁, _}
+unrepeated = record {
+  loop-rounds = λ now. let rest = specs.unrepeated now.rounds now.wanted now.left now.random.old in
+    let all = specs.unrepeated now.count now.count now.weights.now now.args.random.old in
+    (now.out ++ rest.0 ≡ all.0) × (rest.1 ≡ all.1);
+  loop-rounds-measure = λ now. now.rounds;
+}

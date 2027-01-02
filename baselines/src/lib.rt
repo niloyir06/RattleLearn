@@ -1,0 +1,451 @@
+//! Models that don't look at the rows, as `sklearn.dummy` has them. A model that has learned something should be better than these.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::copied;
+use binning::{levels, of_key, sorted_keys};
+use chances::Chances;
+use discriminant::are_labels;
+use isotonic::{keys_of, totals};
+use kinds::places;
+use linear::constant;
+use math::{F, argmax, count, item, mean, sum, weighed_mean};
+use model::{Estimator, Predictor, Weighted};
+use neighbors::label_at;
+use preparing::{median, ordered};
+use random::Random;
+use weighing::usable;
+
+// ---- Classes
+
+/// What a baseline for classes says.
+#[derive(Clone, Copy)]
+pub enum Strategy {
+    /// The most frequent class, and that this is certain.
+    MostFrequent,
+    /// The most frequent class, and the part of the rows of each class as its chance.
+    Prior,
+    /// This class. There has to be a row of it.
+    Constant(usize),
+}
+
+/// `DummyClassifier`. For its random strategies there is `random_guesses`.
+#[derive(Clone, Copy, Drop)]
+pub struct DummyClassifier {
+    pub classes: usize,
+    pub strategy: Strategy,
+}
+
+/// Has the same answer and the same chances for each row.
+#[derive(Drop)]
+pub struct AlwaysClass {
+    pub class: usize,
+    pub chances: Vec<F>,
+}
+
+/// The part of the weight that each class has.
+fn shares(labels: &[usize], weights: &[F], classes: usize) -> Vec<F>
+    ensures { result ≡ specs.shares labels.now weights.now classes }
+{
+    let all = sum(weights);
+    let totals = totals(labels, weights, classes);
+    let mut out = Vec::with_capacity(classes);
+    for &total in &totals {
+        out.push(total / all);
+    }
+    out
+}
+
+/// A list with 1 at a place and 0 elsewhere.
+fn mark(place: usize, size: usize) -> Vec<F>
+    ensures { result ≡ specs.mark place size }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push(if i == place { F::new(1.0) } else { F::new(0.0) });
+        i += 1;
+    }
+    out
+}
+
+/// Whether a class has a row.
+fn has(labels: &[usize], class: usize) -> bool
+    ensures { result ≡ specs.has class labels.now }
+{
+    for &label in labels {
+        if label == class {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether there are rows, one label for each of them, and only labels of the classes.
+pub fn is_usable(rows: usize, labels: &[usize], classes: usize) -> bool
+    ensures { result ≡ specs.is_usable rows labels.now classes }
+{
+    rows == labels.len() && 0 < rows && are_labels(labels, classes)
+}
+
+impl DummyClassifier {
+    fn say(&self, labels: &[usize], weights: &[F]) -> Option<AlwaysClass>
+        ensures { result ≡ specs.say self.now labels.now weights.now }
+    {
+        let shares = shares(labels, weights, self.classes);
+        let most = argmax(&shares);
+        match self.strategy {
+            Strategy::MostFrequent => Some(AlwaysClass { class: most, chances: mark(most, self.classes) }),
+            Strategy::Prior => Some(AlwaysClass { class: most, chances: shares }),
+            Strategy::Constant(class) => {
+                if has(labels, class) { Some(AlwaysClass { class, chances: mark(class, self.classes) }) } else { None }
+            }
+        }
+    }
+}
+
+impl Predictor for AlwaysClass {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { λ it. specs.same it.class };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize> {
+        let mut out = Vec::with_capacity(rows.len());
+        for _row in rows {
+            out.push(self.class);
+        }
+        out
+    }
+}
+
+impl Chances for AlwaysClass {
+    type Item = F;
+
+    ghost chances = { λ it. specs.same it.chances };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        for _row in rows {
+            out.push(copied(&self.chances));
+        }
+        out
+    }
+}
+
+impl Estimator for DummyClassifier {
+    type Item = F;
+    type Target = usize;
+    type Model = AlwaysClass;
+
+    ghost learned = { λ it rows labels _. specs.classifier it (length rows) labels (specs.ones (length rows)) };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], _width: usize) -> Option<AlwaysClass> {
+        if !is_usable(rows.len(), targets, self.classes) {
+            return None;
+        }
+        self.say(targets, &constant(F::new(1.0), rows.len()))
+    }
+}
+
+impl Weighted for DummyClassifier {
+    ghost learned_weighted = {
+        λ it rows labels weights _. cond (of_weighing.usable weights (length labels)) (specs.classifier it (length rows) labels weights) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], _width: usize) -> Option<AlwaysClass> {
+        if !usable(weights, targets.len()) || !is_usable(rows.len(), targets, self.classes) {
+            return None;
+        }
+        self.say(targets, weights)
+    }
+}
+
+// ---- Random classes
+
+/// How `random_guesses` draws a class.
+#[derive(Clone, Copy)]
+pub enum Draw {
+    /// Each class that has a row with the same chance: `uniform`.
+    Evenly,
+    /// Each class as often as it has rows: `stratified`.
+    ByShare,
+}
+
+/// The classes that have rows.
+fn present(totals: &[F]) -> Vec<usize>
+    ensures { result ≡ specs.present_from totals.now 0 (length totals.now) }
+{
+    let mut out = Vec::new();
+    let mut class = 0;
+    while class < totals.len() {
+        if F::new(0.0) < item(totals, class) {
+            out.push(class);
+        }
+        class += 1;
+    }
+    out
+}
+
+/// Whether something with a chance happens, as NumPy draws it.
+fn happens(chance: F, drawn: F) -> bool
+    ensures { result ≡ specs.happens chance drawn }
+{
+    if chance <= F::new(0.5) { F::new(1.0) - chance < drawn } else { drawn <= chance }
+}
+
+/// One of these classes. Each of them but the last is tried in turn, with its share of what is left.
+fn by_share(places: &[usize], shares: &[F], random: &mut Random) -> usize
+    ensures value { result ≡ (specs.by_share places.now shares.now random.old).0 }
+    ensures rest { random.new ≡ (specs.by_share places.now shares.now random.old).1 }
+{
+    let mut left = F::new(1.0);
+    let mut j = 0;
+    while j < places.len().saturating_sub(1) {
+        let share = item(shares, label_at(places, j));
+        let drawn = random.uniform();
+        if happens(share / left, drawn) {
+            return label_at(places, j);
+        }
+        left = left - share;
+        j += 1;
+    }
+    label_at(places, j)
+}
+
+fn guess(draw: Draw, places: &[usize], shares: &[F], random: &mut Random) -> usize
+    ensures value { result ≡ (specs.guess draw places.now shares.now random.old).0 }
+    ensures rest { random.new ≡ (specs.guess draw places.now shares.now random.old).1 }
+{
+    match draw {
+        Draw::Evenly => {
+            let i = random.below(places.len());
+            label_at(places, i)
+        }
+        Draw::ByShare => by_share(places, shares, random),
+    }
+}
+
+/// `size` classes at random, as `DummyClassifier` says them with the strategies `uniform` and `stratified` and this seed. It isn't a
+/// `Predictor`, since the answers don't follow from the rows.
+///
+/// It is `None` if there are no labels, or if one isn't below `classes`.
+pub fn random_guesses(draw: Draw, labels: &[usize], classes: usize, size: usize, seed: u32) -> Option<Vec<usize>>
+    ensures { result ≡ specs.random_guesses draw labels.now classes size seed }
+{
+    if !is_usable(labels.len(), labels, classes) {
+        return None;
+    }
+    let shares = shares(labels, &constant(F::new(1.0), labels.len()), classes);
+    let places = present(&shares);
+    let mut random = Random::new(seed);
+    let mut out = Vec::with_capacity(size);
+    let mut left = size;
+    while 0 < left {
+        out.push(guess(draw, &places, &shares, &mut random));
+        left -= 1;
+    }
+    Some(out)
+}
+
+// ---- Numbers
+
+/// What a baseline for numbers says.
+#[derive(Clone, Copy)]
+pub enum Middle {
+    Mean,
+    Median,
+    /// The number that this part of the targets is up to.
+    Quantile(F),
+    Constant(F),
+}
+
+/// `DummyRegressor`.
+#[derive(Clone, Copy, Drop)]
+pub struct DummyRegressor {
+    pub middle: Middle,
+}
+
+/// Has the same answer for each row.
+#[derive(Clone, Copy, Drop)]
+pub struct AlwaysNumber {
+    pub value: F,
+}
+
+impl Predictor for AlwaysNumber {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it. specs.same it.value };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut out = Vec::with_capacity(rows.len());
+        for _row in rows {
+            out.push(self.value);
+        }
+        out
+    }
+}
+
+/// Whether there are only plain numbers.
+pub fn all_finite(xs: &[F]) -> bool
+    ensures { result ≡ specs.all_finite xs.now }
+{
+    for &x in xs {
+        if !(x.abs() < F::new(f64::INFINITY)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A share from 0 to 1, rounded as it is in scikit-learn on the way through percents.
+fn part(share: F) -> F
+    ensures { result ≡ specs.part share }
+{
+    share * F::new(100.0) / F::new(100.0)
+}
+
+/// Whether the place after `i` isn't above a number.
+fn goes_on(i: usize, at: F) -> bool
+    ensures { result ≡ specs.goes_on at i }
+{
+    count(i) + F::new(1.0) <= at
+}
+
+/// The last place from `i` on that isn't above a number.
+fn place_below(at: F, size: usize) -> usize
+    ensures { result ≡ specs.place_below at size }
+{
+    let mut i = 0;
+    while i < size {
+        if !goes_on(i, at) {
+            return i;
+        }
+        i += 1;
+    }
+    size
+}
+
+/// What is a part of the way from one number to the next, as NumPy has it.
+fn between(low: F, high: F, part: F) -> F
+    ensures { result ≡ specs.between low high part }
+{
+    let gap = high - low;
+    if part < F::new(0.5) { low + gap * part } else { high - gap * (F::new(1.0) - part) }
+}
+
+/// The value that a part of ordered numbers is up to. Between two of them it moves on evenly.
+fn quantile(xs: &[F], share: F) -> F
+    ensures { result ≡ specs.quantile xs.now share }
+{
+    let last = xs.len().saturating_sub(1);
+    let at = part(share) * count(last);
+    let i = place_below(at, last);
+    let next = if i < last { i + 1 } else { i };
+    between(item(xs, i), item(xs, next), at - count(i))
+}
+
+/// The first level up to which there is at least this much weight. If there is none it is the last one.
+fn level_for(weights: &[F], least: F) -> usize
+    ensures { result ≡ specs.level_from least specs.zero 0 weights.now }
+{
+    let mut sofar = F::new(0.0);
+    let mut i: usize = 0;
+    for &weight in weights {
+        sofar = sofar + weight;
+        if least <= sofar {
+            return i;
+        }
+        i += 1;
+    }
+    i.saturating_sub(1)
+}
+
+/// The least number up to which there is this part of the weight.
+fn weighed_quantile(xs: &[F], weights: &[F], share: F) -> F
+    ensures { result ≡ specs.weighed_quantile xs.now weights.now share }
+{
+    let keys = levels(&sorted_keys(xs));
+    let heavy = totals(&places(&keys_of(xs)), weights, keys.len());
+    let least = part(share) * sum(&heavy);
+    // A level without weight never counts.
+    let least = if least == F::new(0.0) { F::new(5e-324) } else { least };
+    of_key(binning::key_at(&keys, level_for(&heavy, least)))
+}
+
+/// Whether a share is from 0 to 1.
+fn is_share(share: F) -> bool
+    ensures { result ≡ specs.is_share share }
+{
+    F::new(0.0) <= share && share <= F::new(1.0)
+}
+
+impl DummyRegressor {
+    fn value(&self, targets: &[F]) -> F
+        ensures { result ≡ specs.value self.now.middle targets.now }
+    {
+        match self.middle {
+            Middle::Mean => mean(targets),
+            Middle::Median => median(&ordered(targets)),
+            Middle::Quantile(share) => quantile(&ordered(targets), share),
+            Middle::Constant(value) => value,
+        }
+    }
+
+    fn weighed_value(&self, targets: &[F], weights: &[F]) -> F
+        ensures { result ≡ specs.weighed_value self.now.middle targets.now weights.now }
+    {
+        match self.middle {
+            Middle::Mean => weighed_mean(weights, targets),
+            Middle::Median => weighed_quantile(targets, weights, F::new(0.5)),
+            Middle::Quantile(share) => weighed_quantile(targets, weights, share),
+            Middle::Constant(value) => value,
+        }
+    }
+
+    /// Whether there are targets, one for each row, and all of them and the settings are plain numbers.
+    fn is_fit_for(&self, rows: usize, targets: &[F]) -> bool
+        ensures { result ≡ specs.is_fit_for self.now.middle rows targets.now }
+    {
+        let share = match self.middle {
+            Middle::Quantile(share) => share,
+            _ => F::new(0.0),
+        };
+        rows == targets.len() && 0 < rows && is_share(share) && all_finite(targets)
+    }
+}
+
+impl Estimator for DummyRegressor {
+    type Item = F;
+    type Target = F;
+    type Model = AlwaysNumber;
+
+    ghost learned = { λ it rows targets _. specs.regressor it.middle (length rows) targets };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], _width: usize) -> Option<AlwaysNumber> {
+        if !self.is_fit_for(rows.len(), targets) {
+            return None;
+        }
+        Some(AlwaysNumber { value: self.value(targets) })
+    }
+}
+
+impl Weighted for DummyRegressor {
+    ghost learned_weighted = {
+        λ it rows targets weights _. cond (of_weighing.usable weights (length targets)) (specs.weighed_regressor it.middle (length rows) targets weights) None
+    };
+
+    /// The quantiles are those of `sklearn.utils.stats._weighted_percentile`: always one of the targets.
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], _width: usize) -> Option<AlwaysNumber> {
+        if !usable(weights, targets.len()) || !self.is_fit_for(rows.len(), targets) {
+            return None;
+        }
+        Some(AlwaysNumber { value: self.weighed_value(targets, weights) })
+    }
+}

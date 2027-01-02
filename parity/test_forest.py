@@ -256,7 +256,10 @@ def test_one_whole_tree_against_scikit_learn():
 @pytest.mark.parametrize("bootstrap", [False, True])
 @pytest.mark.parametrize("least", [0, 1, 2, 5, 30, 126])
 def test_a_least_number_of_rows_against_scikit_learn(least, bootstrap, weighted):
-    """`min_samples_leaf` counts the rows that were drawn and weigh something, however often and whatever they weigh."""
+    """`min_samples_leaf` counts the rows that were drawn and weigh something, however often and whatever they weigh.
+
+    With `bootstrap`, scikit-learn draws rows by their weights and then forgets the weights, and so does this.
+    """
     rng = np.random.default_rng([least, bootstrap, weighted])
     for seed, depth in enumerate((2, 5, 30)):
         x = rng.permuted(np.tile(np.arange(250.0), (4, 1)), axis=1).T
@@ -265,21 +268,18 @@ def test_a_least_number_of_rows_against_scikit_learn(least, bootstrap, weighted)
         weights = rng.random(250) * 3 + 0.01 if weighted else rng.integers(1, 3, size=250) / 2 + 0.25
         weights[rng.random(250) < 0.2] = 0.0
         plan = dict(FOREST, trees=1, depth=depth, least=least, tries=4, bins=255, seed=seed, bootstrap=bootstrap)
-        times = np.ones(250)
-        if bootstrap:
-            random = np.random.RandomState(plain.tree_key(seed, 0) % 2**32)
-            times = np.bincount([random.randint(250) for _ in x], minlength=250)
+        own = plain.tree_weights(weights, plan, 0)
         options = dict(max_depth=depth, min_samples_leaf=max(least, 1), random_state=0)
         requests = [forest_request("numbers", plan, 1, x, targets, x, weights=weights), forest_request("classes", plan, 3, x, labels, x, weights=weights)]
         numbers, shares = [line.split() for line in run(requests)]
-        here = times * weights > 0
-        theirs = DecisionTreeRegressor(**options).fit(x, targets, sample_weight=times * weights)
+        here = own > 0
+        theirs = DecisionTreeRegressor(**options).fit(x, targets, sample_weight=own)
         close(floats(" ".join(numbers[:250]))[here], theirs.predict(x)[here], rtol=1e-8, atol=1e-8)
         # For classes, many cuts are equally good. Where the trees take different ones, `compare` checks that they are.
         # From there on, it checks that no cut would be better than ours.
-        theirs = DecisionTreeClassifier(**options).fit(x, labels, sample_weight=times * weights)
+        theirs = DecisionTreeClassifier(**options).fit(x, labels, sample_weight=own)
         tree, seen = tree_of(iter(shares[1000:]), 3), dict(same=0, tied=0, searched=0)
-        compare(with_arrays(tree), theirs.tree_, 0, x[here], labels[here], (times * weights)[here], 3, depth, seen, 1e-10, least)
+        compare(with_arrays(tree), theirs.tree_, 0, x[here], labels[here], own[here], 3, depth, seen, 1e-10, least)
         same_bits(floats(" ".join(shares[250:1000])), np.ravel([plain.leaf_of(tree, row) for row in x]))
         assert not isinstance(tree, tuple) or min(len(rows) for rows in leaves_of(tree, np.flatnonzero(here), x)) >= least
 

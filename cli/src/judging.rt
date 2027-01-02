@@ -1,0 +1,147 @@
+//! Reports about a model, its curves over more rows and other settings, and the search for a ridge regression's penalty.
+
+use super::choosing::{kept, read_splits};
+use super::{Words, show, show_all, show_counts};
+use baselines::{DummyClassifier, DummyRegressor, Middle, Strategy};
+use category_bayes::CategoricalNB;
+use centroids::NearestCentroid;
+use chances::Chances;
+use discriminant::DiscriminantDirections;
+use estimators::Ridge;
+use guided::GuidedTransformer;
+use kernel_regression::{GaussianProcess, KernelRidge};
+use kernels::Kernel;
+use learning::{Scores, learning_curve, learning_curve_weighted, mean_curve, sizes_of, validation_curve, validation_curve_weighted};
+use math::F;
+use model::{Accuracy, Estimator, Predictor, R2, Transform, Weighted};
+use reporting::{Report, classification_report, classification_report_weighted};
+use ridge_search::RidgeSearch;
+
+fn show_report(report: Option<Report>, names: &[Vec<u8>], places: usize) -> String {
+    let Some(it) = report else {
+        return "none".to_string();
+    };
+    let mut out = [&it.precision[..], &it.recall[..], &it.f1[..], &it.support[..]].concat();
+    for some in [it.plain, it.weighted] {
+        out.extend([some.precision, some.recall, some.f1]);
+    }
+    out.extend([it.accuracy, it.total]);
+    format!("{} | {}", show_all(&out), String::from_utf8(it.text(names, places)).unwrap().replace('\n', "$"))
+}
+
+fn show_curve(curve: &[Vec<Scores>]) -> String {
+    let one = |score: Option<F>| score.map_or("none".to_string(), show);
+    let points: Vec<String> = curve.concat().iter().map(|some| format!("{} {}", one(some.learned), one(some.tested))).collect();
+    let means: Vec<String> = mean_curve(curve).iter().map(|&(learned, tested)| show_all(&[learned, tested])).collect();
+    format!("{} | {}", points.join(" "), means.join(" "))
+}
+
+fn ridge(alpha: F) -> Ridge {
+    Ridge { alpha, tolerance: F::new(1e-9), threads: 1 }
+}
+
+/// What a request asks for whose name starts with `judge-`.
+pub fn answer(name: &str, words: &mut Words) -> String {
+    match name {
+        // The weights may be missing: then there are none.
+        "judge-report" => {
+            let (classes, places) = (words.count(), words.count());
+            let (truth, guess, weights, names) = (words.counts(), words.counts(), words.floats(), words.texts());
+            let report = if weights.is_empty() {
+                classification_report(&truth, &guess, classes)
+            } else {
+                classification_report_weighted(&truth, &guess, &weights, classes)
+            };
+            show_report(report, &names, places)
+        }
+        "judge-decimal" => {
+            let (places, values) = (words.count(), words.floats());
+            values.iter().map(|&x| String::from_utf8(reporting::decimal(x, places)).unwrap()).collect::<Vec<String>>().join(" ")
+        }
+        "judge-sizes" => {
+            let (shares, most) = (words.floats(), words.count());
+            sizes_of(&shares, most).map_or("none".to_string(), |sizes| show_counts(&sizes))
+        }
+        // More and more rows for a ridge regression.
+        "judge-rows" => {
+            let (alpha, width, splits, sizes) = (words.float(), words.count(), read_splits(words), words.counts());
+            let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
+            show_curve(&if weights.is_empty() {
+                learning_curve(&ridge(alpha), &R2, &rows, &targets, width, &splits, &sizes)
+            } else {
+                learning_curve_weighted(&ridge(alpha), &R2, &rows, &targets, &weights, width, &splits, &sizes)
+            })
+        }
+        // The same for a classifier.
+        "judge-class-rows" => {
+            let (classes, width, splits, sizes) = (words.count(), words.count(), read_splits(words), words.counts());
+            let (rows, labels) = (words.matrix(), words.counts());
+            let model = NearestCentroid { classes, shrink: F::new(0.0), threads: 1 };
+            show_curve(&learning_curve(&model, &Accuracy, &rows, &labels, width, &splits, &sizes))
+        }
+        "judge-settings" => {
+            let (alphas, width, splits) = (words.floats(), words.count(), read_splits(words));
+            let (rows, targets, weights) = (words.matrix(), words.floats(), words.floats());
+            let candidates: Vec<Ridge> = alphas.iter().map(|&alpha| ridge(alpha)).collect();
+            show_curve(&if weights.is_empty() {
+                validation_curve(&candidates, &R2, &rows, &targets, width, &splits)
+            } else {
+                validation_curve_weighted(&candidates, &R2, &rows, &targets, &weights, width, &splits)
+            })
+        }
+        "judge-ridge" => {
+            let (alphas, tolerance, threads, width) = (words.floats(), words.float(), words.count(), words.count());
+            let (rows, targets, weights, points) = (words.matrix(), words.floats(), words.floats(), words.matrix());
+            let search = RidgeSearch { alphas, tolerance, threads };
+            let found = if weights.is_empty() { search.fit(&rows, &targets, width) } else { search.fit_weighted(&rows, &targets, &weights, width) };
+            match found {
+                None => "none".to_string(),
+                Some(it) => {
+                    let line = &it.model.line;
+                    let answers = it.predict_all(&points);
+                    format!("{} | {} | {} {} | {}", show(it.alpha), show_all(&it.errors), show_all(&line.weights), show(line.intercept), show_all(&answers))
+                }
+            }
+        }
+        // What a model answers before and after it was saved.
+        "judge-kept" => {
+            let (kind, classes, width) = (words.text(), words.count(), words.count());
+            let (rows, labels, targets, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let (one, threads) = (F::new(1.0), 1);
+            let kernel = Kernel::Rbf(F::new(0.1));
+            match kind {
+                "directions" => {
+                    let model = DiscriminantDirections { classes, count: classes, shrinkage: F::new(0.1), tolerance: F::new(1e-4), threads };
+                    kept(model.fit(&rows, &labels, width), |it| format!("{} {}", show_all(&it.transform_all(&points).concat()), show_all(&it.parts)))
+                }
+                "class" => {
+                    let model = DummyClassifier { classes, strategy: Strategy::Prior };
+                    kept(model.fit(&rows, &labels, width), |it| format!("{} {}", show_counts(&it.predict_all(&points)), show_all(&it.chances_all(&points).concat())))
+                }
+                "number" => kept(DummyRegressor { middle: Middle::Mean }.fit(&rows, &targets, width), |it| show_all(&it.predict_all(&points))),
+                "categories" => {
+                    let model = CategoricalNB { classes, alpha: one, least: 0, even: false, threads };
+                    kept(model.fit(&rows, &labels, width), |it| show_all(&it.chances_all(&points).concat()))
+                }
+                "centers" => {
+                    let model = NearestCentroid { classes, shrink: F::new(0.0), threads };
+                    kept(model.fit(&rows, &labels, width), |it| format!("{} {}", show_counts(&it.predict_all(&points)), show_all(&it.centers.concat())))
+                }
+                "kernels" => kept(KernelRidge { kernel, ridge: one, threads }.fit(&rows, &targets, width), |it| show_all(&it.predict_all(&points))),
+                "process" => {
+                    let model = GaussianProcess { kernel, height: one, noise: one, normalize: true, threads };
+                    kept(model.fit(&rows, &targets, width), |it| {
+                        format!("{} {} {}", show(it.likelihood), show_all(&it.predict_all(&points)), show_all(&it.deviations(&points)))
+                    })
+                }
+                _ => {
+                    let model = RidgeSearch { alphas: vec![one, F::new(10.0)], tolerance: F::new(1e-9), threads };
+                    kept(model.fit(&rows, &targets, width), |it| {
+                        format!("{} {} {}", show(it.alpha), show_all(&it.errors), show_all(&it.predict_all(&points)))
+                    })
+                }
+            }
+        }
+        _ => format!("unknown {name}"),
+    }
+}

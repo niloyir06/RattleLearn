@@ -1,0 +1,96 @@
+-- Passes through the layers of a neural network. A matrix of a batch has a line for each unit, with an item for each row.
+
+from Prim.Native.Nat use ℕ
+from Rattle.algebra.specs use columns, line
+from Rattle.bends.specs use all_joined, bent, joined, steep
+from Rattle.bends.types use Activation
+from Rattle.linear.specs use sigmoid
+from Rattle.math.specs use dot, ln, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.passes.types use Layer, Output, Swept
+pub from Rattle.softmax.specs use softmax
+from Rattle.tiles.specs use crossed, products
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc
+from native.List use length, replicate
+from std.Bool use cond, false
+from std.List use List, [], map, ◌∷◌
+
+abbrev pub above : Layer → (units : List (List Float)) → (size : ℕ) → List (List Float)
+above layer units size = products layer.bases layer.weights units size
+
+abbrev pub ended : Output → (sums : List (List Float)) → (size : ℕ) → List (List Float)
+ended Output.Numbers sums _ = sums
+ended Output.Chance sums _ = map (map sigmoid) sums
+ended Output.Chances sums size = columns (map softmax (columns sums size)) (length sums)
+
+abbrev pub less : (x y : Float) → Float
+less x y = sub binary64 x y
+
+abbrev pub times : (x y : Float) → Float
+times x y = mul binary64 x y
+
+abbrev pub missed : (answers goals : List (List Float)) → (shares : List Float) → List (List Float)
+missed answers goals shares = map (λ xs. joined times xs shares) (all_joined less answers goals)
+
+-- 2^-52, and 1 less that
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub least : Float
+least = fin false 1 (negsuc 51)
+
+abbrev pub most : Float
+most = fin false 4503599627370495 (negsuc 51)
+
+abbrev pub clipped : Float → Float
+clipped chance = cond (lt chance least) least (cond (lt most chance) most chance)
+
+abbrev pub surprise : (goal chance : Float) → Float
+surprise goal chance = cond (eq goal zero) zero (sub binary64 zero (mul binary64 goal (ln chance)))
+
+abbrev pub term : Output → (answer goal : Float) → Float
+term Output.Numbers answer goal = mul binary64 half (mul binary64 (less answer goal) (less answer goal))
+term Output.Chance answer goal = add binary64 (surprise goal (clipped answer)) (surprise (less one goal) (less one (clipped answer)))
+term Output.Chances answer goal = surprise goal (clipped answer)
+
+abbrev pub loss_sum : Output → (answers goals : List (List Float)) → (shares : List Float) → Float
+loss_sum output answers goals shares = sum (table (λ i. dot shares (joined (term output) (line i answers) (line i goals))) (length answers))
+
+abbrev pub shrunk : (alpha total slope weight : Float) → Float
+shrunk alpha total slope weight = div binary64 (add binary64 slope (mul binary64 alpha weight)) total
+
+abbrev pub line_mean : (size : ℕ) (total : Float) → List Float → Float
+line_mean size total xs = div binary64 (dot xs (replicate size one)) total
+
+abbrev pub slope : Layer → (units errors : List (List Float)) → (size : ℕ) → (alpha total : Float) → Layer
+slope layer units errors size alpha total = record {
+  weights = all_joined (shrunk alpha total) (crossed errors units size) layer.weights;
+  bases = map (line_mean size total) errors;
+}
+
+abbrev pub back : Layer → (errors : List (List Float)) → (count size : ℕ) → List (List Float)
+back layer errors count size = products [] (columns layer.weights count) errors size
+
+abbrev pub ending : (output : Output) (alpha total : Float) (goals : List (List Float)) (shares : List Float) → Layer → (units answers : List (List Float)) → Swept
+ending output alpha total goals shares layer units answers = record {
+  slopes = slope layer units (missed answers goals shares) (length shares) alpha total ∷ [];
+  errors = missed answers goals shares;
+  loss = loss_sum output answers goals shares;
+}
+
+-- A layer before others, whose pass is known.
+abbrev pub hidden : (act : Activation) (alpha total : Float) (size : ℕ) → (layer next : Layer) → (units values : List (List Float)) → Swept → Swept
+hidden act alpha total size layer next units values after =
+  let errors = all_joined (steep act) (back next after.errors (length values) size) values in
+  record { slopes = slope layer units errors size alpha total ∷ after.slopes; errors = errors; loss = after.loss; }
+
+abbrev pub sweep : Activation → Output → (alpha total : Float) → (goals : List (List Float)) → (shares : List Float) → List Layer → (units : List (List Float)) → Swept
+sweep act output alpha total goals shares [] units = record { slopes = []; errors = []; loss = zero; }
+sweep act output alpha total goals shares (layer ∷ []) units =
+  ending output alpha total goals shares layer units (ended output (above layer units (length shares)) (length shares))
+sweep act output alpha total goals shares (layer ∷ next ∷ rest) units =
+  let values = map (map (bent act)) (above layer units (length shares)) in
+  hidden act alpha total (length shares) layer next units values (sweep act output alpha total goals shares (next ∷ rest) values)

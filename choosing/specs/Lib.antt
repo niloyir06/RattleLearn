@@ -1,16 +1,18 @@
 -- How much a column says about the targets, and which ones are chosen.
 
+pub mod Passes
+
 from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
 pub from Rattle.algebra.specs use line, zeros
 from Rattle.algebra.specs use add_scaled, columns
 from Rattle.binning.specs use key_of, sorted
-from Rattle.choosing.types use Bar, Chosen, Fixed, Mean, Median
+from Rattle.choosing.types use Bar, Chosen, Fixed, Mean, Median, Strip
 pub from Rattle.columns.specs use picked
 from Rattle.core.specs.Numbers.F64 use abs
 from Rattle.linear.specs use lowered
 from Rattle.linear.types use Linear
-pub from Rattle.math.specs use zero
-from Rattle.math.specs use count, dot, item, maximum, mean, minimum, one, sum, two, variance
+pub from Rattle.math.specs use column, zero
+from Rattle.math.specs use count, dot, fused, gathered, item, maximum, mean, minimum, one, part, sum, two, variance
 from Rattle.math.specs.Tables use table
 from Rattle.metrics.specs use tally
 from Rattle.neighbors.specs use label_at
@@ -106,6 +108,47 @@ line_ratio ys xs =
   let slope = div binary64 (dot xs ys) (dot xs xs) in
   div binary64 (mul binary64 slope (dot xs ys))
     (div binary64 (dot (left_by ys xs slope) (left_by ys xs slope)) (sub binary64 (count (length ys)) two))
+
+-- ---- The same for all columns at once
+
+-- How far an item is from that of the first row, and then from the mean of its column.
+abbrev pub rise : (first row : List Float) → ℕ → Float
+rise first row j = sub binary64 (item j row) (item j first)
+
+abbrev pub off : (first means row : List Float) → ℕ → Float
+off first means row j = sub binary64 (rise first row j) (item j means)
+
+-- What the line along a column leaves of a row's target.
+abbrev pub miss : (first means slopes : List Float) → (aim : Float) → (row : List Float) → ℕ → Float
+miss first means slopes aim row j = fused (sub binary64 zero (item j slopes)) (off first means row j) aim
+
+abbrev pub strip_width : Strip → ℕ
+strip_width strip = strip.to - strip.from
+
+abbrev pub strip : Strip → List Float → List Float
+strip it row = part it.from it.to row
+
+abbrev pub rises : List (List Float) → Strip → ℕ → List Float
+rises rows it j = map (λ row. rise (strip it (line 0 rows)) (strip it row) j) rows
+
+abbrev pub offs : List (List Float) → Strip → (means : List Float) → ℕ → List Float
+offs rows it means j = map (λ row. off (strip it (line 0 rows)) means (strip it row) j) rows
+
+-- The sums of the rises so far with those of some rows more.
+abbrev pub add_rows : (of : List Float → List Float) → (first sums : List Float) → List (List Float) → List Float
+add_rows of first sums [] = sums
+add_rows of first sums (row ∷ rows) =
+  add_rows of first (table (λ j. add binary64 (item j sums) (rise first (of row) j)) (length sums)) rows
+
+-- The eight sums of a column together.
+abbrev pub together : (sums : List (List Float)) → ℕ → Float
+together sums j = gathered (λ r. item j (line r sums))
+
+abbrev pub ratio_at : (slopes both misses : List Float) → (free : Float) → ℕ → Float
+ratio_at slopes both misses free j = div binary64 (mul binary64 (item j slopes) (item j both)) (div binary64 (item j misses) free)
+
+abbrev pub square_length : List Float → Float
+square_length xs = dot xs xs
 
 abbrev pub unfair : (sums sizes : List Float) → (share : Float) → ℕ → Float
 unfair sums sizes share k =

@@ -5,10 +5,10 @@ mod Sides ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
 from Rattle.algebra.specs use line
-from Rattle.extra_trees.specs use best_cut, better, goes_on, grow, is_on, rest_of, search, side
+from Rattle.extra_trees.specs use best_cut, better, gains, gains_by, goes_on, grow, is_on, rest_of, search, side
 from Rattle.extra_trees.types use Cut
 from Rattle.extra_trees.crate.invariants use Small
-from Rattle.grower.specs use NONE, cell_at, is_pure, leaf, load, minus, plus, total_from, totals
+from Rattle.grower.specs use NONE, cell_at, is_pure, leaf, load, minus, plus, total_from, totals, worth
 from Rattle.grower.types use Cell, Limits, Sample
 from Rattle.math.specs.Tables use length-over, over, table, table_same
 from Rattle.neighbors.specs use label_at
@@ -19,7 +19,7 @@ from RattleIeee.Compare use lt
 from RattleIeee.Float use Float, inf
 from native.Bool use eqb, ltb
 from native.List use get_elem?, get_or, length, set
-from std.Bool use Bool, cond, false, not, true
+from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -200,3 +200,20 @@ grow_is cols slots limits split (suc depth) key samples best deep wide mixed is 
       (grow cols slots limits split d (key_after key 2) (side (line best.feature cols) best.at false samples)))
     (leaf limits (totals slots samples)) in
   (λ k. branch (next k) (is k)) ∙ sym (rw (wide, mixed) refl)
+
+-- What its cuts gain.
+pub gains_are : (cols : List (List Float)) (slots : ℕ) (limits : Limits) (split depth key : ℕ) (samples : List Sample) (best : Cut) →
+  depth ≢ 0 → ltb (length samples) split ≡ false → is_pure limits samples ≡ false → best ≡ best_cut cols slots limits key samples →
+  gains_by cols samples best (worth limits (totals slots samples)) (gains cols slots limits split (depth - 1) (key_after key 1)) (gains cols slots limits split (depth - 1) (key_after key 2))
+    ≡ gains cols slots limits split depth key samples
+gains_are cols slots limits split zero key samples best deep wide mixed is = absurd (deep refl)
+gains_are cols slots limits split (suc depth) key samples best deep wide mixed is =
+  let next : suc depth - 1 ≡ depth = omega in
+  (λ k. gains_by cols samples (is k) (worth limits (totals slots samples)) (gains cols slots limits split (next k) (key_after key 1)) (gains cols slots limits split (next k) (key_after key 2)))
+    ∙ sym (rw (wide, mixed) refl)
+
+pub gains_none : (cols : List (List Float)) (slots : ℕ) (limits : Limits) (split depth key : ℕ) (samples : List Sample) →
+  (depth ≡ 0) ⊎ ((ltb (length samples) split || is_pure limits samples) ≡ true) → gains cols slots limits split depth key samples ≡ []
+gains_none cols slots limits split zero key samples _ = refl
+gains_none cols slots limits split (suc depth) key samples (inl ended) = absurd (omega only (ended))
+gains_none cols slots limits split (suc depth) key samples (inr ended) = rw (ended) refl

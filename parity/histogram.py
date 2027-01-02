@@ -4,6 +4,8 @@ It is written in Python's whole numbers and floats, without looking at how the l
 for each bin of each feature at each node. The library has to give the same bits.
 """
 
+import bisect
+import itertools
 import math
 import struct
 
@@ -187,7 +189,25 @@ def tree_key(seed, i):
     return key_after(mix(seed), i)
 
 
-def forest(x, marks, slots, rate, plan):
+def drawn(heavies, size, seed):
+    """How often each row is drawn, by whole weights if there are any."""
+    random = np.random.RandomState(seed)
+    if not heavies:
+        return np.bincount([random.randint(size) for _ in range(size)], minlength=size).tolist()
+    sums, counts = list(itertools.accumulate(heavies)), [0] * size
+    for _ in range(size):
+        high, low = (int(word) for word in random.randint(0, 2**32, 2, dtype=np.uint32))
+        counts[bisect.bisect_right(sums, (high * 2**32 + low) * sums[-1] // 2**64)] += 1
+    return counts
+
+
+def draw_weights(weights, plan):
+    """What the rows weigh for the draws, which is nothing if all weigh the same."""
+    heavies = [whole(w, scale_of(weights)) for w in weights]
+    return heavies if plan["bootstrap"] and len(set(heavies)) > 1 else []
+
+
+def forest(x, marks, slots, rate, plan, heavies=()):
     """`marks` has the slot, the pull and the weight of each row. A row counts once, however often it was drawn."""
     cuts, codes = binned(x, plan["bins"])
     limits = dict(least=1, rows=plan["least"], tries=plan["tries"], mixed=True, ridge=0.0, gain=-math.inf, rate=rate)
@@ -195,8 +215,7 @@ def forest(x, marks, slots, rate, plan):
     for i in range(plan["trees"]):
         key, counts = tree_key(plan["seed"], i), [1] * len(x)
         if plan["bootstrap"]:
-            random = np.random.RandomState(key % 2**32)
-            counts = np.bincount([random.randint(len(x)) for _ in x], minlength=len(x)).tolist()
+            counts = drawn(heavies, len(x), key % 2**32)
         samples = [
             (codes[row], slot, pull * n % WORDS, weight * n % WORDS, 1)
             for row, ((slot, pull, weight), n) in enumerate(zip(marks, counts)) if weight * n % WORDS
@@ -228,19 +247,32 @@ def weighed_mean(weights, values):
     return divided(plain_dot(weights, values), plain_total(weights))
 
 
+def settled(weights, plan):
+    """What the rows weigh for the draws, and what they weigh once they are drawn."""
+    heavies = draw_weights(weights, plan)
+    return heavies, [1.0] * len(weights) if heavies else weights
+
+
+def tree_weights(weights, plan, i):
+    """What each row weighs in tree `i`."""
+    heavies, weights = settled(list(map(float, weights)), plan)
+    counts = drawn(heavies, len(weights), tree_key(plan["seed"], i) % 2**32) if plan["bootstrap"] else [1] * len(weights)
+    return np.array(counts) * np.array(weights)
+
+
 def class_forest(x, labels, classes, plan, weights=None, make=forest):
-    weights = even(weights, len(x))
+    heavies, weights = settled(even(weights, len(x)), plan)
     marks = [(int(label), weight, weight) for label, weight in zip(labels, heavy(weights, scale_of(weights), plan["least"] > 1))]
-    return make(x, marks, classes, 1.0, plan)
+    return make(x, marks, classes, 1.0, plan, heavies)
 
 
 def number_forest(x, targets, plan, weights=None, make=forest):
-    weights = even(weights, len(x))
+    heavies, weights = settled(even(weights, len(x)), plan)
     base = weighed_mean(weights, targets)
     pulls = [weight * (target - base) for weight, target in zip(weights, targets)]
     scale, unit = scale_of(pulls), scale_of(weights)
     marks = [(0, whole(pull, scale), weight) for pull, weight in zip(pulls, heavy(weights, unit, plan["least"] > 1))]
-    return base, make(x, marks, 1, unit / scale, plan)
+    return base, make(x, marks, 1, unit / scale, plan, heavies)
 
 
 # ---- Extremely randomized trees
@@ -287,13 +319,12 @@ def grow_extra(samples, slots, limits, width, split, depth, key):
     )
 
 
-def extra_trees(x, marks, slots, rate, plan):
+def extra_trees(x, marks, slots, rate, plan, heavies=()):
     rows, trees = [list(map(float, row)) for row in x], []
     for i in range(plan["trees"]):
         key, counts = tree_key(plan["seed"], i), [1] * len(x)
         if plan["bootstrap"]:
-            random = np.random.RandomState(key % 2**32)
-            counts = np.bincount([random.randint(len(x)) for _ in x], minlength=len(x)).tolist()
+            counts = drawn(heavies, len(x), key % 2**32)
         samples = [
             (row, slot, pull * n % WORDS, weight * n % WORDS, 1)
             for row, (slot, pull, weight), n in zip(rows, marks, counts) if weight * n % WORDS

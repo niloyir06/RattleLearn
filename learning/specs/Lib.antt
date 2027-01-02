@@ -1,0 +1,89 @@
+-- How good models are that learn from more and more rows, or with other settings.
+
+from Prim.Native.Nat use ℕ
+from Rattle.binning.specs use sorted
+from Rattle.fixed.specs use whole
+from Rattle.learning.types use Scores
+from Rattle.math.specs use count, one, zero
+from Rattle.selection.specs use firsts
+from Rattle.splits.specs use gathered
+from Rattle.splits.types use Split
+from Rattle.tuning.specs use mean_score
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float
+from native.Bool use eqb, ltb
+from native.List use take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub between : (size most : ℕ) → ℕ
+between size most = cond (ltb size 1) 1 (cond (ltb size most) size most)
+
+abbrev pub size_at : (most : ℕ) → (share : Float) → ℕ
+size_at most share = between (whole share (count most)) most
+
+abbrev pub is_share : Float → Bool
+is_share share = lt zero share && le share one
+
+abbrev pub are_shares : List Float → Bool
+are_shares [] = true
+are_shares (share ∷ shares) = cond (is_share share) (are_shares shares) false
+
+abbrev pub sizes_of : (shares : List Float) → (most : ℕ) → Option (List ℕ)
+sizes_of shares most = cond (eqb most 0) none (cond (are_shares shares) (some (firsts [] (sorted (map (size_at most) shares)))) none)
+
+abbrev pub scores_of : {Item Target M : Type 0} → (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  (near : List (List Item)) → (own : List Target) → (far : List (List Item)) → (others : List Target) → Option M → Scores
+scores_of answer worth near own far others none = record { learned = none; tested = none }
+scores_of answer worth near own far others (some model) =
+  record { learned = some (worth own (map (answer model) near)); tested = some (worth others (map (answer model) far)) }
+
+abbrev pub scores_at : {Item Target M : Type 0} → (learned : List (List Item) → List Target → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → ℕ → (places test : List ℕ) → Scores
+scores_at learned answer worth rows targets width places test =
+  scores_of answer worth (gathered rows places) (gathered targets places) (gathered rows test) (gathered targets test)
+    (learned (gathered rows places) (gathered targets places) width)
+
+abbrev pub scores_with : {Item Target M : Type 0} → (learned : List (List Item) → List Target → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → ℕ → List Split → (size : ℕ) → List Scores
+scores_with learned answer worth rows targets width splits size =
+  map (λ (split : Split). scores_at learned answer worth rows targets width (take size split.train) split.test) splits
+
+abbrev pub scores_by : {E Item Target M : Type 0} → (learned : E → List (List Item) → List Target → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → ℕ → List Split → E → List Scores
+scores_by learned answer worth rows targets width splits candidate =
+  map (λ (split : Split). scores_at (learned candidate) answer worth rows targets width split.train split.test) splits
+
+-- ---- The same with weights
+
+abbrev pub scores_at_weighted : {Item Target M : Type 0} → (learned : List (List Item) → List Target → List Float → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → (weights : List Float) → ℕ → (places test : List ℕ) → Scores
+scores_at_weighted learned answer worth rows targets weights width places test =
+  scores_of answer worth (gathered rows places) (gathered targets places) (gathered rows test) (gathered targets test)
+    (learned (gathered rows places) (gathered targets places) (gathered weights places) width)
+
+abbrev pub scores_with_weighted : {Item Target M : Type 0} → (learned : List (List Item) → List Target → List Float → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → (weights : List Float) → ℕ → List Split → (size : ℕ) → List Scores
+scores_with_weighted learned answer worth rows targets weights width splits size =
+  map (λ (split : Split). scores_at_weighted learned answer worth rows targets weights width (take size split.train) split.test) splits
+
+abbrev pub scores_by_weighted : {E Item Target M : Type 0} → (learned : E → List (List Item) → List Target → List Float → ℕ → Option M) →
+  (answer : M → List Item → Target) → (worth : List Target → List Target → Float) →
+  List (List Item) → List Target → (weights : List Float) → ℕ → List Split → E → List Scores
+scores_by_weighted learned answer worth rows targets weights width splits candidate =
+  map (λ (split : Split). scores_at_weighted (learned candidate) answer worth rows targets weights width split.train split.test) splits
+
+abbrev pub learned_one : Scores → Option Float
+learned_one scores = scores.learned
+
+abbrev pub tested_one : Scores → Option Float
+tested_one scores = scores.tested
+
+abbrev pub mean_point : List Scores → Float × Float
+mean_point scores = (mean_score (map learned_one scores), mean_score (map tested_one scores))

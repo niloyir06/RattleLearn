@@ -3,9 +3,9 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌
 from Rattle.grower.crate.proofs.Sums use alike, apart, every_same, every_true, get_or_at, get_or_set, get_or_table, inside_of
 from Rattle.grower.specs use
-    Emptied, IsClear, NONE, Swept, Within, best_cut, better, cell_at, cut_worth, drawn, goes_on, grow, is_empty, is_none, is_pure, is_seen,
-    is_worth_it, best_split, bins_at, key_after, leaf, minus, plus, scan, search, side, sums_at, totals, with_bin, without_bin
-from Rattle.grower.types use Cell, Cut, Limits, Sample
+    Emptied, IsClear, NONE, Swept, Within, best_cut, better, cell_at, cut_worth, drawn, gain_of, gains, goes_on, grow, is_empty, is_none, is_pure, is_seen,
+    is_worth_it, best_split, bins_at, key_after, leaf, minus, plus, scan, search, side, sums_at, totals, with_bin, without_bin, worth
+from Rattle.grower.types use Cell, Cut, Gain, Limits, Sample
 from Rattle.algebra.specs use line
 from Rattle.math.specs use item
 from Rattle.math.specs.Tables use every_from, length-over, table_same
@@ -13,11 +13,12 @@ from Rattle.random.specs use swapped, swapped_values
 from Rattle.tree.specs use places
 from Rattle.tree.types use Split, Tree
 from RattleIeee.Compare use lt
-from RattleIeee.Float use Float
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64
 from native.Bool use eqb, ltb
 from native.List use get_elem?, get_or, length, length-set, set
 from std.Bool use Bool, cond, false, true, ◌||◌
-from std.List use List
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
@@ -260,3 +261,63 @@ split_is codes cuts slots limits depth key samples best cut left right deep mixe
         (grow codes cuts slots limits (depth - 1) (key_after key 1) (side (bins_at b.feature codes) b.bin true samples))
         (grow codes cuts slots limits (depth - 1) (key_after key 2) (side (bins_at b.feature codes) b.bin false samples)))
       (leaf limits (totals slots samples))
+
+-- ---- The gains of the cuts
+
+pub gains_ended : (codes : List (List ℕ)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) → depth ≡ 0 → gains codes slots limits depth key samples ≡ []
+gains_ended codes slots limits zero key samples _ = refl
+gains_ended codes slots limits (suc depth) key samples ended = absurd omega
+
+pub gains_pure : (codes : List (List ℕ)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) → is_pure limits samples ≡ true →
+  gains codes slots limits depth key samples ≡ []
+gains_pure codes slots limits zero key samples _ = refl
+gains_pure codes slots limits (suc depth) key samples pure = ap (λ t. cond t [] (more codes slots limits depth key samples)) pure
+  where
+    more : List (List ℕ) → ℕ → Limits → (depth key : ℕ) → List Sample → List Gain
+    more codes slots limits depth key samples =
+      cond (is_worth_it limits (totals slots samples) (best_split limits codes samples (totals slots samples) key))
+        (gain_of limits (totals slots samples) (best_split limits codes samples (totals slots samples) key)
+          ∷ (gains codes slots limits depth (key_after key 1)
+                (side (bins_at (best_split limits codes samples (totals slots samples) key).feature codes) (best_split limits codes samples (totals slots samples) key).bin true samples)
+              ++ gains codes slots limits depth (key_after key 2)
+                (side (bins_at (best_split limits codes samples (totals slots samples) key).feature codes) (best_split limits codes samples (totals slots samples) key).bin false samples)))
+        []
+
+-- What the cut `best` adds to the gains.
+abbrev pub gains_by : List (List ℕ) → (slots : ℕ) → Limits → (depth key : ℕ) → List Sample → Cut → List Gain
+gains_by codes slots limits depth key samples best =
+  gain_of limits (totals slots samples) best
+    ∷ (gains codes slots limits depth (key_after key 1) (side (bins_at best.feature codes) best.bin true samples)
+        ++ gains codes slots limits depth (key_after key 2) (side (bins_at best.feature codes) best.bin false samples))
+
+gains_are : (codes : List (List ℕ)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) → depth ≢ 0 → is_pure limits samples ≡ false →
+  gains codes slots limits depth key samples
+    ≡ cond (is_worth_it limits (totals slots samples) (best_split limits codes samples (totals slots samples) key))
+        (gains_by codes slots limits (depth - 1) key samples (best_split limits codes samples (totals slots samples) key)) []
+gains_are codes slots limits zero key samples deep _ = absurd (deep refl)
+gains_are codes slots limits (suc depth) key samples deep mixed =
+  let best : Cut = best_split limits codes samples (totals slots samples) key in
+  ap (λ t. cond t [] (cond (is_worth_it limits (totals slots samples) best) (gains_by codes slots limits depth key samples best) [])) mixed
+    ∙ ap (λ d. cond (is_worth_it limits (totals slots samples) best) (gains_by codes slots limits d key samples best) []) (let next : depth ≡ suc depth - 1 = omega in next)
+
+pub gains_flat : (codes : List (List ℕ)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) → depth ≢ 0 → is_pure limits samples ≡ false →
+  is_worth_it limits (totals slots samples) (best_split limits codes samples (totals slots samples) key) ≡ false →
+  gains codes slots limits depth key samples ≡ []
+gains_flat codes slots limits depth key samples deep mixed flat =
+  gains_are codes slots limits depth key samples deep mixed
+    ∙ ap (λ t. cond t (gains_by codes slots limits (depth - 1) key samples (best_split limits codes samples (totals slots samples) key)) []) flat
+
+pub gains_split : (codes : List (List ℕ)) (slots : ℕ) (limits : Limits) (depth key : ℕ) (samples : List Sample) (best : Cut) (own : Float) (old left right : List Gain) →
+  depth ≢ 0 → is_pure limits samples ≡ false → best ≡ best_split limits codes samples (totals slots samples) key → own ≡ worth limits (totals slots samples) →
+  is_worth_it limits (totals slots samples) best ≡ true →
+  left ≡ gains codes slots limits (depth - 1) (key_after key 1) (side (bins_at best.feature codes) best.bin true samples) →
+  right ≡ gains codes slots limits (depth - 1) (key_after key 2) (side (bins_at best.feature codes) best.bin false samples) →
+  ((old ++ [ record { feature = best.feature; worth = sub binary64 best.score own } ]) ++ left) ++ right ≡ old ++ gains codes slots limits depth key samples
+gains_split codes slots limits depth key samples best own old left right deep mixed best_is own_is test left_is right_is =
+  let one : Gain = record { feature = best.feature; worth = sub binary64 best.score own } in
+  append_assoc (old ++ [ one ]) left right ∙ append_assoc old [ one ] (left ++ right)
+    ∙ ap (λ rest. old ++ rest)
+      ((λ k. record { feature = best.feature; worth = sub binary64 best.score (own_is k) } ∷ (left_is k ++ right_is k))
+        ∙ sym (gains_are codes slots limits depth key samples deep mixed
+          ∙ (λ k. cond (is_worth_it limits (totals slots samples) (sym best_is k)) (gains_by codes slots limits (depth - 1) key samples (sym best_is k)) [])
+          ∙ ap (λ t. cond t (gains_by codes slots limits (depth - 1) key samples best) []) test))

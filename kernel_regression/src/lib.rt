@@ -1,0 +1,396 @@
+//! Curves made of kernels: `KernelRidge`, and `GaussianProcessRegressor` for a kernel that is given.
+//!
+//! Both solve a system of equations with a line for each row. So the time grows with the cube of the number of rows, and the
+//! memory with its square. What solves the equations is checked, and there is no model if it doesn't.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Arithmetic use sqrt };
+ghost { from RattleIeee.Float use Float, binary64 };
+ghost { from native.List use length };
+ghost { from std.List use map };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::{line, times};
+use kernels::{Kernel, fronts, line_with, owns, value};
+use linear::front;
+use math::{F, count, dot, item, ln, mean, variance};
+use model::{Estimator, Predictor, Weighted};
+use parallel::{Job, Rowwise};
+use triangles::{log_size, solve};
+use weighing::usable;
+
+/// How far off a solution may be, relative to what is added up for it.
+const TOLERANCE: f64 = 1e-10;
+
+/// Each number times another.
+fn scaled(xs: &[F], by: F) -> Vec<F>
+    ensures { result ≡ map (specs.scale by) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(x * by);
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Lining<'a> {
+    kernel: Kernel,
+    height: F,
+    rows: &'a [Vec<F>],
+    owns: &'a [F],
+}
+
+/// The kernels of a row with those before it and with itself, each times `height`.
+impl Job for Lining<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it i. specs.kernel_line it.kernel it.height it.rows.now it.owns.now i };
+
+    #[partial]
+    fn make(&self, i: usize) -> Vec<F> {
+        let size = if i < self.rows.len() { i + 1 } else { self.rows.len() };
+        let (before, _) = self.rows.split_at(size);
+        scaled(&line_with(self.kernel, before, self.owns, line(self.rows, i), item(self.owns, i)), self.height)
+    }
+}
+
+/// The kernels of each two rows, up to the diagonal.
+fn kernel_lines(kernel: Kernel, height: F, rows: &[Vec<F>], owns: &[F], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.kernel_lines kernel height rows.now owns.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    parallel::run(&Lining { kernel, height, rows, owns }, rows.len(), threads)
+}
+
+/// Whether there are rows, one target for each of them, and a number from 0 on for what is added on the diagonal.
+fn is_usable(rows: usize, targets: usize, ridge: F) -> bool
+    ensures { result ≡ specs.is_usable rows targets ridge }
+{
+    rows == targets && 0 < rows && F::new(0.0) <= ridge
+}
+
+// ---- Ridge regression
+
+/// `KernelRidge`: the sum of a kernel for each row, where large factors cost something.
+#[derive(Clone, Copy)]
+pub struct KernelRidge {
+    pub kernel: Kernel,
+    /// How much the factors cost (`alpha`).
+    pub ridge: F,
+    pub threads: usize,
+}
+
+/// A sum of kernels, each times a factor.
+#[derive(Drop)]
+pub struct KernelSum {
+    pub kernel: Kernel,
+    pub rows: Vec<Vec<F>>,
+    /// The product of each row with itself.
+    pub owns: Vec<F>,
+    pub weights: Vec<F>,
+    pub width: usize,
+    pub threads: usize,
+}
+
+/// The roots of the weights.
+fn roots(weights: &[F]) -> Vec<F>
+    ensures { result ≡ map (sqrt binary64) weights.now }
+{
+    let mut out = Vec::with_capacity(weights.len());
+    for &weight in weights {
+        out.push(weight.sqrt());
+    }
+    out
+}
+
+/// A symmetric matrix whose lines and columns are multiplied by these factors.
+fn weighed_lines(lines: &[Vec<F>], by: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.weighed_from by.now 0 lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    for some in lines {
+        out.push(scaled(&times(some, by), item(by, i)));
+        i += 1;
+    }
+    out
+}
+
+impl Estimator for KernelRidge {
+    type Item = F;
+    type Target = F;
+    type Model = KernelSum;
+
+    ghost learned = { λ it rows targets width. specs.ridge_fit it (specs.fronts width rows) targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<KernelSum>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_usable(rows.len(), targets.len(), self.ridge) {
+            return None;
+        }
+        let rows = fronts(rows, width);
+        let owns = owns(&rows);
+        let lines = kernel_lines(self.kernel, F::new(1.0), &rows, &owns, self.threads);
+        let found = solve(&lines, self.ridge, targets, F::new(TOLERANCE), self.threads)?;
+        Some(KernelSum { kernel: self.kernel, rows, owns, weights: found.weights, width, threads: self.threads })
+    }
+}
+
+impl Weighted for KernelRidge {
+    ghost learned_weighted = { λ it rows targets weights width. specs.weighed_fit it (specs.fronts width rows) targets weights width };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<KernelSum>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !(is_usable(rows.len(), targets.len(), self.ridge) && usable(weights, targets.len())) {
+            return None;
+        }
+        let rows = fronts(rows, width);
+        let owns = owns(&rows);
+        let by = roots(weights);
+        let lines = weighed_lines(&kernel_lines(self.kernel, F::new(1.0), &rows, &owns, self.threads), &by);
+        let found = solve(&lines, self.ridge, &times(targets, &by), F::new(TOLERANCE), self.threads)?;
+        let weights = times(&found.weights, &by);
+        Some(KernelSum { kernel: self.kernel, rows, owns, weights, width, threads: self.threads })
+    }
+}
+
+/// The kernels of a point with some rows.
+fn point_line(kernel: Kernel, rows: &[Vec<F>], owns: &[F], point: &[F]) -> Vec<F>
+    ensures { result ≡ specs.point_line kernel rows.now owns.now point.now }
+{
+    line_with(kernel, rows, owns, point, dot(point, point))
+}
+
+#[derive(Drop)]
+struct Summing<'a> {
+    model: &'a KernelSum,
+}
+
+impl Rowwise for Summing<'_> {
+    type Out = F;
+
+    ghost answered = { λ it. specs.summed it.model.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let it = self.model;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(dot(&point_line(it.kernel, &it.rows, &it.owns, &front(row, it.width)), &it.weights));
+        }
+        out
+    }
+}
+
+impl Predictor for KernelSum {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { specs.summed };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Summing { model: self }, rows, self.threads)
+    }
+}
+
+// ---- Gaussian processes
+
+/// `GaussianProcessRegressor` for a kernel whose numbers are given (`optimizer=None`).
+#[derive(Clone, Copy)]
+pub struct GaussianProcess {
+    pub kernel: Kernel,
+    /// What the kernel is multiplied by: how much the curve varies, squared (`ConstantKernel`).
+    pub height: F,
+    /// How much the targets vary around the curve, squared (`alpha`).
+    pub noise: F,
+    /// Whether the targets are taken from their mean and divided by their standard deviation first (`normalize_y`).
+    pub normalize: bool,
+    pub threads: usize,
+}
+
+/// What `GaussianProcess` learns: the most likely curve, and how sure it is at each point.
+#[derive(Drop)]
+pub struct FittedProcess {
+    pub kernel: Kernel,
+    pub height: F,
+    pub rows: Vec<Vec<F>>,
+    /// The product of each row with itself.
+    pub owns: Vec<F>,
+    /// The decomposition of the matrix of the kernels, with the noise.
+    pub lower: Vec<Vec<F>>,
+    pub weights: Vec<F>,
+    /// The logarithm of how likely the targets are (`log_marginal_likelihood_value_`). A kernel for which it is greater suits them
+    /// better.
+    pub likelihood: F,
+    /// What the targets were taken from.
+    pub middle: F,
+    /// What they were divided by.
+    pub spread: F,
+    pub width: usize,
+    pub threads: usize,
+}
+
+/// The mean of the targets and their standard deviation, or 0 and 1. The deviation is 1 too if they don't differ.
+fn standard(targets: &[F], normalize: bool) -> (F, F)
+    ensures { result ≡ specs.standard targets.now normalize }
+{
+    if !normalize {
+        return (F::new(0.0), F::new(1.0));
+    }
+    let spread = variance(targets).sqrt();
+    (mean(targets), if spread == F::new(0.0) { F::new(1.0) } else { spread })
+}
+
+fn standardized(targets: &[F], middle: F, spread: F) -> Vec<F>
+    ensures { result ≡ map (specs.standardize middle spread) targets.now }
+{
+    let mut out = Vec::with_capacity(targets.len());
+    for &y in targets {
+        out.push((y - middle) / spread);
+    }
+    out
+}
+
+/// The logarithm of how likely the targets are: how well they fit, and how much the curve can vary.
+fn likelihood(targets: &[F], weights: &[F], lower: &[Vec<F>]) -> F
+    ensures { result ≡ specs.likelihood targets.now weights.now lower.now }
+{
+    let rest = count(targets.len()) * F::new(0.5) * ln(F::new(6.283185307179586));
+    F::new(-0.5) * dot(targets, weights) - log_size(lower) - rest
+}
+
+impl Estimator for GaussianProcess {
+    type Item = F;
+    type Target = F;
+    type Model = FittedProcess;
+
+    ghost learned = { λ it rows targets width. specs.process_fit it (specs.fronts width rows) targets width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<FittedProcess>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !is_usable(rows.len(), targets.len(), self.noise) {
+            return None;
+        }
+        let (middle, spread) = standard(targets, self.normalize);
+        let targets = standardized(targets, middle, spread);
+        let rows = fronts(rows, width);
+        let owns = owns(&rows);
+        let lines = kernel_lines(self.kernel, self.height, &rows, &owns, self.threads);
+        let found = solve(&lines, self.noise, &targets, F::new(TOLERANCE), self.threads)?;
+        let likelihood = likelihood(&targets, &found.weights, &found.lower);
+        Some(FittedProcess {
+            kernel: self.kernel,
+            height: self.height,
+            rows,
+            owns,
+            lower: found.lower,
+            weights: found.weights,
+            likelihood,
+            middle,
+            spread,
+            width,
+            threads: self.threads,
+        })
+    }
+}
+
+/// The kernels of a point with the rows of a process, each times its height.
+fn process_line(it: &FittedProcess, row: &[F]) -> Vec<F>
+    ensures { result ≡ specs.process_line it.now row.now }
+{
+    scaled(&point_line(it.kernel, &it.rows, &it.owns, &front(row, it.width)), it.height)
+}
+
+#[derive(Drop)]
+struct Curve<'a> {
+    model: &'a FittedProcess,
+}
+
+impl Rowwise for Curve<'_> {
+    type Out = F;
+
+    ghost answered = { λ it. specs.curve it.model.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            out.push(self.model.spread * dot(&process_line(self.model, row), &self.model.weights) + self.model.middle);
+        }
+        out
+    }
+}
+
+impl Predictor for FittedProcess {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { specs.curve };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Curve { model: self }, rows, self.threads)
+    }
+}
+
+/// How sure the curve is at a point: `known` is what the rows tell about it. Rounding can make a bit less than 0 of the variance.
+fn deviation(it: &FittedProcess, row: &[F], known: &[F]) -> F
+    ensures { result ≡ specs.deviation_of it.now row.now known.now }
+{
+    let point = front(row, it.width);
+    let own = dot(&point, &point);
+    let rest = value(it.kernel, own, own, own) * it.height - dot(known, known);
+    if rest < F::new(0.0) { F::new(0.0) } else { it.spread * rest.sqrt() }
+}
+
+fn process_lines(it: &FittedProcess, rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.process_line it.now) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(process_line(it, row));
+    }
+    out
+}
+
+#[derive(Drop)]
+struct Deviating<'a> {
+    model: &'a FittedProcess,
+}
+
+impl Rowwise for Deviating<'_> {
+    type Out = F;
+
+    ghost answered = { λ it. specs.deviation it.model.now };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<F> {
+        let known = triangles::fronts(&self.model.lower, &process_lines(self.model, rows));
+        let mut out = Vec::with_capacity(rows.len());
+        let mut i = 0;
+        while i < rows.len() {
+            out.push(deviation(self.model, &rows[i], line(&known, i)));
+            i += 1;
+        }
+        out
+    }
+}
+
+impl FittedProcess {
+    /// The standard deviation of the curve at each row, without the noise (`return_std`).
+    pub fn deviations(&self, rows: &[Vec<F>]) -> Vec<F>
+        ensures { result ≡ map (specs.deviation self.now) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Deviating { model: self }, rows, self.threads)
+    }
+}

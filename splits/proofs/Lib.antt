@@ -2,13 +2,27 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.splits.crate.needs use gathered-loop-place-preserved-goal, gathered_rows-loop-place-preserved-goal, put-returns-goal, put_row-returns-goal, tallies-loop-i-preserved-goal, turned-loop-i-preserved-goal
+from Rattle.splits.crate.needs use
+    impl-Task-for-Splitting-E-S-E-Item-E-Target-make-returns-goal,
+    cross_val_score_with-returns-goal,
+    grid_search_with-returns-clause-means-goal,
+    grid_search_with-is_loss-allowed-goal,
+    grid_search_with-fit-model-allowed-goal,
+    impl-Task-for-ChanceSplitting-E-S-E-Item-make-returns-goal,
+    cross_val_score_by_chances_with-returns-goal,
+    grid_search_by_chances_with-returns-clause-means-goal,
+    grid_search_by_chances_with-is_loss-allowed-goal,
+    grid_search_by_chances_with-fit-model-allowed-goal,
+    gathered-loop-place-preserved-goal, gathered_rows-loop-place-preserved-goal, put-returns-goal, put_row-returns-goal, tallies-loop-i-preserved-goal, turned-loop-i-preserved-goal
 from Rattle.algebra.specs use line
 use Rattle.splits.specs as specs
+from Rattle.parallel.specs.Items use if_there, finished, table_items
+from Rattle.math.specs.Tables use table
+from Rattle.tuning.specs use mean_score
 from Rattle.splits.specs.Steps use backward_next, gathered_next, tallied_next
-from RattleGenerated.Prelude use inl, inr, length, ◌++◌, ◌≡◌, ◌∷◌, ◌≤◌, ℕ
-from native.List use set_of_length-le
-from std.List use List, [], append-nil, append_assoc
+from RattleGenerated.Prelude use None, Some, inl, inr, length, ◌++◌, ◌≡◌, ◌∷◌, ◌≤◌, ℕ
+from native.List use get_elem?, get_elem?-eq-none, set_of_length-le
+from std.List use List, [], append-nil, append_assoc, map
 from std.Path use ap, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
@@ -60,3 +74,79 @@ tallies-loop-i-preserved known =
     known.element-labels.is
     (known.put_row.ensures.value ∙ ap (specs.set out group) (known.raised-row.ensures.value ∙ ap (λ l. specs.raised l label) (known.line.ensures.value ∙ ap (line group) known.deref.ensures.value)))
     known.loop-i.invariant
+
+-- ---- On several threads
+
+pub impl-Task-for-Splitting-E-S-E-Item-E-Target-make-returns {𝓁} : impl-Task-for-Splitting-E-S-E-Item-E-Target-make-returns-goal {𝓁}
+impl-Task-for-Splitting-E-S-E-Item-E-Target-make-returns generics known =
+  let now = known.args.self.now in
+  let scored = specs.split_score (generics.E-Estimator.learned now.estimator.now) generics.E-Model-Predictor.answer (generics.S-Score.worth now.score.now) now.rows.now now.targets.now now.width in
+  elim known.match-get.branch [
+      inl way ↦
+        let found : get_elem? now.splits.now known.args.i ≡ None = grind only (known.get.ensures.value, way.in-None.is, get_elem?-eq-none) in
+        way.value-is ∙ sym (ap (if_there scored) found)
+    | inr way ↦
+        let found : get_elem? now.splits.now known.args.i ≡ Some way.in-Some.field-0.now = grind only (known.get.ensures.value, way.in-Some.is) in
+        way.value-is ∙ way.score_split.ensures.value ∙ sym (ap (if_there scored) found)
+    ]
+
+pub cross_val_score_with-returns {𝓁} : cross_val_score_with-returns-goal {𝓁}
+cross_val_score_with-returns generics known =
+  let scored = specs.split_score (generics.E-Estimator.learned known.args.estimator.now) generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now)
+    known.args.rows.now known.args.targets.now known.args.width in
+  known.run_tasks.ensures.value ∙ ap (table (λ i. if_there scored (get_elem? known.args.splits.now i))) known.len.ensures.value
+    ∙ table_items (if_there scored) known.args.splits.now
+
+pub grid_search_with-returns-clause-means {𝓁} : grid_search_with-returns-clause-means-goal {𝓁}
+grid_search_with-returns-clause-means generics known =
+  let splits = known.args.splits.now in
+  let scored = λ (candidate : generics.E.Value). specs.split_score (generics.E-Estimator.learned candidate) generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now)
+    known.args.rows.now known.args.targets.now known.args.width in
+  known.means_of-means.ensures.value
+    ∙ finished _ _ _ known.loop-candidate.tasks known.loop-candidate.candidate-iterator known.args.candidates.now
+        known.deref.ensures.value (grind only (known.in-None.is, known.next.ensures.value)) known.loop-candidate.invariant
+    ∙ (λ k. map (λ candidate. mean_score (table (λ i. if_there (scored candidate) (get_elem? splits i)) (known.len-2.ensures.value k))) known.args.candidates.now)
+    ∙ (λ k. map (λ candidate. mean_score (table_items (if_there (scored candidate)) splits k)) known.args.candidates.now)
+
+pub grid_search_with-is_loss-allowed {𝓁} : grid_search_with-is_loss-allowed-goal {𝓁}
+grid_search_with-is_loss-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inr (inl (_, panics)))))))))))))))))
+
+pub grid_search_with-fit-model-allowed {𝓁} : grid_search_with-fit-model-allowed-goal {𝓁}
+grid_search_with-fit-model-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (_, (_, (_, (_, panics))))))))))))))))
+
+pub impl-Task-for-ChanceSplitting-E-S-E-Item-make-returns {𝓁} : impl-Task-for-ChanceSplitting-E-S-E-Item-make-returns-goal {𝓁}
+impl-Task-for-ChanceSplitting-E-S-E-Item-make-returns generics known =
+  let now = known.args.self.now in
+  let scored = specs.split_chance_score (generics.E-Estimator.learned now.estimator.now) generics.E-Model-Chances.chances (generics.S-ChanceScore.worth now.score.now) now.rows.now now.labels.now now.width in
+  elim known.match-get.branch [
+      inl way ↦
+        let found : get_elem? now.splits.now known.args.i ≡ None = grind only (known.get.ensures.value, way.in-None.is, get_elem?-eq-none) in
+        way.value-is ∙ sym (ap (if_there scored) found)
+    | inr way ↦
+        let found : get_elem? now.splits.now known.args.i ≡ Some way.in-Some.field-0.now = grind only (known.get.ensures.value, way.in-Some.is) in
+        way.value-is ∙ way.score_split_by_chances.ensures.value ∙ sym (ap (if_there scored) found)
+    ]
+
+pub cross_val_score_by_chances_with-returns {𝓁} : cross_val_score_by_chances_with-returns-goal {𝓁}
+cross_val_score_by_chances_with-returns generics known =
+  let scored = specs.split_chance_score (generics.E-Estimator.learned known.args.estimator.now) generics.E-Model-Chances.chances (generics.S-ChanceScore.worth known.args.score.now)
+    known.args.rows.now known.args.labels.now known.args.width in
+  known.run_tasks.ensures.value ∙ ap (table (λ i. if_there scored (get_elem? known.args.splits.now i))) known.len.ensures.value
+    ∙ table_items (if_there scored) known.args.splits.now
+
+pub grid_search_by_chances_with-returns-clause-means {𝓁} : grid_search_by_chances_with-returns-clause-means-goal {𝓁}
+grid_search_by_chances_with-returns-clause-means generics known =
+  let splits = known.args.splits.now in
+  let scored = λ (candidate : generics.E.Value). specs.split_chance_score (generics.E-Estimator.learned candidate) generics.E-Model-Chances.chances (generics.S-ChanceScore.worth known.args.score.now)
+    known.args.rows.now known.args.labels.now known.args.width in
+  known.means_of-means.ensures.value
+    ∙ finished _ _ _ known.loop-candidate.tasks known.loop-candidate.candidate-iterator known.args.candidates.now
+        known.deref.ensures.value (grind only (known.in-None.is, known.next.ensures.value)) known.loop-candidate.invariant
+    ∙ (λ k. map (λ candidate. mean_score (table (λ i. if_there (scored candidate) (get_elem? splits i)) (known.len-2.ensures.value k))) known.args.candidates.now)
+    ∙ (λ k. map (λ candidate. mean_score (table_items (if_there (scored candidate)) splits k)) known.args.candidates.now)
+
+pub grid_search_by_chances_with-is_loss-allowed {𝓁} : grid_search_by_chances_with-is_loss-allowed-goal {𝓁}
+grid_search_by_chances_with-is_loss-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inr (inl (_, panics)))))))))))))))
+
+pub grid_search_by_chances_with-fit-model-allowed {𝓁} : grid_search_by_chances_with-fit-model-allowed-goal {𝓁}
+grid_search_by_chances_with-fit-model-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (_, (_, (_, (_, panics))))))))))))))))

@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs use line
+from Rattle.bends.specs use joined
+from Rattle.bends.types use Activation
+from Rattle.linear.specs use sigmoid
+from Rattle.math.specs use dot
+from Rattle.math.specs.Tables use over, table
+from Rattle.passes.crate.given use all_sigmoids-given, all_softmaxes-given, fronted-given, line_means-given, loss_sum-given
+use Rattle.passes.specs as specs
+from Rattle.passes.types use Layer, Output
+from RattleGenerated.Prelude use drop, length, ℕ, ◌++◌, ◌-◌, ◌≡◌, ◌≤◌, ◌∷◌
+from RattleIeee.Float use Float
+from RattleOwnership.References use RefValue
+from std.List use List, map
+
+abbrev pub all_sigmoids {𝓁} : all_sigmoids-given {𝓁, _}
+all_sigmoids = record {
+  loop-sums = λ now. now.out ++ map (map sigmoid) now.sums-iterator ≡ map (map sigmoid) now.lines.now;
+}
+
+abbrev pub all_softmaxes {𝓁} : all_softmaxes-given {𝓁, _}
+all_softmaxes = record {
+  loop-sums = λ now. now.out ++ map specs.softmax now.sums-iterator ≡ map specs.softmax now.rows.now;
+}
+
+abbrev pub line_means {𝓁} : line_means-given {𝓁, _}
+line_means = record {
+  loop-line = λ now. now.out ++ map (specs.line_mean now.size now.total) now.line-iterator ≡ map (specs.line_mean now.size now.total) now.lines.now;
+}
+
+abbrev pub loss_sum {𝓁} : loss_sum-given {𝓁, _}
+loss_sum = record {
+  loop-line = λ now. let one = λ (i : ℕ). dot now.shares.now (joined (specs.term now.output) (line i now.answers.now) (line i now.goals.now)) in
+    (now.line-iterator ≡ drop now.i now.answers.now) × (now.i ≤ length now.answers.now) × (now.sums ++ over one now.i (length now.answers.now - now.i) ≡ table one (length now.answers.now));
+}
+
+abbrev pub fronted {𝓁} : fronted-given {𝓁, _}
+fronted = record {
+  loop-layer = λ now. now.out ++ now.layer-iterator ≡ now.args.first ∷ now.args.rest;
+}
+
+abbrev pub sweep-size : Activation → Output → (alpha total : Float) → RefValue (List (List Float)) → RefValue (List Float) → RefValue (List Layer) → RefValue (List (List Float)) → ℕ
+sweep-size _ _ _ _ _ _ layers _ = length layers.now

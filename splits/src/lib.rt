@@ -13,6 +13,7 @@
 ghost { from RattleIeee.Float use Float };
 ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
+ghost { use Rattle.parallel.specs as of_parallel };
 ghost { use Rattle.tuning.specs as of_tuning };
 
 use algebra::{line, plus, times};
@@ -22,9 +23,10 @@ use linear::lines;
 use math::{F, dot, item};
 use model::{Estimator, Predictor, Score};
 use neighbors::label_at;
+use parallel::Task;
 use random::Random;
 use selection::{classes_of, picked, placed, shuffled_folds, shuffled_stratified_folds};
-use tuning::{Found, best_of, mean_score};
+use tuning::{Found, best_of, mean_score, means_of};
 
 /// The rows to learn from and the rows to test on, by their numbers.
 #[derive(Drop)]
@@ -609,6 +611,205 @@ where
     for candidate in candidates {
         means.push(mean_score(&cross_val_score_by_chances(candidate, score, rows, labels, width, splits)));
     }
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, labels, width) } else { None };
+    Found { best, means, model }
+}
+
+// ---- The same on several threads
+
+/// `score_split` for each split, as the parts of a task.
+struct Splitting<'a, E, S, I, T> {
+    estimator: &'a E,
+    score: &'a S,
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    width: usize,
+    splits: &'a [Split],
+}
+
+/// It only borrows.
+impl<E, S, I, T> Drop for Splitting<'_, E, S, I, T> {
+    fn drop(&mut self);
+}
+
+impl<E: Estimator, S: Score<E::Target>> Task for Splitting<'_, E, S, E::Item, E::Target> {
+    type Out = Option<F>;
+
+    ghost made = {
+        λ it i. of_parallel.if_there
+          (specs.split_score (E-Estimator.learned it.estimator.now) E-Model-Predictor.answer (S-Score.worth it.score.now) it.rows.now it.targets.now it.width)
+          (item_at it.splits.now i)
+    };
+
+    fn make(&self, i: usize) -> Option<F> {
+        match self.splits.get(i) {
+            None => None,
+            Some(split) => score_split(self.estimator, self.score, self.rows, self.targets, self.width, split),
+        }
+    }
+}
+
+/// `cross_val_score` on at most this many threads, as with `n_jobs`.
+pub fn cross_val_score_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+    threads: usize,
+) -> Vec<Option<F>>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures {
+        result
+          ≡ map
+              (specs.split_score (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width)
+              splits.now
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    parallel::run_tasks(&Splitting { estimator, score, rows, targets, width, splits }, splits.len(), threads)
+}
+
+/// `grid_search` on at most this many threads. All splits of all candidates are shared out.
+pub fn grid_search_with<E: Estimator + Sync, S: Score<E::Target> + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+    threads: usize,
+) -> Found<E::Model>
+where
+    E::Item: Sync,
+    E::Target: Sync,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.mean_of E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width splits.now)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-Score.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now targets.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        tasks.push(Splitting { estimator: candidate, score, rows, targets, width, splits });
+    }
+    let means = means_of(&tasks, splits.len(), threads);
+    let best = best_of(&means, score.is_loss());
+    let model = if best < candidates.len() { candidates[best].fit(rows, targets, width) } else { None };
+    Found { best, means, model }
+}
+
+/// `score_split_by_chances` for each split, as the parts of a task.
+struct ChanceSplitting<'a, E, S, I> {
+    estimator: &'a E,
+    score: &'a S,
+    rows: &'a [Vec<I>],
+    labels: &'a [usize],
+    width: usize,
+    splits: &'a [Split],
+}
+
+/// It only borrows.
+impl<E, S, I> Drop for ChanceSplitting<'_, E, S, I> {
+    fn drop(&mut self);
+}
+
+impl<E: Estimator<Target = usize>, S: ChanceScore> Task for ChanceSplitting<'_, E, S, E::Item>
+where
+    E::Model: Chances<Item = E::Item>,
+{
+    type Out = Option<F>;
+
+    ghost made = {
+        λ it i. of_parallel.if_there
+          (specs.split_chance_score (E-Estimator.learned it.estimator.now) E-Model-Chances.chances (S-ChanceScore.worth it.score.now) it.rows.now it.labels.now it.width)
+          (item_at it.splits.now i)
+    };
+
+    fn make(&self, i: usize) -> Option<F> {
+        match self.splits.get(i) {
+            None => None,
+            Some(split) => score_split_by_chances(self.estimator, self.score, self.rows, self.labels, self.width, split),
+        }
+    }
+}
+
+/// `cross_val_score_by_chances` on at most this many threads.
+pub fn cross_val_score_by_chances_with<E: Estimator<Target = usize> + Sync, S: ChanceScore + Sync>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    splits: &[Split],
+    threads: usize,
+) -> Vec<Option<F>>
+where
+    E::Model: Chances<Item = E::Item>,
+    E::Item: Sync,
+    ensures {
+        result
+          ≡ map
+              (specs.split_chance_score (E-Estimator.learned estimator.now) E-Model-Chances.chances (S-ChanceScore.worth score.now) rows.now labels.now width)
+              splits.now
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    parallel::run_tasks(&ChanceSplitting { estimator, score, rows, labels, width, splits }, splits.len(), threads)
+}
+
+/// `grid_search_by_chances` on at most this many threads. All splits of all candidates are shared out.
+pub fn grid_search_by_chances_with<E: Estimator<Target = usize> + Sync, S: ChanceScore + Sync>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    labels: &[usize],
+    width: usize,
+    splits: &[Split],
+    threads: usize,
+) -> Found<E::Model>
+where
+    E::Model: Chances<Item = E::Item>,
+    E::Item: Sync,
+    ensures means {
+        result.means
+          ≡ map
+              (specs.chance_mean_of E-Estimator.learned E-Model-Chances.chances (S-ChanceScore.worth score.now) rows.now labels.now width splits.now)
+              candidates.now
+    }
+    ensures best { result.best ≡ of_tuning.best_of (S-ChanceScore.is_less_better score.now) result.means }
+    ensures model {
+        (candidate : E) → item_at candidates.now result.best ≡ Some candidate → result.model ≡ E-Estimator.learned candidate rows.now labels.now width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    let mut tasks = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        tasks.push(ChanceSplitting { estimator: candidate, score, rows, labels, width, splits });
+    }
+    let means = means_of(&tasks, splits.len(), threads);
     let best = best_of(&means, score.is_loss());
     let model = if best < candidates.len() { candidates[best].fit(rows, labels, width) } else { None };
     Found { best, means, model }

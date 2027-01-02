@@ -1,0 +1,118 @@
+-- A batch gives the same answers as its rows alone.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌<◌
+from Rattle.algebra.specs use column, columns, line, scale_all
+from Rattle.algebra.specs.Blocks use table_map
+from Rattle.algebra.specs.Sums use item_table, line_table, scale_all_is, table_items
+from Rattle.bends.specs use bent
+from Rattle.bends.types use Activation
+from Rattle.layers.specs use answers, fronted, raised, row_answers, row_ended
+from Rattle.linear.specs use sigmoid
+from Rattle.math.specs use dot_from, item
+from Rattle.math.specs.Tables use length-over, over, table, table_same
+from Rattle.passes.specs use above, ended
+from Rattle.passes.types use Layer, Output
+from Rattle.softmax.specs use exps, softmax
+from Rattle.tiles.specs use products
+from RattleIeee.Float use Float
+from native.List use length, length-map, replicate
+from std.List use List, [], map, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Parts
+
+map_over : {A B : Type 0} (f : A → B) (g : ℕ → A) (count start : ℕ) → map f (over g start count) ≡ over (λ i. f (g i)) start count
+map_over f g none start = refl
+map_over f g (suc count) start = ap (λ l. f (g start) ∷ l) (map_over f g count _)
+
+long_same : (size : ℕ) (x : Float) → length (replicate size x) ≡ size
+unfolding replicate
+long_same none x = refl
+long_same (suc size) x = ap suc (long_same size x)
+
+item_same : (size : ℕ) (x : Float) (r : ℕ) → r < size → item r (replicate size x) ≡ x
+unfolding replicate
+item_same none x r inside = absurd omega
+item_same (suc size) x none inside = refl
+item_same (suc size) x (suc r) inside = item_same size x r omega
+
+item_map : (f : Float → Float) (xs : List Float) (r : ℕ) → r < length xs → item r (map f xs) ≡ f (item r xs)
+item_map f [] r inside = absurd omega
+item_map f (x ∷ xs) none inside = refl
+item_map f (x ∷ xs) (suc r) inside = item_map f xs r omega
+
+line_map : (f : List Float → List Float) (rows : List (List Float)) (r : ℕ) → r < length rows → line r (map f rows) ≡ f (line r rows)
+line_map f [] r inside = absurd omega
+line_map f (x ∷ xs) none inside = refl
+line_map f (x ∷ xs) (suc r) inside = line_map f xs r omega
+
+item_column : (rows : List (List Float)) (j r : ℕ) → item r (column j rows) ≡ item j (line r rows)
+item_column [] j r = refl
+item_column (x ∷ xs) j none = refl
+item_column (x ∷ xs) j (suc r) = item_column xs j r
+
+abbrev AllLong : (size : ℕ) → List (List Float) → Type 0
+AllLong size [] = Unit
+AllLong size (line ∷ lines) = (length line ≡ size) × AllLong size lines
+
+over_long : (size : ℕ) (f : ℕ → List Float) (count start : ℕ) → ((i : ℕ) → length (f i) ≡ size) → AllLong size (over f start count)
+over_long size f none start long = tt
+over_long size f (suc count) start long = (long start, over_long size f count _ long)
+
+column_map : (f : Float → Float) (lines : List (List Float)) (size r : ℕ) → AllLong size lines → r < size → column r (map (map f) lines) ≡ map f (column r lines)
+column_map f [] size r long inside = refl
+column_map f (line ∷ lines) size r long inside =
+  λ k. item_map f line r (let e : r < length line = omega only (long.0, inside) in e) k ∷ column_map f lines size r long.1 inside k
+
+-- ---- A layer
+
+summed_size : (size : ℕ) (base : Float) (factors : List Float) (units : List (List Float)) → length (scale_all (replicate size base) factors units) ≡ size
+summed_size size base factors units = ap length (scale_all_is (replicate size base) factors units) ∙ length-over _ 0 _ ∙ long_same size base
+
+above_long : (layer : Layer) (units : List (List Float)) (size : ℕ) → AllLong size (above layer units size)
+above_long layer units size = over_long size _ (length layer.weights) 0 (λ i. summed_size size (item i layer.bases) (line i layer.weights) units)
+
+above_row : (layer : Layer) (units : List (List Float)) (size r : ℕ) → r < size → column r (above layer units size) ≡ raised layer (column r units)
+above_row layer units size r inside =
+  map_over (item r) (λ i. scale_all (replicate size (item i layer.bases)) (line i layer.weights) units) (length layer.weights) 0
+    ∙ table_same _ _ (length layer.weights) (λ i _.
+        let base = item i layer.bases in
+        ap (item r) (scale_all_is (replicate size base) (line i layer.weights) units)
+          ∙ item_table (λ j. dot_from (item j (replicate size base)) (line i layer.weights) (column j units)) _ r (let e : r < length (replicate size base) = omega only (long_same size base, inside) in e)
+          ∙ ap (λ x. dot_from x (line i layer.weights) (column r units)) (item_same size base r inside))
+
+softmax_size : (xs : List Float) → length (softmax xs) ≡ length xs
+softmax_size xs = length-map _ _ ∙ length-map _ _
+
+ended_row : (output : Output) (sums : List (List Float)) (size r : ℕ) → AllLong size sums → r < size → column r (ended output sums size) ≡ row_ended output (column r sums)
+ended_row Output.Numbers sums size r long inside = refl
+ended_row Output.Chance sums size r long inside = column_map sigmoid sums size r long inside
+ended_row Output.Chances sums size r long inside =
+  let rows = map softmax (columns sums size) in
+  let own : line r rows ≡ softmax (column r sums) =
+    line_map softmax (columns sums size) r (let e : r < length (columns sums size) = omega only (length-over (λ j. column j sums) 0 size, inside) in e)
+      ∙ ap softmax (line_table (λ j. column j sums) size r inside) in
+  let long : length sums ≡ length (softmax (column r sums)) = sym (softmax_size (column r sums) ∙ length-map _ _) in
+  map_over (item r) (λ j. column j rows) (length sums) 0
+    ∙ table_same _ _ (length sums) (λ j _. item_column rows j r ∙ ap (item j) own)
+    ∙ ap (table (λ j. item j (softmax (column r sums)))) long ∙ table_items (softmax (column r sums))
+
+pub answers_row : (act : Activation) (output : Output) (layers : List Layer) (units : List (List Float)) (size r : ℕ) → r < size →
+  column r (answers act output layers units size) ≡ row_answers act output layers (column r units)
+answers_row act output [] units size r inside = refl
+answers_row act output (layer ∷ []) units size r inside =
+  ended_row output (above layer units size) size r (above_long layer units size) inside ∙ ap (row_ended output) (above_row layer units size r inside)
+answers_row act output (layer ∷ next ∷ rest) units size r inside =
+  answers_row act output (next ∷ rest) (map (map (bent act)) (above layer units size)) size r inside
+    ∙ ap (row_answers act output (next ∷ rest))
+        (column_map (bent act) (above layer units size) size r (above_long layer units size) inside ∙ ap (map (bent act)) (above_row layer units size r inside))
+
+-- ---- All rows
+
+pub answers_all : (act : Activation) (output : Output) (layers : List Layer) (rows : List (List Float)) (width : ℕ) →
+  columns (answers act output layers (columns rows width) (length rows)) (length rows) ≡ map (λ row. row_answers act output layers (fronted width row)) rows
+answers_all act output layers rows width =
+  table_same _ _ (length rows) (λ r inside.
+      answers_row act output layers (columns rows width) (length rows) r inside
+        ∙ ap (row_answers act output layers) (map_over (item r) (λ j. column j rows) width 0 ∙ table_same _ _ width (λ j _. item_column rows j r)))
+    ∙ table_map (λ row. row_answers act output layers (fronted width row)) rows

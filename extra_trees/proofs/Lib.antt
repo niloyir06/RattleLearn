@@ -4,29 +4,31 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Sides
 
 from Prim.Native.Nat use suc, zero, ℕ
-from Rattle.algebra.specs use line
+from Rattle.algebra.specs use columns, line
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.extra_trees.crate.invariants use Small
 from Rattle.extra_trees.crate.needs use
-    best_cut-loop-i-preserved-goal, best_cut-returns-goal, cut_by-returns-goal, grow-returns-goal, grow-returns-then-not-new-score-goal,
+    best_cut-loop-i-preserved-goal, best_cut-returns-goal, cut_by-returns-goal, grow-returns-goal, grow-returns-then-not-new-score-goal, grow-returns-clause-gains-goal, grow-returns-then-is_pure-clause-gains-goal, grow-returns-then-not-new-score-clause-gains-goal,
+    grow_and_gain-returns-clause-gains-goal, grow_and_gain-returns-clause-trees-goal,
     rest_of-loop-slot-preserved-goal, sums_below-loop-sample-init-goal, sums_below-loop-sample-preserved-goal, sums_below-returns-goal
 from Rattle.extra_trees.crate.proofs.Sides use
-    get_or_at, get_or_past, get_or_set, get_or_table, grow_is, inside_of, joined, list_table, one_more, rest_is, search_next, search_stop, small_if, small_none
+    get_or_at, get_or_past, get_or_set, get_or_table, gains_are, gains_none, grow_is, inside_of, joined, list_table, one_more, rest_is, search_next, search_stop, small_if, small_none
 use Rattle.extra_trees.specs as specs
 from Rattle.extra_trees.types use Cut
-from Rattle.grower.specs use NONE, cell_at, cut_worth, leaf, load, minus, nones, plus, total_from, totals
-from Rattle.grower.types use Cell, Sample
+from Rattle.grower.specs use NONE, cell_at, cut_worth, is_pure, leaf, load, minus, nones, plus, total_from, totals, worth
+from Rattle.grower.types use Cell, Gain, Sample
 from Rattle.math.specs use item
-from Rattle.math.specs.Tables use length-over, table_done, table_push
+from Rattle.math.specs.Tables use length-over, over, table, table_done, table_push
 from Rattle.neighbors.specs use label_at
 from Rattle.random.specs use drawn_at, fraction, key_after, mix
 from Rattle.tree.types use Split, Tree
 from RattleGenerated.Prelude use Some, cond, false, inl, inr, length, not, true, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌, ◌||◌
 from RattleIeee.Compare use le, lt
-from RattleIeee.Float use Float, inf
+from RattleIeee.Arithmetic use sub
+from RattleIeee.Float use Float, binary64, inf
 from native.Bool use eqb, ltb
 from native.List use get_elem?, get_or, length-set, set
-from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.List use List, [], append-nil, append_assoc, map, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Path use ap, refl, subst, sym, ◌∙◌
 
@@ -217,10 +219,10 @@ grow-returns known =
   let all_2 : known.deref-2.result.now ≡ all = grind_qf only (known.deref-2.ensures.value) ∙ known.totals-all.ensures.value in
   let best : Cut = known.best_cut-best.result in
   let some : lt (inf true) best.score ≡ true = ap (λ x. lt x best.score) (sym known.new.ensures.value) ∙ known.if-not-new-score.is in
-  let low : known.deref-3.result.now ≡ specs.side (line best.feature cols) best.at true samples =
-    grind_qf only (known.deref-3.ensures.value) ∙ known.parted-low.ensures.low ∙ ap (λ c. specs.side c best.at true samples) known.line.ensures.value in
-  let high : known.deref-4.result.now ≡ specs.side (line best.feature cols) best.at false samples =
-    grind_qf only (known.deref-4.ensures.value) ∙ known.parted-low.ensures.high ∙ ap (λ c. specs.side c best.at false samples) known.line.ensures.value in
+  let low : known.deref-4.result.now ≡ specs.side (line best.feature cols) best.at true samples =
+    grind_qf only (known.deref-4.ensures.value) ∙ known.parted-low.ensures.low ∙ ap (λ c. specs.side c best.at true samples) known.line.ensures.value in
+  let high : known.deref-5.result.now ≡ specs.side (line best.feature cols) best.at false samples =
+    grind_qf only (known.deref-5.ensures.value) ∙ known.parted-low.ensures.high ∙ ap (λ c. specs.side c best.at false samples) known.line.ensures.value in
   let left : known.new-2.result ≡ specs.grow cols slots limits split less (key_after known.args.key 1) (specs.side (line best.feature cols) best.at true samples) =
     known.new-2.ensures.value ∙ known.grow-left.ensures.value
       ∙ (λ k. specs.grow cols slots limits split less ((known.mix.ensures.value ∙ ap mix known.wrapping_add.ensures.value) k) (low k)) in
@@ -235,3 +237,100 @@ grow-returns known =
     ∙ grow_is cols slots limits split known.args.depth known.args.key samples best known.if-depth-eq0.is
         (grind only (known.if-len-split.is, known.len.ensures.value)) (sym known.is_pure.ensures.value ∙ known.if-is_pure.is)
         (known.best_cut-best.ensures.value slots all_2)
+
+pub grow-returns-then-not-new-score-clause-gains {𝓁} : grow-returns-then-not-new-score-clause-gains-goal {𝓁}
+grow-returns-then-not-new-score-clause-gains known =
+  let samples : List Sample = known.args.samples.now in
+  let cols : List (List Float) = known.args.cols.now in
+  let slots : ℕ = known.args.slots in
+  let split : ℕ = known.args.split in
+  let limits = known.args.limits.now in
+  let less : ℕ = known.args.depth - 1 in
+  let all_2 : known.deref-2.result.now ≡ totals slots samples = grind_qf only (known.deref-2.ensures.value) ∙ known.totals-all.ensures.value in
+  let best : Cut = known.best_cut-best.result in
+  let none : lt (inf true) best.score ≡ false = ap (λ x. lt x best.score) (sym known.new.ensures.value) ∙ known.if-not-new-score.is in
+  known.end-gains ∙ sym (append-nil known.args.gains.old)
+    ∙ ap (λ l. known.args.gains.old ++ l)
+      (ap (λ t. cond t (record { feature = best.feature; worth = sub binary64 best.score (worth limits (totals slots samples)) }
+          ∷ (specs.gains cols slots limits split less (key_after known.args.key 1) (specs.side (line best.feature cols) best.at true samples)
+              ++ specs.gains cols slots limits split less (key_after known.args.key 2) (specs.side (line best.feature cols) best.at false samples))) []) (sym none)
+        ∙ gains_are cols slots limits split known.args.depth known.args.key samples best known.if-depth-eq0.is
+            (grind only (known.if-len-split.is, known.len.ensures.value)) (sym known.is_pure.ensures.value ∙ known.if-is_pure.is)
+            (known.best_cut-best.ensures.value slots all_2))
+
+pub grow-returns-clause-gains {𝓁} : grow-returns-clause-gains-goal {𝓁}
+grow-returns-clause-gains known =
+  let samples : List Sample = known.args.samples.now in
+  let cols : List (List Float) = known.args.cols.now in
+  let slots : ℕ = known.args.slots in
+  let split : ℕ = known.args.split in
+  let limits = known.args.limits.now in
+  let less : ℕ = known.args.depth - 1 in
+  let all : List Cell = totals slots samples in
+  let all_2 : known.deref-2.result.now ≡ all = grind_qf only (known.deref-2.ensures.value) ∙ known.totals-all.ensures.value in
+  let all_3 : known.deref-3.result.now ≡ all = grind_qf only (known.deref-3.ensures.value) ∙ known.totals-all.ensures.value in
+  let best : Cut = known.best_cut-best.result in
+  let own : Float = worth limits all in
+  let some : lt (inf true) best.score ≡ true = ap (λ x. lt x best.score) (sym known.new.ensures.value) ∙ known.if-not-new-score.is in
+  let low : known.deref-4.result.now ≡ specs.side (line best.feature cols) best.at true samples =
+    grind_qf only (known.deref-4.ensures.value) ∙ known.parted-low.ensures.low ∙ ap (λ c. specs.side c best.at true samples) known.line.ensures.value in
+  let high : known.deref-5.result.now ≡ specs.side (line best.feature cols) best.at false samples =
+    grind_qf only (known.deref-5.ensures.value) ∙ known.parted-low.ensures.high ∙ ap (λ c. specs.side c best.at false samples) known.line.ensures.value in
+  let node : Gain = record { feature = best.feature; worth = sub binary64 best.score own } in
+  let left : List Gain = specs.gains cols slots limits split less (key_after known.args.key 1) (specs.side (line best.feature cols) best.at true samples) in
+  let right : List Gain = specs.gains cols slots limits split less (key_after known.args.key 2) (specs.side (line best.feature cols) best.at false samples) in
+  let left_is : specs.gains cols slots limits split less known.mix.result known.deref-4.result.now ≡ left =
+    λ k. specs.gains cols slots limits split less ((known.mix.ensures.value ∙ ap mix known.wrapping_add.ensures.value) k) (low k) in
+  let right_is : specs.gains cols slots limits split less known.mix-2.result known.deref-5.result.now ≡ right =
+    λ k. specs.gains cols slots limits split less ((known.mix-2.ensures.value ∙ ap mix known.wrapping_add-2.ensures.value) k) (high k) in
+  let pushed : known.borrow-push.new ≡ known.args.gains.old ++ [ node ] =
+    known.push.ensures.value ∙ (λ k. known.args.gains.old ++ [ record { feature = best.feature; worth = sub binary64 best.score ((known.worth.ensures.value ∙ ap (worth limits) all_3) k) } ]) in
+  known.grow-right.ensures.gains
+    ∙ (λ k. (known.grow-left.ensures.gains ∙ (λ i. pushed i ++ left_is i)) k ++ right_is k)
+    ∙ append_assoc (known.args.gains.old ++ [ node ]) left right ∙ append_assoc known.args.gains.old [ node ] (left ++ right)
+    ∙ ap (λ l. known.args.gains.old ++ l)
+      (ap (λ t. cond t (node ∷ (left ++ right)) []) (sym some)
+        ∙ gains_are cols slots limits split known.args.depth known.args.key samples best known.if-depth-eq0.is
+            (grind only (known.if-len-split.is, known.len.ensures.value)) (sym known.is_pure.ensures.value ∙ known.if-is_pure.is)
+            (known.best_cut-best.ensures.value slots all_2))
+
+map_over : {A B : Type 0} (g : A → B) (f : ℕ → A) (start count : ℕ) → map g (over f start count) ≡ over (λ i. g (f i)) start count
+map_over g f start zero = refl
+map_over g f start (suc count) = ap (λ rest. g (f start) ∷ rest) (map_over g f (start + 1) count)
+
+pub grow_and_gain-returns-clause-trees {𝓁} : grow_and_gain-returns-clause-trees-goal {𝓁}
+grow_and_gain-returns-clause-trees known =
+  let plan = known.args.plan in
+  let cols : known.deref.result.now ≡ columns known.args.rows.now known.args.width = grind_qf only (known.deref.ensures.value) ∙ known.columns-cols.ensures.value in
+  known.unzipped.ensures.firsts ∙ ap (map (λ pair. pair.0)) known.run.ensures.value
+    ∙ map_over (λ pair. pair.0) (λ i.
+        (specs.flat_tree known.deref.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan i,
+         specs.tree_gains known.deref.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan known.args.width i)) 0 plan.trees
+    ∙ (λ k. table (specs.flat_tree (cols k) known.args.slots (known.limits_for-limits.ensures.value k) known.args.marks.now known.args.heavies.now plan) plan.trees)
+
+pub grow_and_gain-returns-clause-gains {𝓁} : grow_and_gain-returns-clause-gains-goal {𝓁}
+grow_and_gain-returns-clause-gains known =
+  let plan = known.args.plan in
+  let cols : known.deref.result.now ≡ columns known.args.rows.now known.args.width = grind_qf only (known.deref.ensures.value) ∙ known.columns-cols.ensures.value in
+  known.unzipped.ensures.seconds ∙ ap (map (λ pair. pair.1)) known.run.ensures.value
+    ∙ map_over (λ pair. pair.1) (λ i.
+        (specs.flat_tree known.deref.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan i,
+         specs.tree_gains known.deref.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan known.args.width i)) 0 plan.trees
+    ∙ (λ k. table (specs.tree_gains (cols k) known.args.slots (known.limits_for-limits.ensures.value k) known.args.marks.now known.args.heavies.now plan known.args.width) plan.trees)
+
+pub grow-returns-then-is_pure-clause-gains {𝓁} : grow-returns-then-is_pure-clause-gains-goal {𝓁}
+grow-returns-then-is_pure-clause-gains known =
+  let samples : List Sample = known.args.samples.now in
+  let limits = known.args.limits.now in
+  let split : ℕ = known.args.split in
+  let ended : (known.args.depth ≡ 0) ⊎ ((ltb (length samples) split || is_pure limits samples) ≡ true) =
+    elim known.after-if-depth-eq0-2.branch [
+        inl way ↦ elim way.after-if-depth-eq0-3.branch [
+            inl first ↦ inl first.if-depth-eq0.is
+          | inr second ↦ inr (ap (λ t. t || is_pure limits samples) (let e : ltb (length samples) split ≡ true = grind only (second.if-len-split.is, second.len.ensures.value) in e))
+          ]
+      | inr way ↦ inr (ap (λ t. ltb (length samples) split || t) (sym way.is_pure.ensures.value ∙ way.if-is_pure.is)
+          ∙ (let e : (ltb (length samples) split || true) ≡ true = grind in e))
+      ] in
+  known.end-gains ∙ sym (append-nil known.args.gains.old)
+    ∙ ap (λ l. known.args.gains.old ++ l) (sym (gains_none known.args.cols.now known.args.slots limits split known.args.depth known.args.key samples ended))

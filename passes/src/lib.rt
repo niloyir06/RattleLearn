@@ -1,0 +1,252 @@
+//! Passes through the layers of a neural network, forward for its answers and back for the slopes of its loss.
+//!
+//! The numbers of a batch are held as one line for each unit, with an item for each row. So the work on a batch goes well with vectors
+//! however few units a layer has.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.linear.specs use sigmoid };
+ghost { from Rattle.math.specs use dot };
+ghost { from std.List use List, map, ◌∷◌ };
+
+use algebra::copied;
+use bends::{Activation, Pair, all_bent, all_joined, all_steep, each_joined, joined};
+use linear::sigmoids;
+use math::{F, dot, ln, sum};
+use softmax::softmax;
+use tiles::{crossed, products, repeated, turned};
+
+/// A layer: a line of weights for each of its units, with one for each number that comes in, and what each unit adds to its sum.
+#[derive(Drop)]
+pub struct Layer {
+    pub weights: Vec<Vec<F>>,
+    pub bases: Vec<F>,
+}
+
+/// What the last layer's sums become, and by which loss they are judged.
+#[derive(Clone, Copy)]
+pub enum Output {
+    /// The sums are the answers. The loss is half the mean square of what they miss.
+    Numbers,
+    /// One sum, whose logistic function is the chance of the second of two classes. The loss is the mean of -ln of the right class's chance.
+    Chance,
+    /// Chances of any number of classes, by the softmax of the sums, with the same loss.
+    Chances,
+}
+
+/// The sums of a layer's units for some rows.
+pub fn above(layer: &Layer, units: &[Vec<F>], size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.above layer.now units.now size }
+{
+    products(&layer.bases, &layer.weights, units, size)
+}
+
+fn all_sigmoids(lines: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (map sigmoid) lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for sums in lines {
+        out.push(sigmoids(sums));
+    }
+    out
+}
+
+fn all_softmaxes(rows: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.softmax rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for sums in rows {
+        out.push(softmax(sums));
+    }
+    out
+}
+
+/// The answers from the last layer's sums.
+pub fn ended(output: Output, sums: Vec<Vec<F>>, size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.ended output sums size }
+{
+    match output {
+        Output::Numbers => sums,
+        Output::Chance => all_sigmoids(&sums),
+        Output::Chances => turned(&all_softmaxes(&turned(&sums, size)), sums.len()),
+    }
+}
+
+struct Less;
+
+impl Pair for Less {
+    ghost of = { λ _ x y. specs.less x y };
+
+    fn of(&self, x: F, y: F) -> F {
+        x - y
+    }
+}
+
+struct Times;
+
+impl Pair for Times {
+    ghost of = { λ _ x y. specs.times x y };
+
+    fn of(&self, x: F, y: F) -> F {
+        x * y
+    }
+}
+
+/// How far the answers are from the goals, times each row's weight. For each kind of answers these are the slopes of the loss by the sums.
+pub fn missed(answers: Vec<Vec<F>>, goals: &[Vec<F>], shares: &[F]) -> Vec<Vec<F>>
+    ensures { result ≡ specs.missed answers goals.now shares.now }
+{
+    each_joined(&Times, all_joined(&Less, answers, goals), shares)
+}
+
+/// A chance, but not nearer than 2^-52 to 0 or 1, so that its logarithm is finite.
+fn clipped(chance: F) -> F
+    ensures { result ≡ specs.clipped chance }
+{
+    if chance < 2.220446049250313e-16 {
+        return 2.220446049250313e-16;
+    }
+    if F::new(0.9999999999999998) < chance {
+        return 0.9999999999999998;
+    }
+    chance
+}
+
+/// `-goal * ln(chance)`, and 0 for the goal 0.
+fn surprise(goal: F, chance: F) -> F
+    ensures { result ≡ specs.surprise goal chance }
+{
+    if goal == 0.0 {
+        return 0.0;
+    }
+    F::new(0.0) - goal * ln(chance)
+}
+
+/// What one answer adds to the loss.
+fn term(output: Output, answer: F, goal: F) -> F
+    ensures { result ≡ specs.term output answer goal }
+{
+    match output {
+        Output::Numbers => F::new(0.5) * ((answer - goal) * (answer - goal)),
+        Output::Chance => surprise(goal, clipped(answer)) + surprise(F::new(1.0) - goal, F::new(1.0) - clipped(answer)),
+        Output::Chances => surprise(goal, clipped(answer)),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Term {
+    output: Output,
+}
+
+impl Pair for Term {
+    ghost of = { λ self answer goal. specs.term self.output answer goal };
+
+    fn of(&self, answer: F, goal: F) -> F {
+        term(self.output, answer, goal)
+    }
+}
+
+/// The sum of the losses of the rows, each times its weight.
+pub fn loss_sum(output: Output, answers: &[Vec<F>], goals: &[Vec<F>], shares: &[F]) -> F
+    ensures { result ≡ specs.loss_sum output answers.now goals.now shares.now }
+{
+    let mut sums = Vec::with_capacity(answers.len());
+    let mut i = 0;
+    for line in answers {
+        sums.push(dot(shares, &joined(&Term { output }, copied(line), algebra::line(goals, i))));
+        i += 1;
+    }
+    sum(&sums)
+}
+
+/// A sum of slopes with the part for a large weight, over `total`.
+#[derive(Clone, Copy)]
+pub struct Shrunk {
+    pub alpha: F,
+    pub total: F,
+}
+
+impl Pair for Shrunk {
+    ghost of = { λ self slope weight. specs.shrunk self.alpha self.total slope weight };
+
+    fn of(&self, slope: F, weight: F) -> F {
+        (slope + self.alpha * weight) / self.total
+    }
+}
+
+/// The sum of each line of `size` items, over `total`. The sums are products with ones, since `dot` takes many items at once.
+fn line_means(lines: &[Vec<F>], size: usize, total: F) -> Vec<F>
+    ensures { result ≡ map (specs.line_mean size total) lines.now }
+{
+    let ones = repeated(1.0, size);
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(dot(line, &ones) / total);
+    }
+    out
+}
+
+/// The slopes of the loss by a layer's weights and bases, from the errors of its sums. The loss has `alpha / 2` times the sum of the
+/// squares of all weights added to it, and all of it is over `total`, the sum of the rows' weights.
+pub fn slope(layer: &Layer, units: &[Vec<F>], errors: &[Vec<F>], size: usize, alpha: F, total: F) -> Layer
+    ensures { result ≡ specs.slope layer.now units.now errors.now size alpha total }
+{
+    Layer { weights: all_joined(&Shrunk { alpha, total }, crossed(errors, units, size), &layer.weights), bases: line_means(errors, size, total) }
+}
+
+/// The errors of the numbers that came into a layer, from those of its sums.
+fn back(layer: &Layer, errors: &[Vec<F>], count: usize, size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.back layer.now errors.now count size }
+{
+    products(&[], &turned(&layer.weights, count), errors, size)
+}
+
+/// What a pass through some layers and back gives.
+#[derive(Drop)]
+pub struct Swept {
+    /// The slopes by each layer's weights and bases.
+    pub slopes: Vec<Layer>,
+    /// Those by the first layer's sums, for each row.
+    pub errors: Vec<Vec<F>>,
+    /// The sum of the rows' losses.
+    pub loss: F,
+}
+
+/// A layer before others.
+fn fronted(first: Layer, rest: Vec<Layer>) -> Vec<Layer>
+    ensures { result ≡ first ∷ rest }
+{
+    let mut out = Vec::with_capacity(rest.len());
+    out.push(first);
+    for layer in rest {
+        out.push(layer);
+    }
+    out
+}
+
+/// The answers of some layers for a batch of rows, and from there back with the slopes of the loss.
+///
+/// `units` holds a line for each number that comes in, `goals` one for each answer, and `shares` the rows' weights, whose sum is `total`.
+pub fn sweep(act: Activation, output: Output, alpha: F, total: F, goals: &[Vec<F>], shares: &[F], layers: &[Layer], units: &[Vec<F>]) -> Swept
+    ensures { result ≡ specs.sweep act output alpha total goals.now shares.now layers.now units.now }
+{
+    let size = shares.len();
+    if layers.len() == 0 {
+        return Swept { slopes: Vec::new(), errors: Vec::new(), loss: 0.0 };
+    }
+    let layer = &layers[0];
+    let sums = above(layer, units, size);
+    if layers.len() == 1 {
+        let answers = ended(output, sums, size);
+        let loss = loss_sum(output, &answers, goals, shares);
+        let errors = missed(answers, goals, shares);
+        let slopes = fronted(slope(layer, units, &errors, size, alpha, total), Vec::new());
+        return Swept { slopes, errors, loss };
+    }
+    let values = all_bent(act, sums);
+    let after = sweep(act, output, alpha, total, goals, shares, &layers[1..], &values);
+    let errors = all_steep(act, back(&layers[1], &after.errors, values.len(), size), &values);
+    let slopes = fronted(slope(layer, units, &errors, size, alpha, total), after.slopes);
+    Swept { slopes, errors, loss: after.loss }
+}

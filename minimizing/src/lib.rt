@@ -1,0 +1,262 @@
+//! Goes down to a low point of any function of many numbers whose slopes are known, by L-BFGS, as `scipy.optimize.minimize` does with
+//! `method="L-BFGS-B"` and no bounds.
+//!
+//! Each round looks along one line. Its direction comes from the last steps, which tell how the slopes change, so that far fewer rounds are
+//! needed than straight down the slope.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.math.specs use zero };
+ghost { from RattleIeee.Float use Float, inf };
+ghost { from std.Bool use false };
+ghost { from native.List use take };
+ghost { from std.List use ◌∷◌ };
+
+use algebra::copied;
+use bends::{Pair, joined};
+use math::{F, dot, fused};
+
+/// A function of many numbers.
+pub trait Hill {
+    ghost height: { Self → List Float → Float };
+    ghost slopes: { Self → List Float → List Float };
+
+    /// How high it is at a place, and how steeply it rises there along each number.
+    fn at(&self, place: &[F]) -> (F, Vec<F>)
+        ensures first { result.0 ≡ height self.now place.now }
+        ensures second { result.1 ≡ slopes self.now place.now };
+}
+
+/// When to stop, and how much to remember.
+#[derive(Clone, Copy)]
+pub struct Lbfgs {
+    /// From how many of the last steps the next direction follows.
+    pub memory: usize,
+    /// The run is done if a round gets lower by no more than this share of the height, or of 1 if that is greater.
+    pub least: F,
+}
+
+impl Lbfgs {
+    /// SciPy's own choice.
+    pub fn new() -> Lbfgs
+        ensures { result ≡ specs.usual }
+    {
+        Lbfgs { memory: 10, least: 0.000000002220446049250313 }
+    }
+}
+
+/// A place with its height and slopes.
+#[derive(Drop)]
+pub struct Spot {
+    pub place: Vec<F>,
+    pub height: F,
+    pub slopes: Vec<F>,
+}
+
+fn spot_at<H: Hill>(hill: &H, place: Vec<F>) -> Spot
+    ensures { result ≡ specs.spot_at (H-Hill.height hill.now) (H-Hill.slopes hill.now) place }
+{
+    let (height, slopes) = hill.at(&place);
+    Spot { place, height, slopes }
+}
+
+#[derive(Clone, Copy)]
+struct Added {
+    factor: F,
+}
+
+impl Pair for Added {
+    ghost of = { λ self x y. specs.plus self.factor x y };
+
+    fn of(&self, x: F, y: F) -> F {
+        fused(self.factor, y, x)
+    }
+}
+
+/// Adds `factor` times other numbers.
+fn added(factor: F, xs: Vec<F>, ys: &[F]) -> Vec<F>
+    ensures { result ≡ specs.added factor xs ys.now }
+{
+    joined(&Added { factor }, xs, ys)
+}
+
+fn times(factor: F, xs: &[F]) -> Vec<F>
+    ensures { result ≡ specs.times factor xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(factor * x);
+    }
+    out
+}
+
+/// A step that was taken.
+#[derive(Drop)]
+pub struct Step {
+    /// How the place changed.
+    pub moved: Vec<F>,
+    /// How the slopes changed.
+    pub turned: Vec<F>,
+    /// 1 over the dot product of both.
+    pub share: F,
+}
+
+/// The slopes times about the inverse of the matrix of second slopes, by what the last steps tell of it. The newest step comes first.
+/// Before all of them, that matrix counts as 1 over `scale` on the diagonal.
+fn direction(steps: &[Step], scale: F, slopes: Vec<F>) -> Vec<F>
+    ensures { result ≡ specs.direction steps.now scale slopes }
+{
+    if steps.len() == 0 {
+        return times(scale, &slopes);
+    }
+    let step = &steps[0];
+    let part = step.share * dot(&step.moved, &slopes);
+    let rest = direction(&steps[1..], scale, added(-part, slopes, &step.turned));
+    let own = part - step.share * dot(&step.turned, &rest);
+    added(own, rest, &step.moved)
+}
+
+/// Looks for a place from `from` along `down` that is lower and where it goes down much less steeply, first after `first` times `down`.
+/// `fall` is how steeply it goes down at first. All lengths up to `low` turned out too short, and those from `high` on too long.
+fn search<H: Hill>(hill: &H, from: &Spot, down: &[F], fall: F, first: F, tries: usize) -> Option<Spot>
+    ensures { result ≡ specs.search (H-Hill.height hill.now) (H-Hill.slopes hill.now) from.now down.now fall zero (inf false) first tries }
+{
+    let mut low: F = 0.0;
+    let mut high = F::new(f64::INFINITY);
+    let mut length = first;
+    let mut left = tries;
+    while 0 < left {
+        let next = spot_at(hill, added(length, copied(&from.place), down));
+        if !(next.height <= from.height + F::new(0.0001) * length * fall) {
+            high = length;
+            length = F::new(0.5) * (low + length);
+        } else if dot(&next.slopes, down) < F::new(0.9) * fall {
+            low = length;
+            length = if high < F::new(f64::INFINITY) { F::new(0.5) * (length + high) } else { F::new(2.0) * length };
+        } else {
+            return Some(next);
+        }
+        left -= 1;
+    }
+    None
+}
+
+/// Whether each number is at most `most` away from 0.
+fn all_small(xs: &[F], most: F) -> bool
+    ensures { result ≡ specs.all_small most xs.now }
+{
+    for &x in xs {
+        if !(x.abs() <= most) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A run after some rounds.
+#[derive(Drop)]
+pub struct Walk {
+    pub spot: Spot,
+    /// The last steps, the newest first.
+    pub steps: Vec<Step>,
+    /// The height after each round.
+    pub heights: Vec<F>,
+    pub converged: bool,
+    pub stopped: bool,
+}
+
+/// The newest step before the others, up to `memory`.
+fn remembered(memory: usize, step: Step, steps: Vec<Step>) -> Vec<Step>
+    ensures { result ≡ take memory (step ∷ steps) }
+{
+    let mut out = Vec::with_capacity(memory);
+    if 0 < memory {
+        out.push(step);
+    }
+    for one in steps {
+        if memory <= out.len() {
+            return out;
+        }
+        out.push(one);
+    }
+    out
+}
+
+/// How long the first line's first try is: at most 1 away. Later a length of 1 is most often right.
+fn first_length(steps: &[Step], slopes: &[F]) -> F
+    ensures { result ≡ specs.first_length steps.now slopes.now }
+{
+    if 0 < steps.len() {
+        return 1.0;
+    }
+    let steep = dot(slopes, slopes).sqrt();
+    if F::new(1.0) < steep { F::new(1.0) / steep } else { 1.0 }
+}
+
+/// The guess for the inverse of the second slopes before any step, from the newest one.
+fn scale_of(steps: &[Step]) -> F
+    ensures { result ≡ specs.scale_of steps.now }
+{
+    if steps.len() == 0 {
+        return 1.0;
+    }
+    let step = &steps[0];
+    F::new(1.0) / (step.share * dot(&step.turned, &step.turned))
+}
+
+/// The walk after a step to a lower place.
+fn went(by: Lbfgs, next: Spot, walk: Walk) -> Walk
+    ensures { result ≡ specs.went by next walk }
+{
+    let Walk { spot, steps, heights, .. } = walk;
+    let mut heights = heights;
+    let moved = added(-1.0, copied(&next.place), &spot.place);
+    let turned = added(-1.0, copied(&next.slopes), &spot.slopes);
+    let share = F::new(1.0) / dot(&moved, &turned);
+    let (before, after) = (spot.height.abs(), next.height.abs());
+    let size = if before < after { after } else { before };
+    let size: F = if size < 1.0 { 1.0 } else { size };
+    let is_level = spot.height - next.height <= by.least * size;
+    heights.push(next.height);
+    Walk { spot: next, steps: remembered(by.memory, Step { moved, turned, share }, steps), heights, converged: is_level, stopped: is_level }
+}
+
+/// One more round. If there is no lower place along the line, the next round starts anew, straight down the slope, and if there is none
+/// there either, the walk ends.
+fn round<H: Hill>(hill: &H, by: Lbfgs, steepest: F, walk: Walk) -> Walk
+    ensures { result ≡ specs.round (H-Hill.height hill.now) (H-Hill.slopes hill.now) by steepest walk }
+{
+    if all_small(&walk.spot.slopes, steepest) {
+        let Walk { spot, steps, heights, .. } = walk;
+        return Walk { spot, steps, heights, converged: true, stopped: true };
+    }
+    let down = direction(&walk.steps, scale_of(&walk.steps), times(-1.0, &walk.spot.slopes));
+    let length = first_length(&walk.steps, &walk.spot.slopes);
+    let fall = dot(&walk.spot.slopes, &down);
+    let lower = if fall < 0.0 { search(hill, &walk.spot, &down, fall, length, 40) } else { None };
+    match lower {
+        Some(next) => went(by, next, walk),
+        None => {
+            let Walk { spot, steps, heights, .. } = walk;
+            Walk { spot, stopped: steps.len() == 0, steps: Vec::new(), heights, converged: false }
+        }
+    }
+}
+
+/// Goes down from a place, for at most so many rounds, until no slope is over `steepest` or a round gets hardly lower. The result's height
+/// is never above the first one.
+pub fn minimized<H: Hill>(hill: &H, by: Lbfgs, steepest: F, rounds: usize, start: Vec<F>) -> Walk
+    ensures { result ≡ specs.minimized (H-Hill.height hill.now) (H-Hill.slopes hill.now) by steepest rounds start }
+{
+    let mut walk = Walk { spot: spot_at(hill, start), steps: Vec::new(), heights: Vec::new(), converged: false, stopped: false };
+    let mut left = rounds;
+    while 0 < left {
+        if walk.stopped {
+            return walk;
+        }
+        walk = round(hill, by, steepest, walk);
+        left -= 1;
+    }
+    walk
+}

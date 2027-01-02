@@ -7,8 +7,9 @@
 
 ghost { from RattleIeee.Float use Float };
 ghost { use Rattle.metrics.specs as of_metrics };
+ghost { from std.List use map };
 
-use binning::{of_key, sorted_keys};
+use binning::{key_of, of_key};
 use math::{F, count, dot, item, ln, maximum, mean, sum, variance};
 use metrics::constant;
 use model::Score;
@@ -288,52 +289,91 @@ pub fn gaps(truth: &[F], guess: &[F]) -> Vec<F>
     out
 }
 
-fn sizes(xs: &[F]) -> Vec<F>
-    ensures { result ≡ specs.sizes xs.now }
+/// How far each number is from its guess.
+fn distances(truth: &[F], guess: &[F]) -> Vec<F>
+    ensures { result ≡ specs.sizes (specs.gaps truth.now guess.now) }
 {
-    let mut out = Vec::with_capacity(xs.len());
-    for &x in xs {
-        out.push(x.abs());
+    let size = shorter(truth.len(), guess.len());
+    let mut out = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        out.push((item(truth, i) - item(guess, i)).abs());
+        i += 1;
     }
     out
 }
 
-/// The numbers from the least to the greatest. A NaN comes last.
-fn in_order(xs: &[F]) -> Vec<F>
-    ensures { result ≡ specs.in_order xs.now }
+/// The greatest of some keys, or `most` if none is above it.
+fn greatest_key(keys: &[u64], most: u64) -> u64
+    ensures { result ≡ specs.greatest_key most keys.now }
 {
-    let keys = sorted_keys(xs);
-    let mut out = Vec::with_capacity(keys.len());
-    for &key in &keys {
-        out.push(of_key(key));
+    let mut most = most;
+    for &key in keys {
+        most = if most < key { key } else { most };
     }
-    out
+    most
+}
+
+/// The two numbers in the middle of sorted keys, of which there have to be some, and the greatest. If the count is odd, only the second
+/// one is in the middle. This doesn't sort them, and so it is much faster.
+fn middle_keys(keys: Vec<u64>) -> (u64, u64, u64)
+    ensures low { result.0 ≡ specs.key_at (length keys / 2 - 1) (specs.sorted keys) }
+    ensures high { result.1 ≡ specs.key_at (length keys / 2) (specs.sorted keys) }
+    ensures last { result.2 ≡ specs.key_at (length keys - 1) (specs.sorted keys) }
+{
+    let mut keys = keys;
+    let half = keys.len() / 2;
+    if keys.len() == 0 {
+        return (0, 0, 0);
+    }
+    let (below, middle, above) = keys.select_nth_unstable(half);
+    let high = *middle;
+    let low = if half == 0 { high } else { greatest_key(below, 0) };
+    (low, high, greatest_key(above, high))
+}
+
+/// The median of the numbers that have these keys.
+fn median_of_keys(keys: Vec<u64>) -> F
+    ensures { result ≡ specs.middle_of (map specs.of_key (specs.sorted keys)) }
+{
+    let size = keys.len();
+    if size == 0 {
+        return F::new(f64::NAN);
+    }
+    let (low, high, last) = middle_keys(keys);
+    let (low, high, last) = (of_key(low), of_key(high), of_key(last));
+    if last.is_nan() {
+        last
+    } else if size % 2 == 1 {
+        high
+    } else {
+        (low + high) / F::new(2.0)
+    }
 }
 
 /// The median. That of nothing or with a NaN is a NaN.
 pub fn median(xs: &[F]) -> F
     ensures { result ≡ specs.median xs.now }
 {
-    let xs = in_order(xs);
-    if xs.len() == 0 {
-        return F::new(f64::NAN);
+    let mut keys = Vec::with_capacity(xs.len());
+    for &x in xs {
+        keys.push(key_of(x));
     }
-    let last = item(&xs, xs.len() - 1);
-    let half = xs.len() / 2;
-    if last.is_nan() {
-        last
-    } else if xs.len() % 2 == 1 {
-        item(&xs, half)
-    } else {
-        (item(&xs, half.saturating_sub(1)) + item(&xs, half)) / F::new(2.0)
-    }
+    median_of_keys(keys)
 }
 
 /// The median of the absolute differences. So a few wild guesses don't change it much.
 pub fn median_absolute_error(truth: &[F], guess: &[F]) -> F
     ensures { result ≡ specs.median_absolute_error truth.now guess.now }
 {
-    median(&sizes(&gaps(truth, guess)))
+    let size = shorter(truth.len(), guess.len());
+    let mut keys = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        keys.push(key_of((item(truth, i) - item(guess, i)).abs()));
+        i += 1;
+    }
+    median_of_keys(keys)
 }
 
 pub fn root_mean_squared_error(truth: &[F], guess: &[F]) -> F
@@ -371,7 +411,7 @@ pub fn mean_absolute_percentage_error(truth: &[F], guess: &[F]) -> F
 pub fn max_error(truth: &[F], guess: &[F]) -> F
     ensures { result ≡ specs.max_error truth.now guess.now }
 {
-    let all = sizes(&gaps(truth, guess));
+    let all = distances(truth, guess);
     let middle = mean(&all);
     if middle.is_nan() { middle } else { maximum(&all) }
 }
@@ -390,14 +430,11 @@ pub fn explained_variance_score(truth: &[F], guess: &[F]) -> F
     }
 }
 
-fn pinballs(gaps: &[F], share: F) -> Vec<F>
-    ensures { result ≡ specs.pinballs share gaps.now }
+/// What a guess costs that is this far below the number.
+fn pinball(gap: F, share: F) -> F
+    ensures { result ≡ specs.pinball share gap }
 {
-    let mut out = Vec::with_capacity(gaps.len());
-    for &gap in gaps {
-        out.push(if F::new(0.0) <= gap { share * gap } else { (share - F::new(1.0)) * gap });
-    }
-    out
+    if F::new(0.0) <= gap { share * gap } else { (share - F::new(1.0)) * gap }
 }
 
 /// The error of guesses that should lie above a `share` of the numbers. A number above its guess costs `share` times the gap, and one
@@ -405,7 +442,14 @@ fn pinballs(gaps: &[F], share: F) -> Vec<F>
 pub fn mean_pinball_loss(truth: &[F], guess: &[F], share: F) -> F
     ensures { result ≡ specs.mean_pinball_loss truth.now guess.now share }
 {
-    mean(&pinballs(&gaps(truth, guess), share))
+    let size = shorter(truth.len(), guess.len());
+    let mut total: F = 0.0;
+    let mut i = 0;
+    while i < size {
+        total = total + pinball(item(truth, i) - item(guess, i), share);
+        i += 1;
+    }
+    total / count(size)
 }
 
 fn logarithms(xs: &[F]) -> Vec<F>

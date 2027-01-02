@@ -2,28 +2,33 @@ from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Rattle.core.specs.Lemmas.Auto use auto
-from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.algebra.specs use add_scaled, line
+from Rattle.linear.specs use grown
 from Rattle.linear.types use Linear
-from Rattle.math.specs use fused, item, zero
-from Rattle.math.specs.Tables use every_from, every_next, length-over, over, over_shift, table_push
+from Rattle.math.specs use fused, item, part, zero
+from Rattle.math.specs.Parts use part_within
+from Rattle.math.specs.Tables use every_from, every_next, length-over, over, map_push, over_shift, table, table_push
 from Rattle.spot_lines.specs use heights
 from Rattle.spot_reduction.crate.needs use
-    columns_of-loop-i-preserved-goal, dots_on-returns-goal, heights_here-returns-goal, heights_on-returns-goal, is_sure-loop-i-preserved-goal,
-    noise-loop-j-preserved-goal, put-returns-goal, raised-loop-i-preserved-goal, variances-loop-i-preserved-goal
+    heights_here-returns-goal, heights_on-returns-goal, is_sure-loop-i-preserved-goal,
+    noise-loop-j-preserved-goal, turned_lines-loop-j-preserved-goal, turned_lines-returns-clause-room-goal, moved_all-fours-preserved-goal, moved_all-loop-i-preserved-goal,
+    add_pushed-loop-rest-preserved-goal, add_pushed_each-loop-rest-preserved-goal,
+    rows_at-returns-goal, moved_each-returns-clause-first-goal, moved_each-returns-clause-second-goal,
+    moved_each-returns-clause-third-goal, moved_each-returns-clause-fourth-goal, raised-loop-i-preserved-goal, variances-loop-i-preserved-goal
 use Rattle.spot_reduction.specs as specs
 from Rattle.spot_reduction.types use Found
-from Rattle.spots.specs use dot_from
+from Rattle.spots.specs use dot_from, row_added, rows_added
 from Rattle.spots.types use Spot
 from RattleGenerated.Prelude use inl, inr
-from RattleIeee.Arithmetic use add
+from RattleIeee.Arithmetic use add, div, mul
 from RattleIeee.Float use Float, binary64
 from native.Bool use ltb
-from native.List use drop, get_elem?, length, set, take
+from native.List use drop, elements, get_elem?, lengths, length, set, take
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
@@ -49,41 +54,123 @@ is_sure-loop-i-preserved known =
       ∙ (λ k. cond (good k) (every_from test (known.loop-i.i + 1) (length found.lines - (known.loop-i.i + 1))) false))
     ∙ known.loop-i.invariant
 
--- ---- The turned table
-
-if_true : {A : Type 0} {is_so : Bool} {here there : A} → is_so ≡ true → cond is_so here there ≡ here
-if_true {here = here} {there = there} is = ap (λ b. cond b here there) is
-
-spots_there : (cols : List (List Spot)) (at : ℕ) {col : List Spot} → get_elem? cols at ≡ some col → specs.spots_in at cols ≡ col
-spots_there [] at there = absurd grind_qf
-spots_there (_ ∷ cols) none there = grind_qf only (there)
-spots_there (_ ∷ cols) (suc at) there = spots_there cols at there
+-- ---- The rows push a line
 
 drop_found : {A : Type 0} (xs : List A) (i : ℕ) {x : A} → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop (i + 1) xs
 drop_found [] i there = absurd grind_qf
 drop_found (y ∷ xs) none there = grind_qf only (there)
 drop_found (y ∷ xs) (suc i) {x = x} there = drop_found xs i there ∙ ap (λ j. x ∷ drop j (y ∷ xs)) (let e : suc (i + 1) ≡ suc i + 1 = omega in e)
 
-pub put-returns {𝓁} : put-returns-goal {𝓁}
-put-returns known =
-  let cols : List (List Spot) = known.args.cols.old in
-  let at : ℕ = known.args.at in
-  elim known.if-at-len.branch [
-  | inl way ↦ known.end-cols ∙ way.cols-is
-      ∙ ap (set cols at) (way.push.ensures.value ∙ ap (λ col. col ++ [ known.args.spot ]) (sym (spots_there cols at way.element-cols.is)))
-      ∙ sym (if_true {is_so = ltb at (length cols)} (grind only (way.if-at-len.is, known.len.ensures.value)))
-  | inr way ↦ grind only (known.end-cols, way.cols-is, way.if-at-len.is, known.len.ensures.value)
-  ]
+pushed_split : (n : ℕ) (rows : List (List Spot)) (sums : List Float) (by : Float) (along : List Float) →
+  specs.pushed (specs.pushed sums (take n rows) by along) (drop n rows) by along ≡ specs.pushed sums rows by along
+pushed_split none rows sums by along = refl
+pushed_split (suc n) [] sums by along = refl
+pushed_split (suc n) (row ∷ rows) sums by along = pushed_split n rows (row_added sums (mul binary64 by (dot_from zero row along)) row) by along
 
-pub columns_of-loop-i-preserved {𝓁} : columns_of-loop-i-preserved-goal {𝓁}
-columns_of-loop-i-preserved known =
+pub add_pushed-loop-rest-preserved {𝓁} : add_pushed-loop-rest-preserved-goal {𝓁}
+add_pushed-loop-rest-preserved known =
+  let rest : List (List Spot) = known.loop-rest.rest.now in
+  let n : ℕ = known.lesser.result in
+  let by : Float = known.args.by in
+  let along : List Float = known.args.line.now in
+  let sums : List Float = known.loop-rest.sums in
+  let front = known.split_at-some.ensures.front in
+  let factors = known.deref-2.ensures.value ∙ known.grown.ensures.value
+    ∙ ap (grown by) (known.deref.ensures.value ∙ known.dots.ensures.value ∙ ap (λ rows. specs.dots rows along) front) in
+  (λ k. specs.pushed ((known.add_rows.ensures.value ∙ (λ m. rows_added sums (factors m) (front m))) k) (known.split_at-some.ensures.rest k) by along)
+    ∙ pushed_split n rest sums by along ∙ known.loop-rest.invariant
+
+pub add_pushed_each-loop-rest-preserved {𝓁} : add_pushed_each-loop-rest-preserved-goal {𝓁}
+add_pushed_each-loop-rest-preserved known =
+  let rest : List (List Spot) = known.loop-rest.rest.now in
+  let n : ℕ = known.lesser.result in
+  let by : Float = known.args.by in
+  let front = known.split_at-some.ensures.front in
+  let one : (sums along : List Float) (new factors : List Float) → new ≡ rows_added sums factors known.split_at-some.result.0.now →
+      factors ≡ grown by (specs.dots known.split_at-some.result.0.now along) →
+      specs.pushed new known.split_at-some.result.1.now by along ≡ specs.pushed sums rest by along =
+    λ sums along new factors added is.
+      (λ k. specs.pushed ((added ∙ (λ m. rows_added sums ((is ∙ ap (λ rows. grown by (specs.dots rows along)) front) m) (front m))) k)
+        (known.split_at-some.ensures.rest k) by along) ∙ pushed_split n rest sums by along in
+  (one known.loop-rest.first known.args.p.now _ _ known.add_rows.ensures.value
+     (known.deref-2.ensures.value ∙ known.grown.ensures.value ∙ ap (grown by) (known.deref.ensures.value ∙ known.dots_each-a.ensures.first)) ∙ known.loop-rest.invariant.0,
+   one known.loop-rest.second known.args.q.now _ _ known.add_rows-2.ensures.value
+     (known.deref-4.ensures.value ∙ known.grown-2.ensures.value ∙ ap (grown by) (known.deref-3.ensures.value ∙ known.dots_each-a.ensures.second)) ∙ known.loop-rest.invariant.1,
+   one known.loop-rest.third known.args.r.now _ _ known.add_rows-3.ensures.value
+     (known.deref-6.ensures.value ∙ known.grown-3.ensures.value ∙ ap (grown by) (known.deref-5.ensures.value ∙ known.dots_each-a.ensures.third)) ∙ known.loop-rest.invariant.2,
+   one known.loop-rest.fourth known.args.s.now _ _ known.add_rows-4.ensures.value
+     (known.deref-8.ensures.value ∙ known.grown-4.ensures.value ∙ ap (grown by) (known.deref-7.ensures.value ∙ known.dots_each-a.ensures.fourth)) ∙ known.loop-rest.invariant.3)
+
+pub rows_at-returns {𝓁} : rows_at-returns-goal {𝓁}
+rows_at-returns known =
   let rows : List (List Spot) = known.args.rows.now in
-  let i : ℕ = known.loop-i.i in
-  (λ k. specs.rows_put
-      ((sym known.deref_mut.ensures.after ∙ known.put_row.ensures.value ∙ (λ m. specs.row_put (known.deref_mut.ensures.before m) (known.deref.ensures.value m) i)) k)
-      (known.i.is k) (drop (known.i.is k) rows))
-    ∙ sym (ap (specs.rows_put known.loop-i.cols i) (drop_found rows i known.element-rows.is))
-    ∙ known.loop-i.invariant
+  let b : ℕ = known.args.b in
+  let words = sym known.target-width ∙ known.wide_words.address_space in
+  let size : known.part_size-size.result ≡ specs.part_size (length rows) = known.part_size-size.ensures.value ∙ ap specs.part_size known.len.ensures.value in
+  let start_is : known.wrapping_mul-start.result ≡ specs.start_of (specs.part_size (length rows)) b =
+    known.wrapping_mul-start.ensures.value ∙ (λ k. b * size k % words k) in
+  let end_is : known.wrapping_add-end.result ≡ (specs.start_of (specs.part_size (length rows)) b + specs.part_size (length rows)) % 18446744073709551616 =
+    known.wrapping_add-end.ensures.value ∙ (λ k. (start_is k + size k) % words k) in
+  known.index.ensures.value
+    ∙ part_within rows known.wrapping_mul-start.result known.wrapping_add-end.result known.if-end-start.start known.if-len-end.end
+      (elim known.if-len-end.branch [
+          inl way ↦ inl (grind_qf only (way.if-len-end.is, known.len-2.ensures.value), way.end-is ∙ way.len-end.ensures.value)
+        | inr way ↦ inr (grind_qf only (way.if-len-end.is, known.len-2.ensures.value), way.end-is)
+        ])
+      (elim known.if-end-start.branch [ inl way ↦ inl (way.if-end-start.is, way.start-is) | inr way ↦ inr (way.if-end-start.is, way.start-is) ])
+    ∙ (λ k. part (start_is k) (end_is k) rows)
+
+map_table : {A B : Type 0} (f : A → B) (g : ℕ → A) (start count : ℕ) → map f (over g start count) ≡ over (λ i. f (g i)) start count
+map_table f g start none = refl
+map_table f g start (suc count) = ap (λ l. f (g start) ∷ l) (map_table f g (start + 1) count)
+
+pub moved_each-returns-clause-first {𝓁} : moved_each-returns-clause-first-goal {𝓁}
+moved_each-returns-clause-first known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let width : ℕ = known.args.width in
+  let count : ℕ = specs.part_count (length rows) in
+  let made = specs.pushed_each rows width known.by.result known.args.p.now known.args.q.now known.args.r.now known.args.s.now in
+  known.grown.ensures.value ∙ ap (grown known.by.result) (known.deref-2.ensures.value ∙ known.summed_each-a.ensures.first
+    ∙ ap (λ all. specs.summed (specs.zeros width) (map (λ some. some.0) all))
+        (known.deref.ensures.value ∙ known.run-all.ensures.value ∙ ap (table made) (known.part_count.ensures.value ∙ ap specs.part_count known.len.ensures.value))
+    ∙ ap (specs.summed (specs.zeros width)) (map_table (λ some. some.0) made 0 count))
+    ∙ ap (λ by. specs.moved_by rows width by known.args.p.now) (known.by.is ∙ ap (λ x. div binary64 x known.args.grade) known.new.ensures.value)
+
+pub moved_each-returns-clause-second {𝓁} : moved_each-returns-clause-second-goal {𝓁}
+moved_each-returns-clause-second known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let width : ℕ = known.args.width in
+  let count : ℕ = specs.part_count (length rows) in
+  let made = specs.pushed_each rows width known.by.result known.args.p.now known.args.q.now known.args.r.now known.args.s.now in
+  known.grown-2.ensures.value ∙ ap (grown known.by.result) (known.deref-3.ensures.value ∙ known.summed_each-a.ensures.second
+    ∙ ap (λ all. specs.summed (specs.zeros width) (map (λ some. some.1) all))
+        (known.deref.ensures.value ∙ known.run-all.ensures.value ∙ ap (table made) (known.part_count.ensures.value ∙ ap specs.part_count known.len.ensures.value))
+    ∙ ap (specs.summed (specs.zeros width)) (map_table (λ some. some.1) made 0 count))
+    ∙ ap (λ by. specs.moved_by rows width by known.args.q.now) (known.by.is ∙ ap (λ x. div binary64 x known.args.grade) known.new.ensures.value)
+
+pub moved_each-returns-clause-third {𝓁} : moved_each-returns-clause-third-goal {𝓁}
+moved_each-returns-clause-third known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let width : ℕ = known.args.width in
+  let count : ℕ = specs.part_count (length rows) in
+  let made = specs.pushed_each rows width known.by.result known.args.p.now known.args.q.now known.args.r.now known.args.s.now in
+  known.grown-3.ensures.value ∙ ap (grown known.by.result) (known.deref-4.ensures.value ∙ known.summed_each-a.ensures.third
+    ∙ ap (λ all. specs.summed (specs.zeros width) (map (λ some. some.2) all))
+        (known.deref.ensures.value ∙ known.run-all.ensures.value ∙ ap (table made) (known.part_count.ensures.value ∙ ap specs.part_count known.len.ensures.value))
+    ∙ ap (specs.summed (specs.zeros width)) (map_table (λ some. some.2) made 0 count))
+    ∙ ap (λ by. specs.moved_by rows width by known.args.r.now) (known.by.is ∙ ap (λ x. div binary64 x known.args.grade) known.new.ensures.value)
+
+pub moved_each-returns-clause-fourth {𝓁} : moved_each-returns-clause-fourth-goal {𝓁}
+moved_each-returns-clause-fourth known =
+  let rows : List (List Spot) = known.args.rows.now in
+  let width : ℕ = known.args.width in
+  let count : ℕ = specs.part_count (length rows) in
+  let made = specs.pushed_each rows width known.by.result known.args.p.now known.args.q.now known.args.r.now known.args.s.now in
+  known.grown-4.ensures.value ∙ ap (grown known.by.result) (known.deref-5.ensures.value ∙ known.summed_each-a.ensures.fourth
+    ∙ ap (λ all. specs.summed (specs.zeros width) (map (λ some. some.3) all))
+        (known.deref.ensures.value ∙ known.run-all.ensures.value ∙ ap (table made) (known.part_count.ensures.value ∙ ap specs.part_count known.len.ensures.value))
+    ∙ ap (specs.summed (specs.zeros width)) (map_table (λ some. some.3) made 0 count))
+    ∙ ap (λ by. specs.moved_by rows width by known.args.s.now) (known.by.is ∙ ap (λ x. div binary64 x known.args.grade) known.new.ensures.value)
 
 -- ---- The rows by the weights of all lines for a column
 
@@ -109,11 +196,55 @@ if_inside : {A : Type 0} (is_inside : Bool) {here there : A} → (is_inside ≡ 
 if_inside true same = same refl
 if_inside false same = refl
 
-column_is : (lines : List Linear) (width at : ℕ) → specs.column_by lines (specs.turned_lines lines width) at ≡ specs.column_of lines at
-column_is lines width at =
-  if_inside (ltb at (length (specs.turned_lines lines width))) (λ is. line_over (specs.column_of lines) 0 width at
-      (grind only (is, length-over (specs.column_of lines) 0 width))
-    ∙ ap (specs.column_of lines) (let e : 0 + at ≡ at = omega in e))
+drop_past : {A : Type 0} (c r : List A) (n k : ℕ) → n ≡ length c + k → drop n (c ++ r) ≡ drop k r
+drop_past [] r n k is = ap (λ m. drop m r) (let e : n ≡ k = omega in e)
+drop_past (x ∷ c) r none k is = absurd omega
+drop_past (x ∷ c) r (suc n) k is = drop_past c r n k omega
+
+take_past : {A : Type 0} (c r : List A) (n k : ℕ) → n ≡ length c + k → take n (c ++ r) ≡ c ++ take k r
+take_past [] r n k is = ap (λ m. take m r) (let e : n ≡ k = omega in e)
+take_past (x ∷ c) r none k is = absurd omega
+take_past (x ∷ c) r (suc n) k is = λ i. x ∷ take_past c r n k omega i
+
+columns_length : (lines : List Linear) (start width : ℕ) → length (specs.columns_from lines start width) ≡ width * length lines
+columns_length lines start none = grind
+columns_length lines start (suc width) = grind (elements, lengths, columns_length lines (start + 1) width)
+
+part_is : (lines : List Linear) (start width at : ℕ) → at < width →
+  part (at * length lines) (at * length lines + length lines) (specs.columns_from lines start width) ≡ specs.column_of lines (start + at)
+part_is lines start none at inside = absurd omega
+part_is lines start (suc width) none inside =
+  let c : List Float = specs.column_of lines start in
+  let r : List Float = specs.columns_from lines (start + 1) width in
+  let size : length c ≡ length lines = grind only (lengths) in
+  ap (drop (none * length lines)) (take_past c r (none * length lines + length lines) none (grind only (size)))
+    ∙ (λ k. drop ((let e : none * length lines ≡ none = grind in e) k) (append-nil c k))
+    ∙ ap (specs.column_of lines) (let e : start ≡ start + none = omega in e)
+part_is lines start (suc width) (suc at) inside =
+  let c : List Float = specs.column_of lines start in
+  let r : List Float = specs.columns_from lines (start + 1) width in
+  let n : ℕ = length lines in
+  let size : length c ≡ n = grind only (lengths) in
+  let next : suc at * n ≡ n + at * n = grind in
+  ap (drop (suc at * n)) (take_past c r (suc at * n + n) (at * n + n) (omega only (size, next)))
+    ∙ drop_past c (take (at * n + n) r) (suc at * n) (at * n) (omega only (size, next))
+    ∙ part_is lines (start + 1) width at omega
+    ∙ ap (specs.column_of lines) (let e : start + 1 + at ≡ start + suc at = omega in e)
+
+fits : (n width at : ℕ) → at < width → at * n + n ≤ width * n
+fits n none at inside = absurd omega
+fits n (suc width) none inside = grind
+fits n (suc width) (suc at) inside = let rest = fits n width at omega in grind only (rest)
+
+column_is : (lines : List Linear) (width at : ℕ) → width * length lines < 18446744073709551616 →
+  specs.column_by lines (specs.turned_lines lines width) width at ≡ specs.column_of lines at
+column_is lines width at small = if_inside (ltb at width) (λ is.
+  let inside : at < width = grind only (is) in
+  let fit = fits (length lines) width at inside in
+  let start : specs.place_of (length lines) at ≡ at * length lines = omega only (fit, small) in
+  let end : (at * length lines + length lines) % 18446744073709551616 ≡ at * length lines + length lines = omega only (fit, small) in
+  (λ k. part (start k) ((ap (λ x. (x + length lines) % 18446744073709551616) start ∙ end) k) (specs.turned_lines lines width))
+    ∙ part_is lines 0 width at inside ∙ ap (specs.column_of lines) (let e : 0 + at ≡ at = omega in e))
 
 add_is : (g h : Linear → Float) (v : Float) (lines : List Linear) → add_scaled (map g lines) v (map h lines) ≡ map (λ by. fused v (h by) (g by)) lines
 add_is g h v [] = refl
@@ -121,13 +252,13 @@ add_is g h v (by ∷ lines) =
   ap (λ rest. fused v (h by) (g by) ∷ rest)
     (over_shift (λ j. fused v (item j (map h (by ∷ lines))) (item j (map g (by ∷ lines)))) 0 (length (map g lines)) ∙ add_is g h v lines)
 
-sums_are : (lines : List Linear) (width : ℕ) (g : Linear → Float) (row : List Spot) →
-  specs.sums_by lines (specs.turned_lines lines width) (map g lines) row ≡ map (λ by. dot_from (g by) row by.weights) lines
-sums_are lines width g [] = refl
-sums_are lines width g (spot ∷ row) =
-  ap (λ sums. specs.sums_by lines (specs.turned_lines lines width) sums row)
-      (ap (add_scaled (map g lines) spot.value) (column_is lines width spot.at) ∙ add_is g (specs.weight_at spot.at) spot.value lines)
-    ∙ sums_are lines width (λ by. fused spot.value (item spot.at by.weights) (g by)) row
+sums_are : (lines : List Linear) (width : ℕ) → width * length lines < 18446744073709551616 → (g : Linear → Float) (row : List Spot) →
+  specs.sums_by lines (specs.turned_lines lines width) width (map g lines) row ≡ map (λ by. dot_from (g by) row by.weights) lines
+sums_are lines width small g [] = refl
+sums_are lines width small g (spot ∷ row) =
+  ap (λ sums. specs.sums_by lines (specs.turned_lines lines width) width sums row)
+      (ap (add_scaled (map g lines) spot.value) (column_is lines width spot.at small) ∙ add_is g (specs.weight_at spot.at) spot.value lines)
+    ∙ sums_are lines width small (λ by. fused spot.value (item spot.at by.weights) (g by)) row
 
 raised_are : (f : Linear → Float) (lines : List Linear) (sums : List Float) (i : ℕ) → ((t : ℕ) → item (i + t) sums ≡ item t (map f lines)) →
   specs.raised_at lines sums i ≡ map (λ by. add binary64 by.intercept (f by)) lines
@@ -136,9 +267,10 @@ raised_are f (by ∷ lines) sums i same = λ k.
   add binary64 by.intercept ((ap (λ t. item t sums) (let e : i ≡ i + 0 = omega in e) ∙ same 0) k)
     ∷ raised_are f lines sums (i + 1) (λ t. ap (λ u. item u sums) (let e : i + 1 + t ≡ i + suc t = omega in e) ∙ same (suc t)) k
 
-heights_are : (lines : List Linear) (width : ℕ) (row : List Spot) → specs.heights_by lines (specs.turned_lines lines width) row ≡ heights lines row
-heights_are lines width row = raised_are (λ by. dot_from zero row by.weights) lines _ 0
-  (λ t. ap (item (0 + t)) (sums_are lines width specs.no_sum row)
+heights_are : (lines : List Linear) (width : ℕ) → width * length lines < 18446744073709551616 → (row : List Spot) →
+  specs.heights_by lines (specs.turned_lines lines width) width row ≡ heights lines row
+heights_are lines width small row = raised_are (λ by. dot_from zero row by.weights) lines _ 0
+  (λ t. ap (item (0 + t)) (sums_are lines width small specs.no_sum row)
     ∙ ap (λ u. item u (map (λ by. dot_from zero row by.weights) lines)) (let e : 0 + t ≡ t = omega in e))
 
 map_same : {A B : Type 0} (f g : A → B) (xs : List A) → ((x : A) → f x ≡ g x) → map f xs ≡ map g xs
@@ -148,9 +280,13 @@ map_same f g (x ∷ xs) same = λ k. same x k ∷ map_same f g xs same k
 pub heights_here-returns {𝓁} : heights_here-returns-goal {𝓁}
 heights_here-returns known =
   let lines : List Linear = known.args.lines.now in
+  let width : ℕ = known.len-width.result in
+  let turned = known.turned_lines.ensures.value in
+  let small : width * length lines < 18446744073709551616 =
+    subst (λ n. n < 18446744073709551616) (ap length turned ∙ columns_length lines 0 width) known.turned_lines.ensures.room in
   known.heights_turned.ensures.value
-    ∙ (λ k. map (specs.heights_by lines ((known.deref.ensures.value ∙ known.turned_lines.ensures.value) k)) known.args.rows.now)
-    ∙ map_same _ (heights lines) known.args.rows.now (λ row. heights_are lines _ row)
+    ∙ (λ k. map (specs.heights_by lines ((known.deref.ensures.value ∙ turned) k) width) known.args.rows.now)
+    ∙ map_same _ (heights lines) known.args.rows.now (λ row. heights_are lines width small row)
 
 -- ---- Several threads
 
@@ -168,11 +304,47 @@ heights_on-returns known =
           ++ (back.lower.self-returns ∙ back.lower.heights_on.ensures ∙ ap (map f) known.split_at-front.ensures.rest) i)
     ∙ map_split f known.args.rows.now (known.len.result / known.args.threads)
 
-pub dots_on-returns {𝓁} : dots_on-returns-goal {𝓁}
-dots_on-returns known =
-  let f : List Spot → Float = λ row. dot_from zero row known.args.line.now in
-  let (front, back) = known.join-first.ensures.value in
-  known.append.ensures.elements
-    ∙ (λ i. (front.lower.self-returns ∙ front.lower.dots.ensures ∙ ap (map f) known.split_at-front.ensures.front) i
-          ++ (back.lower.self-returns ∙ back.lower.dots_on.ensures ∙ ap (map f) known.split_at-front.ensures.rest) i)
-    ∙ map_split f known.args.rows.now (known.len.result / known.args.threads)
+pub turned_lines-loop-j-preserved {𝓁} : turned_lines-loop-j-preserved-goal {𝓁}
+turned_lines-loop-j-preserved known =
+  let lines : List Linear = known.args.lines.now in
+  let j : ℕ = known.loop-j.j in
+  let width : ℕ = known.args.width in
+  let one : width - j ≡ suc (width - (j + 1)) = omega only (known.loop-j-test.is) in
+  (λ k. known.add_column.ensures.value k ++ specs.columns_from lines (known.j.is k) (width - known.j.is k))
+    ∙ append_assoc known.loop-j.out (specs.column_of lines j) (specs.columns_from lines (j + 1) (width - (j + 1)))
+    ∙ sym (ap (λ n. known.loop-j.out ++ specs.columns_from lines j n) one)
+    ∙ known.loop-j.invariant
+
+pub turned_lines-returns-clause-room {𝓁} : turned_lines-returns-clause-room-goal {𝓁}
+turned_lines-returns-clause-room known =
+  let twice : 2 * length known.loop-j.out < 18446744073709551616 =
+    subst (λ n. 2 * length known.loop-j.out < n) known.wide_words.address_space known.ranges-loop-j.out-facts.0 in
+  omega only (twice)
+
+-- ---- Four lines at once
+
+pub moved_all-fours-preserved {𝓁} : moved_all-fours-preserved-goal {𝓁}
+moved_all-fours-preserved known =
+  let lines : List (List Float) = known.args.lines.now in
+  let f : List Float → List Float = specs.moved known.args.rows.now known.args.width known.args.grade in
+  let i : ℕ = known.fours.i in
+  (omega only (known.i.is, known.fours-test.is, known.len-2.ensures.value),
+   map_push f lines known.borrow-push-3.new known.borrow-push-4.new _ (i + 3) known.i.result _ known.element-lines-4.is (omega only (known.i.is)) known.push-4.ensures.value
+      (known.moved_each-a.ensures.fourth ∙ ap f known.deref-4.ensures.value)
+      (map_push f lines known.borrow-push-2.new known.borrow-push-3.new _ (i + 2) (i + 3) _ known.element-lines-3.is omega known.push-3.ensures.value
+      (known.moved_each-a.ensures.third ∙ ap f known.deref-3.ensures.value)
+      (map_push f lines known.borrow-push.new known.borrow-push-2.new _ (i + 1) (i + 2) _ known.element-lines-2.is omega known.push-2.ensures.value
+      (known.moved_each-a.ensures.second ∙ ap f known.deref-2.ensures.value)
+      (map_push f lines known.fours.out known.borrow-push.new _ i (i + 1) _ known.element-lines.is refl known.push.ensures.value
+      (known.moved_each-a.ensures.first ∙ ap f known.deref.ensures.value)
+      (known.fours.invariant.1)))))
+
+pub moved_all-loop-i-preserved {𝓁} : moved_all-loop-i-preserved-goal {𝓁}
+moved_all-loop-i-preserved known =
+  let lines : List (List Float) = known.args.lines.now in
+  let f : List Float → List Float = specs.moved known.args.rows.now known.args.width known.args.grade in
+  let i : ℕ = known.loop-i.i in
+  (omega only (known.i.is, known.loop-i-test.is, known.len-3.ensures.value),
+   map_push f lines known.loop-i.out known.borrow-push-5.new _ i known.i.result _ known.element-lines.is known.i.is known.push-5.ensures.value
+      (known.moved.ensures.value ∙ ap f known.deref-5.ensures.value)
+      (known.loop-i.invariant.1))

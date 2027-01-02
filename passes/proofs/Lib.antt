@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.algebra.specs use line
+from Rattle.algebra.specs.Blocks use line_found
+from Rattle.bends.specs use joined, left_first, left_inside, left_next, table_each
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.linear.specs use sigmoid
+from Rattle.math.specs use dot
+from Rattle.math.specs.Tables use table_push
+from Rattle.passes.crate.needs use all_sigmoids-loop-sums-preserved-goal, loss_sum-loop-line-preserved-goal
+use Rattle.passes.specs as specs
+from RattleGenerated.Prelude use [], drop, length, ℕ, ◌++◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌
+from RattleIeee.Float use Float
+from std.List use List, append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub all_sigmoids-loop-sums-preserved {𝓁} : all_sigmoids-loop-sums-preserved-goal {𝓁}
+all_sigmoids-loop-sums-preserved known =
+  let one = λ (xs : List Float). map sigmoid xs in
+  let xs = known.in-Some.field-0.now in
+  let split : known.loop-sums.sums-iterator ≡ xs ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  (λ k. (known.push.ensures.value ∙ ap (λ y. known.loop-sums.out ++ [ y ]) (known.sigmoids.ensures.value ∙ table_each sigmoid _ ∙ ap one known.deref.ensures.value)) k ++ map one known.borrow-next.new)
+    ∙ append_assoc known.loop-sums.out [ one xs ] _ ∙ ap (λ l. known.loop-sums.out ++ map one l) (sym split) ∙ known.loop-sums.invariant
+
+pub loss_sum-loop-line-preserved {𝓁} : loss_sum-loop-line-preserved-goal {𝓁}
+loss_sum-loop-line-preserved known =
+  let lines = known.args.answers.now in
+  let i = known.loop-line.i in
+  let term = specs.term known.args.output in
+  let one = λ (i : ℕ). dot known.args.shares.now (joined term (line i lines) (line i known.args.goals.now)) in
+  let split : known.in-Some.field-0.now ∷ known.borrow-next.new ≡ drop i lines = grind_qf only (known.next.ensures.value, known.in-Some.is, known.loop-line.invariant.0) in
+  let inside = left_inside lines _ i split in
+  let answers = known.copied.ensures.value ∙ known.deref.ensures.value ∙ line_found lines i (left_first lines _ i split) in
+  (left_next lines _ i known.i.result split known.i.is, omega only (known.i.is, inside),
+   table_push one known.loop-line.sums known.borrow-push.new i known.i.result (length lines) _ inside known.i.is known.push.ensures.value
+     (known.dot.ensures.value ∙ ap (dot known.args.shares.now) (known.deref-2.ensures.value ∙ known.joined.ensures.value ∙ (λ k. joined term (answers k) (known.line.ensures.value k))))
+     known.loop-line.invariant.2)

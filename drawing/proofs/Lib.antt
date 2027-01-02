@@ -4,21 +4,34 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
 from Rattle.drawing.crate.needs use
+    halving_search_with-gathered_rows-allowed-goal,
+    halving_search_with-gathered-allowed-goal,
+    halving_search_with-drop-value-allowed-goal,
+    impl-Task-for-PlacedFolding-E-S-E-Item-E-Target-make-returns-goal,
+    means_at_with-returns-goal,
+    halving_search_with-is_loss-is_loss-allowed-goal,
+    halving_search_with-fit-model-allowed-goal,
+    halving_search_with-loop-left-preserved-goal,
+    halving_search_with-returns-clause-model-goal,
     first-loop-i-preserved-goal, first-returns-goal, halving_search-loop-left-preserved-goal, halving_search-returns-clause-model-goal, kept-loop-i-preserved-goal, means_at-loop-place-preserved-goal, rank-loop-i-preserved-goal, whole_draw-returns-clause-rest-goal, whole_draws-loop-i-preserved-goal
 use Rattle.drawing.specs as specs
 from Rattle.drawing.types use Round
 from Rattle.drawing.specs.Steps use first_done, first_next, kept_step, mean_past, mean_there, rank_next, rounds_next
+from Rattle.math.specs.Tables use table
+from Rattle.parallel.specs.Items use if_there, finished
 use Rattle.random.specs as of_random
+from Rattle.selection.specs use fold_score
 use Rattle.splits.specs as of_splits
 use Rattle.tuning.specs as of_tuning
 from Rattle.splits.specs use capped
 from Rattle.splits.specs.Steps use again_next
-from RattleGenerated.Prelude use Some, cond, false, inl, inr, length, true, ◌*◌, ◌+◌, ◌-◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ℕ
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use None, Option, Some, cond, false, inl, inr, length, true, ◌*◌, ◌+◌, ◌-◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌<◌, ℕ
 from native.Bool use ltb
-from native.List use drop, get_elem?-eq-none
-from RattleIeee.Float use canonical_nan
+from native.List use drop, get_elem?, get_elem?-eq-none
+from RattleIeee.Float use Float, canonical_nan
 from std.List use List, [], map, append-nil, append_assoc
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, refl, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
@@ -134,3 +147,101 @@ halving_search-returns-clause-model generics known candidate at_best = elim know
       (let e : way.element-candidates.value ≡ candidate = grind only (way.element-candidates.is, at_best) in e)
   | inr way ↦ absurd (grind (get_elem?-eq-none, way.if-best-len.is, known.len-4.ensures.value, at_best))
   ]
+
+-- ---- On several threads
+
+pub impl-Task-for-PlacedFolding-E-S-E-Item-E-Target-make-returns {𝓁} : impl-Task-for-PlacedFolding-E-S-E-Item-E-Target-make-returns-goal {𝓁}
+impl-Task-for-PlacedFolding-E-S-E-Item-E-Target-make-returns generics known =
+  let now = known.args.self.now in
+  let scored = λ (candidate : generics.E.Value). fold_score (generics.E-Estimator.learned candidate) generics.E-Model-Predictor.answer (generics.S-Score.worth now.score.now)
+    now.rows.now now.targets.now now.width now.folds.now known.args.i in
+  elim known.match-get.branch [
+      inl way ↦
+        let found : get_elem? now.candidates.now now.place ≡ None = grind only (known.get.ensures.value, way.in-None.is, get_elem?-eq-none) in
+        way.value-is ∙ sym (ap (if_there scored) found)
+    | inr way ↦
+        let found : get_elem? now.candidates.now now.place ≡ Some way.in-Some.field-0.now = grind only (known.get.ensures.value, way.in-Some.is) in
+        way.value-is ∙ way.score_fold.ensures.value ∙ sym (ap (if_there scored) found)
+    ]
+
+-- Without a candidate there is no score, whatever the number of folds.
+mean_if_there : {E : Type 0} (scored : E → ℕ → Option Float) (count : ℕ) (found : Option E) →
+  of_tuning.mean_score (table (λ i. if_there (λ candidate. scored candidate i) found) count) ≡ specs.or_nan (λ candidate. of_tuning.mean_score (table (scored candidate) count)) found
+mean_if_there scored count (Some candidate) = refl
+mean_if_there scored zero None = refl
+mean_if_there scored (suc count) None = refl
+
+pub means_at_with-returns {𝓁} : means_at_with-returns-goal {𝓁}
+means_at_with-returns generics known =
+  let candidates = known.args.candidates.now in
+  let scored = λ (candidate : generics.E.Value). fold_score (generics.E-Estimator.learned candidate) generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now)
+    known.args.rows.now known.args.targets.now known.args.width known.args.folds.now in
+  known.means_of.ensures.value
+    ∙ finished _ _ _ known.loop-place.tasks known.loop-place.place-iterator known.args.places.now
+        known.deref.ensures.value (grind only (known.in-None.is, known.next.ensures.value)) known.loop-place.invariant
+    ∙ (λ k. map (λ place. mean_if_there scored known.args.count (get_elem? candidates place) k) known.args.places.now)
+
+pub halving_search_with-is_loss-is_loss-allowed {𝓁} : halving_search_with-is_loss-is_loss-allowed-goal {𝓁}
+halving_search_with-is_loss-is_loss-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inr (inl (_, panics)))))))))))))))))
+
+pub halving_search_with-fit-model-allowed {𝓁} : halving_search_with-fit-model-allowed-goal {𝓁}
+halving_search_with-fit-model-allowed generics known panics = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (_, (_, (_, (_, panics))))))))))))))))
+
+pub halving_search_with-loop-left-preserved {𝓁} : halving_search_with-loop-left-preserved-goal {𝓁}
+halving_search_with-loop-left-preserved generics known =
+  let is_loss = generics.S-Score.is_less_better known.args.score.now in
+  let means = specs.means_on generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now) known.args.rows.now known.args.targets.now
+    known.args.width known.args.folds.now known.args.count known.args.candidates.now known.args.order.now in
+  let factor : ℕ = known.at_least-factor.result in
+  let size : ℕ = known.loop-left.size in
+  let all : ℕ = length known.args.order.now in
+  let round : Round = record { size = known.no_more.result; places = known.loop-left.places; means = known.means_at_with-means.result } in
+  let some : List ℕ = specs.first size known.args.order.now in
+  let some_is : known.first-some.result ≡ some = known.first-some.ensures.value in
+  let rows_is : known.deref-3.result.now ≡ of_splits.gathered known.args.rows.now some =
+    known.deref-3.ensures.value ∙ known.gathered_rows.ensures.value ∙ ap (of_splits.gathered known.args.rows.now) (known.deref-2.ensures.value ∙ some_is) in
+  let targets_is : known.deref-5.result.now ≡ of_splits.gathered known.args.targets.now some =
+    known.deref-5.ensures.value ∙ known.gathered.ensures.value ∙ ap (of_splits.gathered known.args.targets.now) (known.deref-4.ensures.value ∙ some_is) in
+  let folds_is : known.deref-7.result.now ≡ of_splits.gathered known.args.folds.now some =
+    known.deref-7.ensures.value ∙ known.gathered-2.ensures.value ∙ ap (of_splits.gathered known.args.folds.now) (known.deref-6.ensures.value ∙ some_is) in
+  let size_is : known.no_more.result ≡ specs.no_more size all = known.no_more.ensures.value ∙ ap (specs.no_more size) known.len-2.ensures.value in
+  let means_is : known.means_at_with-means.result ≡ means size known.loop-left.places =
+    known.means_at_with-means.ensures.value ∙ (λ k. map (specs.mean_at (of_tuning.mean_of generics.E-Estimator.learned generics.E-Model-Predictor.answer (generics.S-Score.worth known.args.score.now)
+      (rows_is k) (targets_is k) known.args.width (folds_is k) known.args.count) known.args.candidates.now) (known.deref.ensures.value k)) in
+  let round_is : round ≡ specs.round_of means all size known.loop-left.places =
+    λ k. record { size = size_is k; places = known.loop-left.places; means = means_is k } in
+  rounds_next means is_loss all factor known.loop-left.left (known.loop-left.left - 1) size known.if-is_last.value known.saturating_mul-size.result
+    known.loop-left.places known.kept-places.result known.loop-left.rounds known.borrow-push.new round known.is_last.result
+    (omega only (known.loop-left-test.is)) round_is known.push.ensures.value
+    (known.kept-places.ensures.value ∙ ap (λ b. specs.kept b factor round) known.is_loss-is_loss.ensures.value) (let e : known.saturating_mul-size.result ≡ capped (size * factor) = grind in e) (known.is_last.ensures.value ∙ (λ k. specs.is_last (known.len-3.ensures.value k) size (known.deref-8.ensures.value k)))
+    (elim known.if-is_last.branch [
+        inl way ↦ inl (way.if-is_last.is, way.value-is)
+      | inr way ↦ inr (way.if-is_last.is, way.value-is)
+      ]) ∙ known.loop-left.invariant
+
+pub halving_search_with-returns-clause-model {𝓁} : halving_search_with-returns-clause-model-goal {𝓁}
+halving_search_with-returns-clause-model generics known candidate at_best = elim known.if-best-len.branch [
+    inl way ↦ way.model-is ∙ way.fit-model.ensures.value ∙ ap (λ one. generics.E-Estimator.learned one known.args.rows.now known.args.targets.now known.args.width)
+      (let e : way.element-candidates.value ≡ candidate = grind only (way.element-candidates.is, at_best) in e)
+  | inr way ↦ absurd (grind (get_elem?-eq-none, way.if-best-len.is, known.len-4.ensures.value, at_best))
+  ]
+
+pub halving_search_with-gathered_rows-allowed {𝓁} : halving_search_with-gathered_rows-allowed-goal {𝓁}
+halving_search_with-gathered_rows-allowed generics known (inl panics) = (known.this-call, inr (inr (inr (inr (inr (inr (inl panics)))))))
+halving_search_with-gathered_rows-allowed generics known (inr (inl panics)) = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inl panics))))))))
+halving_search_with-gathered_rows-allowed generics known (inr (inr never)) = absurd never.lower
+
+pub halving_search_with-gathered-allowed {𝓁} : halving_search_with-gathered-allowed-goal {𝓁}
+halving_search_with-gathered-allowed generics known (inl panics) = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inl panics)))))))))
+halving_search_with-gathered-allowed generics known (inr (inl panics)) = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inr (inl panics))))))))))
+halving_search_with-gathered-allowed generics known (inr (inr never)) = absurd never.lower
+
+pub halving_search_with-drop-value-allowed {𝓁} : halving_search_with-drop-value-allowed-goal {𝓁}
+halving_search_with-drop-value-allowed generics known (inl (_, x, _, panics)) = (known.this-call, inr (inr (inr (inr (inr (inr (inr (inr (inl (inl (x, panics)))))))))))
+-- The heap itself never panics.
+halving_search_with-drop-value-allowed generics known (inr (inl (inl (_, (_, (_, never)))))) = absurd never.lower
+halving_search_with-drop-value-allowed generics known (inr (inl (inr (inl (_, (_, (_, (_, never)))))))) = absurd never.lower
+halving_search_with-drop-value-allowed generics known (inr (inl (inr (inr (inl (_, (_, (_, never)))))))) = absurd never.lower
+halving_search_with-drop-value-allowed generics known (inr (inl (inr (inr (inr (inl (_, (_, (_, (_, (_, never))))))))))) = absurd never.lower
+halving_search_with-drop-value-allowed generics known (inr (inl (inr (inr (inr (inr never)))))) = absurd never.lower
+halving_search_with-drop-value-allowed generics known (inr (inr (_, never))) = absurd never.lower

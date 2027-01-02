@@ -18,12 +18,13 @@ ghost { from std.List use map };
 use algebra::{add_combination, add_scaled, copied, is_flat, line, plus_scaled, product, zeros};
 use guided::GuidedTransformer;
 use linear::{Linear, constant, grown};
-use math::{F, argmax, count, dot, item, sum};
+use math::{F, argmax, count, dot, item, part, sum};
 use model::Transform;
+use parallel::Job;
 use random::{fraction, mix};
 use reduction::{greatest, turned, upright};
 use spot_lines::heights;
-use spots::{Spot, add_all_squares, dots, gathered};
+use spots::{Spot, add_all_squares, add_rows, dot_all, dots, gathered};
 
 /// `TruncatedSVD`.
 ///
@@ -85,66 +86,209 @@ fn grade(rows: &[Vec<Spot>]) -> F
     if F::new(0.0) < best { best } else { F::new(1.0) }
 }
 
-/// `dots` on several threads.
-fn dots_on(rows: &[Vec<Spot>], line: &[F], threads: usize) -> Vec<F>
-    ensures { result ≡ specs.dots rows.now line.now }
-    total_if { 2 < this-call.lock_limit }
+/// `dots` with each of four lines. The rows are read only once, which takes the longest if there are many.
+fn dots_each(rows: &[Vec<Spot>], p: &[F], q: &[F], r: &[F], s: &[F]) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ specs.dots rows.now p.now }
+    ensures second { result.1 ≡ specs.dots rows.now q.now }
+    ensures third { result.2 ≡ specs.dots rows.now r.now }
+    ensures fourth { result.3 ≡ specs.dots rows.now s.now }
 {
-    if threads < 2 {
-        return dots(rows, line);
+    let mut first = Vec::with_capacity(rows.len());
+    let mut second = Vec::with_capacity(rows.len());
+    let mut third = Vec::with_capacity(rows.len());
+    let mut fourth = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (a, b, c, d) = dot_all(row, p, q, r, s);
+        first.push(a);
+        second.push(b);
+        third.push(c);
+        fourth.push(d);
     }
-    let (front, back) = rows.split_at(rows.len() / threads);
-    let others = threads - 1;
-    let (mut first, mut last) = std::thread::join(
-        move || dots(front, line),
-        move || total_if { 2 < this-call.lock_limit } { dots_on(back, line, others) },
-    );
-    first.append(&mut last);
-    first
+    (first, second, third, fourth)
 }
 
-/// Adds an item to the column it is in. One past the width is left out.
-fn put(cols: &mut [Vec<Spot>], at: usize, spot: Spot)
-    ensures { cols.new ≡ specs.put cols.old at spot }
+/// Adds the rows, each times its height along a line. A few rows at a time, so that they are still at hand when they are added.
+fn add_pushed(sums: &mut [F], rows: &[Vec<Spot>], by: F, line: &[F])
+    ensures { sums.new ≡ specs.pushed sums.old rows.now by line.now }
 {
-    if at < cols.len() {
-        cols[at].push(spot);
+    let mut rest = rows;
+    while 0 < rest.len() {
+        let (some, later) = rest.split_at(lesser(64, rest.len()));
+        add_rows(sums, &grown(by, &dots(some, line)), some);
+        rest = later;
     }
 }
 
-fn put_row(cols: &mut [Vec<Spot>], row: &[Spot], i: usize)
-    ensures { cols.new ≡ specs.row_put cols.old row.now i }
+/// `add_pushed` for each of four lines, with sums for each. The rows are read only once, which takes the longest if there are many.
+fn add_pushed_each(
+    first: &mut [F],
+    second: &mut [F],
+    third: &mut [F],
+    fourth: &mut [F],
+    rows: &[Vec<Spot>],
+    by: F,
+    p: &[F],
+    q: &[F],
+    r: &[F],
+    s: &[F],
+)
+    ensures first { first.new ≡ specs.pushed first.old rows.now by p.now }
+    ensures second { second.new ≡ specs.pushed second.old rows.now by q.now }
+    ensures third { third.new ≡ specs.pushed third.old rows.now by r.now }
+    ensures fourth { fourth.new ≡ specs.pushed fourth.old rows.now by s.now }
 {
-    for spot in row {
-        put(cols, spot.at, Spot { at: i, value: spot.value });
+    let mut rest = rows;
+    while 0 < rest.len() {
+        let (some, later) = rest.split_at(lesser(64, rest.len()));
+        let (a, b, c, d) = dots_each(some, p, q, r, s);
+        add_rows(first, &grown(by, &a), some);
+        add_rows(second, &grown(by, &b), some);
+        add_rows(third, &grown(by, &c), some);
+        add_rows(fourth, &grown(by, &d), some);
+        rest = later;
     }
 }
 
-/// The turned table: the items of each column.
-fn columns_of(rows: &[Vec<Spot>], width: usize) -> Vec<Vec<Spot>>
-    ensures { result ≡ specs.columns_of rows.now width }
+/// How many rows a part has. There are at most 16 parts, since each needs sums of its own. The number of threads has no say in it, as
+/// otherwise rounding would depend on it.
+fn part_size(count: usize) -> usize
+    ensures { result ≡ specs.part_size count }
 {
-    let mut cols: Vec<Vec<Spot>> = Vec::with_capacity(width);
-    let mut j = 0;
-    while j < width {
-        cols.push(Vec::new());
-        j += 1;
-    }
-    let mut i = 0;
-    while i < rows.len() {
-        put_row(&mut cols, &rows[i], i);
-        i += 1;
-    }
-    cols
+    let size = count / 16 + 1;
+    if size < 1024 { 1024 } else { size }
 }
 
-/// What the product of the turned table and the table makes of a line.
-fn moved(rows: &[Vec<Spot>], cols: &[Vec<Spot>], grade: F, line: &[F], threads: usize) -> Vec<F>
-    ensures { result ≡ specs.moved rows.now cols.now grade line.now }
+fn part_count(count: usize) -> usize
+    ensures { result ≡ specs.part_count count }
+{
+    count / part_size(count) + 1
+}
+
+/// The rows of a part.
+fn rows_at(rows: &[Vec<Spot>], b: usize) -> &[Vec<Spot>]
+    ensures { result.now ≡ specs.rows_at rows.now b }
+{
+    let size = part_size(rows.len());
+    let start = b.wrapping_mul(size);
+    let end = start.wrapping_add(size);
+    let end = if rows.len() < end { rows.len() } else { end };
+    let start = if end < start { end } else { start };
+    &rows[start..end]
+}
+
+/// The rows that push a line, for several threads.
+#[derive(Drop)]
+struct Pushing<'a> {
+    rows: &'a [Vec<Spot>],
+    width: usize,
+    by: F,
+    line: &'a [F],
+}
+
+impl Job for Pushing<'_> {
+    type Out = Vec<F>;
+
+    ghost made = { λ it b. specs.pushed_at it.rows.now it.width it.by it.line.now b };
+
+    #[partial]
+    fn make(&self, b: usize) -> Vec<F> {
+        let mut out = zeros(self.width);
+        add_pushed(&mut out, rows_at(self.rows, b), self.by, self.line);
+        out
+    }
+}
+
+/// The same for four lines.
+#[derive(Drop)]
+struct PushingEach<'a> {
+    rows: &'a [Vec<Spot>],
+    width: usize,
+    by: F,
+    p: &'a [F],
+    q: &'a [F],
+    r: &'a [F],
+    s: &'a [F],
+}
+
+impl Job for PushingEach<'_> {
+    type Out = (Vec<F>, Vec<F>, Vec<F>, Vec<F>);
+
+    ghost made = { λ it b. specs.pushed_each it.rows.now it.width it.by it.p.now it.q.now it.r.now it.s.now b };
+
+    #[partial]
+    fn make(&self, b: usize) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>) {
+        let mut first = zeros(self.width);
+        let mut second = zeros(self.width);
+        let mut third = zeros(self.width);
+        let mut fourth = zeros(self.width);
+        let some = rows_at(self.rows, b);
+        add_pushed_each(&mut first, &mut second, &mut third, &mut fourth, some, self.by, self.p, self.q, self.r, self.s);
+        (first, second, third, fourth)
+    }
+}
+
+/// The sum of the parts.
+fn summed(all: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.summed (specs.zeros width) all.now }
+{
+    let mut out = zeros(width);
+    for some in all {
+        add_scaled(&mut out, F::new(1.0), some);
+    }
+    out
+}
+
+fn summed_each(all: &[(Vec<F>, Vec<F>, Vec<F>, Vec<F>)], width: usize) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ specs.summed (specs.zeros width) (map (λ some. some.0) all.now) }
+    ensures second { result.1 ≡ specs.summed (specs.zeros width) (map (λ some. some.1) all.now) }
+    ensures third { result.2 ≡ specs.summed (specs.zeros width) (map (λ some. some.2) all.now) }
+    ensures fourth { result.3 ≡ specs.summed (specs.zeros width) (map (λ some. some.3) all.now) }
+{
+    let mut first = zeros(width);
+    let mut second = zeros(width);
+    let mut third = zeros(width);
+    let mut fourth = zeros(width);
+    for some in all {
+        add_scaled(&mut first, F::new(1.0), &some.0);
+        add_scaled(&mut second, F::new(1.0), &some.1);
+        add_scaled(&mut third, F::new(1.0), &some.2);
+        add_scaled(&mut fourth, F::new(1.0), &some.3);
+    }
+    (first, second, third, fourth)
+}
+
+/// What the product of the turned table and the table makes of a line. In one pass over the rows, without the turned table: a row adds
+/// itself times its height along the line.
+fn moved(rows: &[Vec<Spot>], width: usize, grade: F, line: &[F], threads: usize) -> Vec<F>
+    ensures { result ≡ specs.moved rows.now width grade line.now }
     total_if { 2 < this-call.lock_limit }
 {
     let by = F::new(1.0) / grade;
-    grown(by, &dots_on(cols, &grown(by, &dots_on(rows, line, threads)), threads))
+    let all = parallel::run(&Pushing { rows, width, by, line }, part_count(rows.len()), threads);
+    grown(by, &summed(&all, width))
+}
+
+/// `moved` for each of four lines.
+fn moved_each(
+    rows: &[Vec<Spot>],
+    width: usize,
+    grade: F,
+    p: &[F],
+    q: &[F],
+    r: &[F],
+    s: &[F],
+    threads: usize,
+) -> (Vec<F>, Vec<F>, Vec<F>, Vec<F>)
+    ensures first { result.0 ≡ specs.moved rows.now width grade p.now }
+    ensures second { result.1 ≡ specs.moved rows.now width grade q.now }
+    ensures third { result.2 ≡ specs.moved rows.now width grade r.now }
+    ensures fourth { result.3 ≡ specs.moved rows.now width grade s.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let by = F::new(1.0) / grade;
+    let all = parallel::run(&PushingEach { rows, width, by, p, q, r, s }, part_count(rows.len()), threads);
+    let (a, b, c, d) = summed_each(&all, width);
+    (grown(by, &a), grown(by, &b), grown(by, &c), grown(by, &d))
 }
 
 fn noise_at(seed: u64, j: usize) -> F
@@ -214,11 +358,11 @@ fn follow(product: &[F], lines: &[Vec<F>], height: F, side: F, width: usize, see
 }
 
 /// Adds the next line, and finds the one after it.
-fn longer(basis: Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, grade: F, seed: u64, threads: usize) -> Basis
-    ensures { result ≡ specs.longer rows.now cols.now width grade seed basis }
+fn longer(basis: Basis, rows: &[Vec<Spot>], width: usize, grade: F, seed: u64, threads: usize) -> Basis
+    ensures { result ≡ specs.longer rows.now width grade seed basis }
     total_if { 2 < this-call.lock_limit }
 {
-    let product = moved(rows, cols, grade, &basis.next, threads);
+    let product = moved(rows, width, grade, &basis.next, threads);
     let height = dot(&basis.next, &product);
     let side = item(&basis.sides, basis.sides.len().saturating_sub(1));
     let (mut lines, mut heights, mut sides) = (basis.lines, basis.heights, basis.sides);
@@ -232,20 +376,19 @@ fn longer(basis: Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, gr
 fn lengthened(
     start: Basis,
     rows: &[Vec<Spot>],
-    cols: &[Vec<Spot>],
     width: usize,
     grade: F,
     seed: u64,
     count: usize,
     threads: usize,
 ) -> Basis
-    ensures { result ≡ specs.lengthened rows.now cols.now width grade seed count start }
+    ensures { result ≡ specs.lengthened rows.now width grade seed count start }
     total_if { 2 < this-call.lock_limit }
 {
     let mut basis = start;
     let mut left = count;
     while 0 < left {
-        basis = longer(basis, rows, cols, width, grade, seed, threads);
+        basis = longer(basis, rows, width, grade, seed, threads);
         left -= 1;
     }
     basis
@@ -321,13 +464,23 @@ fn directions(turns: &[Vec<F>], places: &[usize], lines: &[Vec<F>], width: usize
     out
 }
 
-fn moved_all(rows: &[Vec<Spot>], cols: &[Vec<Spot>], grade: F, lines: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
-    ensures { result ≡ map (specs.moved rows.now cols.now grade) lines.now }
+fn moved_all(rows: &[Vec<Spot>], width: usize, grade: F, lines: &[Vec<F>], threads: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.moved rows.now width grade) lines.now }
     total_if { 2 < this-call.lock_limit }
 {
     let mut out = Vec::with_capacity(lines.len());
-    for line in lines {
-        out.push(moved(rows, cols, grade, line, threads));
+    let mut i = 0;
+    'fours: while 4 <= lines.len() - i {
+        let (a, b, c, d) = moved_each(rows, width, grade, &lines[i], &lines[i + 1], &lines[i + 2], &lines[i + 3], threads);
+        out.push(a);
+        out.push(b);
+        out.push(c);
+        out.push(d);
+        i += 4;
+    }
+    while i < lines.len() {
+        out.push(moved(rows, width, grade, &lines[i], threads));
+        i += 1;
     }
     out
 }
@@ -344,11 +497,11 @@ fn pair_dots(lines: &[Vec<F>], products: &[Vec<F>]) -> Vec<F>
     out
 }
 
-fn found_by(rows: &[Vec<Spot>], cols: &[Vec<Spot>], grade: F, lines: Vec<Vec<F>>, threads: usize) -> Found
-    ensures { result ≡ specs.found_by rows.now cols.now grade lines }
+fn found_by(rows: &[Vec<Spot>], width: usize, grade: F, lines: Vec<Vec<F>>, threads: usize) -> Found
+    ensures { result ≡ specs.found_by rows.now width grade lines }
     total_if { 2 < this-call.lock_limit }
 {
-    let products = moved_all(rows, cols, grade, &lines, threads);
+    let products = moved_all(rows, width, grade, &lines, threads);
     let lengths = pair_dots(&lines, &products);
     Found { lines, products, lengths }
 }
@@ -404,8 +557,8 @@ fn is_sure(found: &Found, tolerance: F) -> bool
 }
 
 /// The best directions, if they are sure. They are only made and looked at if the small matrix says that they are near.
-fn tried(basis: &Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, grade: F, by: &SpotDirections, threads: usize) -> Option<Found>
-    ensures { result ≡ specs.tried rows.now cols.now width grade by.now basis.now }
+fn tried(basis: &Basis, rows: &[Vec<Spot>], width: usize, grade: F, by: &SpotDirections, threads: usize) -> Option<Found>
+    ensures { result ≡ specs.tried rows.now width grade by.now basis.now }
     total_if { 2 < this-call.lock_limit }
 {
     let turning = turned(&ribbon(&basis.heights, &basis.sides), basis.lines.len());
@@ -415,7 +568,7 @@ fn tried(basis: &Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, gr
     if !all_near(&turning.turns, &places, last, item(&basis.sides, last), bound) {
         return None;
     }
-    let found = found_by(rows, cols, grade, directions(&turning.turns, &places, &basis.lines, width), threads);
+    let found = found_by(rows, width, grade, directions(&turning.turns, &places, &basis.lines, width), threads);
     if is_sure(&found, by.tolerance) { Some(found) } else { None }
 }
 
@@ -423,20 +576,19 @@ fn tried(basis: &Basis, rows: &[Vec<Spot>], cols: &[Vec<Spot>], width: usize, gr
 fn settle(
     start: Basis,
     rows: &[Vec<Spot>],
-    cols: &[Vec<Spot>],
     width: usize,
     grade: F,
     by: &SpotDirections,
     threads: usize,
 ) -> Option<Found>
-    ensures { result ≡ specs.settle rows.now cols.now width grade by.now by.now.rounds start }
-    ensures sure { (found : _) → result ≡ Some found → specs.Sure rows.now cols.now grade by.now.tolerance found }
+    ensures { result ≡ specs.settle rows.now width grade by.now by.now.rounds start }
+    ensures sure { (found : _) → result ≡ Some found → specs.Sure rows.now width grade by.now.tolerance found }
     total_if { 2 < this-call.lock_limit }
 {
     let mut basis = start;
     let mut left = by.rounds;
     while 0 < left {
-        if let Some(found) = tried(&basis, rows, cols, width, grade, by, threads) {
+        if let Some(found) = tried(&basis, rows, width, grade, by, threads) {
             return Some(found);
         }
         if !(F::new(0.0) <= sum(&basis.heights)) {
@@ -444,7 +596,7 @@ fn settle(
         }
         let size = basis.lines.len();
         let more = lesser(size / 4 + 1, width.saturating_sub(size));
-        basis = lengthened(basis, rows, cols, width, grade, by.seed, more, threads);
+        basis = lengthened(basis, rows, width, grade, by.seed, more, threads);
         left -= 1;
     }
     None
@@ -535,13 +687,24 @@ fn column_of(lines: &[Linear], at: usize) -> Vec<F>
     out
 }
 
-fn turned_lines(lines: &[Linear], width: usize) -> Vec<Vec<F>>
-    ensures { result ≡ specs.turned_lines lines.now width }
+/// Adds the weights of all lines for a column.
+fn add_column(out: &mut Vec<F>, lines: &[Linear], at: usize)
+    ensures { out.new ≡ out.old ++ specs.column_of lines.now at }
 {
-    let mut out = Vec::with_capacity(width);
+    for line in lines {
+        out.push(item(&line.weights, at));
+    }
+}
+
+/// The weights of all lines for the first column, then those for the second one, and so on.
+fn turned_lines(lines: &[Linear], width: usize) -> Vec<F>
+    ensures value { result ≡ specs.turned_lines lines.now width }
+    ensures room { length result < 2 ^ 64 }
+{
+    let mut out = Vec::with_capacity(width.saturating_mul(lines.len()));
     let mut j = 0;
     while j < width {
-        out.push(column_of(lines, j));
+        add_column(&mut out, lines, j);
         j += 1;
     }
     out
@@ -571,13 +734,15 @@ fn no_sums(lines: &[Linear]) -> Vec<F>
 }
 
 /// `heights` of a row, by the weights of all lines for each column, which stand together in memory.
-fn heights_by(lines: &[Linear], turned: &[Vec<F>], row: &[Spot]) -> Vec<F>
-    ensures { result ≡ specs.heights_by lines.now turned.now row.now }
+fn heights_by(lines: &[Linear], turned: &[F], width: usize, row: &[Spot]) -> Vec<F>
+    ensures { result ≡ specs.heights_by lines.now turned.now width row.now }
 {
+    let count = lines.len();
     let mut sums = no_sums(lines);
     for spot in row {
-        if spot.at < turned.len() {
-            add_scaled(&mut sums, spot.value, line(turned, spot.at));
+        if spot.at < width {
+            let start = spot.at.wrapping_mul(count);
+            add_scaled(&mut sums, spot.value, part(turned, start, start.wrapping_add(count)));
         } else {
             add_scaled(&mut sums, spot.value, &column_of(lines, spot.at));
         }
@@ -585,12 +750,12 @@ fn heights_by(lines: &[Linear], turned: &[Vec<F>], row: &[Spot]) -> Vec<F>
     raised(lines, &sums)
 }
 
-fn heights_turned(lines: &[Linear], turned: &[Vec<F>], rows: &[Vec<Spot>]) -> Vec<Vec<F>>
-    ensures { result ≡ map (specs.heights_by lines.now turned.now) rows.now }
+fn heights_turned(lines: &[Linear], turned: &[F], width: usize, rows: &[Vec<Spot>]) -> Vec<Vec<F>>
+    ensures { result ≡ map (specs.heights_by lines.now turned.now width) rows.now }
 {
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        out.push(heights_by(lines, turned, row));
+        out.push(heights_by(lines, turned, width, row));
     }
     out
 }
@@ -612,7 +777,8 @@ fn heights_here(lines: &[Linear], rows: &[Vec<Spot>]) -> Vec<Vec<F>>
     if (rows.len() < 256) || lines.is_empty() {
         return heights_each(lines, rows);
     }
-    heights_turned(lines, &turned_lines(lines, lines[0].weights.len()), rows)
+    let width = lines[0].weights.len();
+    heights_turned(lines, &turned_lines(lines, width), width, rows)
 }
 
 fn heights_on(lines: &[Linear], rows: &[Vec<Spot>], threads: usize) -> Vec<Vec<F>>
@@ -641,12 +807,11 @@ impl SpotDirections {
             return None;
         }
         let grade = grade(rows);
-        let cols = columns_of(rows, width);
         let threads = lesser(self.threads, 1 + rows.len() / 2048);
         let start = Basis { lines: Vec::new(), heights: Vec::new(), sides: Vec::new(), next: fresh(&[], width, self.seed) };
         let first = lesser(self.count.saturating_mul(2).saturating_add(20), width);
-        let basis = lengthened(start, rows, &cols, width, grade, self.seed, first, threads);
-        match settle(basis, rows, &cols, width, grade, self, threads) {
+        let basis = lengthened(start, rows, width, grade, self.seed, first, threads);
+        match settle(basis, rows, width, grade, self, threads) {
             None => None,
             Some(found) => {
                 let means = column_means(rows, width);

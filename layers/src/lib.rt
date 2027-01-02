@@ -1,0 +1,190 @@
+//! Layers of a neural network: their first random weights, copies, sizes and answers.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from Rattle.math.specs use dot };
+ghost { from std.List use map };
+
+use algebra::{columns, copied, zeros};
+use bends::{Activation, all_bent};
+use math::{F, count, dot, sum};
+use passes::{Layer, Output, above, ended};
+use random::Random;
+use tiles::turned;
+
+/// `size` random numbers between `-bound` and `bound`.
+fn draws(bound: F, size: usize, random: &mut Random) -> Vec<F>
+    ensures value { result ≡ (specs.draws bound size random.old).0 }
+    ensures rest { random.new ≡ (specs.draws bound size random.old).1 }
+{
+    let mut out = Vec::with_capacity(size);
+    let mut left = size;
+    while 0 < left {
+        out.push((bound + bound) * random.uniform() - bound);
+        left -= 1;
+    }
+    out
+}
+
+/// `count` such lines.
+fn drawn_lines(bound: F, count: usize, size: usize, random: &mut Random) -> Vec<Vec<F>>
+    ensures value { result ≡ (specs.drawn_lines bound count size random.old).0 }
+    ensures rest { random.new ≡ (specs.drawn_lines bound count size random.old).1 }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut left = count;
+    while 0 < left {
+        out.push(draws(bound, size, random));
+        left -= 1;
+    }
+    out
+}
+
+/// A layer's first weights, as Glorot and Bengio chose them. They are drawn in scikit-learn's order: for each number that comes in those of all
+/// units, and then the bases.
+fn first_layer(act: Activation, before: usize, size: usize, random: &mut Random) -> Layer
+    ensures value { result ≡ (specs.first_layer act before size random.old).0 }
+    ensures rest { random.new ≡ (specs.first_layer act before size random.old).1 }
+{
+    let factor = match act {
+        Activation::Logistic => F::new(2.0),
+        _ => F::new(6.0),
+    };
+    let bound = (factor / (count(before) + count(size))).sqrt();
+    let lines = drawn_lines(bound, before, size, random);
+    let bases = draws(bound, size, random);
+    Layer { weights: columns(&lines, size), bases }
+}
+
+/// The first weights of layers of these sizes, where `before` numbers come in.
+pub fn first_layers(act: Activation, before: usize, sizes: &[usize], random: &mut Random) -> Vec<Layer>
+    ensures value { result ≡ (specs.first_layers act before sizes.now random.old).0 }
+    ensures rest { random.new ≡ (specs.first_layers act before sizes.now random.old).1 }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut before = before;
+    for &size in sizes {
+        out.push(first_layer(act, before, size, random));
+        before = size;
+    }
+    out
+}
+
+fn blank_lines(lines: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ map specs.blank_line lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(zeros(line.len()));
+    }
+    out
+}
+
+/// Layers of the same sizes with nothing but zeros.
+pub fn blank(layers: &[Layer]) -> Vec<Layer>
+    ensures { result ≡ map specs.blank_layer layers.now }
+{
+    let mut out = Vec::with_capacity(layers.len());
+    for layer in layers {
+        out.push(Layer { weights: blank_lines(&layer.weights), bases: zeros(layer.bases.len()) });
+    }
+    out
+}
+
+fn copied_lines(lines: &[Vec<F>]) -> Vec<Vec<F>>
+    ensures { result ≡ lines.now }
+{
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines {
+        out.push(copied(line));
+    }
+    out
+}
+
+pub fn copied_layers(layers: &[Layer]) -> Vec<Layer>
+    ensures { result ≡ layers.now }
+{
+    let mut out = Vec::with_capacity(layers.len());
+    for layer in layers {
+        out.push(Layer { weights: copied_lines(&layer.weights), bases: copied(&layer.bases) });
+    }
+    out
+}
+
+fn are_finite(xs: &[F]) -> bool
+    ensures { result ≡ specs.are_finite xs.now }
+{
+    for &x in xs {
+        if !((F::new(f64::NEG_INFINITY) < x) & (x < F::new(f64::INFINITY))) {
+            return false;
+        }
+    }
+    true
+}
+
+fn all_finite(lines: &[Vec<F>]) -> bool
+    ensures { result ≡ specs.every specs.are_finite lines.now }
+{
+    for line in lines {
+        if !are_finite(line) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether all weights and bases are finite numbers.
+pub fn layers_finite(layers: &[Layer]) -> bool
+    ensures { result ≡ specs.every specs.layer_finite layers.now }
+{
+    for layer in layers {
+        if !(all_finite(&layer.weights) && are_finite(&layer.bases)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn line_squares(lines: &[Vec<F>]) -> F
+    ensures { result ≡ specs.line_squares lines.now }
+{
+    let mut sums = Vec::with_capacity(lines.len());
+    for line in lines {
+        sums.push(dot(line, line));
+    }
+    sum(&sums)
+}
+
+/// The sum of the squares of all weights, without the bases.
+pub fn squares(layers: &[Layer]) -> F
+    ensures { result ≡ specs.squares layers.now }
+{
+    let mut sums = Vec::with_capacity(layers.len());
+    for layer in layers {
+        sums.push(line_squares(&layer.weights));
+    }
+    sum(&sums)
+}
+
+/// The answers of some layers to a batch of `size` rows, whose numbers have a line each. There is a line for each answer.
+pub fn answers(act: Activation, output: Output, layers: &[Layer], units: &[Vec<F>], size: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.answers act output layers.now units.now size }
+{
+    if layers.len() == 0 {
+        return Vec::new();
+    }
+    let sums = above(&layers[0], units, size);
+    if layers.len() == 1 {
+        return ended(output, sums, size);
+    }
+    answers(act, output, &layers[1..], &all_bent(act, sums), size)
+}
+
+/// The answers for each row, from its first `width` numbers. A missing one counts as 0.
+pub fn all_answers(act: Activation, output: Output, layers: &[Layer], rows: &[Vec<F>], width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ map (λ row. specs.row_answers act output layers.now (specs.fronted width row)) rows.now }
+{
+    let size = rows.len();
+    turned(&answers(act, output, layers, &turned(rows, width), size), size)
+}

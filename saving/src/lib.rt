@@ -10,11 +10,16 @@
 ghost { from native.List use drop };
 ghost { use Rattle.tree.types as of_tree };
 
+use baselines::{AlwaysClass, AlwaysNumber};
 use bayes::Gaussian;
+use bends::Activation;
 use boosting::{Boosted, ManyBoosted};
 use calibration::{Calibrated, Corrected, Fitted, SigmoidCurve};
+use category_bayes::CategoryHeights;
+use centroids::ClassCenters;
 use choosing::Chosen;
 use columns::{Chained, Divided, Nothing, Unchanged};
+use discriminant::Apart;
 use encoding::{Encoded, Encoder};
 use estimators::{
     BoostedClasses, BoostedNumbers, Booster, Centers, ClassForest, Grown, Highest, KNeighborsClassifier, KNeighborsRegressor,
@@ -25,6 +30,7 @@ use forest::Forest;
 use gaps::Sided;
 use generalized::{LogLine, Steady};
 use isotonic::{Curve, Level};
+use kernel_regression::{FittedProcess, KernelSum};
 use kernels::Kernel;
 use linear::Linear;
 use machines::{Machine, SupportCurve, Voters};
@@ -33,12 +39,15 @@ use math::F;
 use mixed::{FullTo, Numbers, Paired, Text};
 use mixtures::{Mixture, Part, Shape};
 use model::Piped;
+use networks::{ClassNetwork, Network, NumberNetwork};
 use near_filling::{FillByNearest, FilledByNearest};
 use outliers::{Bar, Isolated, Local};
+use passes::{Layer, Output};
 use preparing::{Filled, Marked, Norm, Normalize, Ordered, Polynomial, Threshold};
 use preprocessing::{MinMaxScaler, StandardScaler};
 use quantiles::QuantileLine;
 use reduction::Projection;
+use ridge_search::BestRidge;
 use shaping::{Binning, PowerShape, Powered, RankCurve, Ranked};
 use sheets::Raw;
 use spot_lines::SpotLines;
@@ -2400,6 +2409,352 @@ impl Saved for SpotProjection {
         match <(Vec<Linear>, (Vec<F>, (Vec<F>, (F, usize))))>::load(from, at) {
             None => None,
             Some(((lines, (lengths, (variances, (total, threads)))), end)) => Some((SpotProjection { lines, lengths, variances, total, threads }, end)),
+        }
+    }
+}
+
+// ---- Everyday models
+
+impl Saved for Apart {
+    ghost Means = { specs.IsApart };
+    ghost kind = { 130 };
+
+    fn mark() -> u64 {
+        130
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.lines.save(out);
+        self.parts.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Apart, usize)> {
+        match <(Vec<Linear>, (Vec<F>, usize))>::load(from, at) {
+            None => None,
+            Some(((lines, (parts, threads)), end)) => Some((Apart { lines, parts, threads }, end)),
+        }
+    }
+}
+
+impl Saved for AlwaysClass {
+    ghost Means = { specs.IsAlwaysClass };
+    ghost kind = { 131 };
+
+    fn mark() -> u64 {
+        131
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.class.save(out);
+        self.chances.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(AlwaysClass, usize)> {
+        match <(usize, Vec<F>)>::load(from, at) {
+            None => None,
+            Some(((class, chances), end)) => Some((AlwaysClass { class, chances }, end)),
+        }
+    }
+}
+
+impl Saved for AlwaysNumber {
+    ghost Means = { specs.IsAlwaysNumber };
+    ghost kind = { 132 };
+
+    fn mark() -> u64 {
+        132
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.value.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(AlwaysNumber, usize)> {
+        match F::load(from, at) {
+            None => None,
+            Some((value, end)) => Some((AlwaysNumber { value }, end)),
+        }
+    }
+}
+
+impl Saved for CategoryHeights {
+    ghost Means = { specs.IsCategoryHeights };
+    ghost kind = { 133 };
+
+    fn mark() -> u64 {
+        133
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.tables.save(out);
+        self.starts.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(CategoryHeights, usize)> {
+        match <(Vec<Vec<Vec<F>>>, (Vec<F>, usize))>::load(from, at) {
+            None => None,
+            Some(((tables, (starts, threads)), end)) => Some((CategoryHeights { tables, starts, threads }, end)),
+        }
+    }
+}
+
+impl Saved for ClassCenters {
+    ghost Means = { specs.IsClassCenters };
+    ghost kind = { 134 };
+
+    fn mark() -> u64 {
+        134
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.centers.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ClassCenters, usize)> {
+        match <(Vec<Vec<F>>, usize)>::load(from, at) {
+            None => None,
+            Some(((centers, threads), end)) => Some((ClassCenters { centers, threads }, end)),
+        }
+    }
+}
+
+impl Saved for KernelSum {
+    ghost Means = { specs.IsKernelSum };
+    ghost kind = { 135 };
+
+    fn mark() -> u64 {
+        135
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.kernel.save(out);
+        self.rows.save(out);
+        self.owns.save(out);
+        self.weights.save(out);
+        self.width.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(KernelSum, usize)> {
+        match <(Kernel, (Vec<Vec<F>>, (Vec<F>, (Vec<F>, (usize, usize)))))>::load(from, at) {
+            None => None,
+            Some(((kernel, (rows, (owns, (weights, (width, threads))))), end)) => {
+                let model = KernelSum { kernel, rows, owns, weights, width, threads };
+                Some((model, end))
+            }
+        }
+    }
+}
+
+impl Saved for FittedProcess {
+    ghost Means = { specs.IsFittedProcess };
+    ghost kind = { 136 };
+
+    fn mark() -> u64 {
+        136
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.kernel.save(out);
+        self.height.save(out);
+        self.rows.save(out);
+        self.owns.save(out);
+        self.lower.save(out);
+        self.weights.save(out);
+        self.likelihood.save(out);
+        self.middle.save(out);
+        self.spread.save(out);
+        self.width.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(FittedProcess, usize)> {
+        match <(Kernel, (F, (Vec<Vec<F>>, (Vec<F>, (Vec<Vec<F>>, (Vec<F>, (F, (F, (F, (usize, usize))))))))))>::load(from, at) {
+            None => None,
+            Some(((kernel, (height, (rows, (owns, (lower, (weights, (likelihood, (middle, (spread, (width, threads)))))))))), end)) => {
+                let model = FittedProcess { kernel, height, rows, owns, lower, weights, likelihood, middle, spread, width, threads };
+                Some((model, end))
+            }
+        }
+    }
+}
+
+impl Saved for BestRidge {
+    ghost Means = { specs.IsBestRidge };
+    ghost kind = { 137 };
+
+    fn mark() -> u64 {
+        137
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.model.save(out);
+        self.alpha.save(out);
+        self.errors.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(BestRidge, usize)> {
+        match <(Regression, (F, Vec<F>))>::load(from, at) {
+            None => None,
+            Some(((model, (alpha, errors)), end)) => Some((BestRidge { model, alpha, errors }, end)),
+        }
+    }
+}
+
+// ---- Neural networks
+
+impl Saved for Activation {
+    ghost Means = { specs.IsActivation };
+    ghost kind = { 120 };
+
+    fn mark() -> u64 {
+        120
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(match self {
+            Activation::Identity => 0,
+            Activation::Logistic => 1,
+            Activation::Tanh => 2,
+            Activation::Relu => 3,
+        });
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Activation, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        let one = if from[at] == 0 {
+            Activation::Identity
+        } else if from[at] == 1 {
+            Activation::Logistic
+        } else if from[at] == 2 {
+            Activation::Tanh
+        } else {
+            Activation::Relu
+        };
+        Some((one, at + 1))
+    }
+}
+
+impl Saved for Output {
+    ghost Means = { specs.IsOutput };
+    ghost kind = { 121 };
+
+    fn mark() -> u64 {
+        121
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        out.push(match self {
+            Output::Numbers => 0,
+            Output::Chance => 1,
+            Output::Chances => 2,
+        });
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Output, usize)> {
+        if from.len() <= at {
+            return None;
+        }
+        let one = if from[at] == 0 {
+            Output::Numbers
+        } else if from[at] == 1 {
+            Output::Chance
+        } else {
+            Output::Chances
+        };
+        Some((one, at + 1))
+    }
+}
+
+impl Saved for Layer {
+    ghost Means = { specs.IsLayer };
+    ghost kind = { 122 };
+
+    fn mark() -> u64 {
+        122
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.weights.save(out);
+        self.bases.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Layer, usize)> {
+        match <(Vec<Vec<F>>, Vec<F>)>::load(from, at) {
+            None => None,
+            Some(((weights, bases), end)) => Some((Layer { weights, bases }, end)),
+        }
+    }
+}
+
+impl Saved for Network {
+    ghost Means = { specs.IsNetwork };
+    ghost kind = { 123 };
+
+    fn mark() -> u64 {
+        123
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.activation.save(out);
+        self.output.save(out);
+        self.layers.save(out);
+        self.width.save(out);
+        self.losses.save(out);
+        self.scores.save(out);
+        self.converged.save(out);
+        self.threads.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(Network, usize)> {
+        match <(Activation, (Output, (Vec<Layer>, (usize, (Vec<F>, (Vec<F>, (bool, usize)))))))>::load(from, at) {
+            None => None,
+            Some(((activation, (output, (layers, (width, (losses, (scores, (converged, threads))))))), end)) => Some((Network { activation, output, layers, width, losses, scores, converged, threads }, end)),
+        }
+    }
+}
+
+impl Saved for ClassNetwork {
+    ghost Means = { specs.IsClassNetwork };
+    ghost kind = { 124 };
+
+    fn mark() -> u64 {
+        124
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.network.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(ClassNetwork, usize)> {
+        match Network::load(from, at) {
+            None => None,
+            Some((network, end)) => Some((ClassNetwork { network }, end)),
+        }
+    }
+}
+
+impl Saved for NumberNetwork {
+    ghost Means = { specs.IsNumberNetwork };
+    ghost kind = { 125 };
+
+    fn mark() -> u64 {
+        125
+    }
+
+    fn save(&self, out: &mut Vec<u64>) {
+        self.network.save(out);
+    }
+
+    fn load(from: &[u64], at: usize) -> Option<(NumberNetwork, usize)> {
+        match Network::load(from, at) {
+            None => None,
+            Some((network, end)) => Some((NumberNetwork { network }, end)),
         }
     }
 }

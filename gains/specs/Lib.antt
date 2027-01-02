@@ -9,7 +9,7 @@ pub from Rattle.flat.specs use flatten
 from Rattle.flat.specs use end_of
 from Rattle.flat.types use Flat, Node
 pub from Rattle.forest.specs use pulls
-pub from Rattle.forest.specs use copies, drawn_counts
+pub from Rattle.forest.specs use counts_by, draw_weights, kept_weights
 from Rattle.forest.specs use tree_key
 pub from Rattle.linear.specs use constant
 pub from Rattle.math.specs use one, weighed_mean
@@ -115,21 +115,33 @@ abbrev pub repeated : (counts : List ℕ) → ℕ → List Float → List Float
 repeated counts i [] = []
 repeated counts i (x ∷ xs) = mul binary64 x (count (label_at i counts)) ∷ repeated counts (i + 1) xs
 
-abbrev pub counts_of : (size seed i : ℕ) → List ℕ
-counts_of size seed i = drawn_counts size size (seeded (tree_key seed i % 4294967296)) (copies 0 size)
+abbrev pub counts_of : (heavies : List ℕ) → (size seed i : ℕ) → List ℕ
+counts_of heavies size seed i = counts_by heavies size (tree_key seed i)
 
-abbrev pub gains_if : Option Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → (drawn : Option ℕ) → ℕ → List Float
-gains_if nothing rows kinds pulls weights width drawn i = []
-gains_if (some tree) rows kinds pulls weights width nothing i = tree_gains tree rows kinds pulls weights width
-gains_if (some tree) rows kinds pulls weights width (some seed) i =
-  tree_gains tree rows kinds (repeated (counts_of (length pulls) seed i) 0 pulls) (repeated (counts_of (length pulls) seed i) 0 weights) width
+abbrev pub gains_if : Option Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → (heavies : List ℕ) → ℕ → (drawn : Option ℕ) → ℕ → List Float
+gains_if nothing rows kinds pulls weights heavies width drawn i = []
+gains_if (some tree) rows kinds pulls weights heavies width nothing i = tree_gains tree rows kinds pulls weights width
+gains_if (some tree) rows kinds pulls weights heavies width (some seed) i =
+  tree_gains tree rows kinds (repeated (counts_of heavies (length pulls) seed i) 0 pulls) (repeated (counts_of heavies (length pulls) seed i) 0 weights) width
 
-abbrev pub gains_of : List Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → (drawn : Option ℕ) → ℕ → List Float
-gains_of trees rows kinds pulls weights width drawn i = gains_if (get_elem? trees i) rows kinds pulls weights width drawn i
+abbrev pub gains_of : List Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → (heavies : List ℕ) → ℕ → (drawn : Option ℕ) → ℕ → List Float
+gains_of trees rows kinds pulls weights heavies width drawn i = gains_if (get_elem? trees i) rows kinds pulls weights heavies width drawn i
 
-abbrev pub forest_gains : List Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → ℕ → (drawn : Option ℕ) → List Float
-forest_gains trees rows kinds pulls weights width drawn =
-  shares_of (column_sums (table (gains_of trees rows kinds pulls weights width drawn) (length trees)) width)
+abbrev pub forest_gains : List Flat → List (List Float) → (kinds : List ℕ) → (pulls weights : List Float) → (heavies : List ℕ) → ℕ → (drawn : Option ℕ) → List Float
+forest_gains trees rows kinds pulls weights heavies width drawn =
+  shares_of (column_sums (table (gains_of trees rows kinds pulls weights heavies width drawn) (length trees)) width)
+
+-- From what the cuts at each column gain in each tree.
+abbrev pub all_shares : (gains : List (List Float)) → ℕ → List Float
+all_shares gains width = shares_of (column_sums (map shares_of gains) width)
+
+abbrev pub with_other : {A B : Type 0} → B → Option A → Option (A × B)
+with_other other nothing = nothing
+with_other other (some model) = some (model, other)
+
+abbrev pub other_of : {A B : Type 0} → Option (A × B) → Option B
+other_of nothing = nothing
+other_of (some (_, other)) = some other
 
 abbrev pub seed_if : Bool → ℕ → Option ℕ
 seed_if bootstrap seed = cond bootstrap (some seed) nothing

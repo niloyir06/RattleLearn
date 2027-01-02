@@ -1,0 +1,175 @@
+//! Neural networks.
+
+use estimators::{GaussianNB, Standardize};
+use bends::Activation;
+use calibration::{CalibratedClassifier, Method};
+use chances::Chances;
+use math::F;
+use minimizing::Lbfgs;
+use model::{Accuracy, Estimator, Pipeline, Predictor, R2};
+use networks::{MLPClassifier, MLPRegressor, Network, Settings, fit_numbers};
+use passes::{Layer, Output, sweep};
+use selection::cross_val_score;
+use signals::Signals;
+use steps::{Adam, Descent};
+use teams::{And, SaysChances, Voting};
+use training::{Schedule, Solver};
+use tuning::grid_search;
+use super::choosing::kept;
+use super::{Words, fit_maybe, show_all, show_counts, unpack_again};
+
+fn activation(words: &mut Words) -> Activation {
+    match words.count() {
+        0 => Activation::Identity,
+        1 => Activation::Logistic,
+        2 => Activation::Tanh,
+        _ => Activation::Relu,
+    }
+}
+
+fn standard(estimator: MLPClassifier) -> Pipeline<Standardize, MLPClassifier> {
+    Pipeline { transformer: Standardize, estimator }
+}
+
+/// 0 and Adam's settings, 1 and those of gradient descent, or 2 and those of L-BFGS.
+fn solver(words: &mut Words) -> Solver {
+    let kind = words.count();
+    if kind == 2 {
+        return Solver::Lbfgs(Lbfgs { memory: words.count(), least: words.float() });
+    }
+    if kind == 0 {
+        return Solver::Adam(Adam { rate: words.float(), beta_1: words.float(), beta_2: words.float(), epsilon: words.float() });
+    }
+    let (rate, momentum, nesterov) = (words.float(), words.float(), words.count() == 1);
+    let schedule = match words.count() {
+        0 => Schedule::Constant,
+        1 => Schedule::Falling(words.float()),
+        _ => Schedule::Adaptive,
+    };
+    Solver::Descent(Descent { momentum, nesterov }, rate, schedule)
+}
+
+fn settings<'a>(hidden: &'a [usize], words: &mut Words) -> Settings<'a> {
+    Settings {
+        hidden,
+        activation: activation(words),
+        solver: solver(words),
+        alpha: words.float(),
+        batch: words.count(),
+        rounds: words.count(),
+        tolerance: words.float(),
+        patience: words.count(),
+        shuffle: words.count() == 1,
+        one_held_of: words.count(),
+        seed: words.count() as u32,
+        threads: words.count(),
+    }
+}
+
+/// The weights of each layer, unit by unit, and then its bases.
+fn show_layers(layers: &[Layer]) -> String {
+    let parts: Vec<String> = layers.iter().map(|layer| format!("{} {}", show_all(&layer.weights.concat()), show_all(&layer.bases))).collect();
+    parts.join(" ")
+}
+
+fn show_network(network: &Network) -> String {
+    let converged = if network.converged { "1" } else { "0" };
+    format!("{} | {} | {} | {}", converged, show_all(&network.losses), show_all(&network.scores), show_layers(&network.layers))
+}
+
+/// The answer to a request whose name starts with `net-`. Each model is packed and unpacked before it is used.
+pub fn answer(name: &str, words: &mut Words) -> String {
+    match name {
+        "net-default" => {
+            let hidden = words.counts();
+            let settings = Settings::new(&hidden);
+            let Solver::Adam(adam) = settings.solver else { return "other".to_string() };
+            let floats = show_all(&[adam.rate, adam.beta_1, adam.beta_2, adam.epsilon, settings.alpha, settings.tolerance]);
+            format!("{} {}", floats, show_counts(&[settings.batch, settings.rounds, settings.patience, settings.one_held_of, settings.hidden.len()]))
+        }
+        "net-classes" => {
+            let hidden = words.counts();
+            let settings = settings(&hidden, words);
+            let (classes, width, rows, labels, weights, points) =
+                (words.count(), words.count(), words.matrix(), words.counts(), words.floats(), words.matrix());
+            match fit_maybe(&MLPClassifier { classes, settings }, &rows, &labels, &weights, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let model = unpack_again(&model);
+                    let (guess, chances, signals) = (model.predict_all(&points), model.chances_all(&points), model.signals_all(&points));
+                    let same = show_all(&chances.concat()) == show_all(&signals.concat());
+                    format!("{} | {} | {} | {}", show_network(&model.network), show_counts(&guess), show_all(&chances.concat()), same)
+                }
+            }
+        }
+        "net-numbers" => {
+            let hidden = words.counts();
+            let settings = settings(&hidden, words);
+            let (width, rows, targets, weights, points) = (words.count(), words.matrix(), words.floats(), words.floats(), words.matrix());
+            match fit_maybe(&MLPRegressor { settings }, &rows, &targets, &weights, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let model = unpack_again(&model);
+                    format!("{} | {}", show_network(&model.network), show_all(&model.predict_all(&points)))
+                }
+            }
+        }
+        "net-study" => {
+            let hidden = words.counts();
+            let settings = settings(&hidden, words);
+            let (classes, width, rows, folds, count, points) =
+                (words.count(), words.count(), words.matrix(), words.counts(), words.count(), words.matrix());
+            if classes == 0 {
+                let targets = words.floats();
+                let candidates = [1.0, 1e5].map(|more| Pipeline {
+                    transformer: Standardize,
+                    estimator: MLPRegressor { settings: Settings { alpha: settings.alpha * F::new(more), ..settings } },
+                });
+                let found = grid_search(&candidates, &R2, &rows, &targets, width, &folds, count);
+                let saved = kept(found.model, |model| show_all(&model.predict_all(&points)));
+                return format!("{} | {} | {}", found.best, show_all(&found.means), saved);
+            }
+            let labels = words.counts();
+            let candidates = [1.0, 1e6].map(|more| standard(MLPClassifier { classes, settings: Settings { alpha: settings.alpha * F::new(more), ..settings } }));
+            let scores: Vec<F> = cross_val_score(&candidates[0], &Accuracy, &rows, &labels, width, &folds, count).into_iter().map(|one| one.unwrap()).collect();
+            let found = grid_search(&candidates, &Accuracy, &rows, &labels, width, &folds, count);
+            let network = standard(MLPClassifier { classes, settings });
+            let corrected = CalibratedClassifier { estimator: network, method: Method::Sigmoid, classes, count: 3 };
+            let corrected = corrected.fit(&rows, &labels, width).unwrap();
+            let network = standard(MLPClassifier { classes, settings });
+            let other = GaussianNB { classes, smoothing: F::new(1e-9) };
+            let adviser = And { first: SaysChances { estimator: network, classes }, second: SaysChances { estimator: other, classes } };
+            let team = Voting { adviser, classes, weights: Vec::new() }.fit(&rows, &labels, width).unwrap();
+            let saved = kept(found.model, |model| {
+                format!("{} {}", show_counts(&model.predict_all(&points)), show_all(&model.chances_all(&points).concat()))
+            });
+            let teams = format!("{} | {}", show_counts(&corrected.predict_all(&points)), show_counts(&team.predict_all(&points)));
+            format!("{} | {} | {} | {} | {}", show_all(&scores), found.best, show_all(&found.means), saved, teams)
+        }
+        "net-many" => {
+            let hidden = words.counts();
+            let settings = settings(&hidden, words);
+            let (count, width, rows, targets, points) = (words.count(), words.count(), words.matrix(), words.matrix(), words.matrix());
+            match fit_numbers(&settings, &rows, &targets, width, count) {
+                None => "none".to_string(),
+                Some(network) => format!("{} | {}", show_network(&network), show_all(&network.answers_all(&points).concat())),
+            }
+        }
+        "net-slopes" => {
+            let act = activation(words);
+            let output = match words.count() {
+                0 => Output::Numbers,
+                1 => Output::Chance,
+                _ => Output::Chances,
+            };
+            let (alpha, total, shares, goals, units) = (words.float(), words.float(), words.floats(), words.matrix(), words.matrix());
+            let mut layers = Vec::new();
+            for _ in 0..words.count() {
+                layers.push(Layer { weights: words.matrix(), bases: words.floats() });
+            }
+            let swept = sweep(act, output, alpha, total, &goals, &shares, &layers, &units);
+            format!("{} | {}", show_all(&[swept.loss]), show_layers(&swept.slopes))
+        }
+        name => format!("unknown {}", name),
+    }
+}

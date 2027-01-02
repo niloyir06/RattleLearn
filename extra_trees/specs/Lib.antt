@@ -1,14 +1,14 @@
 -- How trees grow that cut at random values.
 
 from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌%◌
-from Rattle.algebra.specs use columns, line
+from Rattle.algebra.specs use columns, line, zeros
 from Rattle.extra_trees.types use Cut, Plan
 from Rattle.flat.specs use flatten
 from Rattle.flat.types use Flat
-from Rattle.forest.specs use class_marks, copies, drawn_counts, mask_for, number_marks, part_of, pulls, sampled, scale_of, seeded, span_of, tree_key
+from Rattle.forest.specs use class_marks, copies, counts_by, draw_weights, gain_sums, kept_weights, mask_for, number_marks, part_of, pulls, sampled, scale_of, seeded, span_of, tree_key
 from Rattle.forest.types use Forest, Mark
-from Rattle.grower.specs use NONE, cell_at, cut_worth, is_pure, leaf, minus, totals
-from Rattle.grower.types use Cell, Limits, Sample
+from Rattle.grower.specs use NONE, cell_at, cut_worth, is_pure, leaf, minus, totals, worth
+from Rattle.grower.types use Cell, Gain, Limits, Sample
 from Rattle.math.specs use item, one, weighed_mean, zero
 from Rattle.math.specs.Tables use table
 from Rattle.random.specs use drawn_at, fraction, key_after
@@ -21,7 +21,7 @@ from RattleIeee.Float use Float, binary64, inf
 from native.Bool use eqb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 
 -- ---- One cut
 
@@ -116,45 +116,101 @@ grow cols slots limits split (suc depth) key samples =
       (grow cols slots limits split depth (key_after key 1)) (grow cols slots limits split depth (key_after key 2))
       (leaf limits (totals slots samples)))
 
-abbrev pub counts_for : Plan → (size key : ℕ) → List ℕ
-counts_for plan size key =
-  cond plan.bootstrap (drawn_counts size size (seeded (key % 4294967296)) (copies 0 size)) (copies 1 size)
+-- What each cut of that tree gains, from the root on and the lower side first.
+abbrev pub gains_by : List (List Float) → List Sample → Cut → (own : Float) → (left right : List Sample → List Gain) → List Gain
+gains_by cols samples best own left right =
+  cond (lt (inf true) best.score)
+    (record { feature = best.feature; worth = sub binary64 best.score own }
+      ∷ (left (side (line best.feature cols) best.at true samples) ++ right (side (line best.feature cols) best.at false samples)))
+    []
 
-abbrev pub tree_of : List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Tree
-tree_of cols slots limits marks plan i =
+abbrev pub gains : List (List Float) → (slots : ℕ) → Limits → (split depth key : ℕ) → List Sample → List Gain
+gains cols slots limits split none key samples = []
+gains cols slots limits split (suc depth) key samples =
+  cond (ltb (length samples) split || is_pure limits samples) []
+    (gains_by cols samples (best_cut cols slots limits key samples) (worth limits (totals slots samples))
+      (gains cols slots limits split depth (key_after key 1)) (gains cols slots limits split depth (key_after key 2)))
+
+abbrev pub counts_for : Plan → (heavies : List ℕ) → (size key : ℕ) → List ℕ
+counts_for plan heavies size key =
+  cond plan.bootstrap (counts_by heavies size key) (copies 1 size)
+
+abbrev pub samples_for : List Mark → (heavies : List ℕ) → Plan → Limits → (key : ℕ) → List Sample
+samples_for marks heavies plan limits key = sampled 0 marks (counts_for plan heavies (length marks) key) (cond (eqb limits.mask 0) 0 1)
+
+abbrev pub tree_of : List (List Float) → (slots : ℕ) → Limits → List Mark → (heavies : List ℕ) → Plan → (i : ℕ) → Tree
+tree_of cols slots limits marks heavies plan i =
   grow cols slots limits plan.split plan.depth (tree_key plan.seed i)
-    (sampled 0 marks (counts_for plan (length marks) (tree_key plan.seed i)) (cond (eqb limits.mask 0) 0 1))
+    (samples_for marks heavies plan limits (tree_key plan.seed i))
 
-abbrev pub flat_tree : List (List Float) → (slots : ℕ) → Limits → List Mark → Plan → (i : ℕ) → Flat
-flat_tree cols slots limits marks plan i = flatten slots (tree_of cols slots limits marks plan i)
+abbrev pub flat_tree : List (List Float) → (slots : ℕ) → Limits → List Mark → (heavies : List ℕ) → Plan → (i : ℕ) → Flat
+flat_tree cols slots limits marks heavies plan i = flatten slots (tree_of cols slots limits marks heavies plan i)
+
+abbrev pub tree_gains : List (List Float) → (slots : ℕ) → Limits → List Mark → (heavies : List ℕ) → Plan → (width i : ℕ) → List Float
+tree_gains cols slots limits marks heavies plan width i =
+  gain_sums (zeros width)
+    (gains cols slots limits plan.split plan.depth (tree_key plan.seed i) (samples_for marks heavies plan limits (tree_key plan.seed i)))
 
 abbrev pub limits_of : Plan → (mask : ℕ) → (rate : Float) → Limits
 limits_of plan mask rate = record { least = 1; rows = cond (eqb mask 0) 0 plan.least; mask = mask; tries = plan.tries; mixed = true; ridge = zero; gain = inf true; rate = rate }
 
-abbrev pub grown : List (List Float) → List Mark → (width slots mask : ℕ) → (rate : Float) → Plan → List Flat
-grown rows marks width slots mask rate plan = table (flat_tree (columns rows width) slots (limits_of plan mask rate) marks plan) plan.trees
+abbrev pub grown : List (List Float) → List Mark → (heavies : List ℕ) → (width slots mask : ℕ) → (rate : Float) → Plan → List Flat
+grown rows marks heavies width slots mask rate plan = table (flat_tree (columns rows width) slots (limits_of plan mask rate) marks heavies plan) plan.trees
 
-abbrev pub fit_classes : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → Forest
-fit_classes rows labels weights width classes plan = record {
+abbrev pub gained : List (List Float) → List Mark → (heavies : List ℕ) → (width slots mask : ℕ) → (rate : Float) → Plan → List (List Float)
+gained rows marks heavies width slots mask rate plan = table (tree_gains (columns rows width) slots (limits_of plan mask rate) marks heavies plan width) plan.trees
+
+abbrev pub classes_by : List (List Float) → List ℕ → (weights : List Float) → (heavies : List ℕ) → (width classes : ℕ) → Plan → Forest
+classes_by rows labels weights heavies width classes plan = record {
   base = zero;
   slots = classes;
   trees =
     grown rows
       (class_marks 0 labels weights (part_of (scale_of weights) (mask_for plan.least (length labels))) (span_of (mask_for plan.least (length labels))))
-      width classes (mask_for plan.least (length labels)) one plan;
+      heavies width classes (mask_for plan.least (length labels)) one plan;
 }
+
+abbrev pub fit_classes : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → Forest
+fit_classes rows labels weights width classes plan =
+  classes_by rows labels (kept_weights (draw_weights plan.bootstrap weights) weights) (draw_weights plan.bootstrap weights) width classes plan
 
 -- How far each target is from the mean of all, times its weight.
 abbrev pub own_pulls : (targets weights : List Float) → List Float
 own_pulls targets weights = pulls 0 targets weights (weighed_mean weights targets)
 
-abbrev pub fit_numbers : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → Forest
-fit_numbers rows targets weights width plan = record {
+abbrev pub numbers_by : List (List Float) → (targets weights : List Float) → (heavies : List ℕ) → (width : ℕ) → Plan → Forest
+numbers_by rows targets weights heavies width plan = record {
   base = weighed_mean weights targets;
   slots = 1;
   trees =
     grown rows
       (number_marks 0 (own_pulls targets weights) weights (scale_of (own_pulls targets weights))
         (part_of (scale_of weights) (mask_for plan.least (length targets))) (span_of (mask_for plan.least (length targets))))
-      width 1 (mask_for plan.least (length targets)) (div binary64 (scale_of weights) (scale_of (own_pulls targets weights))) plan;
+      heavies width 1 (mask_for plan.least (length targets)) (div binary64 (scale_of weights) (scale_of (own_pulls targets weights))) plan;
 }
+
+abbrev pub fit_numbers : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → Forest
+fit_numbers rows targets weights width plan =
+  numbers_by rows targets (kept_weights (draw_weights plan.bootstrap weights) weights) (draw_weights plan.bootstrap weights) width plan
+
+-- The gains of the trees that these grow.
+abbrev pub class_gains_by : List (List Float) → List ℕ → (weights : List Float) → (heavies : List ℕ) → (width classes : ℕ) → Plan → List (List Float)
+class_gains_by rows labels weights heavies width classes plan =
+  gained rows
+    (class_marks 0 labels weights (part_of (scale_of weights) (mask_for plan.least (length labels))) (span_of (mask_for plan.least (length labels))))
+    heavies width classes (mask_for plan.least (length labels)) one plan
+
+abbrev pub class_gains : List (List Float) → List ℕ → (weights : List Float) → (width classes : ℕ) → Plan → List (List Float)
+class_gains rows labels weights width classes plan =
+  class_gains_by rows labels (kept_weights (draw_weights plan.bootstrap weights) weights) (draw_weights plan.bootstrap weights) width classes plan
+
+abbrev pub number_gains_by : List (List Float) → (targets weights : List Float) → (heavies : List ℕ) → (width : ℕ) → Plan → List (List Float)
+number_gains_by rows targets weights heavies width plan =
+  gained rows
+    (number_marks 0 (own_pulls targets weights) weights (scale_of (own_pulls targets weights))
+      (part_of (scale_of weights) (mask_for plan.least (length targets))) (span_of (mask_for plan.least (length targets))))
+    heavies width 1 (mask_for plan.least (length targets)) (div binary64 (scale_of weights) (scale_of (own_pulls targets weights))) plan
+
+abbrev pub number_gains : List (List Float) → (targets weights : List Float) → (width : ℕ) → Plan → List (List Float)
+number_gains rows targets weights width plan =
+  number_gains_by rows targets (kept_weights (draw_weights plan.bootstrap weights) weights) (draw_weights plan.bootstrap weights) width plan

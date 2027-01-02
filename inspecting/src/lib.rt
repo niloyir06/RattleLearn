@@ -4,10 +4,12 @@
 #![total]
 
 ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.parallel.specs as of_parallel };
 
 use algebra::copied;
 use math::{F, column, item, mean};
 use model::{Predictor, Score};
+use parallel::Task;
 use random::Random;
 
 /// A row with another item in one place. If there is no such place, it stays as it is.
@@ -133,4 +135,62 @@ pub fn partial_dependence<M: Predictor<Item = F, Answer = F>>(model: &M, rows: &
         out.push(mean(&model.predict_all(&some)));
     }
     out
+}
+
+// ---- The same on several threads
+
+/// `column_importance` for each column, as the parts of a task.
+struct Shuffling<'a, M, S, A> {
+    model: &'a M,
+    score: &'a S,
+    rows: &'a [Vec<F>],
+    targets: &'a [A],
+    repeats: usize,
+    seed: u32,
+}
+
+/// It only borrows.
+impl<M, S, A> Drop for Shuffling<'_, M, S, A> {
+    fn drop(&mut self);
+}
+
+impl<M: Predictor<Item = F>, S: Score<M::Answer>> Task for Shuffling<'_, M, S, M::Answer> {
+    type Out = Vec<F>;
+
+    ghost made = {
+        λ it place. specs.column_importance (M-Predictor.answer it.model.now) (S-Score.worth it.score.now it.targets.now)
+          (S-Score.is_less_better it.score.now) it.rows.now place it.repeats it.seed
+    };
+
+    fn make(&self, place: usize) -> Vec<F> {
+        column_importance(self.model, self.score, self.rows, self.targets, place, self.repeats, self.seed)
+    }
+}
+
+/// `permutation_importance` on at most this many threads, as with `n_jobs`. Each column is work for one of them.
+pub fn permutation_importance_with<M: Predictor<Item = F> + Sync, S: Score<M::Answer> + Sync>(
+    model: &M,
+    score: &S,
+    rows: &[Vec<F>],
+    targets: &[M::Answer],
+    width: usize,
+    repeats: usize,
+    seed: u32,
+    threads: usize,
+) -> Vec<Vec<F>>
+where
+    M::Answer: Sync,
+    ensures {
+        result
+          ≡ specs.table
+              (λ place. specs.column_importance (M-Predictor.answer model.now) (S-Score.worth score.now targets.now)
+                (S-Score.is_less_better score.now) rows.now place repeats seed)
+              width
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    parallel::run_tasks(&Shuffling { model, score, rows, targets, repeats, seed }, width, threads)
 }

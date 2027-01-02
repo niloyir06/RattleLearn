@@ -15,7 +15,6 @@ use math::{F, count, item, weighed_mean};
 use model::{Transform, Transformer};
 use neighbors::{limit, place};
 use parallel::Rowwise;
-use preparing::{Filler, fill_of};
 
 // ---- How far the rows are
 
@@ -240,26 +239,36 @@ impl Transform for FilledByNearest {
     }
 }
 
-/// A column with a 0 for each hole.
-fn plugged(col: &[F]) -> Vec<F>
-    ensures { result ≡ map specs.plug col.now }
+/// Puts a 0 into each hole of a column.
+fn plug(col: &mut [F])
+    ensures { col.new ≡ map specs.plug col.old }
 {
-    let mut out = Vec::with_capacity(col.len());
-    for &x in col {
-        out.push(if x.is_nan() { F::new(0.0) } else { x });
+    let mut i = 0;
+    while i < col.len() {
+        let x = col[i];
+        col[i] = if x.is_nan() { F::new(0.0) } else { x };
+        i += 1;
     }
-    out
 }
 
-/// A 1 for each item, and a 0 for each hole.
-fn marked(col: &[F]) -> Vec<F>
-    ensures { result ≡ map specs.mark col.now }
+/// A 1 for each item and a 0 for each hole, and the mean of the items.
+fn marked(col: &[F]) -> (Vec<F>, F)
+    ensures marks { result.0 ≡ map specs.mark col.now }
+    ensures middle { result.1 ≡ specs.mean_of col.now }
 {
     let mut out = Vec::with_capacity(col.len());
+    let mut total: F = 0.0;
+    let mut some = 0;
     for &x in col {
-        out.push(if x.is_nan() { F::new(0.0) } else { F::new(1.0) });
+        if x.is_nan() {
+            out.push(F::new(0.0));
+        } else {
+            out.push(F::new(1.0));
+            total = total + x;
+            some += 1;
+        }
     }
-    out
+    (out, if some == 0 { F::new(0.0) } else { total / count(some) })
 }
 
 impl Transformer for FillByNearest {
@@ -272,10 +281,13 @@ impl Transformer for FillByNearest {
     fn fit(&self, rows: &[Vec<F>], width: usize) -> FilledByNearest {
         let (mut cols, mut marks) = (Vec::with_capacity(width), Vec::with_capacity(width));
         let mut means = Vec::with_capacity(width);
-        for col in &columns(rows, width) {
-            cols.push(plugged(col));
-            marks.push(marked(col));
-            means.push(fill_of(col, Filler::Mean));
+        for col in columns(rows, width) {
+            let mut col = col;
+            let (seen, middle) = marked(&col);
+            marks.push(seen);
+            means.push(middle);
+            plug(&mut col);
+            cols.push(col);
         }
         FilledByNearest { cols, marks, means, size: rows.len(), by: *self }
     }

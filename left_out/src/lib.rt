@@ -9,10 +9,12 @@
 
 ghost { from RattleIeee.Float use Float };
 ghost { from native.List use get_elem? };
+ghost { from Rattle.math.specs use argmax };
+ghost { from std.List use map };
 
 use algebra::{add_to, quotients, zeros};
 use flat::{Flat, ends, values_at};
-use forest::{Forest, drawn_counts, tree_key};
+use forest::{Forest, counts_by, draw_weights, tree_key};
 use math::{F, argmax, item};
 use parallel::Job;
 
@@ -36,13 +38,14 @@ fn landings(tree: &Flat, rows: &[Vec<F>], counts: &[u64]) -> Vec<Option<usize>>
 struct Sending<'a> {
     forest: &'a Forest,
     rows: &'a [Vec<F>],
+    heavies: &'a [u64],
     seed: u32,
 }
 
 impl Job for Sending<'_> {
     type Out = Vec<Option<usize>>;
 
-    ghost made = { λ it i. specs.sent it.rows.now it.seed i (get_elem? it.forest.now.trees i) };
+    ghost made = { λ it i. specs.sent it.rows.now it.heavies.now it.seed i (get_elem? it.forest.now.trees i) };
 
     #[partial]
     fn make(&self, i: usize) -> Vec<Option<usize>> {
@@ -50,7 +53,7 @@ impl Job for Sending<'_> {
         if trees.len() <= i {
             return Vec::new();
         }
-        let counts = drawn_counts(self.rows.len(), (tree_key(self.seed, i) % 4294967296) as u32);
+        let counts = counts_by(self.heavies, self.rows.len(), tree_key(self.seed, i));
         landings(&trees[i], self.rows, &counts)
     }
 }
@@ -101,23 +104,21 @@ impl Job for Averaging<'_> {
     }
 }
 
-/// The share of each class for each row, by the trees that didn't get it. There is nothing for a row that all trees got.
-/// `rows` and `seed` have to be those that the forest grew from.
-pub fn shares(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<Vec<F>>>
-    ensures { result ≡ specs.shares forest.now rows.now seed }
+/// `shares`, where `heavies` says how often each row was drawn, as `forest::draw_weights` does.
+fn shares_by(forest: &Forest, rows: &[Vec<F>], heavies: &[u64], seed: u32, threads: usize) -> Vec<Option<Vec<F>>>
+    ensures { result ≡ specs.shares_by forest.now rows.now heavies.now seed }
     total_if { 2 < this-call.lock_limit }
 {
-    let spots = parallel::run(&Sending { forest, rows, seed }, forest.trees.len(), threads);
+    let spots = parallel::run(&Sending { forest, rows, heavies, seed }, forest.trees.len(), threads);
     parallel::run(&Averaging { forest, spots: &spots }, rows.len(), threads)
 }
 
 /// The class with the greatest share for each row.
-pub fn classes(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<usize>>
-    ensures { result ≡ specs.classes forest.now rows.now seed }
-    total_if { 2 < this-call.lock_limit }
+fn most_likely(all: &[Option<Vec<F>>]) -> Vec<Option<usize>>
+    ensures { result ≡ map (specs.mapped argmax) all.now }
 {
-    let mut out = Vec::with_capacity(rows.len());
-    for shares in &shares(forest, rows, seed, threads) {
+    let mut out = Vec::with_capacity(all.len());
+    for shares in all {
         out.push(match shares {
             None => None,
             Some(shares) => Some(argmax(shares)),
@@ -127,18 +128,66 @@ pub fn classes(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> V
 }
 
 /// The number for each row.
+fn raised(base: F, all: &[Option<Vec<F>>]) -> Vec<Option<F>>
+    ensures { result ≡ map (specs.mapped (specs.raised base)) all.now }
+{
+    let mut out = Vec::with_capacity(all.len());
+    for shares in all {
+        out.push(match shares {
+            None => None,
+            Some(shares) => Some(base + item(shares, 0)),
+        });
+    }
+    out
+}
+
+/// The share of each class for each row, by the trees that didn't get it. There is nothing for a row that all trees got.
+/// `rows` and `seed` have to be those that the forest grew from.
+pub fn shares(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<Vec<F>>>
+    ensures { result ≡ specs.shares forest.now rows.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    shares_by(forest, rows, &[], seed, threads)
+}
+
+/// The class with the greatest share for each row.
+pub fn classes(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<usize>>
+    ensures { result ≡ specs.classes forest.now rows.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    most_likely(&shares(forest, rows, seed, threads))
+}
+
+/// The number for each row.
 pub fn numbers(forest: &Forest, rows: &[Vec<F>], seed: u32, threads: usize) -> Vec<Option<F>>
     ensures { result ≡ specs.numbers forest.now rows.now seed }
     total_if { 2 < this-call.lock_limit }
 {
-    let mut out = Vec::with_capacity(rows.len());
-    for shares in &shares(forest, rows, seed, threads) {
-        out.push(match shares {
-            None => None,
-            Some(shares) => Some(forest.base + item(shares, 0)),
-        });
-    }
-    out
+    raised(forest.base, &shares(forest, rows, seed, threads))
+}
+
+/// `shares` for a forest that grew with these weights, which say how often its trees drew each row.
+pub fn shares_weighted(forest: &Forest, rows: &[Vec<F>], weights: &[F], seed: u32, threads: usize) -> Vec<Option<Vec<F>>>
+    ensures { result ≡ specs.shares_weighted forest.now rows.now weights.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    shares_by(forest, rows, &draw_weights(true, weights), seed, threads)
+}
+
+/// `classes` for a forest that grew with these weights.
+pub fn classes_weighted(forest: &Forest, rows: &[Vec<F>], weights: &[F], seed: u32, threads: usize) -> Vec<Option<usize>>
+    ensures { result ≡ specs.classes_weighted forest.now rows.now weights.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    most_likely(&shares_weighted(forest, rows, weights, seed, threads))
+}
+
+/// `numbers` for a forest that grew with these weights.
+pub fn numbers_weighted(forest: &Forest, rows: &[Vec<F>], weights: &[F], seed: u32, threads: usize) -> Vec<Option<F>>
+    ensures { result ≡ specs.numbers_weighted forest.now rows.now weights.now seed }
+    total_if { 2 < this-call.lock_limit }
+{
+    raised(forest.base, &shares_weighted(forest, rows, weights, seed, threads))
 }
 
 /// The answers that are known, and what is true in their places, for a score from `scores`.

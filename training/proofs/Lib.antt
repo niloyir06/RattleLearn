@@ -1,0 +1,82 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.algebra.specs use line
+from Rattle.flattening.specs use packed, unpacked
+from Rattle.layers.specs use every, first_layers, layer_finite
+from Rattle.math.specs use zero
+from Rattle.math.specs.Tables use table, table_push
+from Rattle.passes.types use Layer
+from Rattle.random.specs use seeded
+from Rattle.training.crate.needs use impl-Job-for-Parts-make-returns-goal, impl-Hill-for-Whole-a-at-returns-goal, all_r2-loop-i-preserved-goal, trained-returns-goal
+use Rattle.training.specs as specs
+from Rattle.weighed_scores.specs use r2
+from Rattle.training.specs use has_zero
+from RattleGenerated.Prelude use [], cond, false, true, leb, ltb, ◌||◌, inl, inr, length, ℕ, ◌<◌, ◌≡◌, ◌++◌, ◌∷◌
+from native.Bool use eqb
+from std.List use List, append-nil, append_assoc
+from std.Option use none as nothing, some
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub all_r2-loop-i-preserved {𝓁} : all_r2-loop-i-preserved-goal {𝓁}
+all_r2-loop-i-preserved known =
+  let goals = known.args.goals.now in
+  let i = known.loop-i.i in
+  let inside : i < length goals = grind_qf only (known.loop-i-test.is, known.len-2.ensures.value) in
+  (omega only (known.i.is, inside),
+   table_push (λ (i : ℕ). r2 (line i goals) (line i known.args.found.now) known.args.shares.now) known.loop-i.out known.borrow-push.new i known.i.result (length goals) _ inside known.i.is known.push.ensures.value
+     (known.r2_score.ensures.value ∙ (λ k. r2 (known.line.ensures.value k) (known.line-2.ensures.value k) known.args.shares.now)) known.loop-i.invariant.1)
+
+pub trained-returns {𝓁} : trained-returns-goal {𝓁}
+trained-returns known =
+  let plan = known.args.plan.now in
+  let rows = known.args.rows.now in
+  let held = known.args.held in
+  let size = length rows.shares in
+  let sizes : List ℕ = known.args.hidden.now ++ [ length rows.goals ] in
+  let rest : known.loop-units.units-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  let all : known.loop-units.sizes ≡ known.args.hidden.now = sym (append-nil _) ∙ ap (λ l. known.loop-units.sizes ++ l) (sym rest) ∙ known.loop-units.invariant in
+  let sizes_are : known.borrow-push-2.new ≡ sizes = known.push-2.ensures.value ∙ (λ k. all k ++ [ known.len-2.ensures.value k ]) in
+  let layers : List ℕ → List ℕ → List Layer × List ℕ = λ sizes words. first_layers plan.act (length rows.units) sizes words in
+  let made = layers sizes (seeded known.args.seed) in
+  let from : layers known.deref-2.result.now known.new-random.result ≡ made = λ k. layers ((known.deref-2.ensures.value ∙ sizes_are) k) (known.new-random.ensures.value k) in
+  let count : known.len-3.result ≡ length rows.units = known.len-3.ensures.value in
+  let first : known.first_layers-layers.result ≡ made.0 =
+    known.first_layers-layers.ensures.value ∙ ap (λ n. (first_layers plan.act n known.deref-2.result.now known.new-random.result).0) count ∙ ap (λ p. p.0) from in
+  let second : known.borrow-first_layers.new ≡ made.1 =
+    known.first_layers-layers.ensures.rest ∙ ap (λ n. (first_layers plan.act n known.deref-2.result.now known.new-random.result).1) count ∙ ap (λ p. p.1) from in
+  let done = specs.from_start plan sizes rows held made.0 made.1 in
+  let end : known.from_start.result ≡ done =
+    known.from_start.ensures.value ∙ (λ k. specs.from_start plan ((known.deref-3.ensures.value ∙ sizes_are) k) rows held (first k) (second k)) in
+  let zero : known.has_zero.result ≡ has_zero sizes = known.has_zero.ensures.value ∙ ap has_zero (known.deref.ensures.value ∙ sizes_are) in
+  let good : (has_zero sizes || leb size held || eqb held 1) ≡ false = grind_qf only (known.if-has_zero-held.is, zero, known.len-size.ensures.value) in
+  end ∙ ap (λ b. cond b nothing done) (sym good)
+
+pub impl-Job-for-Parts-make-returns {𝓁} : impl-Job-for-Parts-make-returns-goal {𝓁}
+impl-Job-for-Parts-make-returns known = elim known.if-i-len.branch [
+      inl way ↦ way.value-is ∙ way.part.ensures.value
+        ∙ specs.part_inside known.args.self.now.plan.now known.args.self.now.layers.now known.args.self.now.blocks.now known.args.i way.element-self-blocks.is
+    | inr way ↦ way.value-is ∙ (λ k. record { loss = zero; slopes = way.new.ensures.value k; })
+        ∙ specs.part_outside known.args.self.now.plan.now known.args.self.now.layers.now known.args.self.now.blocks.now known.args.i (grind_qf only (way.if-i-len.is, known.len.ensures.value)) ]
+
+pub impl-Hill-for-Whole-a-at-returns {𝓁} : impl-Hill-for-Whole-a-at-returns-goal {𝓁}
+impl-Hill-for-Whole-a-at-returns known =
+  let self = known.args.self.now in
+  let plan = self.plan.now in
+  let blocks = self.blocks.now in
+  let layers = unpacked known.args.place.now self.width self.sizes.now in
+  let layers_is : known.unpacked-layers.result ≡ layers = known.unpacked-layers.ensures.value in
+  let parts_is : known.run-parts.result ≡ table (specs.part_at plan layers blocks) (length blocks) =
+    known.run-parts.ensures.value ∙ (λ k. table (specs.part_at plan ((known.deref.ensures.value ∙ layers_is) k) blocks) (known.len.ensures.value k)) in
+  let all_is : known.all_parts-loss.result ≡ specs.all_parts layers (table (specs.part_at plan layers blocks) (length blocks)) =
+    known.all_parts-loss.ensures.value ∙ (λ k. specs.all_parts ((known.deref-2.ensures.value ∙ layers_is) k) ((known.deref-3.ensures.value ∙ parts_is) k)) in
+  let all = specs.all_parts layers (table (specs.part_at plan layers blocks) (length blocks)) in
+  let first : known.batch_loss.result ≡ specs.batch_loss plan all.loss self.total (specs.last_of 0 self.sizes.now) layers =
+    known.batch_loss.ensures.value ∙ (λ k. specs.batch_loss plan (all_is k).loss self.total (known.last_of.ensures.value k) ((known.deref-4.ensures.value ∙ layers_is) k)) in
+  let second : known.packed.result ≡ packed (specs.mean_slopes plan.alpha self.total all.slopes layers) =
+    known.packed.ensures.value ∙ (λ k. packed (known.deref-6.ensures.value k))
+      ∙ (λ k. packed ((known.mean_slopes.ensures.value ∙ (λ i. specs.mean_slopes plan.alpha self.total (all_is i).slopes ((known.deref-5.ensures.value ∙ layers_is) i))) k)) in
+  record { first = first; second = second; }

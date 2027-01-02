@@ -1,0 +1,71 @@
+-- Tables whose parts look up an item of a list by its place.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.math.specs.Tables use over, table
+from native.List use get_elem?, length
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub mapped : {A B : Type 0} → (A → B) → Option A → Option B
+mapped f none = none
+mapped f (some x) = some (f x)
+
+-- What comes of something, if it is there and works.
+abbrev pub if_there : {A B : Type 0} → (A → Option B) → Option A → Option B
+if_there f none = none
+if_there f (some x) = f x
+
+-- Those that are there.
+abbrev pub kept : {A : Type 0} → List (Option A) → List A
+kept [] = []
+kept (none ∷ rest) = kept rest
+kept (some x ∷ rest) = x ∷ kept rest
+
+-- One place further on.
+later : {A : Type 0} (f : ℕ → A) (start count : ℕ) → over f (start + 1) count ≡ over (λ i. f (i + 1)) start count
+later f start zero = refl
+later f start (suc count) = ap (λ l. f (start + 1) ∷ l) (later f (start + 1) count)
+
+found_later : {A B : Type 0} (h : Option A → B) (x : A) (xs : List A) (start count : ℕ) →
+  over (λ i. h (get_elem? (x ∷ xs) (i + 1))) start count ≡ over (λ i. h (get_elem? xs i)) start count
+found_later h x xs start zero = refl
+found_later h x xs start (suc count) =
+  (λ i. h (get_elem? (x ∷ xs) ((let e : start + 1 ≡ suc start = omega in e) i)) ∷ found_later h x xs (start + 1) count i)
+
+-- Looking up every place goes through the list.
+pub table_items : {A B : Type 0} (h : Option A → B) (xs : List A) → table (λ i. h (get_elem? xs i)) (length xs) ≡ map (λ x. h (some x)) xs
+table_items h [] = refl
+table_items h (x ∷ xs) =
+  ap (λ l. h (some x) ∷ l) (later (λ i. h (get_elem? (x ∷ xs) i)) 0 (length xs) ∙ found_later h x xs 0 (length xs) ∙ table_items h xs)
+
+pub kept_table : {A : Type 0} (f : ℕ → A) (start count : ℕ) → kept (over (λ i. some (f i)) start count) ≡ over f start count
+kept_table f start zero = refl
+kept_table f start (suc count) = ap (λ l. f start ∷ l) (kept_table f (start + 1) count)
+
+pub map_table : {A B : Type 0} (g : A → B) (f : ℕ → A) (start count : ℕ) → map g (over f start count) ≡ over (λ i. g (f i)) start count
+map_table g f start zero = refl
+map_table g f start (suc count) = ap (λ l. g (f start) ∷ l) (map_table g f (start + 1) count)
+
+pub table_over : {A B : Type 0} (h : Option A → B) (seen xs : List A) (count : ℕ) → seen ≡ xs → count ≡ length xs →
+  table (λ i. h (get_elem? seen i)) count ≡ map (λ x. h (some x)) xs
+table_over h seen xs count same all = (λ k. table (λ i. h (get_elem? (same k) i)) (all k)) ∙ table_items h xs
+
+twice : {A B C : Type 0} (g : A → B) (f : B → C) (xs : List A) → map f (map g xs) ≡ map (λ x. f (g x)) xs
+twice g f [] = refl
+twice g f (x ∷ xs) = ap (λ l. f (g x) ∷ l) (twice g f xs)
+
+-- After a loop that turned each item into a task: what comes of the tasks comes of the items.
+pub finished : {A B C : Type 0} (f : B → C) (g : A → B) (read made : List B) (left items : List A) →
+  read ≡ made → left ≡ [] → made ++ map g left ≡ map g items → map f read ≡ map (λ x. f (g x)) items
+finished f g read made left items same none_left all =
+  ap (map f) (same ∙ sym (append-nil made) ∙ ap (λ l. made ++ map g l) (sym none_left) ∙ all) ∙ twice g f items
+
+-- What is left of a table of pairs after the first one, if the others hold nothing on their left.
+pub seconds_left : {A B : Type 0} (pair : ℕ → Option A × Option B) (part : ℕ → B) (count : ℕ) (rest : List (Option A × Option B)) →
+  ((i : ℕ) → pair (suc i) ≡ (none, some (part i))) → rest ≡ over pair 1 count → kept (map (λ (p : Option A × Option B). p.1) rest) ≡ table part count
+seconds_left pair part count rest others left =
+  ap (λ l. kept (map (λ p. p.1) l)) (left ∙ later pair 0 count)
+    ∙ ap kept (map_table (λ p. p.1) (λ i. pair (i + 1)) 0 count)
+    ∙ ap kept (λ k. over (λ i. ((let e : i + 1 ≡ suc i = omega in ap pair e ∙ others i) k).1) 0 count)
+    ∙ kept_table part 0 count

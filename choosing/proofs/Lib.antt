@@ -1,23 +1,421 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.choosing.crate.needs use class_sizes-loop-k-preserved-goal, class_sums-loop-x-preserved-goal, spread_within-loop-x-preserved-goal
+from Rattle.algebra.specs use columns, quotients
+from Rattle.choosing.crate.invariants use added_both, added_miss, added_own, added_rise, aim_at, at_row, miss_at
+from Rattle.choosing.crate.needs use
+    add_rises-short-preserved-goal, add_rises-long-preserved-goal, mean_rises-returns-goal, add_products-short-preserved-goal, add_products-long-preserved-goal,
+    add_misses-short-preserved-goal, add_misses-long-preserved-goal, eight_together-loop-j-preserved-goal, strip_ratios-returns-goal, all_ratios-returns-goal,
+    column_products-eights-preserved-goal, column_products-rest-init-goal, column_products-rest-preserved-goal, column_products-returns-clause-own-goal,
+    column_products-returns-clause-both-goal, column_misses-eights-preserved-goal, column_misses-rest-init-goal, column_misses-rest-preserved-goal,
+    column_misses-returns-goal, impl-Ranker-for-ByLines-scores-returns-goal,
+    class_sizes-loop-k-preserved-goal, class_sums-loop-x-preserved-goal, spread_within-loop-x-preserved-goal
 use Rattle.choosing.specs as specs
+from Rattle.choosing.specs.Passes use laned_done, laned_next, means_are, line_found, column_line, misses_read, offs_read, ratios_are, rest_done, rest_next
+from Rattle.choosing.types use Strip
+from Rattle.choosing.specs.Passes use so_far
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.math.specs use count, item
+from Rattle.math.specs use count, dot, fused, item, mean
 from Rattle.math.specs.Reading use item_found
-from Rattle.math.specs.Tables use table_push
+from Rattle.math.specs.Tables use Filled, length-over, fill_length, fill_next, fill_reads, over, over_append, table, table_done, table_push, table_same
 from Rattle.metrics.specs use tally
 from Rattle.neighbors.specs use label_at
-from RattleGenerated.Prelude use [], cond, false, inl, inr, length, refl, true, ℕ, ◌+◌, ◌∷◌, ◌≡◌
-from RattleIeee.Arithmetic use add, sub
+from RattleGenerated.Prelude use [], cond, false, inl, inr, length, refl, true, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌*◌, ◌%◌, None, Some, ◌<◌, ◌++◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleIeee.Arithmetic use add, div, sub
 from RattleIeee.Float use Float, binary64
-from native.Bool use ltb
-from native.List use get_elem?, set
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length-map, length-set, set
 from std.List use List, append-nil, append_assoc
-from std.Path use ap, sym, ◌∙◌
+from std.Path use ap, subst, sym, ◌∙◌
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+-- ---- All columns at once
+
+pub add_rises-short-preserved {𝓁} : add_rises-short-preserved-goal {𝓁}
+add_rises-short-preserved known =
+  let old : List Float = known.args.sums.old in
+  let j : ℕ = known.short.j in
+  let one : ℕ → Float = added_rise known.args.first.now known.args.row.now old in
+  let inside : j < length old = grind_qf only (known.short-test.is, known.short.invariant.1) in
+  let sum : known.element-sums.value ≡ item j old = item_found old j (sym (fill_reads one known.short.sums old j known.short.invariant.0 inside) ∙ known.element-sums.is) in
+  (fill_next one known.short.sums old j known.j.result _ known.short.invariant.0 inside
+     (λ k. add binary64 (sum k) (sub binary64 (known.item.ensures.value k) (known.item-then-len-len.ensures.value k))) known.j.is,
+   known.short.invariant.1)
+
+pub add_rises-long-preserved {𝓁} : add_rises-long-preserved-goal {𝓁}
+add_rises-long-preserved known =
+  let old : List Float = known.args.sums.old in
+  let j : ℕ = known.long.j in
+  let one : ℕ → Float = added_rise known.args.first.now known.args.row.now old in
+  let inside : j < length old = grind_qf only (known.long-test.is, known.long.invariant.1) in
+  let sum : known.element-sums.value ≡ item j old = item_found old j (sym (fill_reads one known.long.sums old j known.long.invariant.0 inside) ∙ known.element-sums.is) in
+  (fill_next one known.long.sums old j known.j.result _ known.long.invariant.0 inside
+     (λ k. add binary64 (sum k) (sub binary64 (item_found known.args.row.now j known.element-row.is k) (item_found known.args.first.now j known.element-first.is k))) known.j.is,
+   known.long.invariant.1)
+
+pub mean_rises-returns {𝓁} : mean_rises-returns-goal {𝓁}
+mean_rises-returns known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let ended : known.loop-row.row-iterator ≡ [] = grind_qf only (known.next.ensures.value, known.in-None.is) in
+  let first : known.of.result.now ≡ specs.strip it (specs.line 0 rows) = known.of.ensures.value ∙ ap (specs.strip it) known.line.ensures.value in
+  let sums : known.loop-row.sums ≡ specs.add_rows (specs.strip it) (specs.strip it (specs.line 0 rows)) (specs.zeros (specs.strip_width it)) rows =
+    sym (ap (specs.add_rows (specs.strip it) known.of.result.now known.loop-row.sums) ended) ∙ known.loop-row.invariant
+      ∙ (λ k. specs.add_rows (specs.strip it) (first k) (specs.zeros (known.width.ensures.value k)) rows) in
+  let taken : known.deref-2.result.now ≡ known.loop-row.sums = grind_qf only (known.deref-2.ensures.value) in
+  known.quotients.ensures.value ∙ (λ k. quotients ((taken ∙ sums) k) (known.len.ensures.value k)) ∙ means_are rows it
+
+pub add_products-short-preserved {𝓁} : add_products-short-preserved-goal {𝓁}
+add_products-short-preserved known =
+  let own : List Float = known.args.own.old in
+  let both : List Float = known.args.both.old in
+  let first = known.args.first.now in
+  let means = known.args.means.now in
+  let row = known.args.row.now in
+  let aim : Float = known.args.aim in
+  let j : ℕ = known.short.j in
+  let inside : j < length own = grind_qf only (known.short-test.is, known.short.invariant.1) in
+  let sum : known.element-own.value ≡ item j own =
+    item_found own j (sym (fill_reads (added_own first means row own) known.short.own own j known.short.invariant.0 inside) ∙ known.element-own.is) in
+  let x : known.x.result ≡ specs.off first means row j =
+    known.x.is ∙ (λ k. sub binary64 (sub binary64 (known.item.ensures.value k) (known.item-then-len-len.ensures.value k)) (known.item-then-len-len-2.ensures.value k)) in
+  (fill_next (added_own first means row own) known.short.own own j known.j.result _ known.short.invariant.0 inside
+     (known.fused-own.ensures.value ∙ (λ k. fused (x k) (x k) (sum k))) known.j.is,
+   known.short.invariant.1,
+   λ same.
+     let filled = known.short.invariant.2 same in
+     let long : length known.short.both ≡ length both = fill_length (added_both first means aim row both) known.short.both both j filled in
+     let there : j < length both = omega only (inside, same) in
+     elim known.if-j-len.branch [
+         inl way ↦
+           let sum : way.element-both.value ≡ item j both =
+             item_found both j (sym (fill_reads (added_both first means aim row both) known.short.both both j filled there) ∙ way.element-both.is) in
+           subst (λ l. Filled (added_both first means aim row both) l both known.j.result) (sym way.both-is)
+             (fill_next (added_both first means aim row both) known.short.both both j known.j.result _ filled there
+               (way.fused-both.ensures.value ∙ (λ k. fused (x k) aim (sum k))) known.j.is)
+       | inr way ↦ absurd (omega only (way.if-j-len.is, known.len-then-len-len.ensures.value, long, there))
+       ])
+
+pub add_products-long-preserved {𝓁} : add_products-long-preserved-goal {𝓁}
+add_products-long-preserved known =
+  let own : List Float = known.args.own.old in
+  let both : List Float = known.args.both.old in
+  let first = known.args.first.now in
+  let means = known.args.means.now in
+  let row = known.args.row.now in
+  let aim : Float = known.args.aim in
+  let j : ℕ = known.long.j in
+  let inside : j < length own = grind_qf only (known.long-test.is, known.long.invariant.1) in
+  let sum : known.element-own.value ≡ item j own =
+    item_found own j (sym (fill_reads (added_own first means row own) known.long.own own j known.long.invariant.0 inside) ∙ known.element-own.is) in
+  let x : known.x.result ≡ specs.off first means row j =
+    known.x.is ∙ (λ k. sub binary64 (sub binary64 (item_found row j known.element-row.is k) (item_found first j known.element-first.is k)) (item_found means j known.element-means.is k)) in
+  (fill_next (added_own first means row own) known.long.own own j known.j.result _ known.long.invariant.0 inside
+     (known.fused-own-2.ensures.value ∙ (λ k. fused (x k) (x k) (sum k))) known.j.is,
+   known.long.invariant.1,
+   length-set known.long.both j known.fused-both-2.result ∙ known.long.invariant.2,
+   λ same.
+     let filled = known.long.invariant.3 same in
+     let there : j < length both = omega only (inside, same) in
+     let sum : known.element-both.value ≡ item j both =
+       item_found both j (sym (fill_reads (added_both first means aim row both) known.long.both both j filled there) ∙ known.element-both.is) in
+     fill_next (added_both first means aim row both) known.long.both both j known.j.result _ filled there
+       (known.fused-both-2.ensures.value ∙ (λ k. fused (x k) aim (sum k))) known.j.is)
+
+pub add_misses-short-preserved {𝓁} : add_misses-short-preserved-goal {𝓁}
+add_misses-short-preserved known =
+  let old : List Float = known.args.sums.old in
+  let one : ℕ → Float = added_miss known.args.first.now known.args.means.now known.args.slopes.now known.args.aim known.args.row.now old in
+  let j : ℕ = known.short.j in
+  let inside : j < length old = grind_qf only (known.short-test.is, known.short.invariant.1) in
+  let sum : known.element-sums.value ≡ item j old = item_found old j (sym (fill_reads one known.short.sums old j known.short.invariant.0 inside) ∙ known.element-sums.is) in
+  let miss : known.fused-miss.result ≡ specs.miss known.args.first.now known.args.means.now known.args.slopes.now known.args.aim known.args.row.now j =
+    known.fused-miss.ensures.value ∙ (λ k. fused (sub binary64 (known.new.ensures.value k) (known.item.ensures.value k))
+      (sub binary64 (sub binary64 (known.item-then-len-len.ensures.value k) (known.item-then-len-len-2.ensures.value k)) (known.item-then-len-len-3.ensures.value k)) known.args.aim) in
+  (fill_next one known.short.sums old j known.j.result _ known.short.invariant.0 inside (known.fused-sums.ensures.value ∙ (λ k. fused (miss k) (miss k) (sum k))) known.j.is,
+   known.short.invariant.1)
+
+pub add_misses-long-preserved {𝓁} : add_misses-long-preserved-goal {𝓁}
+add_misses-long-preserved known =
+  let old : List Float = known.args.sums.old in
+  let one : ℕ → Float = added_miss known.args.first.now known.args.means.now known.args.slopes.now known.args.aim known.args.row.now old in
+  let j : ℕ = known.long.j in
+  let inside : j < length old = grind_qf only (known.long-test.is, known.long.invariant.1) in
+  let sum : known.element-sums.value ≡ item j old = item_found old j (sym (fill_reads one known.long.sums old j known.long.invariant.0 inside) ∙ known.element-sums.is) in
+  let miss : known.fused-miss-2.result ≡ specs.miss known.args.first.now known.args.means.now known.args.slopes.now known.args.aim known.args.row.now j =
+    known.fused-miss-2.ensures.value ∙ (λ k. fused (sub binary64 (known.new-2.ensures.value k) (item_found known.args.slopes.now j known.element-slopes.is k))
+      (sub binary64 (sub binary64 (item_found known.args.row.now j known.element-row.is k) (item_found known.args.first.now j known.element-first.is k)) (item_found known.args.means.now j known.element-means.is k))
+      known.args.aim) in
+  (fill_next one known.long.sums old j known.j.result _ known.long.invariant.0 inside (known.fused-sums-2.ensures.value ∙ (λ k. fused (miss k) (miss k) (sum k))) known.j.is,
+   known.long.invariant.1)
+
+pub eight_together-loop-j-preserved {𝓁} : eight_together-loop-j-preserved-goal {𝓁}
+eight_together-loop-j-preserved known =
+  let sums = known.args.sums.now in
+  let j : ℕ = known.loop-j.j in
+  let at : (r : ℕ) (l : List Float) (x : Float) → l ≡ specs.line r sums → x ≡ item j l → x ≡ item j (specs.line r sums) = λ r l x is found. found ∙ ap (item j) is in
+  let a = at 0 _ _ known.line.ensures.value known.item.ensures.value in
+  let e = at 4 _ _ known.line-5.ensures.value known.item-2.ensures.value in
+  let c = at 2 _ _ known.line-3.ensures.value known.item-3.ensures.value in
+  let g = at 6 _ _ known.line-7.ensures.value known.item-4.ensures.value in
+  let b = at 1 _ _ known.line-2.ensures.value known.item-5.ensures.value in
+  let f = at 5 _ _ known.line-6.ensures.value known.item-6.ensures.value in
+  let d = at 3 _ _ known.line-4.ensures.value known.item-7.ensures.value in
+  let h = at 7 _ _ known.line-8.ensures.value known.item-8.ensures.value in
+  table_push (specs.together sums) known.loop-j.out known.borrow-push.new j known.j.result known.args.width _ known.loop-j-test.is known.j.is known.push.ensures.value
+    ((λ k. add binary64 (known.even.is k) (known.odd.is k))
+      ∙ (λ k. add binary64 (add binary64 (add binary64 (a k) (e k)) (add binary64 (c k) (g k))) (add binary64 (add binary64 (b k) (f k)) (add binary64 (d k) (h k)))))
+    known.loop-j.invariant
+
+pub strip_ratios-returns {𝓁} : strip_ratios-returns-goal {𝓁}
+strip_ratios-returns known same =
+  let it : Strip = known.args.strip in
+  let aims = known.args.aims.now in
+  let rows = known.args.rows.now in
+  let means : List Float = known.mean_rises-means.result in
+  let own : List Float = known.column_products-own.result.0 in
+  let both : List Float = known.column_products-own.result.1 in
+  let slopes : List Float = known.over_each-slopes.result in
+  let means_2 : known.deref.result.now ≡ means = grind_qf only (known.deref.ensures.value) in
+  let width : known.width-width.result ≡ specs.strip_width it = known.width-width.ensures.value in
+  sym (table_done (specs.ratio_at slopes both known.column_misses-misses.result known.free.result) known.loop-j.out known.loop-j.j known.width-width.result (omega only (known.loop-j-test.is)))
+    ∙ known.loop-j.invariant ∙ ap (table (specs.ratio_at slopes both known.column_misses-misses.result known.free.result)) width
+    ∙ ratios_are rows aims it means own both slopes known.column_misses-misses.result known.free.result
+        known.mean_rises-means.ensures.value
+        (known.column_products-own.ensures.own ∙ ap (λ m. table (λ j. dot (specs.offs rows it m j) (specs.offs rows it m j)) (specs.strip_width it)) means_2)
+        (known.column_products-own.ensures.both same ∙ ap (λ m. table (λ j. dot (specs.offs rows it m j) aims) (specs.strip_width it)) means_2)
+        (known.over_each-slopes.ensures.value ∙ (λ k. specs.over_each ((let e : known.deref-2.result.now ≡ both = grind_qf only (known.deref-2.ensures.value) in e) k)
+          ((let e : known.deref-3.result.now ≡ own = grind_qf only (known.deref-3.ensures.value) in e) k)))
+        (known.column_misses-misses.ensures.value same
+          ∙ (λ k. table (λ j. specs.square_length (specs.left_by aims
+                (specs.offs rows it ((let e : known.deref-4.result.now ≡ means = grind_qf only (known.deref-4.ensures.value) in e) k) j)
+                (item j ((let e : known.deref-5.result.now ≡ slopes = grind_qf only (known.deref-5.ensures.value) in e) k)))) (specs.strip_width it)))
+        (known.free.is ∙ (λ k. sub binary64 ((known.count.ensures.value ∙ ap count known.len.ensures.value) k) (known.new.ensures.value k)))
+
+known_end : (i whole blocks : ℕ) → i ≤ whole → whole ≤ i → whole ≡ blocks * 8 → i ≡ blocks * 8
+known_end i whole blocks low high is = omega only (low, high, is)
+
+pub column_products-eights-preserved {𝓁} : column_products-eights-preserved-goal {𝓁}
+column_products-eights-preserved known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let aims : List Float = known.args.aims.now in
+  let xs : ℕ → ℕ → Float = at_row rows it means in
+  let i : ℕ = known.eights.i in
+  let r : ℕ = known.r.result in
+  let owns : List (List Float) = known.eights.owns in
+  let boths : List (List Float) = known.eights.boths in
+  let so_far = known.eights.invariant in
+  let first : known.of.result.now ≡ specs.strip it (specs.line 0 rows) = known.of.ensures.value ∙ ap (specs.strip it) known.line.ensures.value in
+  let taken : known.deref.result.now ≡ known.element-rows.value = grind_qf only (known.deref.ensures.value) in
+  let row : known.of-2.result.now ≡ specs.strip it (specs.line i rows) = known.of-2.ensures.value ∙ ap (specs.strip it) (taken ∙ line_found rows i known.element-rows.is) in
+  let x : (j : ℕ) → specs.off known.of.result.now means known.of-2.result.now j ≡ xs j i = λ j k. specs.off (first k) means (row k) j in
+  let in_eight : r < 8 = omega only (known.r.is) in
+  let own_at : get_elem? owns r ≡ Some known.element-value.value = grind_qf only (known.deref_mut.ensures, known.element-value.is) in
+  let both_at : get_elem? boths r ≡ Some known.element-value-2.value = grind_qf only (known.deref_mut-3.ensures, known.element-value-2.is) in
+  let own_old : known.deref_mut-2.result.old ≡ specs.line r owns = grind_qf only (known.deref_mut-2.ensures) ∙ line_found owns r own_at in
+  let both_old : known.deref_mut-4.result.old ≡ specs.line r boths = grind_qf only (known.deref_mut-4.ensures) ∙ line_found boths r both_at in
+  let sizes : length known.deref_mut-4.result.old ≡ length known.deref_mut-2.result.old =
+    ap length both_old ∙ ap length (so_far.1.1 r in_eight) ∙ length-over _ 0 known.width.result ∙ sym (ap length own_old ∙ ap length (so_far.0.1 r in_eight) ∙ length-over _ 0 known.width.result) in
+  let own_new : known.borrow-deref_mut-2.new ≡ known.deref_mut-2.result.new = grind_qf only (known.deref_mut-2.ensures) in
+  let both_new : known.borrow-deref_mut-4.new ≡ known.deref_mut-4.result.new = grind_qf only (known.deref_mut-4.ensures) in
+  (laned_next xs xs (λ j. specs.off known.of.result.now means known.of-2.result.now j) (λ j. specs.off known.of.result.now means known.of-2.result.now j) known.width.result i known.i.result r
+     owns known.borrow-deref_mut.new known.borrow-deref_mut-2.new so_far.0 known.i.is known.r.is (grind_qf only (known.deref_mut.ensures, known.end-value, known.end-value-2))
+     (own_new ∙ known.add_products.ensures.own
+       ∙ ap (λ l. table (λ j. fused (specs.off known.of.result.now means known.of-2.result.now j) (specs.off known.of.result.now means known.of-2.result.now j) (item j l)) (length l)) own_old)
+     (λ j _. (x j, x j)),
+   laned_next xs (aim_at aims) (λ j. specs.off known.of.result.now means known.of-2.result.now j) (λ _. known.item.result) known.width.result i known.i.result r
+     boths known.borrow-deref_mut-3.new known.borrow-deref_mut-4.new so_far.1 known.i.is known.r.is (grind_qf only (known.deref_mut-3.ensures, known.end-value, known.end-value-2))
+     (both_new ∙ known.add_products.ensures.both sizes
+       ∙ ap (λ l. table (λ j. fused (specs.off known.of.result.now means known.of-2.result.now j) known.item.result (item j l)) (length l)) both_old)
+     (λ j _. (x j, known.item.ensures.value)),
+   omega only (known.i.is, known.eights-test.is))
+
+pub column_products-rest-init {𝓁} : column_products-rest-init-goal {𝓁}
+column_products-rest-init known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let xs : ℕ → ℕ → Float = at_row rows it known.args.means.now in
+  let i : ℕ = known.eights.i in
+  let blocks : ℕ = length rows / 8 in
+  let end : i ≡ blocks * 8 = known_end i known.whole.result blocks known.eights.invariant.2 (omega only (known.eights-test.is)) (known.whole.is ∙ ap (λ n. n / 8 * 8) known.len.ensures.value) in
+  let owns : known.deref-2.result.now ≡ known.eights.owns = grind_qf only (known.deref-2.ensures.value) in
+  let boths : known.deref-3.result.now ≡ known.eights.boths = grind_qf only (known.deref-3.ensures.value) in
+  let none : 0 ≡ i - blocks * 8 = omega only (end) in
+  (known.eight_together.ensures.value ∙ ap (λ l. table (specs.together l) known.width.result) owns
+     ∙ laned_done xs xs known.width.result i blocks known.eights.owns known.eights.invariant.0 end
+     ∙ ap (λ count. table (λ j. so_far (xs j) (xs j) blocks count) known.width.result) none,
+   known.eight_together-2.ensures.value ∙ ap (λ l. table (specs.together l) known.width.result) boths
+     ∙ laned_done xs (aim_at known.args.aims.now) known.width.result i blocks known.eights.boths known.eights.invariant.1 end
+     ∙ ap (λ count. table (λ j. so_far (xs j) (aim_at known.args.aims.now j) blocks count) known.width.result) none,
+   omega only (end), omega only (end))
+
+pub column_products-rest-preserved {𝓁} : column_products-rest-preserved-goal {𝓁}
+column_products-rest-preserved known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let xs : ℕ → ℕ → Float = at_row rows it means in
+  let i : ℕ = known.rest.i in
+  let blocks : ℕ = length rows / 8 in
+  let before = known.rest.invariant in
+  let first : known.of.result.now ≡ specs.strip it (specs.line 0 rows) = known.of.ensures.value ∙ ap (specs.strip it) known.line.ensures.value in
+  let taken : known.deref-4.result.now ≡ known.element-rows.value = grind_qf only (known.deref-4.ensures.value) in
+  let row : known.of-3.result.now ≡ specs.strip it (specs.line i rows) = known.of-3.ensures.value ∙ ap (specs.strip it) (taken ∙ line_found rows i known.element-rows.is) in
+  let x : (j : ℕ) → specs.off known.of.result.now means known.of-3.result.now j ≡ xs j i = λ j k. specs.off (first k) means (row k) j in
+  let own_old : known.deref_mut-5.result.old ≡ known.rest.own = grind_qf only (known.deref_mut-5.ensures) in
+  let both_old : known.deref_mut-6.result.old ≡ known.rest.both = grind_qf only (known.deref_mut-6.ensures) in
+  let sizes : length known.deref_mut-6.result.old ≡ length known.deref_mut-5.result.old =
+    ap length both_old ∙ ap length before.1 ∙ length-over _ 0 known.width.result ∙ sym (ap length own_old ∙ ap length before.0 ∙ length-over _ 0 known.width.result) in
+  let own_new : known.borrow-deref_mut-5.new ≡ known.deref_mut-5.result.new = grind_qf only (known.deref_mut-5.ensures) in
+  let both_new : known.borrow-deref_mut-6.new ≡ known.deref_mut-6.result.new = grind_qf only (known.deref_mut-6.ensures) in
+  (rest_next xs xs (λ j. specs.off known.of.result.now means known.of-3.result.now j) (λ j. specs.off known.of.result.now means known.of-3.result.now j) known.width.result blocks i known.i.result
+     known.rest.own known.borrow-deref_mut-5.new before.0 before.2 known.i.is
+     (own_new ∙ known.add_products-2.ensures.own
+       ∙ ap (λ l. table (λ j. fused (specs.off known.of.result.now means known.of-3.result.now j) (specs.off known.of.result.now means known.of-3.result.now j) (item j l)) (length l)) own_old)
+     (λ j _. (x j, x j)),
+   rest_next xs (aim_at known.args.aims.now) (λ j. specs.off known.of.result.now means known.of-3.result.now j) (λ _. known.item-2.result) known.width.result blocks i known.i.result
+     known.rest.both known.borrow-deref_mut-6.new before.1 before.2 known.i.is
+     (both_new ∙ known.add_products-2.ensures.both sizes
+       ∙ ap (λ l. table (λ j. fused (specs.off known.of.result.now means known.of-3.result.now j) known.item-2.result (item j l)) (length l)) both_old)
+     (λ j _. (x j, known.item-2.ensures.value)),
+   omega only (known.i.is, before.2), omega only (known.i.is, known.rest-test.is, known.len-2.ensures.value))
+
+pub column_products-returns-clause-own {𝓁} : column_products-returns-clause-own-goal {𝓁}
+column_products-returns-clause-own known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let xs : ℕ → ℕ → Float = at_row rows it means in
+  let columns : ℕ → List Float = specs.offs rows it means in
+  let size : (j : ℕ) → length (columns j) ≡ length rows = λ j. length-map rows (λ row. specs.off (specs.strip it (specs.line 0 rows)) means (specs.strip it row) j) in
+  rest_done xs xs columns columns known.width.result (length rows) known.rest.i known.rest.own known.rest.invariant.0
+      (omega only (known.rest.invariant.3, known.rest-test.is, known.len-2.ensures.value))
+      (λ j _. (offs_read rows it means j, offs_read rows it means j, size j, size j))
+    ∙ ap (table (λ j. dot (columns j) (columns j))) known.width.ensures.value
+
+pub column_products-returns-clause-both {𝓁} : column_products-returns-clause-both-goal {𝓁}
+column_products-returns-clause-both known same =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let xs : ℕ → ℕ → Float = at_row rows it means in
+  let columns : ℕ → List Float = specs.offs rows it means in
+  rest_done xs (aim_at known.args.aims.now) columns (λ _. known.args.aims.now) known.width.result (length rows) known.rest.i known.rest.both known.rest.invariant.1
+      (omega only (known.rest.invariant.3, known.rest-test.is, known.len-2.ensures.value))
+      (λ j _. (offs_read rows it means j, λ i _. refl, length-map rows (λ row. specs.off (specs.strip it (specs.line 0 rows)) means (specs.strip it row) j), sym same))
+    ∙ ap (table (λ j. dot (columns j) known.args.aims.now)) known.width.ensures.value
+
+pub column_misses-eights-preserved {𝓁} : column_misses-eights-preserved-goal {𝓁}
+column_misses-eights-preserved known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let slopes : List Float = known.args.slopes.now in
+  let aims : List Float = known.args.aims.now in
+  let xs : ℕ → ℕ → Float = miss_at rows it means slopes aims in
+  let i : ℕ = known.eights.i in
+  let r : ℕ = known.r.result in
+  let lines : List (List Float) = known.eights.lines in
+  let first : known.of.result.now ≡ specs.strip it (specs.line 0 rows) = known.of.ensures.value ∙ ap (specs.strip it) known.line.ensures.value in
+  let taken : known.deref.result.now ≡ known.element-rows.value = grind_qf only (known.deref.ensures.value) in
+  let row : known.of-2.result.now ≡ specs.strip it (specs.line i rows) = known.of-2.ensures.value ∙ ap (specs.strip it) (taken ∙ line_found rows i known.element-rows.is) in
+  let one : ℕ → Float = λ j. specs.miss known.of.result.now means slopes known.item.result known.of-2.result.now j in
+  let x : (j : ℕ) → one j ≡ xs j i = λ j k. specs.miss (first k) means slopes (known.item.ensures.value k) (row k) j in
+  let there : get_elem? lines r ≡ Some known.element-value.value = grind_qf only (known.deref_mut.ensures, known.element-value.is) in
+  let old : known.deref_mut-2.result.old ≡ specs.line r lines = grind_qf only (known.deref_mut-2.ensures) ∙ line_found lines r there in
+  let new : known.borrow-deref_mut-2.new ≡ known.deref_mut-2.result.new = grind_qf only (known.deref_mut-2.ensures) in
+  (laned_next xs xs one one known.width.result i known.i.result r lines known.borrow-deref_mut.new known.borrow-deref_mut-2.new known.eights.invariant.0 known.i.is known.r.is
+     (grind_qf only (known.deref_mut.ensures, known.end-value))
+     (new ∙ known.add_misses.ensures.value ∙ ap (λ l. table (λ j. fused (one j) (one j) (item j l)) (length l)) old)
+     (λ j _. (x j, x j)),
+   omega only (known.i.is, known.eights-test.is))
+
+pub column_misses-rest-init {𝓁} : column_misses-rest-init-goal {𝓁}
+column_misses-rest-init known =
+  let rows : List (List Float) = known.args.rows.now in
+  let xs : ℕ → ℕ → Float = miss_at rows known.args.strip known.args.means.now known.args.slopes.now known.args.aims.now in
+  let i : ℕ = known.eights.i in
+  let blocks : ℕ = length rows / 8 in
+  let end : i ≡ blocks * 8 = known_end i known.whole.result blocks known.eights.invariant.1 (omega only (known.eights-test.is)) (known.whole.is ∙ ap (λ n. n / 8 * 8) known.len.ensures.value) in
+  let lines : known.deref-2.result.now ≡ known.eights.lines = grind_qf only (known.deref-2.ensures.value) in
+  (known.eight_together-sums.ensures.value ∙ ap (λ l. table (specs.together l) known.width.result) lines
+     ∙ laned_done xs xs known.width.result i blocks known.eights.lines known.eights.invariant.0 end
+     ∙ ap (λ count. table (λ j. so_far (xs j) (xs j) blocks count) known.width.result) (let none : 0 ≡ i - blocks * 8 = omega only (end) in none),
+   omega only (end), omega only (end))
+
+pub column_misses-rest-preserved {𝓁} : column_misses-rest-preserved-goal {𝓁}
+column_misses-rest-preserved known =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let slopes : List Float = known.args.slopes.now in
+  let xs : ℕ → ℕ → Float = miss_at rows it means slopes known.args.aims.now in
+  let i : ℕ = known.rest.i in
+  let before = known.rest.invariant in
+  let first : known.of.result.now ≡ specs.strip it (specs.line 0 rows) = known.of.ensures.value ∙ ap (specs.strip it) known.line.ensures.value in
+  let taken : known.deref-3.result.now ≡ known.element-rows.value = grind_qf only (known.deref-3.ensures.value) in
+  let row : known.of-3.result.now ≡ specs.strip it (specs.line i rows) = known.of-3.ensures.value ∙ ap (specs.strip it) (taken ∙ line_found rows i known.element-rows.is) in
+  let one : ℕ → Float = λ j. specs.miss known.of.result.now means slopes known.item-2.result known.of-3.result.now j in
+  let x : (j : ℕ) → one j ≡ xs j i = λ j k. specs.miss (first k) means slopes (known.item-2.ensures.value k) (row k) j in
+  let old : known.deref_mut-3.result.old ≡ known.rest.sums = grind_qf only (known.deref_mut-3.ensures) in
+  let new : known.borrow-deref_mut-3.new ≡ known.deref_mut-3.result.new = grind_qf only (known.deref_mut-3.ensures) in
+  (rest_next xs xs one one known.width.result (length rows / 8) i known.i.result known.rest.sums known.borrow-deref_mut-3.new before.0 before.1 known.i.is
+     (new ∙ known.add_misses-2.ensures.value ∙ ap (λ l. table (λ j. fused (one j) (one j) (item j l)) (length l)) old)
+     (λ j _. (x j, x j)),
+   omega only (known.i.is, before.1), omega only (known.i.is, known.rest-test.is, known.len-2.ensures.value))
+
+pub column_misses-returns {𝓁} : column_misses-returns-goal {𝓁}
+column_misses-returns known same =
+  let it : Strip = known.args.strip in
+  let rows : List (List Float) = known.args.rows.now in
+  let means : List Float = known.args.means.now in
+  let slopes : List Float = known.args.slopes.now in
+  let aims : List Float = known.args.aims.now in
+  let xs : ℕ → ℕ → Float = miss_at rows it means slopes aims in
+  let left : ℕ → List Float = λ j. specs.left_by aims (specs.offs rows it means j) (item j slopes) in
+  let size : (j : ℕ) → length (left j) ≡ length rows =
+    λ j. length-over (λ i. fused (sub binary64 specs.zero (item j slopes)) (item i (specs.offs rows it means j)) (item i aims)) 0 (length aims) ∙ sym same in
+  rest_done xs xs left left known.width.result (length rows) known.rest.i known.rest.sums known.rest.invariant.0
+      (omega only (known.rest.invariant.2, known.rest-test.is, known.len-2.ensures.value))
+      (λ j _. (misses_read rows it means slopes aims j same, misses_read rows it means slopes aims j same, size j, size j))
+    ∙ ap (table (λ j. specs.square_length (left j))) known.width.ensures.value
+
+pub impl-Ranker-for-ByLines-scores-returns {𝓁} : impl-Ranker-for-ByLines-scores-returns-goal {𝓁}
+impl-Ranker-for-ByLines-scores-returns known =
+  let rows : List (List Float) = known.args.rows.now in
+  let targets : List Float = known.args.targets.now in
+  let width : ℕ = known.args.width in
+  let aims : known.deref.result.now ≡ specs.centered targets = grind_qf only (known.deref.ensures.value) ∙ known.centered.ensures.value in
+  let sizes : length rows ≡ length targets = grind_qf only (known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value) in
+  let same : length rows ≡ length known.deref.result.now =
+    sizes ∙ sym (ap length aims ∙ length-map (specs.near_first targets) (λ x. sub binary64 x (mean (specs.near_first targets))) ∙ length-map targets (λ x. sub binary64 x (item 0 targets))) in
+  let one : (aims : List Float) → ℕ → Float = λ aims j. specs.line_ratio aims (specs.centered (specs.column j rows)) in
+  let all : known.all_ratios.result ≡ table (λ j. specs.line_ratio (specs.centered targets) (specs.centered (specs.line j (columns rows width)))) width =
+    known.all_ratios.ensures.value same ∙ ap (over (one known.deref.result.now) 0) (let e : width - 0 ≡ width = omega in e) ∙ (λ k. table (one (aims k)) width)
+      ∙ table_same _ _ width (λ j inside. ap (λ col. specs.line_ratio (specs.centered targets) (specs.centered col)) (sym (column_line rows width j inside))) in
+  ap Some all ∙ ap (λ t. cond t (Some (table (λ j. specs.line_ratio (specs.centered targets) (specs.centered (specs.line j (columns rows width)))) width)) None) (let e : true ≡ eqb (length rows) (length targets) = grind only (sizes) in e)
+
+divided : (a b : ℕ) → a / b ≤ a
+divided a b = grind
+
+pub all_ratios-returns {𝓁} : all_ratios-returns-goal {𝓁}
+all_ratios-returns known same =
+  let it : Strip = known.args.strip in
+  let one : ℕ → Float = λ j. specs.line_ratio known.args.aims.now (specs.centered (specs.column j known.args.rows.now)) in
+  let part : ℕ = specs.strip_width it / known.args.threads in
+  let middle : known.middle.result ≡ it.from + part = known.middle.is ∙ ap (λ w. it.from + w / known.args.threads) known.width.ensures.value in
+  let one_part = known.join-first.ensures.value.0 in
+  let two_part = known.join-first.ensures.value.1 in
+  let one_is : known.join-first.result.0 ≡ over one it.from part =
+    one_part.lower.self-returns ∙ one_part.lower.strip_ratios.ensures same ∙ ap (over one it.from) (omega only (middle)) in
+  let two_is : known.join-first.result.1 ≡ over one (it.from + part) (specs.strip_width it - part) =
+    two_part.lower.self-returns ∙ two_part.lower.all_ratios.ensures same
+      ∙ (λ k. over one (middle k) ((let e : it.to - known.middle.result ≡ specs.strip_width it - part = omega only (middle) in e) k)) in
+  known.append.ensures.elements ∙ (λ k. one_is k ++ two_is k) ∙ over_append one it.from part (specs.strip_width it - part)
+    ∙ ap (over one it.from) (let within : part ≤ specs.strip_width it = divided (specs.strip_width it) known.args.threads in let e : part + (specs.strip_width it - part) ≡ specs.strip_width it = omega only (within) in e)
 
 pub class_sizes-loop-k-preserved {𝓁} : class_sizes-loop-k-preserved-goal {𝓁}
 class_sizes-loop-k-preserved known =

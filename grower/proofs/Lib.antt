@@ -12,21 +12,21 @@ from Rattle.grower.crate.needs use
     all_sums-returns-then-len-goal, impl-Job-for-Pairs-make-returns-goal, all_sums-twos-preserved-goal, two_sums-loop-sample-init-goal, two_sums-loop-sample-preserved-goal,
     two_sums-returns-clause-first-goal, two_sums-returns-clause-second-goal, raise-returns-goal, cells_of-loop-i-preserved-goal, cells_of-returns-goal,
     bin_sums-loop-sample-init-goal, bin_sums-loop-sample-preserved-goal, bin_sums-returns-goal, grow_one-returns-goal,
-    grow_one-returns-then-len-lt256-goal, grow_one-returns-then-is_pure-goal, grow_one-join-left-ends-goal, halves-returns-goal, grow_one-returns-then-not-worth-score-goal, one_cut-loop-bin-init-goal, one_cut-loop-bin-preserved-goal, one_cut-returns-goal, part-loop-sample-preserved-goal, part-returns-clause-low-goal, part-returns-clause-high-goal,
+    grow_one-returns-then-len-lt256-goal, grow_one-returns-then-is_pure-goal, grow_one-join-left-ends-goal, halves-returns-goal, grow_one-returns-then-not-own-score-goal, grow_one-returns-clause-gains-goal, grow_one-returns-then-not-own-score-clause-gains-goal, grow_one-returns-then-len-lt256-clause-gains-goal, one_cut-loop-bin-init-goal, one_cut-loop-bin-preserved-goal, one_cut-returns-goal, part-loop-sample-preserved-goal, part-returns-clause-low-goal, part-returns-clause-high-goal,
     take_all-loop-j-preserved-goal, take_away-loop-i-preserved-goal,
     add_up-loop-sample-preserved-goal, best_cut-loop-bin-init-goal, best_cut-loop-bin-preserved-goal, best_cut-returns-goal, best_split-loop-i-init-goal, known_split-in_bounds-sums-goal, known_split-loop-i-init-goal, known_split-loop-i-preserved-goal, known_split-returns-goal,
-    best_split-loop-i-preserved-goal, best_split-returns-goal, grow-returns-goal, grow-returns-then-not-worth-score-goal,
+    best_split-loop-i-preserved-goal, best_split-returns-goal, grow-returns-goal, grow-returns-then-not-own-score-goal, grow-returns-clause-gains-goal, grow-returns-then-not-own-score-clause-gains-goal,
     move_over-loop-c-preserved-goal, move_over-loop-d-preserved-goal, move_over-returns-clause-emptied-goal, totals-loop-sample-init-goal,
     bins_at-returns-goal, code_at-returns-goal, is_empty-loop-c-preserved-goal,
     is_empty-returns-then-pull-weight-goal, nones-loop-c-preserved-goal, room-loop-c-preserved-goal, room-returns-goal, squares-loop-c-preserved-goal, squares-returns-goal,
     totals-loop-sample-preserved-goal, totals-returns-goal, mask_over-returns-goal
 from Rattle.grower.crate.proofs.Scan use
-    drawn_within, empty_nothing, empty_same, grow_is, length_drawn, places_within, search_next, search_stop, split_is, sweep_move, sweep_skip, swept_as, with_same, without_same
+    drawn_within, empty_nothing, empty_same, gains_ended, gains_flat, gains_pure, gains_split, grow_is, length_drawn, places_within, search_next, search_stop, split_is, sweep_move, sweep_skip, swept_as, with_same, without_same
 from Rattle.grower.crate.proofs.Halves use heavy, light, one_move, one_skip, known_is_best, total_push, total_rest, without_high, without_low
 from Rattle.grower.crate.proofs.Sums use
     add_step, all_none, clear_is, code_is, get_or_at, get_or_past, get_or_replicate, get_or_set, get_or_table, get_or_unset, inside_of, list_table, sums_set, unseen_is
 use Rattle.grower.specs as specs
-from Rattle.grower.types use Cell, Cut, Sample
+from Rattle.grower.types use Cell, Cut, Gain, Sample
 from Rattle.tree.types use Leaf, Split, Tree
 from Rattle.algebra.specs use line
 from Rattle.math.specs use item
@@ -459,8 +459,8 @@ best_split-returns known clear =
 when_false : {A : Type 0} {t : _} {x y : A} → t ≡ false → cond t x y ≡ y
 when_false {x = x} {y = y} is = ap (λ t. cond t x y) is
 
-pub grow-returns-then-not-worth-score {𝓁} : grow-returns-then-not-worth-score-goal {𝓁}
-grow-returns-then-not-worth-score known clear =
+pub grow-returns-then-not-own-score {𝓁} : grow-returns-then-not-own-score-goal {𝓁}
+grow-returns-then-not-own-score known clear =
   let limits = known.args.limits.now in
   let codes : List (List ℕ) = known.args.codes.now in
   let samples : List Sample = known.args.samples.now in
@@ -469,13 +469,13 @@ grow-returns-then-not-worth-score known clear =
   let size : length all ≡ slots = length-over (λ slot. specs.total_from specs.NONE slot samples) 0 slots in
   let all_2 : known.deref-2.result.now ≡ all = grind_qf only (known.deref-2.ensures.value) ∙ known.totals-all.ensures.value in
   let all_3 : known.deref-3.result.now ≡ all = grind_qf only (known.deref-3.ensures.value) ∙ known.totals-all.ensures.value in
-  let all_4 : known.deref-then-not-worth-score.result.now ≡ all = grind_qf only (known.deref-then-not-worth-score.ensures.value) ∙ known.totals-all.ensures.value in
+  let all_4 : known.deref-then-not-own-score.result.now ≡ all = grind_qf only (known.deref-then-not-own-score.ensures.value) ∙ known.totals-all.ensures.value in
   let found = known.best_split-best.ensures.value (subst (λ n. specs.IsClear n known.args.room.old) (sym (ap length all_2 ∙ size)) clear) in
   let best_is : known.best_split-best.result ≡ specs.best_split limits codes samples all known.args.key =
     found.0 ∙ ap (λ a. specs.best_split limits codes samples a known.args.key) all_2 in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all known.args.key) ≡ false =
-    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
-  (known.leaf-then-not-worth-score.ensures.value ∙ ap (specs.leaf limits) all_4
+    sym (λ k. lt (add binary64 ((known.worth-own.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-own-score.is in
+  (known.leaf-then-not-own-score.ensures.value ∙ ap (specs.leaf limits) all_4
      ∙ sym (grow_is codes known.args.cuts.now slots limits known.args.depth known.args.key samples known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is)
        ∙ when_false test),
    subst (specs.IsClear slots) (sym known.end-room) (subst (λ n. specs.IsClear n known.borrow-best_split.new) (ap length all_2 ∙ size) found.1))
@@ -498,7 +498,7 @@ grow-returns known clear =
     found.0 ∙ ap (λ a. specs.best_split limits codes samples a key) all_2 in
   let cleared : specs.IsClear slots known.borrow-best_split.new = subst (λ n. specs.IsClear n known.borrow-best_split.new) (ap length all_2 ∙ size) found.1 in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all key) ≡ true =
-    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
+    sym (λ k. lt (add binary64 ((known.worth-own.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-own-score.is in
   let bins_is : known.bins_at-bins.result.now ≡ specs.bins_at best.feature codes = known.bins_at-bins.ensures.value ∙ ap (λ b. specs.bins_at b.feature codes) best_is in
   let low : known.deref-4.result.now ≡ specs.side (specs.bins_at best.feature codes) best.bin true samples =
     grind_qf only (known.deref-4.ensures.value) ∙ known.side-low.ensures.value ∙ (λ k. specs.side (bins_is k) (best_is k).bin true samples) in
@@ -519,6 +519,62 @@ grow-returns known clear =
            (specs.grow codes cuts slots limits (known.args.depth - 1) (specs.key_after key 2) (specs.side (specs.bins_at best.feature codes) best.bin false samples)))
          (specs.leaf limits all)) test),
    right.1)
+
+pub grow-returns-then-not-own-score-clause-gains {𝓁} : grow-returns-then-not-own-score-clause-gains-goal {𝓁}
+grow-returns-then-not-own-score-clause-gains known clear =
+  let limits = known.args.limits.now in
+  let codes : List (List ℕ) = known.args.codes.now in
+  let samples : List Sample = known.args.samples.now in
+  let slots : ℕ = known.args.slots in
+  let all : List Cell = specs.totals slots samples in
+  let size : length all ≡ slots = length-over (λ slot. specs.total_from specs.NONE slot samples) 0 slots in
+  let all_2 : known.deref-2.result.now ≡ all = grind_qf only (known.deref-2.ensures.value) ∙ known.totals-all.ensures.value in
+  let all_3 : known.deref-3.result.now ≡ all = grind_qf only (known.deref-3.ensures.value) ∙ known.totals-all.ensures.value in
+  let found = known.best_split-best.ensures.value (subst (λ n. specs.IsClear n known.args.room.old) (sym (ap length all_2 ∙ size)) clear) in
+  let best_is : known.best_split-best.result ≡ specs.best_split limits codes samples all known.args.key =
+    found.0 ∙ ap (λ a. specs.best_split limits codes samples a known.args.key) all_2 in
+  let test : specs.is_worth_it limits all (specs.best_split limits codes samples all known.args.key) ≡ false =
+    sym (λ k. lt (add binary64 ((known.worth-own.ensures.value ∙ ap (specs.worth limits) all_3) k) limits.gain) (best_is k).score) ∙ known.if-not-own-score.is in
+  known.end-gains ∙ sym (append-nil known.args.gains.old)
+    ∙ ap (λ l. known.args.gains.old ++ l)
+        (sym (gains_flat codes slots limits known.args.depth known.args.key samples known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is) test))
+
+pub grow-returns-clause-gains {𝓁} : grow-returns-clause-gains-goal {𝓁}
+grow-returns-clause-gains known clear =
+  let limits = known.args.limits.now in
+  let codes : List (List ℕ) = known.args.codes.now in
+  let samples : List Sample = known.args.samples.now in
+  let slots : ℕ = known.args.slots in
+  let key : ℕ = known.args.key in
+  let all : List Cell = specs.totals slots samples in
+  let size : length all ≡ slots = length-over (λ slot. specs.total_from specs.NONE slot samples) 0 slots in
+  let all_2 : known.deref-2.result.now ≡ all = grind_qf only (known.deref-2.ensures.value) ∙ known.totals-all.ensures.value in
+  let all_3 : known.deref-3.result.now ≡ all = grind_qf only (known.deref-3.ensures.value) ∙ known.totals-all.ensures.value in
+  let found = known.best_split-best.ensures.value (subst (λ n. specs.IsClear n known.args.room.old) (sym (ap length all_2 ∙ size)) clear) in
+  let best : Cut = known.best_split-best.result in
+  let best_is : best ≡ specs.best_split limits codes samples all key =
+    found.0 ∙ ap (λ a. specs.best_split limits codes samples a key) all_2 in
+  let cleared : specs.IsClear slots known.borrow-best_split.new = subst (λ n. specs.IsClear n known.borrow-best_split.new) (ap length all_2 ∙ size) found.1 in
+  let own_is : known.worth-own.result ≡ specs.worth limits all = known.worth-own.ensures.value ∙ ap (specs.worth limits) all_3 in
+  let test : specs.is_worth_it limits all best ≡ true =
+    sym (ap (λ own. lt (add binary64 own limits.gain) best.score) own_is) ∙ known.if-not-own-score.is in
+  let bins_is : known.bins_at-bins.result.now ≡ specs.bins_at best.feature codes = known.bins_at-bins.ensures.value in
+  let low : known.deref-4.result.now ≡ specs.side (specs.bins_at best.feature codes) best.bin true samples =
+    grind_qf only (known.deref-4.ensures.value) ∙ known.side-low.ensures.value ∙ ap (λ b. specs.side b best.bin true samples) bins_is in
+  let high : known.deref-5.result.now ≡ specs.side (specs.bins_at best.feature codes) best.bin false samples =
+    grind_qf only (known.deref-5.ensures.value) ∙ known.side-high.ensures.value ∙ ap (λ b. specs.side b best.bin false samples) bins_is in
+  let left = known.grow-left.ensures.value cleared in
+  let left_is : specs.gains codes slots limits (known.args.depth - 1) known.mix.result known.deref-4.result.now
+      ≡ specs.gains codes slots limits (known.args.depth - 1) (specs.key_after key 1) (specs.side (specs.bins_at best.feature codes) best.bin true samples) =
+    λ k. specs.gains codes slots limits (known.args.depth - 1) ((known.mix.ensures.value ∙ ap specs.mix known.wrapping_add.ensures.value) k) (low k) in
+  let right_is : specs.gains codes slots limits (known.args.depth - 1) known.mix-2.result known.deref-5.result.now
+      ≡ specs.gains codes slots limits (known.args.depth - 1) (specs.key_after key 2) (specs.side (specs.bins_at best.feature codes) best.bin false samples) =
+    λ k. specs.gains codes slots limits (known.args.depth - 1) ((known.mix-2.ensures.value ∙ ap specs.mix known.wrapping_add-2.ensures.value) k) (high k) in
+  known.grow-right.ensures.gains left.1
+    ∙ (λ k. (known.grow-left.ensures.gains cleared ∙ ap (λ l. l ++ specs.gains codes slots limits (known.args.depth - 1) known.mix.result known.deref-4.result.now) known.push.ensures.value) k
+        ++ specs.gains codes slots limits (known.args.depth - 1) known.mix-2.result known.deref-5.result.now)
+    ∙ gains_split codes slots limits known.args.depth key samples best known.worth-own.result known.args.gains.old _ _
+        known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is) best_is own_is test left_is right_is
 
 -- ---- The same for one slot
 
@@ -1083,8 +1139,8 @@ grow_one-returns-then-is_pure known all_is sums_is clear =
       ] in
   (known.leaf.ensures.value ∙ ap (λ a. specs.leaf limits [ a ]) all_is ∙ shown, subst (specs.IsClear 1) (sym known.end-room) clear)
 
-pub grow_one-returns-then-not-worth-score {𝓁} : grow_one-returns-then-not-worth-score-goal {𝓁}
-grow_one-returns-then-not-worth-score known all_is sums_is clear =
+pub grow_one-returns-then-not-own-score {𝓁} : grow_one-returns-then-not-own-score-goal {𝓁}
+grow_one-returns-then-not-own-score known all_is sums_is clear =
   let limits = known.args.limits.now in
   let codes : List (List ℕ) = known.args.codes.now in
   let samples : List Sample = known.args.samples.now in
@@ -1093,8 +1149,8 @@ grow_one-returns-then-not-worth-score known all_is sums_is clear =
   let best_is : known.known_split-best.result ≡ specs.best_split limits codes samples all key =
     known.known_split-best.ensures.value ∙ one_best limits codes samples known.args.all key known.deref.result.now all_is (grind_qf only (known.deref.ensures.value) ∙ sums_is) in
   let test : specs.is_worth_it limits all (specs.best_split limits codes samples all key) ≡ false =
-    sym (λ k. lt (add binary64 ((known.worth.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is) k) limits.gain) (best_is k).score) ∙ known.if-not-worth-score.is in
-  (known.leaf-then-not-worth-score.ensures.value ∙ ap (λ a. specs.leaf limits [ a ]) all_is
+    sym (λ k. lt (add binary64 ((known.worth-own.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is) k) limits.gain) (best_is k).score) ∙ known.if-not-own-score.is in
+  (known.leaf-then-not-own-score.ensures.value ∙ ap (λ a. specs.leaf limits [ a ]) all_is
      ∙ sym (grow_is codes known.args.cuts.now 1 limits known.args.depth key samples known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is) ∙ when_false test),
    subst (specs.IsClear 1) (sym known.end-room) clear)
 
@@ -1115,8 +1171,8 @@ grow_one-returns-then-len-lt256 known all_is sums_is clear =
   let samples : List Sample = known.args.samples.now in
   let key : ℕ = known.args.key in
   let best : Cut = known.known_split-best.result in
-  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth.result all_is
-      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth.ensures.value known.if-not-worth-score.is in
+  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth-own.result all_is
+      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth-own.ensures.value known.if-not-own-score.is in
   let cut_is : known.item-cut.result ≡ item best.bin (line best.feature cuts) = known.item-cut.ensures.value ∙ ap (item best.bin) known.line.ensures.value in
   let low : known.part-low.result.0 ≡ specs.side (specs.bins_at best.feature codes) best.bin true samples =
     known.part-low.ensures.low ∙ ap (λ b. specs.side b best.bin true samples) known.bins_at.ensures.value in
@@ -1135,6 +1191,105 @@ grow_one-returns-then-len-lt256 known all_is sums_is clear =
      (known.new-then-len-lt256.ensures.value ∙ right.0 ∙ (λ k. specs.grow codes cuts 1 limits (known.args.depth - 1) (high_key k) (high_now k))),
    right.1)
 
+pub grow_one-returns-then-not-own-score-clause-gains {𝓁} : grow_one-returns-then-not-own-score-clause-gains-goal {𝓁}
+grow_one-returns-then-not-own-score-clause-gains known all_is sums_is clear =
+  let limits = known.args.limits.now in
+  let codes : List (List ℕ) = known.args.codes.now in
+  let samples : List Sample = known.args.samples.now in
+  let key : ℕ = known.args.key in
+  let all : List Cell = specs.totals 1 samples in
+  let best_is : known.known_split-best.result ≡ specs.best_split limits codes samples all key =
+    known.known_split-best.ensures.value ∙ one_best limits codes samples known.args.all key known.deref.result.now all_is (grind_qf only (known.deref.ensures.value) ∙ sums_is) in
+  let test : specs.is_worth_it limits all (specs.best_split limits codes samples all key) ≡ false =
+    sym (λ k. lt (add binary64 ((known.worth-own.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is) k) limits.gain) (best_is k).score) ∙ known.if-not-own-score.is in
+  known.end-gains ∙ sym (append-nil known.args.gains.old)
+    ∙ ap (λ l. known.args.gains.old ++ l) (sym (gains_flat codes 1 limits known.args.depth key samples known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is) test))
+
+pub grow_one-returns-then-len-lt256-clause-gains {𝓁} : grow_one-returns-then-len-lt256-clause-gains-goal {𝓁}
+grow_one-returns-then-len-lt256-clause-gains known all_is sums_is clear =
+  let limits = known.args.limits.now in
+  let codes : List (List ℕ) = known.args.codes.now in
+  let samples : List Sample = known.args.samples.now in
+  let key : ℕ = known.args.key in
+  let best : Cut = known.known_split-best.result in
+  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth-own.result all_is
+      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth-own.ensures.value known.if-not-own-score.is in
+  let low : known.deref-then-len-lt256.result.now ≡ specs.side (specs.bins_at best.feature codes) best.bin true samples =
+    grind_qf only (known.deref-then-len-lt256.ensures.value) ∙ known.part-low.ensures.low ∙ ap (λ b. specs.side b best.bin true samples) known.bins_at.ensures.value in
+  let high : known.deref-then-len-lt256-2.result.now ≡ specs.side (specs.bins_at best.feature codes) best.bin false samples =
+    grind_qf only (known.deref-then-len-lt256-2.ensures.value) ∙ known.part-low.ensures.high ∙ ap (λ b. specs.side b best.bin false samples) known.bins_at.ensures.value in
+  let low_key : known.mix-low_key.result ≡ specs.key_after key 1 = known.mix-low_key.ensures.value ∙ ap specs.mix known.wrapping_add.ensures.value in
+  let high_key : known.mix-high_key.result ≡ specs.key_after key 2 = known.mix-high_key.ensures.value ∙ ap specs.mix known.wrapping_add-2.ensures.value in
+  let left = known.grow-left.ensures.value clear in
+  known.grow-right.ensures.gains left.1
+    ∙ (λ k. (known.grow-left.ensures.gains clear
+          ∙ ap (λ l. l ++ specs.gains codes 1 limits (known.args.depth - 1) known.mix-low_key.result known.deref-then-len-lt256.result.now) known.push.ensures.value) k
+        ++ specs.gains codes 1 limits (known.args.depth - 1) known.mix-high_key.result known.deref-then-len-lt256-2.result.now)
+    ∙ gains_split codes 1 limits known.args.depth key samples best known.worth-own.result known.args.gains.old _ _
+        known.if-depth-eq0.is (sym known.is_pure.ensures.value ∙ known.if-is_pure.is) node.0 (known.worth-own.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is) node.1
+        (λ k. specs.gains codes 1 limits (known.args.depth - 1) (low_key k) (low k)) (λ k. specs.gains codes 1 limits (known.args.depth - 1) (high_key k) (high k))
+
+pub grow_one-returns-clause-gains {𝓁} : grow_one-returns-clause-gains-goal {𝓁}
+grow_one-returns-clause-gains known all_is sums_is clear =
+  let limits = known.args.limits.now in
+  let codes : List (List ℕ) = known.args.codes.now in
+  let cuts : List (List Float) = known.args.cuts.now in
+  let samples : List Sample = known.args.samples.now in
+  let key : ℕ = known.args.key in
+  let best : Cut = known.known_split-best.result in
+  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth-own.result all_is
+      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth-own.ensures.value known.if-not-own-score.is in
+  let low_side : List Sample = specs.side (specs.bins_at best.feature codes) best.bin true samples in
+  let high_side : List Sample = specs.side (specs.bins_at best.feature codes) best.bin false samples in
+  let low : known.part-low.result.0 ≡ low_side = known.part-low.ensures.low ∙ ap (λ b. specs.side b best.bin true samples) known.bins_at.ensures.value in
+  let high : known.part-low.result.1 ≡ high_side = known.part-low.ensures.high ∙ ap (λ b. specs.side b best.bin false samples) known.bins_at.ensures.value in
+  let low_key : known.mix-low_key.result ≡ specs.key_after key 1 = known.mix-low_key.ensures.value ∙ ap specs.mix known.wrapping_add.ensures.value in
+  let high_key : known.mix-high_key.result ≡ specs.key_after key 2 = known.mix-high_key.ensures.value ∙ ap specs.mix known.wrapping_add-2.ensures.value in
+  let mixed : specs.is_pure limits samples ≡ false = sym known.is_pure.ensures.value ∙ known.if-is_pure.is in
+  let below : known.below.result ≡ known.args.depth - 1 = known.below.is in
+  let low_2 : known.deref-2.result.now ≡ low_side = grind_qf only (known.deref-2.ensures.value) ∙ low in
+  let high_2 : known.deref-3.result.now ≡ high_side = grind_qf only (known.deref-3.ensures.value) ∙ high in
+  let both = known.halves-low_sums.ensures.value (specs.bins_at best.feature codes) best.bin samples low_2 high_2 sums_is in
+  let low_sums : known.halves-low_sums.result.0 ≡ specs.all_sums codes low_side = both.0 ∙ ap (specs.all_sums codes) low_2 in
+  let high_sums : known.halves-low_sums.result.1 ≡ specs.all_sums codes high_side = both.1 ∙ ap (specs.all_sums codes) high_2 in
+  let low_all : known.part-low.result.2 ≡ specs.total_from specs.NONE 0 low_side = known.part-low.ensures.sum ∙ ap (specs.total_from specs.NONE 0) low in
+  let high_all : known.minus-high_all.result ≡ specs.total_from specs.NONE 0 high_side =
+    known.minus-high_all.ensures.value ∙ (λ k. specs.minus (all_is k) (low_all k)) ∙ total_rest (specs.bins_at best.feature codes) best.bin samples in
+  let own_is : known.worth-own.result ≡ specs.worth limits (specs.totals 1 samples) = known.worth-own.ensures.value ∙ ap (λ a. specs.worth limits [ a ]) all_is in
+  let low_gains : List Gain = specs.gains codes 1 limits (known.args.depth - 1) (specs.key_after key 1) low_side in
+  let high_gains : List Gain = specs.gains codes 1 limits (known.args.depth - 1) (specs.key_after key 2) high_side in
+  let to_low : (xs : List Sample) → xs ≡ low_side → specs.gains codes 1 limits known.below.result known.mix-low_key.result xs ≡ low_gains =
+    λ xs is k. specs.gains codes 1 limits (below k) (low_key k) (is k) in
+  let to_high : (xs : List Sample) → xs ≡ high_side → specs.gains codes 1 limits known.below.result known.mix-high_key.result xs ≡ high_gains =
+    λ xs is k. specs.gains codes 1 limits (below k) (high_key k) (is k) in
+  let all_gains : known.args.gains.new ≡ (known.borrow-push.new ++ low_gains) ++ high_gains =
+    elim known.after-if-threads.branch [
+        inl way ↦
+          let one = way.join-left.ensures.value.0 in
+          let two = way.join-left.ensures.value.1 in
+          let a : one.lower.deref.result.now ≡ low_side = grind_qf only (one.lower.deref.ensures) ∙ low in
+          let b : two.lower.deref.result.now ≡ high_side = grind_qf only (two.lower.deref.ensures) ∙ high in
+          let low_is : way.join-left.result.0.1 ≡ low_gains =
+            ap (λ v. v.1) one.lower.self-returns
+              ∙ one.lower.grow_one-tree.ensures.gains (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) one.lower.room.ensures
+              ∙ ap (λ l. l ++ specs.gains codes 1 limits known.below.result known.mix-low_key.result one.lower.deref.result.now) one.lower.new-own.ensures ∙ to_low _ a in
+          let high_is : way.join-left.result.1.1 ≡ high_gains =
+            ap (λ v. v.1) two.lower.self-returns
+              ∙ two.lower.grow_one-tree.ensures.gains (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) two.lower.room.ensures
+              ∙ ap (λ l. l ++ specs.gains codes 1 limits known.below.result known.mix-high_key.result two.lower.deref.result.now) two.lower.new-own.ensures ∙ to_high _ b in
+          way.append-then-len.ensures.elements ∙ (λ k. (way.append.ensures.elements ∙ ap (λ l. known.borrow-push.new ++ l) low_is) k ++ high_is k)
+      | inr way ↦
+          let a : way.deref-else-threads.result.now ≡ low_side = grind_qf only (way.deref-else-threads.ensures) ∙ low in
+          let b : way.deref-else-threads-2.result.now ≡ high_side = grind_qf only (way.deref-else-threads-2.ensures) ∙ high in
+          let one = way.grow_one-left.ensures.value (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) clear in
+          way.grow_one-right.ensures.gains (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) one.1
+            ∙ (λ k. (way.grow_one-left.ensures.gains (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) clear
+                ∙ ap (λ l. known.borrow-push.new ++ l) (to_low _ a)) k ++ to_high _ b k)
+      ] in
+  all_gains ∙ (λ k. (known.push.ensures.value k ++ low_gains) ++ high_gains)
+    ∙ gains_split codes 1 limits known.args.depth key samples best known.worth-own.result known.args.gains.old low_gains high_gains
+        known.if-depth-eq0.is mixed node.0 own_is node.1 refl refl
+
 pub grow_one-join-left-ends {𝓁} : grow_one-join-left-ends-goal {𝓁}
 grow_one-join-left-ends known permitted limit fits =
   let enough : 2 + known.args.threads < known.this-call.lock_limit = permitted known.if-threads.is in
@@ -1150,8 +1305,8 @@ grow_one-returns known all_is sums_is clear =
   let samples : List Sample = known.args.samples.now in
   let key : ℕ = known.args.key in
   let best : Cut = known.known_split-best.result in
-  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth.result all_is
-      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth.ensures.value known.if-not-worth-score.is in
+  let node = one_node limits codes samples known.args.all key known.deref.result.now best known.worth-own.result all_is
+      (grind_qf only (known.deref.ensures.value) ∙ sums_is) known.known_split-best.ensures.value known.worth-own.ensures.value known.if-not-own-score.is in
   let cut_is : known.item-cut.result ≡ item best.bin (line best.feature cuts) = known.item-cut.ensures.value ∙ ap (item best.bin) known.line.ensures.value in
   let low_side : List Sample = specs.side (specs.bins_at best.feature codes) best.bin true samples in
   let high_side : List Sample = specs.side (specs.bins_at best.feature codes) best.bin false samples in
@@ -1186,10 +1341,10 @@ grow_one-returns known all_is sums_is clear =
           let two = way.join-left.ensures.value.1 in
           let a : one.lower.deref.result.now ≡ low_side = grind_qf only (one.lower.deref.ensures) ∙ low in
           let b : two.lower.deref.result.now ≡ high_side = grind_qf only (two.lower.deref.ensures) ∙ high in
-          (way.value-field-0-is ∙ one.lower.self-returns
-             ∙ (one.lower.grow_one.ensures (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) one.lower.room.ensures).0 ∙ to_low _ a,
-           way.value-field-1-is ∙ two.lower.self-returns
-             ∙ (two.lower.grow_one.ensures (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) two.lower.room.ensures).0 ∙ to_high _ b,
+          (way.value-field-0-is ∙ ap (λ v. v.0) one.lower.self-returns
+             ∙ (one.lower.grow_one-tree.ensures.value (low_all ∙ ap (specs.total_from specs.NONE 0) (sym a)) (low_sums ∙ ap (specs.all_sums codes) (sym a)) one.lower.room.ensures).0 ∙ to_low _ a,
+           way.value-field-1-is ∙ ap (λ v. v.0) two.lower.self-returns
+             ∙ (two.lower.grow_one-tree.ensures.value (high_all ∙ ap (specs.total_from specs.NONE 0) (sym b)) (high_sums ∙ ap (specs.all_sums codes) (sym b)) two.lower.room.ensures).0 ∙ to_high _ b,
            subst (specs.IsClear 1) (sym way.end-room) clear)
       | inr way ↦
           let a : way.deref-else-threads.result.now ≡ low_side = grind_qf only (way.deref-else-threads.ensures) ∙ low in

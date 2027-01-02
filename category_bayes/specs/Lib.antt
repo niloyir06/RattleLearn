@@ -1,0 +1,156 @@
+-- Naive Bayes for answers of yes or no and for categories.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.algebra.specs use add_to, columns, line, zeros
+from Rattle.baselines.specs use is_usable
+from Rattle.bayes.specs use gathered, with_row
+from Rattle.category_bayes.types use BernoulliNB, CategoricalNB, CategoryHeights
+from Rattle.discriminant.specs use grouped
+from Rattle.fixed.specs use whole
+from Rattle.isotonic.specs use totals
+from Rattle.linear.specs use constant, lines
+from Rattle.linear.types use Linear
+from Rattle.math.specs use argmax, chosen, item, ln, sum, zero
+pub from Rattle.math.specs use one
+from Rattle.math.specs.Tables use table
+from Rattle.model.types use Piped
+from Rattle.preparing.specs use cut_at
+from Rattle.preparing.types use Threshold
+from Rattle.estimators.types use Softmaxed
+from Rattle.softmax.specs use softmax
+pub from Rattle.weighing.specs use usable
+from Rattle.word_bayes.specs use class_totals, log_shares, more
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub is_enough : Float → Bool
+is_enough alpha = le (fin false 7737125245533627 (negsuc 85)) alpha && lt alpha (inf false)
+
+abbrev pub start : Bool → (all total : Float) → Float
+start even all total = cond (even && lt zero total) zero (sub binary64 (ln total) all)
+
+abbrev pub starts : Bool → (totals : List Float) → List Float
+starts even totals = map (start even (ln (sum totals))) totals
+
+-- ---- Yes or no
+
+abbrev pub two : Float
+two = fin false 1 (pos 1)
+
+abbrev pub yes_gain : (alpha total those : Float) → Float
+yes_gain alpha total those = sub binary64 (ln (add binary64 those alpha)) (ln (add binary64 (sub binary64 total those) alpha))
+
+abbrev pub no_height : (alpha total those : Float) → Float
+no_height alpha total those =
+  sub binary64 (ln (add binary64 (sub binary64 total those) alpha)) (ln (add binary64 total (mul binary64 two alpha)))
+
+abbrev pub class_line : (alpha : Float) → (sums : List Float) → (total start : Float) → Linear
+class_line alpha sums total start = record {
+  weights = map (yes_gain alpha total) sums;
+  intercept = add binary64 start (sum (map (no_height alpha total) sums));
+}
+
+abbrev pub lines_from : (alpha : Float) → (totals starts : List Float) → (class : ℕ) → (sums : List (List Float)) → List Linear
+lines_from alpha totals starts class [] = []
+lines_from alpha totals starts class (those ∷ sums) =
+  class_line alpha those (item class totals) (item class starts) ∷ lines_from alpha totals starts (class + 1) sums
+
+abbrev pub class_lines : (alpha : Float) → (sums : List (List Float)) → (totals starts : List Float) → List Linear
+class_lines alpha sums totals starts = lines_from alpha totals starts 0 sums
+
+abbrev pub yes_sums : List (List Float) → List ℕ → (weights : List Float) → (classes width : ℕ) → List (List Float)
+yes_sums rows labels weights classes width = gathered (with_row weights) 0 (lines classes width) labels rows
+
+abbrev pub yes_lines : BernoulliNB → List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → List Linear
+yes_lines it rows labels weights width =
+  class_lines it.alpha (yes_sums (map (cut_at it.limit) rows) labels weights it.classes width) (class_totals labels weights it.classes)
+    (starts it.even (class_totals labels weights it.classes))
+
+abbrev pub fit_yes : BernoulliNB → List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → Option (Piped Threshold Softmaxed)
+fit_yes it rows labels weights width =
+  cond (is_usable (length rows) labels it.classes && is_enough it.alpha)
+    (some (record {
+      transform = record { limit = it.limit };
+      model = record { highest = record { lines = yes_lines it rows labels weights width; threads = it.threads } };
+    }))
+    none
+
+-- ---- Categories
+
+abbrev pub category : Float → ℕ
+category x = cond (le zero x && lt x (fin false 1 (pos 20))) (whole x one) 1048576
+
+abbrev pub grown_size : (size code : ℕ) → ℕ
+grown_size size code = cond (ltb code size) size (cond (ltb code 1048576) (code + 1) 1048577)
+
+abbrev pub size_of : (least : ℕ) → (codes : List ℕ) → ℕ
+size_of least [] = least
+size_of least (code ∷ codes) = size_of (grown_size least code) codes
+
+abbrev pub categories_at : (j : ℕ) → (cols : List (List Float)) → List ℕ
+categories_at j cols = map category (line j cols)
+
+abbrev pub size_of_all : (least : ℕ) → (codes : List (List ℕ)) → ℕ
+size_of_all least [] = least
+size_of_all least (those ∷ codes) = size_of_all (size_of least those) codes
+
+abbrev pub logs_of : (codes : List ℕ) → (weights : List Float) → (size : ℕ) → (alpha : Float) → List Float
+logs_of codes weights size alpha = log_shares (map (more alpha) (totals codes weights size))
+
+abbrev pub logs_from : (weights : List (List Float)) → (size : ℕ) → (alpha : Float) → (class : ℕ) → (codes : List (List ℕ)) → List (List Float)
+logs_from weights size alpha class [] = []
+logs_from weights size alpha class (those ∷ codes) =
+  logs_of those (line class weights) size alpha ∷ logs_from weights size alpha (class + 1) codes
+
+abbrev pub category_logs : (codes : List (List ℕ)) → (weights : List (List Float)) → (size : ℕ) → (alpha : Float) → List (List Float)
+category_logs codes weights size alpha = logs_from weights size alpha 0 codes
+
+abbrev pub table_by : (codes : List (List ℕ)) → (weights : List (List Float)) → (size : ℕ) → (alpha : Float) → List (List Float)
+table_by codes weights size alpha = cond (ltb 1048576 size) [] (columns (category_logs codes weights size alpha) size)
+
+abbrev pub table_of : (groups : List (List (List Float))) → (weights : List (List Float)) → (alpha : Float) → (least j : ℕ) → List (List Float)
+table_of groups weights alpha least j =
+  table_by (map (categories_at j) groups) weights (size_of_all least (map (categories_at j) groups)) alpha
+
+abbrev pub are_full : List (List (List Float)) → Bool
+are_full [] = true
+are_full (table ∷ tables) = cond (ltb 0 (length table)) (are_full tables) false
+
+abbrev pub turned_group : (width : ℕ) → (group : List (List Float)) → List (List Float)
+turned_group width group = columns group width
+
+abbrev pub grouped_weights : List ℕ → (weights : List Float) → (classes : ℕ) → List (List Float)
+grouped_weights labels weights classes = table (λ class. chosen class labels weights) classes
+
+abbrev pub tables_of : CategoricalNB → List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → List (List (List Float))
+tables_of it rows labels weights width =
+  table (table_of (map (turned_group width) (grouped rows labels it.classes)) (grouped_weights labels weights it.classes) it.alpha it.least) width
+
+abbrev pub if_full : CategoricalNB → List (List (List Float)) → (starts : List Float) → Option CategoryHeights
+if_full it tables starts = cond (are_full tables) (some (record { tables = tables; starts = starts; threads = it.threads })) none
+
+abbrev pub fit_categories : CategoricalNB → List (List Float) → List ℕ → (weights : List Float) → (width : ℕ) → Option CategoryHeights
+fit_categories it rows labels weights width =
+  cond (is_usable (length rows) labels it.classes && is_enough it.alpha)
+    (if_full it (tables_of it rows labels weights width) (starts it.even (class_totals labels weights it.classes)))
+    none
+
+abbrev pub heights_from : (j : ℕ) → (sums : List Float) → List (List (List Float)) → (row : List Float) → List Float
+heights_from j sums [] row = sums
+heights_from j sums (table ∷ tables) row = heights_from (j + 1) (add_to sums (line (category (item j row)) table)) tables row
+
+abbrev pub heights_at : CategoryHeights → (row : List Float) → List Float
+heights_at it row = heights_from 0 it.starts it.tables row
+
+abbrev pub highest : CategoryHeights → (row : List Float) → ℕ
+highest it row = argmax (heights_at it row)
+
+abbrev pub chances : CategoryHeights → (row : List Float) → List Float
+chances it row = softmax (heights_at it row)

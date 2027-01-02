@@ -1,0 +1,29 @@
+-- All weights of a network as one list of numbers.
+
+from Prim.Native.Nat use suc, zero as none, ℕ
+from Rattle.passes.types use Layer
+from RattleIeee.Float use Float
+from native.List use drop, take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+abbrev pub joined_lines : List (List Float) → List Float
+joined_lines [] = []
+joined_lines (line ∷ lines) = line ++ joined_lines lines
+
+abbrev pub packed : List Layer → List Float
+packed [] = []
+packed (layer ∷ layers) = (joined_lines layer.weights ++ layer.bases) ++ packed layers
+
+abbrev pub lines : (xs : List Float) (width count : ℕ) → List (List Float)
+lines xs width none = []
+lines xs width (suc count) = take width xs ∷ lines (drop width xs) width count
+
+abbrev pub after_lines : (xs : List Float) (width count : ℕ) → List Float
+after_lines xs width none = xs
+after_lines xs width (suc count) = after_lines (drop width xs) width count
+
+abbrev pub unpacked : (xs : List Float) (width : ℕ) (sizes : List ℕ) → List Layer
+unpacked xs width [] = []
+unpacked xs width (size ∷ sizes) =
+  let bases = after_lines xs width size in
+  record { weights = lines xs width size; bases = take size bases; } ∷ unpacked (drop size bases) size sizes

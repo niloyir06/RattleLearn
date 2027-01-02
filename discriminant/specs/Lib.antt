@@ -1,0 +1,318 @@
+-- Classes as normal distributions, each around its own center.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌, ◌%◌
+pub from Rattle.algebra.specs use line
+from Rattle.algebra.specs use add_scaled, columns, product, scale_all, times, zeros
+from Rattle.batches.specs use plus_lines
+from Rattle.discriminant.types use Apart, Common, DiscriminantDirections, LinearDiscriminantAnalysis, QuadraticDiscriminantAnalysis
+from Rattle.estimators.types use Highest, Softmaxed
+pub from Rattle.linear.specs use lines
+from Rattle.linear.specs use grown, means
+from Rattle.linear.types use Linear
+pub from Rattle.math.specs use item
+from Rattle.math.specs use count, dot, ln, maximum, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.mixtures.types use Full, Mixture, Part
+from Rattle.reduction.specs use greatest, minus_one, turned, unit, upright
+pub from Rattle.reduction.specs use projected, square_of
+from Rattle.reduction.types use Turning
+from Rattle.triangles.specs use inverse, is_near, log_size, lower
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Option use none as nothing
+
+-- ---- Classes
+
+abbrev pub are_labels : (classes : ℕ) → List ℕ → Bool
+are_labels classes [] = true
+are_labels classes (label ∷ labels) = cond (leb classes label) false (are_labels classes labels)
+
+abbrev pub members : (class : ℕ) → (rows : List (List Float)) → List ℕ → List (List Float)
+members class [] _ = []
+members class (_ ∷ _) [] = []
+members class (row ∷ rows) (label ∷ labels) = cond (eqb label class) (row ∷ members class rows labels) (members class rows labels)
+
+abbrev pub members_of : (rows : List (List Float)) → List ℕ → (class : ℕ) → List (List Float)
+members_of rows labels class = members class rows labels
+
+abbrev pub grouped : (rows : List (List Float)) → List ℕ → (classes : ℕ) → List (List (List Float))
+grouped rows labels classes = table (members_of rows labels) classes
+
+abbrev pub is_empty : List (List Float) → Bool
+is_empty rows = eqb (length rows) 0
+
+abbrev pub counted : (sofar : ℕ) → List (List Float) → ℕ
+counted sofar group = cond (is_empty group) sofar ((sofar + 1) % 18446744073709551616)
+
+abbrev pub present_from : (sofar : ℕ) → List (List (List Float)) → ℕ
+present_from sofar [] = sofar
+present_from sofar (group ∷ groups) = present_from (counted sofar group) groups
+
+abbrev pub present : List (List (List Float)) → ℕ
+present groups = present_from 0 groups
+
+abbrev pub middle : (centers : List Float) → (width : ℕ) → List (List Float) → List Float
+middle centers width group = cond (is_empty group) centers (means group width)
+
+abbrev pub within_from : (width : ℕ) → (sums : List (List Float)) → List (List (List Float)) → List (List Float)
+within_from width sums [] = sums
+within_from width sums (group ∷ groups) = within_from width (plus_lines sums (square_of group width)) groups
+
+abbrev pub within : (width : ℕ) → List (List (List Float)) → List (List Float)
+within width groups = within_from width (lines width width) groups
+
+-- ---- Covariances
+
+abbrev pub diagonal_item : List (List Float) → ℕ → Float
+diagonal_item square i = item i (line i square)
+
+abbrev pub trace : List (List Float) → ℕ → Float
+trace square width = sum (table (diagonal_item square) width)
+
+abbrev pub drawn_item : (row : List Float) → (keep more : Float) → (i j : ℕ) → Float
+drawn_item row keep more i j = cond (eqb i j) (add binary64 (mul binary64 keep (item j row)) more) (mul binary64 keep (item j row))
+
+abbrev pub drawn_line : (row : List Float) → (width : ℕ) → (keep more : Float) → ℕ → List Float
+drawn_line row width keep more i = table (drawn_item row keep more i) width
+
+abbrev pub drawn_row : List (List Float) → (width : ℕ) → (keep more : Float) → ℕ → List Float
+drawn_row square width keep more i = drawn_line (line i square) width keep more i
+
+abbrev pub drawn : List (List Float) → (width : ℕ) → (keep more : Float) → List (List Float)
+drawn square width keep more = table (drawn_row square width keep more) width
+
+abbrev pub covariance : List (List Float) → (width : ℕ) → (size shrinkage : Float) → List (List Float)
+covariance square width size shrinkage =
+  drawn square width (div binary64 (sub binary64 one shrinkage) size)
+    (mul binary64 shrinkage (div binary64 (div binary64 (trace square width) size) (count width)))
+
+-- 2^-52.
+abbrev pub epsilon : Float
+epsilon = fin false 1 (negsuc 51)
+
+abbrev pub noise : (center size : Float) → Float
+noise center size = mul binary64 (mul binary64 size epsilon) center
+
+abbrev pub scale : (variance center size : Float) → Float
+scale variance center size = cond (le variance (mul binary64 (noise center size) (noise center size))) one (sqrt binary64 variance)
+
+abbrev pub scale_at : List (List Float) → (centers : List Float) → (size : Float) → ℕ → Float
+scale_at square centers size j = scale (diagonal_item square j) (item j centers) size
+
+abbrev pub scales : List (List Float) → (centers : List Float) → (size : Float) → List Float
+scales square centers size = table (scale_at square centers size) (length square)
+
+abbrev pub scaled_item : (row scales : List Float) → (own : Float) → ℕ → Float
+scaled_item row scales own j = div binary64 (item j row) (mul binary64 own (item j scales))
+
+abbrev pub scaled_line : (row scales : List Float) → (own : Float) → List Float
+scaled_line row scales own = table (scaled_item row scales own) (length scales)
+
+abbrev pub scaled_row : List (List Float) → (scales : List Float) → ℕ → List Float
+scaled_row square scales i = scaled_line (line i square) scales (item i scales)
+
+abbrev pub scaled : List (List Float) → (scales : List Float) → List (List Float)
+scaled square scales = table (scaled_row square scales) (length scales)
+
+-- ---- Directions
+
+abbrev pub widest : List Float → Float
+widest row = sqrt binary64 (dot row row)
+
+-- The float nearest to 10^-10.
+abbrev pub slack : Float
+slack = fin false 7737125245533627 (negsuc 85)
+
+abbrev pub is_direction : List (List Float) → Turning → (size : ℕ) → (most : Float) → ℕ → Bool
+is_direction square at size most i =
+  is_near (product square (line i at.turns)) (grown (item i at.lengths) (line i at.turns)) most
+    && is_near (product at.turns (line i at.turns)) (line i (unit size)) slack
+
+abbrev pub are_directions : List (List Float) → Turning → (size : ℕ) → (most : Float) → (i left : ℕ) → Bool
+are_directions square at size most i none = true
+are_directions square at size most i (suc left) = cond (is_direction square at size most i) (are_directions square at size most (i + 1) left) false
+
+abbrev pub is_turning : List (List Float) → Turning → (size : ℕ) → Bool
+is_turning square at size = are_directions square at size (mul binary64 slack (maximum (map widest square))) 0 size
+
+abbrev pub surely_turned : List (List Float) → (size : ℕ) → Option Turning
+surely_turned square size = cond (is_turning square (turned square size) size) (some (turned square size)) nothing
+
+abbrev pub whitening_item : (along scales : List Float) → (length : Float) → ℕ → Float
+whitening_item along scales long j = div binary64 (item j along) (mul binary64 (item j scales) (sqrt binary64 long))
+
+abbrev pub whitening_line : (along scales : List Float) → (length : Float) → List Float
+whitening_line along scales long = table (whitening_item along scales long) (length scales)
+
+abbrev pub whitening_from : Turning → (scales : List Float) → (least : Float) → (i left : ℕ) → List (List Float)
+whitening_from at scales least i none = []
+whitening_from at scales least i (suc left) =
+  cond (lt least (item i at.lengths)) (whitening_line (line i at.turns) scales (item i at.lengths) ∷ whitening_from at scales least (i + 1) left)
+    (whitening_from at scales least (i + 1) left)
+
+abbrev pub share : (size : Float) → List (List Float) → Float
+share size group = div binary64 (count (length group)) size
+
+abbrev pub place : (whitening : List (List Float)) → (centers middle : List Float) → List Float
+place whitening centers middle = product whitening (add_scaled middle minus_one centers)
+
+abbrev pub common_of : (centers shares : List Float) → (whitening middles : List (List Float)) → Option Common
+common_of centers shares whitening middles = cond (is_empty whitening) nothing
+  (some (record { centers = centers; shares = shares; whitening = whitening; places = map (place whitening centers) middles }))
+
+abbrev pub common_at : (centers shares scales : List Float) → (middles : List (List Float)) → (least : Float) → Option Turning → Option Common
+common_at centers shares scales middles least nothing = nothing
+common_at centers shares scales middles least (some at) =
+  common_of centers shares (whitening_from at scales least 0 (length at.lengths)) middles
+
+abbrev pub common_by : (centers shares scales : List Float) → (middles square : List (List Float)) → (width : ℕ) → (least : Float) → Option Common
+common_by centers shares scales middles square width least =
+  common_at centers shares scales middles least (surely_turned (scaled square scales) width)
+
+abbrev pub common_from : (centers : List Float) → (groups : List (List (List Float))) → (size : Float) → (square : List (List Float)) → (width : ℕ) → (least : Float) → Option Common
+common_from centers groups size square width least =
+  common_by centers (map (share size) groups) (scales square centers size) (map (middle centers width) groups) square width least
+
+abbrev pub common_for : (rows : List (List Float)) → (groups : List (List (List Float))) → (width : ℕ) → (shrinkage tolerance : Float) → Option Common
+common_for rows groups width shrinkage tolerance =
+  common_from (means rows width) groups (count (length rows)) (covariance (within width groups) width (count (length rows)) shrinkage) width
+    (mul binary64 tolerance tolerance)
+
+-- ---- Lines
+
+abbrev pub blend : (lines : List (List Float)) → (width : ℕ) → (factors : List Float) → List Float
+blend lines width factors = scale_all (zeros width) factors lines
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub class_line : Common → (width : ℕ) → (share : Float) → (place : List Float) → Linear
+class_line common width share place = record {
+  weights = blend common.whitening width place;
+  intercept = sub binary64 (sub binary64 (ln share) (mul binary64 half (dot place place))) (dot (blend common.whitening width place) common.centers);
+}
+
+abbrev pub class_line_at : Common → (width : ℕ) → ℕ → Linear
+class_line_at common width k = class_line common width (item k common.shares) (line k common.places)
+
+abbrev pub class_lines : Common → (width : ℕ) → List Linear
+class_lines common width = table (class_line_at common width) (length common.places)
+
+abbrev pub is_usable : (rows : List (List Float)) → List ℕ → (classes : ℕ) → Bool
+is_usable rows labels classes = eqb (length rows) (length labels) && are_labels classes labels
+
+abbrev pub classifier_of : LinearDiscriminantAnalysis → (width : ℕ) → Option Common → Option Softmaxed
+classifier_of it width nothing = nothing
+classifier_of it width (some common) = some (record { highest = record { lines = class_lines common width; threads = it.threads } })
+
+abbrev pub classifier : LinearDiscriminantAnalysis → (rows : List (List Float)) → List ℕ → (width : ℕ) → Option Softmaxed
+classifier it rows labels width = cond (is_usable rows labels it.classes)
+  (classifier_of it width (common_for rows (grouped rows labels it.classes) width it.shrinkage it.tolerance)) nothing
+
+-- ---- Fewer columns
+
+abbrev pub spread_line : (cols : List (List Float)) → (shares col : List Float) → List Float
+spread_line cols shares col = product cols (times shares col)
+
+abbrev pub direction : Common → (width : ℕ) → (along : List Float) → Linear
+direction common width along = record {
+  weights = upright (blend common.whitening width along);
+  intercept = sub binary64 zero (dot (upright (blend common.whitening width along)) common.centers);
+}
+
+abbrev pub direction_at : Common → Turning → (width : ℕ) → ℕ → Linear
+direction_at common at width place = direction common width (line place at.turns)
+
+abbrev pub above : (lengths : List Float) → (least : Float) → List ℕ → List ℕ
+above lengths least [] = []
+above lengths least (place ∷ places) = cond (lt least (item place lengths)) (place ∷ above lengths least places) (above lengths least places)
+
+abbrev pub length_part : (lengths : List Float) → ℕ → Float
+length_part lengths place = div binary64 (item place lengths) (sum lengths)
+
+abbrev pub lesser : ℕ → ℕ → ℕ
+lesser a b = cond (ltb a b) a b
+
+abbrev pub apart_at : Common → Turning → (width threads : ℕ) → (places : List ℕ) → Apart
+apart_at common at width threads places =
+  record { lines = map (direction_at common at width) places; parts = map (length_part at.lengths) places; threads = threads }
+
+abbrev pub apart_of : Common → (most : ℕ) → (tolerance : Float) → (width threads : ℕ) → Option Turning → Option Apart
+apart_of common most tolerance width threads nothing = nothing
+apart_of common most tolerance width threads (some at) =
+  some (apart_at common at width threads (above at.lengths (mul binary64 (mul binary64 tolerance tolerance) (maximum at.lengths)) (greatest most at.lengths)))
+
+abbrev pub spread : (cols : List (List Float)) → (shares : List Float) → List (List Float)
+spread cols shares = map (spread_line cols shares) cols
+
+abbrev pub apart : Common → (most : ℕ) → (tolerance : Float) → (width threads : ℕ) → Option Apart
+apart common most tolerance width threads = apart_of common most tolerance width threads
+  (surely_turned (spread (columns common.places (length common.whitening)) common.shares) (length common.whitening))
+
+abbrev pub fit_of : DiscriminantDirections → (width present : ℕ) → Option Common → Option Apart
+fit_of it width here nothing = nothing
+fit_of it width here (some common) = apart common (lesser it.count (here - 1)) it.tolerance width it.threads
+
+abbrev pub fit : DiscriminantDirections → (rows : List (List Float)) → List ℕ → (width : ℕ) → Option Apart
+fit it rows labels width = cond (is_usable rows labels it.classes)
+  (fit_of it width (present (grouped rows labels it.classes)) (common_for rows (grouped rows labels it.classes) width it.shrinkage it.tolerance)) nothing
+
+-- What was learned, and what it makes of the same rows.
+abbrev pub fitted : (rows : List (List Float)) → Option Apart → Option (Apart × List (List Float))
+fitted rows nothing = nothing
+fitted rows (some model) = some (model, map (projected model.lines) rows)
+
+-- ---- A covariance for each class
+
+abbrev pub no_part : (centers : List Float) → Part
+no_part centers = record { share = zero; center = centers; covariance = []; whitening = []; height = inf true }
+
+abbrev pub height : (share : Float) → (width : ℕ) → (log_size : Float) → Float
+height share width logs =
+  sub binary64 (ln share) (add binary64 (mul binary64 half (mul binary64 (count width) (fin false 2069265617858477 (negsuc 49)))) logs)
+
+abbrev pub part_with : (share : Float) → (center : List Float) → (width : ℕ) → (covariance : List (List Float)) → Option (List (List Float)) → Option Part
+part_with share center width covariance nothing = nothing
+part_with share center width covariance (some down) = some (record {
+  share = share; center = center; covariance = covariance; whitening = inverse down; height = height share width (log_size down);
+})
+
+abbrev pub part_if : (tight : Option (List (List Float))) → Option Part → Option Part
+part_if nothing part = nothing
+part_if (some _) part = part
+
+abbrev pub part_from : QuadraticDiscriminantAnalysis → (share : Float) → (center : List Float) → (width : ℕ) → (covariance : List (List Float)) → Option Part
+part_from it share center width covariance =
+  part_if (lower (sub binary64 zero it.tolerance) covariance) (part_with share center width covariance (lower (sub binary64 zero zero) covariance))
+
+abbrev pub own_covariance : QuadraticDiscriminantAnalysis → (width : ℕ) → (group : List (List Float)) → List (List Float)
+own_covariance it width group =
+  drawn (square_of group width) width (div binary64 (sub binary64 one it.shrinkage) (count (length group))) it.shrinkage
+
+abbrev pub part : QuadraticDiscriminantAnalysis → (centers : List Float) → (width : ℕ) → (size : Float) → (group : List (List Float)) → Option Part
+part it centers width size group = cond (is_empty group) (some (no_part centers))
+  (part_from it (share size group) (means group width) width (own_covariance it width group))
+
+abbrev pub parts_next : (out : List Part) → Option Part → (rest : List Part → Option (List Part)) → Option (List Part)
+parts_next out nothing rest = nothing
+parts_next out (some part) rest = rest (out ++ [ part ])
+
+abbrev pub parts_from : QuadraticDiscriminantAnalysis → (centers : List Float) → (width : ℕ) → (size : Float) → (out : List Part) → (groups : List (List (List Float))) → Option (List Part)
+parts_from it centers width size out [] = some out
+parts_from it centers width size out (group ∷ groups) =
+  parts_next out (part it centers width size group) (λ more. parts_from it centers width size more groups)
+
+abbrev pub mixture_of : QuadraticDiscriminantAnalysis → (width : ℕ) → Option (List Part) → Option Mixture
+mixture_of it width nothing = nothing
+mixture_of it width (some parts) = some (record { parts = parts; shape = Full; width = width; measure = zero; threads = it.threads })
+
+abbrev pub quadratic : QuadraticDiscriminantAnalysis → (rows : List (List Float)) → List ℕ → (width : ℕ) → Option Mixture
+quadratic it rows labels width = cond (not (is_usable rows labels it.classes) || is_empty rows)
+  nothing (mixture_of it width (parts_from it (means rows width) width (count (length rows)) [] (grouped rows labels it.classes)))

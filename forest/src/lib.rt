@@ -14,7 +14,7 @@ use algebra::{add_to, quotients, zeros};
 use binning::{Binned, bin_all, parted};
 use fixed::{scale_for, whole};
 use flat::{Flat, ends, first, flatten, values_at};
-use grower::{Limits, Sample, mask_over};
+use grower::{Gain, Limits, Sample, mask_over};
 use math::{F, argmax, count, item, maximum, minimum, weighed_mean};
 use parallel::{Job, Rowwise};
 use random::{Random, mix};
@@ -82,6 +82,51 @@ pub fn copies(x: u64, size: usize) -> Vec<u64>
     out
 }
 
+/// How often a tree with this key draws each of `size` rows, if as many are drawn. `heavies` says how often each comes, as
+/// `draw_weights` does. If it is empty, all rows come equally often.
+pub fn counts_by(heavies: &[u64], size: usize, key: u64) -> Vec<u64>
+    ensures { result ≡ specs.counts_by heavies.now size key }
+{
+    let seed = (key % 4294967296) as u32;
+    if heavies.len() == 0 { drawn_counts(size, seed) } else { heavy_draws::counts(heavies, size, seed) }
+}
+
+/// What the rows weigh for the draws of trees with `bootstrap`. This is empty if all rows weigh the same, or if nothing is drawn.
+///
+/// A row that weighs twice as much is drawn twice as often, and then counts as often as it was drawn, whatever it weighs. This is
+/// what scikit-learn does from 1.9 on.
+pub fn draw_weights(bootstrap: bool, weights: &[F]) -> Vec<u64>
+    ensures { result ≡ specs.draw_weights bootstrap weights.now }
+{
+    if !bootstrap {
+        return Vec::new();
+    }
+    let heavies = wholes(weights, unit_of(weights));
+    if heavy_draws::alike(&heavies) { Vec::new() } else { heavies }
+}
+
+/// The multiples of a unit that are nearest to some numbers.
+fn wholes(xs: &[F], scale: F) -> Vec<u64>
+    ensures { result ≡ map (λ x. specs.whole x scale) xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    for &x in xs {
+        out.push(whole(x, scale));
+    }
+    out
+}
+
+/// What the rows weigh once they are drawn: 1 each if the draws have gone by the weights, and else the weights.
+pub fn kept_weights(heavies: &[u64], weights: &[F]) -> Vec<F>
+    ensures { result ≡ specs.kept_weights heavies.now weights.now }
+{
+    let mut out = Vec::with_capacity(weights.len());
+    for &weight in weights {
+        out.push(if heavies.len() == 0 { weight } else { F::new(1.0) });
+    }
+    out
+}
+
 /// The samples for a tree: each row that was drawn and has a weight. `one` is added to each weight, to count the samples.
 pub fn sampled(marks: &[Mark], counts: &[u64], one: u64) -> Vec<Sample>
     ensures { result ≡ specs.sampled 0 marks.now counts.now one }
@@ -115,23 +160,84 @@ struct Growing<'a> {
     slots: usize,
     limits: Limits,
     marks: &'a [Mark],
+    /// How often each row is drawn, by `draw_weights`.
+    heavies: &'a [u64],
     plan: Plan,
+}
+
+impl Growing<'_> {
+    /// The samples of a tree with this key.
+    fn samples(&self, key: u64) -> Vec<Sample>
+        ensures { result ≡ specs.samples_for self.now.marks.now self.now.heavies.now self.now.plan self.now.limits key }
+    {
+        let size = self.marks.len();
+        let counts = if self.plan.bootstrap { counts_by(self.heavies, size, key) } else { copies(1, size) };
+        sampled(self.marks, &counts, if self.limits.mask == 0 { 0 } else { 1 })
+    }
 }
 
 impl Job for Growing<'_> {
     type Out = Flat;
 
-    ghost made = { λ it i. specs.flat_tree it.codes.now it.cuts.now it.slots it.limits it.marks.now it.plan i };
+    ghost made = { λ it i. specs.flat_tree it.codes.now it.cuts.now it.slots it.limits it.marks.now it.heavies.now it.plan i };
 
     #[partial]
     fn make(&self, i: usize) -> Flat {
         let plan = self.plan;
         let key = tree_key(plan.seed, i);
-        let size = self.marks.len();
-        let counts = if plan.bootstrap { drawn_counts(size, (key % 4294967296) as u32) } else { copies(1, size) };
-        let samples = sampled(self.marks, &counts, if self.limits.mask == 0 { 0 } else { 1 });
-        flatten(&grower::tree(self.codes, self.cuts, self.slots, &self.limits, plan.depth, key, &samples, 1), self.slots)
+        flatten(&grower::tree(self.codes, self.cuts, self.slots, &self.limits, plan.depth, key, &self.samples(key), 1), self.slots)
     }
+}
+
+/// Adds what each cut gains to the sum of its feature. One past the width counts nowhere.
+pub fn feature_gains(gains: &[Gain], width: usize) -> Vec<F>
+    ensures { result ≡ specs.gain_sums (specs.zeros width) gains.now }
+{
+    let mut sums = zeros(width);
+    for gain in gains {
+        if gain.feature < sums.len() {
+            sums[gain.feature] = sums[gain.feature] + gain.worth;
+        }
+    }
+    sums
+}
+
+/// The same work, but each tree comes with what the cuts at each feature gain.
+#[derive(Drop)]
+struct Gaining<'a> {
+    growing: &'a Growing<'a>,
+    width: usize,
+}
+
+impl Job for Gaining<'_> {
+    type Out = (Flat, Vec<F>);
+
+    ghost made = {
+        λ it i. let by = it.growing.now in
+          (specs.flat_tree by.codes.now by.cuts.now by.slots by.limits by.marks.now by.heavies.now by.plan i,
+           specs.tree_gains by.codes.now by.slots by.limits by.marks.now by.heavies.now by.plan it.width i)
+    };
+
+    #[partial]
+    fn make(&self, i: usize) -> (Flat, Vec<F>) {
+        let by = self.growing;
+        let key = tree_key(by.plan.seed, i);
+        let (tree, gains) = grower::tree_and_gains(by.codes, by.cuts, by.slots, &by.limits, by.plan.depth, key, &by.samples(key), 1);
+        (flatten(&tree, by.slots), feature_gains(&gains, self.width))
+    }
+}
+
+/// Takes trees and what they gain apart.
+pub fn unzipped(pairs: Vec<(Flat, Vec<F>)>) -> (Vec<Flat>, Vec<Vec<F>>)
+    ensures firsts { result.0 ≡ map (λ pair. pair.0) pairs }
+    ensures seconds { result.1 ≡ map (λ pair. pair.1) pairs }
+{
+    let (mut firsts, mut seconds) = (Vec::with_capacity(pairs.len()), Vec::with_capacity(pairs.len()));
+    for (first, second) in pairs {
+        firsts.push(first);
+        seconds.push(second);
+    }
+    (firsts, seconds)
 }
 
 /// What counts the samples in the lowest digits of the sums of their weights. Without a mask, nothing is counted. A side
@@ -149,12 +255,11 @@ fn heavy(weight: F, part: F, span: u64) -> u64
     whole(weight, part).wrapping_mul(span)
 }
 
-/// Grows the trees for some marks. If there is a mask, their weights have to leave room for it.
-fn grow(rows: &[Vec<F>], marks: &[Mark], width: usize, slots: usize, mask: u64, rate: F, plan: Plan, threads: usize) -> Vec<Flat>
-    ensures { result ≡ specs.grown rows.now marks.now width slots mask rate plan }
-    total_if { 2 < this-call.lock_limit }
+/// How the trees grow.
+fn limits_for(mask: u64, rate: F, plan: Plan) -> Limits
+    ensures { result ≡ specs.limits_of plan mask rate }
 {
-    let limits = Limits {
+    Limits {
         least: 1,
         rows: if mask == 0 { 0 } else { plan.least },
         mask,
@@ -163,9 +268,49 @@ fn grow(rows: &[Vec<F>], marks: &[Mark], width: usize, slots: usize, mask: u64, 
         ridge: F::new(0.0),
         gain: F::new(f64::NEG_INFINITY),
         rate,
-    };
+    }
+}
+
+/// Grows the trees for some marks. If there is a mask, their weights have to leave room for it.
+fn grow(
+    rows: &[Vec<F>],
+    marks: &[Mark],
+    heavies: &[u64],
+    width: usize,
+    slots: usize,
+    mask: u64,
+    rate: F,
+    plan: Plan,
+    threads: usize,
+) -> Vec<Flat>
+    ensures { result ≡ specs.grown rows.now marks.now heavies.now width slots mask rate plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limits = limits_for(mask, rate, plan);
     let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
-    parallel::run(&Growing { codes: &codes, cuts: &cuts, slots, limits, marks, plan }, plan.trees, threads)
+    parallel::run(&Growing { codes: &codes, cuts: &cuts, slots, limits, marks, heavies, plan }, plan.trees, threads)
+}
+
+/// The same trees, and what the cuts of each gain by feature.
+fn grow_and_gain(
+    rows: &[Vec<F>],
+    marks: &[Mark],
+    heavies: &[u64],
+    width: usize,
+    slots: usize,
+    mask: u64,
+    rate: F,
+    plan: Plan,
+    threads: usize,
+) -> (Vec<Flat>, Vec<Vec<F>>)
+    ensures trees { result.0 ≡ specs.grown rows.now marks.now heavies.now width slots mask rate plan }
+    ensures gains { result.1 ≡ specs.gained rows.now marks.now heavies.now width slots mask rate plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limits = limits_for(mask, rate, plan);
+    let (cuts, codes) = parted(bin_all(rows, width, plan.bins, threads));
+    let growing = Growing { codes: &codes, cuts: &cuts, slots, limits, marks, heavies, plan };
+    unzipped(parallel::run(&Gaining { growing: &growing, width }, plan.trees, threads))
 }
 
 /// The unit of which some numbers are multiples, so that no sum of them overflows.
@@ -206,7 +351,8 @@ pub fn number_marks(pulls: &[F], weights: &[F], scale: F, unit: F, mask: u64) ->
     marks
 }
 
-/// Learns to tell classes apart. Each cut is the best by the Gini index. `weights` says how much each row counts.
+/// Learns to tell classes apart. Each cut is the best by the Gini index. `weights` says how much each row counts. With
+/// `bootstrap` it says how often each is drawn, as `draw_weights` says.
 pub fn fit_classes(
     rows: &[Vec<F>],
     labels: &[usize],
@@ -220,9 +366,32 @@ pub fn fit_classes(
     total_if { 2 < this-call.lock_limit }
 {
     let mask = mask_for(plan.least, labels.len());
-    let marks = class_marks(labels, weights, mask);
-    let trees = grow(rows, &marks, width, classes, mask, F::new(1.0), plan, threads);
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let marks = class_marks(labels, &kept_weights(&heavies, weights), mask);
+    let trees = grow(rows, &marks, &heavies, width, classes, mask, F::new(1.0), plan, threads);
     Forest { base: F::new(0.0), slots: classes, trees }
+}
+
+/// The forest of `fit_classes`, and for each tree what the cuts at each feature gain: by how much the sum of the squares of what
+/// the classes weigh in a node, over the weight of the node, is less than that of its sides. This costs next to nothing more.
+pub fn fit_classes_and_gains(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    classes: usize,
+    plan: Plan,
+    threads: usize,
+) -> (Forest, Vec<Vec<F>>)
+    ensures forest { result.0 ≡ specs.fit_classes rows.now labels.now weights.now width classes plan }
+    ensures gains { result.1 ≡ specs.class_gains rows.now labels.now weights.now width classes plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mask = mask_for(plan.least, labels.len());
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let marks = class_marks(labels, &kept_weights(&heavies, weights), mask);
+    let (trees, gains) = grow_and_gain(rows, &marks, &heavies, width, classes, mask, F::new(1.0), plan, threads);
+    (Forest { base: F::new(0.0), slots: classes, trees }, gains)
 }
 
 /// The one of the least and the greatest number that is farther from 0.
@@ -246,19 +415,48 @@ pub fn pulls(targets: &[F], weights: &[F], base: F) -> Vec<F>
     out
 }
 
-/// Learns numbers. Each cut is the best by the squared error. `weights` says how much each row counts.
+/// Learns numbers. Each cut is the best by the squared error. `weights` says how much each row counts, or how
+/// often it is drawn.
 pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, plan: Plan, threads: usize) -> Forest
     ensures { result ≡ specs.fit_numbers rows.now targets.now weights.now width plan }
     total_if { 2 < this-call.lock_limit }
 {
-    let base = weighed_mean(weights, targets);
-    let pulls = pulls(targets, weights, base);
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let kept = kept_weights(&heavies, weights);
+    let base = weighed_mean(&kept, targets);
+    let pulls = pulls(targets, &kept, base);
     let scale = unit_of(&pulls);
-    let unit = unit_of(weights);
+    let unit = unit_of(&kept);
     let mask = mask_for(plan.least, targets.len());
-    let marks = number_marks(&pulls, weights, scale, unit, mask);
-    let trees = grow(rows, &marks, width, 1, mask, unit / scale, plan, threads);
+    let marks = number_marks(&pulls, &kept, scale, unit, mask);
+    let trees = grow(rows, &marks, &heavies, width, 1, mask, unit / scale, plan, threads);
     Forest { base, slots: 1, trees }
+}
+
+/// The forest of `fit_numbers`, and for each tree what the cuts at each feature gain. That is by how much the squared error falls, in
+/// a unit that is the same for all trees.
+pub fn fit_numbers_and_gains(
+    rows: &[Vec<F>],
+    targets: &[F],
+    weights: &[F],
+    width: usize,
+    plan: Plan,
+    threads: usize,
+) -> (Forest, Vec<Vec<F>>)
+    ensures forest { result.0 ≡ specs.fit_numbers rows.now targets.now weights.now width plan }
+    ensures gains { result.1 ≡ specs.number_gains rows.now targets.now weights.now width plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let kept = kept_weights(&heavies, weights);
+    let base = weighed_mean(&kept, targets);
+    let pulls = pulls(targets, &kept, base);
+    let scale = unit_of(&pulls);
+    let unit = unit_of(&kept);
+    let mask = mask_for(plan.least, targets.len());
+    let marks = number_marks(&pulls, &kept, scale, unit, mask);
+    let (trees, gains) = grow_and_gain(rows, &marks, &heavies, width, 1, mask, unit / scale, plan, threads);
+    (Forest { base, slots: 1, trees }, gains)
 }
 
 /// Adds to the sum of each row what a tree with one slot answers.

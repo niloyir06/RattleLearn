@@ -1,17 +1,26 @@
 -- Which words stand for which values, and the bytes of a file.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.baselines.types use AlwaysClass, AlwaysNumber
 from Rattle.bayes.types use Gaussian
+from Rattle.bends.types use Activation
+from Rattle.networks.types use ClassNetwork, Network, NumberNetwork
+from Rattle.passes.types use Layer, Output
 from Rattle.boosting.types use Boosted, ManyBoosted
 from Rattle.calibration.types use Corrected, Fitted, SigmoidCurve
+from Rattle.category_bayes.types use CategoryHeights
+from Rattle.centroids.types use ClassCenters
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.core.specs.Numbers.F64 use forget_nan_bits, from_bits
+from Rattle.discriminant.types use Apart
 from Rattle.estimators.types use
     BoostedClasses, BoostedNumbers, Booster, Centers, ClassForest, Grown, Highest, KNeighborsClassifier, KNeighborsRegressor,
     Likeliest, Many, Means, NumberForest, NumberTree, Regression, Rescaled, Side, Softmaxed, Standardized, Two, Votes
 from Rattle.flat.types use Flat, Node
 from Rattle.forest.types use Forest
+from Rattle.kernel_regression.types use FittedProcess, KernelSum
 use Rattle.kernels.types as of_kernels
+from Rattle.ridge_search.types use BestRidge
 from Rattle.isotonic.types use Curve, Level
 from Rattle.linear.types use Linear
 from Rattle.gaps.types use Sided
@@ -359,3 +368,71 @@ abbrev pub IsSpotProjection : List ℕ → SpotProjection → Type 0
 IsSpotProjection words value =
   Both (Listed IsLinear) (Pair (Listed IsFloat) (Pair (Listed IsFloat) (Pair IsFloat IsNumber))) words
     value.lines (value.lengths, (value.variances, (value.total, value.threads)))
+
+-- Everyday models.
+
+abbrev pub IsApart : List ℕ → Apart → Type 0
+IsApart words value =
+  Both (Listed IsLinear) (Pair (Listed IsFloat) IsNumber) words
+    value.lines (value.parts, value.threads)
+
+abbrev pub IsAlwaysClass : List ℕ → AlwaysClass → Type 0
+IsAlwaysClass words value =
+  Both IsNumber (Listed IsFloat) words
+    value.class value.chances
+
+abbrev pub IsAlwaysNumber : List ℕ → AlwaysNumber → Type 0
+IsAlwaysNumber words value =
+  IsFloat words value.value
+
+abbrev pub IsCategoryHeights : List ℕ → CategoryHeights → Type 0
+IsCategoryHeights words value =
+  Both (Listed (Listed (Listed IsFloat))) (Pair (Listed IsFloat) IsNumber) words
+    value.tables (value.starts, value.threads)
+
+abbrev pub IsClassCenters : List ℕ → ClassCenters → Type 0
+IsClassCenters words value =
+  Both (Listed (Listed IsFloat)) IsNumber words
+    value.centers value.threads
+
+abbrev pub IsKernelSum : List ℕ → KernelSum → Type 0
+IsKernelSum words value =
+  Both IsKernel (Pair (Listed (Listed IsFloat)) (Pair (Listed IsFloat) (Pair (Listed IsFloat) (Pair IsNumber IsNumber)))) words
+    value.kernel (value.rows, (value.owns, (value.weights, (value.width, value.threads))))
+
+abbrev pub IsFittedProcess : List ℕ → FittedProcess → Type 0
+IsFittedProcess words value =
+  Both IsKernel (Pair IsFloat (Pair (Listed (Listed IsFloat)) (Pair (Listed IsFloat) (Pair (Listed (Listed IsFloat)) (Pair (Listed IsFloat) (Pair IsFloat (Pair IsFloat (Pair IsFloat (Pair IsNumber IsNumber))))))))) words
+    value.kernel (value.height, (value.rows, (value.owns, (value.lower, (value.weights, (value.likelihood, (value.middle, (value.spread, (value.width, value.threads)))))))))
+
+abbrev pub IsBestRidge : List ℕ → BestRidge → Type 0
+IsBestRidge words value =
+  Both IsRegression (Pair IsFloat (Listed IsFloat)) words
+    value.model (value.alpha, value.errors)
+
+-- ---- Neural networks
+
+abbrev pub IsActivation : List ℕ → Activation → Type 0
+IsActivation words Activation.Identity = words ≡ [ 0 ]
+IsActivation words Activation.Logistic = words ≡ [ 1 ]
+IsActivation words Activation.Tanh = words ≡ [ 2 ]
+IsActivation words Activation.Relu = words ≡ [ 3 ]
+
+abbrev pub IsOutput : List ℕ → Output → Type 0
+IsOutput words Output.Numbers = words ≡ [ 0 ]
+IsOutput words Output.Chance = words ≡ [ 1 ]
+IsOutput words Output.Chances = words ≡ [ 2 ]
+
+abbrev pub IsLayer : List ℕ → Layer → Type 0
+IsLayer words value = Both (Listed (Listed IsFloat)) (Listed IsFloat) words value.weights value.bases
+
+abbrev pub IsNetwork : List ℕ → Network → Type 0
+IsNetwork words value =
+  Both IsActivation (Pair IsOutput (Pair (Listed IsLayer) (Pair IsNumber (Pair (Listed IsFloat) (Pair (Listed IsFloat) (Pair IsBool IsNumber)))))) words
+    value.activation (value.output, (value.layers, (value.width, (value.losses, (value.scores, (value.converged, value.threads))))))
+
+abbrev pub IsClassNetwork : List ℕ → ClassNetwork → Type 0
+IsClassNetwork words value = IsNetwork words value.network
+
+abbrev pub IsNumberNetwork : List ℕ → NumberNetwork → Type 0
+IsNumberNetwork words value = IsNetwork words value.network

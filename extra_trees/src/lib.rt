@@ -14,8 +14,8 @@ ghost { use Rattle.grower.specs as of_grower };
 
 use algebra::{columns, line};
 use flat::{Flat, flatten};
-use forest::{Forest, Mark, class_marks, copies, drawn_counts, mask_for, number_marks, pulls, sampled, tree_key, unit_of};
-use grower::{Cell, Limits, NONE, Sample, cut_worth, is_pure, leaf, minus, plus, totals};
+use forest::{Forest, Mark, class_marks, copies, counts_by, draw_weights, feature_gains, kept_weights, mask_for, number_marks, pulls, sampled, tree_key, unit_of, unzipped};
+use grower::{Cell, Gain, Limits, NONE, Sample, cut_worth, is_pure, leaf, minus, plus, totals, worth};
 use math::{F, item, weighed_mean};
 use neighbors::label_at;
 use parallel::Job;
@@ -184,7 +184,8 @@ pub fn parted(col: &[F], samples: &[Sample], at: F) -> (Vec<Sample>, Vec<Sample>
     (low, high)
 }
 
-/// Grows a tree of at most this depth. A node with fewer than `split` samples stays a leaf. `room` gets overwritten.
+/// Grows a tree of at most this depth. A node with fewer than `split` samples stays a leaf. `room` gets overwritten, and what
+/// each cut gains is added to `gains`, from the root on and the lower side first.
 pub fn grow(
     cols: &[Vec<F>],
     slots: usize,
@@ -194,8 +195,10 @@ pub fn grow(
     key: u64,
     samples: &[Sample],
     room: &mut Room,
+    gains: &mut Vec<Gain>,
 ) -> Tree
     ensures { result ≡ specs.grow cols.now slots limits.now split depth key samples.now }
+    ensures gains { gains.new ≡ gains.old ++ specs.gains cols.now slots limits.now split depth key samples.now }
 {
     let all = totals(samples, slots);
     if depth == 0 || samples.len() < split || is_pure(samples, limits) {
@@ -205,9 +208,10 @@ pub fn grow(
     if !(F::new(f64::NEG_INFINITY) < best.score) {
         return leaf(&all, limits);
     }
+    gains.push(Gain { feature: best.feature, worth: best.score - worth(&all, limits) });
     let (low, high) = parted(line(cols, best.feature), samples, best.at);
-    let left = grow(cols, slots, limits, split, depth - 1, mix(key.wrapping_add(1)), &low, room);
-    let right = grow(cols, slots, limits, split, depth - 1, mix(key.wrapping_add(2)), &high, room);
+    let left = grow(cols, slots, limits, split, depth - 1, mix(key.wrapping_add(1)), &low, room, gains);
+    let right = grow(cols, slots, limits, split, depth - 1, mix(key.wrapping_add(2)), &high, room, gains);
     Tree::Split(best.feature, best.at, Box::new(left), Box::new(right))
 }
 
@@ -218,32 +222,70 @@ struct Growing<'a> {
     slots: usize,
     limits: Limits,
     marks: &'a [Mark],
+    /// How often each row is drawn, by `forest::draw_weights`.
+    heavies: &'a [u64],
     plan: Plan,
+}
+
+impl Growing<'_> {
+    /// The samples of a tree with this key.
+    fn samples(&self, key: u64) -> Vec<Sample>
+        ensures { result ≡ specs.samples_for self.now.marks.now self.now.heavies.now self.now.plan self.now.limits key }
+    {
+        let size = self.marks.len();
+        let counts = if self.plan.bootstrap { counts_by(self.heavies, size, key) } else { copies(1, size) };
+        sampled(self.marks, &counts, if self.limits.mask == 0 { 0 } else { 1 })
+    }
 }
 
 impl Job for Growing<'_> {
     type Out = Flat;
 
-    ghost made = { λ it i. specs.flat_tree it.cols.now it.slots it.limits it.marks.now it.plan i };
+    ghost made = { λ it i. specs.flat_tree it.cols.now it.slots it.limits it.marks.now it.heavies.now it.plan i };
 
     #[partial]
     fn make(&self, i: usize) -> Flat {
         let plan = self.plan;
         let key = tree_key(plan.seed, i);
-        let size = self.marks.len();
-        let counts = if plan.bootstrap { drawn_counts(size, (key % 4294967296) as u32) } else { copies(1, size) };
-        let samples = sampled(self.marks, &counts, if self.limits.mask == 0 { 0 } else { 1 });
         let mut room = Room { below: Vec::new(), above: Vec::new() };
-        flatten(&grow(self.cols, self.slots, &self.limits, plan.split, plan.depth, key, &samples, &mut room), self.slots)
+        let mut gains = Vec::new();
+        flatten(&grow(self.cols, self.slots, &self.limits, plan.split, plan.depth, key, &self.samples(key), &mut room, &mut gains), self.slots)
     }
 }
 
-/// Grows the trees for some marks. If there is a mask, their weights have to leave room for it.
-fn grown(rows: &[Vec<F>], marks: &[Mark], width: usize, slots: usize, mask: u64, rate: F, plan: Plan, threads: usize) -> Vec<Flat>
-    ensures { result ≡ specs.grown rows.now marks.now width slots mask rate plan }
-    total_if { 2 < this-call.lock_limit }
+/// The same work, but each tree comes with what the cuts at each feature gain.
+#[derive(Drop)]
+struct Gaining<'a> {
+    growing: &'a Growing<'a>,
+    width: usize,
+}
+
+impl Job for Gaining<'_> {
+    type Out = (Flat, Vec<F>);
+
+    ghost made = {
+        λ it i. let by = it.growing.now in
+          (specs.flat_tree by.cols.now by.slots by.limits by.marks.now by.heavies.now by.plan i,
+           specs.tree_gains by.cols.now by.slots by.limits by.marks.now by.heavies.now by.plan it.width i)
+    };
+
+    #[partial]
+    fn make(&self, i: usize) -> (Flat, Vec<F>) {
+        let by = self.growing;
+        let plan = by.plan;
+        let key = tree_key(plan.seed, i);
+        let mut room = Room { below: Vec::new(), above: Vec::new() };
+        let mut gains = Vec::new();
+        let tree = grow(by.cols, by.slots, &by.limits, plan.split, plan.depth, key, &by.samples(key), &mut room, &mut gains);
+        (flatten(&tree, by.slots), feature_gains(&gains, self.width))
+    }
+}
+
+/// How the trees grow.
+fn limits_for(mask: u64, rate: F, plan: Plan) -> Limits
+    ensures { result ≡ specs.limits_of plan mask rate }
 {
-    let limits = Limits {
+    Limits {
         least: 1,
         rows: if mask == 0 { 0 } else { plan.least },
         mask,
@@ -252,9 +294,49 @@ fn grown(rows: &[Vec<F>], marks: &[Mark], width: usize, slots: usize, mask: u64,
         ridge: F::new(0.0),
         gain: F::new(f64::NEG_INFINITY),
         rate,
-    };
+    }
+}
+
+/// Grows the trees for some marks. If there is a mask, their weights have to leave room for it.
+fn grown(
+    rows: &[Vec<F>],
+    marks: &[Mark],
+    heavies: &[u64],
+    width: usize,
+    slots: usize,
+    mask: u64,
+    rate: F,
+    plan: Plan,
+    threads: usize,
+) -> Vec<Flat>
+    ensures { result ≡ specs.grown rows.now marks.now heavies.now width slots mask rate plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limits = limits_for(mask, rate, plan);
     let cols = columns(rows, width);
-    parallel::run(&Growing { cols: &cols, slots, limits, marks, plan }, plan.trees, threads)
+    parallel::run(&Growing { cols: &cols, slots, limits, marks, heavies, plan }, plan.trees, threads)
+}
+
+/// The same trees, and what the cuts of each gain by feature.
+fn grow_and_gain(
+    rows: &[Vec<F>],
+    marks: &[Mark],
+    heavies: &[u64],
+    width: usize,
+    slots: usize,
+    mask: u64,
+    rate: F,
+    plan: Plan,
+    threads: usize,
+) -> (Vec<Flat>, Vec<Vec<F>>)
+    ensures trees { result.0 ≡ specs.grown rows.now marks.now heavies.now width slots mask rate plan }
+    ensures gains { result.1 ≡ specs.gained rows.now marks.now heavies.now width slots mask rate plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let limits = limits_for(mask, rate, plan);
+    let cols = columns(rows, width);
+    let growing = Growing { cols: &cols, slots, limits, marks, heavies, plan };
+    unzipped(parallel::run(&Gaining { growing: &growing, width }, plan.trees, threads))
 }
 
 /// Learns to tell classes apart. Each cut is the best of the random ones by the Gini index. `weights` says how much each
@@ -272,9 +354,31 @@ pub fn fit_classes(
     total_if { 2 < this-call.lock_limit }
 {
     let mask = mask_for(plan.least, labels.len());
-    let marks = class_marks(labels, weights, mask);
-    let trees = grown(rows, &marks, width, classes, mask, F::new(1.0), plan, threads);
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let marks = class_marks(labels, &kept_weights(&heavies, weights), mask);
+    let trees = grown(rows, &marks, &heavies, width, classes, mask, F::new(1.0), plan, threads);
     Forest { base: F::new(0.0), slots: classes, trees }
+}
+
+/// The forest of `fit_classes`, and for each tree what the cuts at each feature gain, as `forest::fit_classes_and_gains` says.
+pub fn fit_classes_and_gains(
+    rows: &[Vec<F>],
+    labels: &[usize],
+    weights: &[F],
+    width: usize,
+    classes: usize,
+    plan: Plan,
+    threads: usize,
+) -> (Forest, Vec<Vec<F>>)
+    ensures forest { result.0 ≡ specs.fit_classes rows.now labels.now weights.now width classes plan }
+    ensures gains { result.1 ≡ specs.class_gains rows.now labels.now weights.now width classes plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mask = mask_for(plan.least, labels.len());
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let marks = class_marks(labels, &kept_weights(&heavies, weights), mask);
+    let (trees, gains) = grow_and_gain(rows, &marks, &heavies, width, classes, mask, F::new(1.0), plan, threads);
+    (Forest { base: F::new(0.0), slots: classes, trees }, gains)
 }
 
 /// Learns numbers. Each cut is the best of the random ones by the squared error. `weights` says how much each row counts.
@@ -282,12 +386,39 @@ pub fn fit_numbers(rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize, 
     ensures { result ≡ specs.fit_numbers rows.now targets.now weights.now width plan }
     total_if { 2 < this-call.lock_limit }
 {
-    let base = weighed_mean(weights, targets);
-    let pulls = pulls(targets, weights, base);
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let kept = kept_weights(&heavies, weights);
+    let base = weighed_mean(&kept, targets);
+    let pulls = pulls(targets, &kept, base);
     let scale = unit_of(&pulls);
-    let unit = unit_of(weights);
+    let unit = unit_of(&kept);
     let mask = mask_for(plan.least, targets.len());
-    let marks = number_marks(&pulls, weights, scale, unit, mask);
-    let trees = grown(rows, &marks, width, 1, mask, unit / scale, plan, threads);
+    let marks = number_marks(&pulls, &kept, scale, unit, mask);
+    let trees = grown(rows, &marks, &heavies, width, 1, mask, unit / scale, plan, threads);
     Forest { base, slots: 1, trees }
+}
+
+/// The forest of `fit_numbers`, and for each tree what the cuts at each feature gain, as `forest::fit_numbers_and_gains` says.
+pub fn fit_numbers_and_gains(
+    rows: &[Vec<F>],
+    targets: &[F],
+    weights: &[F],
+    width: usize,
+    plan: Plan,
+    threads: usize,
+) -> (Forest, Vec<Vec<F>>)
+    ensures forest { result.0 ≡ specs.fit_numbers rows.now targets.now weights.now width plan }
+    ensures gains { result.1 ≡ specs.number_gains rows.now targets.now weights.now width plan }
+    total_if { 2 < this-call.lock_limit }
+{
+    let heavies = draw_weights(plan.bootstrap, weights);
+    let kept = kept_weights(&heavies, weights);
+    let base = weighed_mean(&kept, targets);
+    let pulls = pulls(targets, &kept, base);
+    let scale = unit_of(&pulls);
+    let unit = unit_of(&kept);
+    let mask = mask_for(plan.least, targets.len());
+    let marks = number_marks(&pulls, &kept, scale, unit, mask);
+    let (trees, gains) = grow_and_gain(rows, &marks, &heavies, width, 1, mask, unit / scale, plan, threads);
+    (Forest { base, slots: 1, trees }, gains)
 }

@@ -1,0 +1,168 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.binning.specs use InOrder
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.heavy_draws.crate.needs use alike-loop-i-preserved-goal, alike-returns-then-weights-weights-goal, counts-loop-i-preserved-goal, counts-loop-left-preserved-goal, fresh-loop-at-preserved-goal, place-returns-goal
+use Rattle.heavy_draws.specs as specs
+from Rattle.random.specs use output
+from Rattle.scores.specs use below
+from RattleGenerated.Prelude use Some, ◌-◌, ◌%◌, ◌≢◌, cond, drop, false, length, true, ◌++◌, inl, inr, ◌≡◌
+from native.List use get_elem?, get_or, set
+from std.List use List, [], append-nil, append_assoc, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+from native.Bool use eqb
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+more : (size : ℕ) → specs.nones size ++ [ 0 ] ≡ specs.nones (suc size)
+more zero = refl
+more (suc size) = ap (λ l. 0 ∷ l) (more size)
+
+pub counts-loop-i-preserved {𝓁} : counts-loop-i-preserved-goal {𝓁}
+counts-loop-i-preserved known = (omega only (known.i.is, known.loop-i-test.is), known.push.ensures.value ∙ ap (λ l. l ++ [ 0 ]) known.loop-i.invariant.1 ∙ more known.loop-i.i ∙ ap specs.nones (let e : suc known.loop-i.i ≡ known.i.result = omega only (known.i.is) in e))
+
+get_or_at : {A : Type 0} (l : List A) (i : ℕ) (x d : A) → get_elem? l i ≡ Some x → get_or l i d ≡ x
+get_or_at [] i x d at = absurd grind
+get_or_at (y ∷ l) zero x d at = grind
+get_or_at (y ∷ l) (suc i) x d at = get_or_at l i x d at
+
+-- A row that isn't there changes nothing.
+unset : (counts : List ℕ) (i x : ℕ) → length counts ≤ i → set counts i x ≡ counts
+unset [] i x past = refl
+unset (n ∷ counts) zero x past = absurd omega
+unset (n ∷ counts) (suc i) x past = ap (λ l. n ∷ l) (unset counts i x (omega only (past)))
+
+pub counts-loop-left-preserved {𝓁} : counts-loop-left-preserved-goal {𝓁}
+counts-loop-left-preserved known =
+  let sums : List ℕ = known.sums-sums.result in
+  let old : List ℕ = known.loop-left.counts in
+  let at : ℕ = known.place-at.result in
+  let there : known.deref.result.now ≡ sums = grind_qf only (known.deref.ensures.value) in
+  let is : at ≡ (specs.place sums known.loop-left.random).0 =
+    known.place-at.ensures.value known.args.weights.now (there ∙ known.sums-sums.ensures.value) ∙ ap (λ s. (specs.place s known.loop-left.random).0) there in
+  let after : known.borrow-place.new ≡ (specs.place sums known.loop-left.random).1 =
+    known.place-at.ensures.rest ∙ ap (λ s. (specs.place s known.loop-left.random).1) there in
+  let new : known.if-at-len.counts ≡ specs.bumped old at = elim known.if-at-len.branch [
+      inl way ↦
+        let read : get_elem? old at ≡ Some way.element-value.value = grind_qf only (way.deref-then-at-len.ensures.value, way.element-value.is) in
+        way.counts-is ∙ grind_qf only (way.deref_mut.ensures, way.end-value)
+          ∙ ap (set old at) (way.wrapping_add-deref_mut.ensures.value ∙ ap (λ x. (x + 1) % 18446744073709551616) (sym (get_or_at old at way.element-value.value 0 read)))
+    | inr way ↦ way.counts-is ∙ sym (unset old at _ (grind only (way.if-at-len.is, known.len.ensures.value)))
+    ] in
+  let one : known.loop-left.left ≡ suc known.left.result = omega only (known.left.is, known.loop-left-test.is) in
+  (λ k. specs.counts known.left.result sums (after k) ((new ∙ ap (specs.bumped old) is) k))
+    ∙ ap (λ n. specs.counts n sums known.loop-left.random old) (sym one) ∙ known.loop-left.invariant
+
+pub alike-returns-then-weights-weights {𝓁} : alike-returns-then-weights-weights-goal {𝓁}
+alike-returns-then-weights-weights known =
+  let weights : List ℕ = known.args.weights.now in
+  let i : ℕ = known.loop-i.i in
+  let first : get_or weights 0 0 ≡ known.element-weights-2.value = get_or_at weights 0 _ 0 known.element-weights-2.is in
+  let rest : drop i weights ≡ known.element-weights.value ∷ drop (i + 1) weights = drop_next weights i known.element-weights.is in
+  let not_one : eqb known.element-weights.value (get_or weights 0 0) ≡ false = grind only (known.if-weights-weights.is, first) in
+  sym (ap (λ t. cond t (specs.all_are (get_or weights 0 0) (drop (i + 1) weights)) false) not_one)
+    ∙ sym (ap (specs.all_are (get_or weights 0 0)) rest) ∙ known.loop-i.invariant
+
+pub alike-loop-i-preserved {𝓁} : alike-loop-i-preserved-goal {𝓁}
+alike-loop-i-preserved known =
+  let weights : List ℕ = known.args.weights.now in
+  let i : ℕ = known.loop-i.i in
+  let first : get_or weights 0 0 ≡ known.element-weights-2.value = get_or_at weights 0 _ 0 known.element-weights-2.is in
+  let rest : drop i weights ≡ known.element-weights.value ∷ drop (i + 1) weights = drop_next weights i known.element-weights.is in
+  let one : eqb known.element-weights.value (get_or weights 0 0) ≡ true = grind only (known.if-weights-weights.is, first) in
+  ap (λ n. specs.all_are (get_or weights 0 0) (drop n weights)) (let e : known.i.result ≡ i + 1 = omega only (known.i.is) in e)
+    ∙ sym (ap (λ t. cond t (specs.all_are (get_or weights 0 0) (drop (i + 1) weights)) false) one)
+    ∙ sym (ap (specs.all_are (get_or weights 0 0)) rest) ∙ known.loop-i.invariant
+
+-- ---- The sums are in order
+
+at_least : (total : ℕ) (weights : List ℕ) (i x : ℕ) → total ≤ 18446744073709551615 → get_elem? (specs.sums total weights) i ≡ Some x → total ≤ x
+at_least total [] i x fits at = absurd (grind only (at))
+at_least total (weight ∷ weights) zero x fits at = grind
+at_least total (weight ∷ weights) (suc i) x fits at =
+  let now : (total ≤ specs.limited (total + weight)) × (specs.limited (total + weight) ≤ 18446744073709551615) = grind in
+  let rest = at_least (specs.limited (total + weight)) weights i x now.1 at in
+  omega only (now.0, rest)
+
+ordered : (total : ℕ) (weights : List ℕ) → total ≤ 18446744073709551615 → InOrder (specs.sums total weights)
+ordered total [] fits i j x y less at_i at_j = absurd (grind only (at_i))
+ordered total (weight ∷ weights) fits zero (suc j) x y less at_i at_j =
+  let now : specs.limited (total + weight) ≤ 18446744073709551615 = grind in
+  let rest = at_least (specs.limited (total + weight)) weights j y now at_j in
+  grind only (at_i, rest)
+ordered total (weight ∷ weights) fits i zero x y less at_i at_j = absurd (omega only (less))
+ordered total (weight ∷ weights) fits (suc i) (suc j) x y less at_i at_j =
+  let now : specs.limited (total + weight) ≤ 18446744073709551615 = grind in
+  ordered (specs.limited (total + weight)) weights now i j x y (omega only (less)) at_i at_j
+
+last_is : (last : ℕ) (xs : List ℕ) (x : ℕ) → length xs ≢ 0 → get_elem? xs (length xs - 1) ≡ Some x → x ≡ specs.last_of last xs
+last_is last [] x some at = absurd (some refl)
+last_is last (y ∷ []) x some at = grind only (at)
+last_is last (y ∷ z ∷ xs) x some at =
+  last_is y (z ∷ xs) x omega (sym (ap (get_elem? (y ∷ z ∷ xs)) (let e : length (y ∷ z ∷ xs) - 1 ≡ suc (length (z ∷ xs) - 1) = omega in e)) ∙ at)
+
+last_none : (xs : List ℕ) → length xs ≡ 0 → 0 ≡ specs.last_of 0 xs
+last_none [] none = refl
+last_none (x ∷ xs) some = absurd omega
+
+pub place-returns {𝓁} : place-returns-goal {𝓁}
+place-returns known weights is =
+  let sums : List ℕ = known.args.sums.now in
+  let order : InOrder sums = subst InOrder (sym is) (ordered 0 weights omega) in
+  let total : known.if-len-eq0.total ≡ specs.last_of 0 sums = elim known.if-len-eq0.branch [
+      inl way ↦ way.total-is ∙ last_none sums (grind only (way.if-len-eq0.is, known.len.ensures.value))
+    | inr way ↦
+        way.total-is ∙ last_is 0 sums way.element-sums.value (grind only (way.if-len-eq0.is, known.len.ensures.value))
+          (sym (ap (λ n. get_elem? sums (n - 1)) way.len-else-len-eq0.ensures.value) ∙ way.element-sums.is)
+    ] in
+  let word : known.word.result ≡ specs.word known.args.random.old =
+    known.word.is ∙ (λ k. (known.high.is ∙ known.next.ensures.value) k * 4294967296 + (known.next-2.ensures.value ∙ ap output known.next.ensures.rest) k) in
+  known.below.ensures.value order ∙ (λ k. below true (word k * total k / 18446744073709551616) sums)
+
+skipped : (at : ℕ) (rest left : List ℕ) → get_or left at 0 ≡ 0 → specs.fresh (at ∷ rest) left ≡ specs.fresh rest left
+skipped at rest left gone =
+  ap (λ n. cond (eqb n 0) (specs.fresh rest left) (at ∷ (specs.fresh rest (set left at 0)).0, (specs.fresh rest (set left at 0)).1)) gone
+
+taken : (at : ℕ) (rest left : List ℕ) → get_or left at 0 ≢ 0 →
+  specs.fresh (at ∷ rest) left ≡ (at ∷ (specs.fresh rest (set left at 0)).0, (specs.fresh rest (set left at 0)).1)
+taken at rest left there =
+  ap (λ t. cond t (specs.fresh rest left) (at ∷ (specs.fresh rest (set left at 0)).0, (specs.fresh rest (set left at 0)).1))
+    (let e : eqb (get_or left at 0) 0 ≡ false = grind only (there) in e)
+
+get_or_past : (l : List ℕ) (i : ℕ) → length l ≤ i → get_or l i 0 ≡ 0
+get_or_past [] i past = refl
+get_or_past (y ∷ l) zero past = absurd omega
+get_or_past (y ∷ l) (suc i) past = get_or_past l i omega
+
+pub fresh-loop-at-preserved {𝓁} : fresh-loop-at-preserved-goal {𝓁}
+fresh-loop-at-preserved known =
+  let at : ℕ = known.in-Some.field-0.now in
+  let rest : List ℕ = known.borrow-next.new in
+  let left : List ℕ = known.loop-at.left in
+  let out : List ℕ = known.loop-at.out in
+  let next : known.loop-at.at-iterator ≡ at ∷ rest = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let old = known.loop-at.invariant in
+  let all : List ℕ × List ℕ = specs.fresh known.args.places.now known.args.left.old in
+  let skip : get_or left at 0 ≡ 0 → known.if-at-len.left ≡ left → known.if-at-len.out ≡ out →
+      (known.if-at-len.out ++ (specs.fresh rest known.if-at-len.left).0 ≡ all.0) × ((specs.fresh rest known.if-at-len.left).1 ≡ all.1) = λ gone left_is out_is.
+    let same = ap (λ l. specs.fresh l left) next ∙ skipped at rest left gone in
+    ((λ k. out_is k ++ (specs.fresh rest (left_is k)).0) ∙ sym (ap (λ pair. out ++ pair.0) same) ∙ old.0,
+     ap (λ l. (specs.fresh rest l).1) left_is ∙ sym (ap (λ pair. pair.1) same) ∙ old.1) in
+  elim known.if-at-len.branch [
+      inl way ↦
+        let read : get_or left at 0 ≡ way.element-left.value = get_or_at left at _ 0 way.element-left.is in
+        elim way.if-left-ne0.branch [
+            inl new ↦
+                let same = ap (λ l. specs.fresh l left) next ∙ taken at rest left (λ gone. new.if-left-ne0.is (sym read ∙ gone)) in
+                let left_is : known.if-at-len.left ≡ set left at 0 = way.left-is ∙ new.left-is in
+                let out_is : known.if-at-len.out ≡ out ++ [ at ] = way.out-is ∙ new.out-is ∙ new.push.ensures.value in
+                ((λ k. out_is k ++ (specs.fresh rest (left_is k)).0) ∙ append_assoc out [ at ] (specs.fresh rest (set left at 0)).0
+                   ∙ sym (ap (λ pair. out ++ pair.0) same) ∙ old.0,
+                 ap (λ l. (specs.fresh rest l).1) left_is ∙ sym (ap (λ pair. pair.1) same) ∙ old.1)
+          | inr gone ↦ skip (read ∙ gone.if-left-ne0.is) (way.left-is ∙ gone.left-is) (way.out-is ∙ gone.out-is)
+          ]
+    | inr way ↦ skip (get_or_past left at (grind only (way.if-at-len.is, known.len-2.ensures.value))) way.left-is way.out-is
+    ]

@@ -1,17 +1,23 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.math.specs.Tables use over, over_append, table_done, table_push, table_push_four
-from Rattle.parallel.crate.needs use each-returns-goal, each_here-loop-rest-preserved-goal, each_here-returns-goal, quads_here-fours-preserved-goal, quads_here-returns-goal, quads_split-returns-goal, run_here-loop-i-preserved-goal, run_here-returns-goal, run_split-returns-goal
-from RattleGenerated.Prelude use inl, inr, length, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
-from native.List use drop, take
-from native.Nat use div-le_self, div-lt_self
+from Rattle.math.specs.Tables use length-over, over, over_append, table_done, table_push, table_push_four
+from Rattle.parallel.crate.needs use
+    run_beside-make-allowed-goal, run_beside-run_tasks-allowed-goal, run_beside-loop-pair-init-goal,
+    impl-Grid-for-Every-T-make-make-allowed-goal, impl-Grid-for-Every-T-make-returns-goal, run_all-run_grid-allowed-goal, each-returns-goal, each_here-loop-rest-preserved-goal, each_here-returns-goal, quads_here-fours-preserved-goal, quads_here-returns-goal, quads_split-returns-goal, run_here-loop-i-preserved-goal, run_here-returns-goal, run_split-returns-goal, run_all-returns-goal, run_grid-returns-goal, run_tasks-loop-i-preserved-goal, run_tasks-returns-goal, tasks_split-join-ones-allowed-goal, tasks_split-returns-goal
+use Rattle.parallel.specs as specs
+from Rattle.parallel.specs.Items use kept_table, map_table, seconds_left, table_items
+from RattleGenerated.Prelude use None, Option, Some, Bool, cond, eqb, false, true, inl, inr, length, ◌*◌, ◌+◌, ◌++◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, get_elem?-eq-none, drop, drop_left, take, take_left
+from native.Nat use div-eq_of_lt, div-le_self, div-lt_self, mod-eq-sub-div-mul, mul-add-div_right
 from std.List use List, append-nil, append_assoc, map, ◌∷◌, []
 from RattleIeee.Float use Float
 from Prim.Native.Nat use suc, zero, ℕ
 from std.Path use ap, refl, sym, ◌∙◌
 
-pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
 pub run_here-loop-i-preserved {𝓁} : run_here-loop-i-preserved-goal {𝓁}
 run_here-loop-i-preserved generics known =
@@ -147,3 +153,161 @@ quads_split-returns generics known =
     ∙ ap (λ from. over made start (middle - start) ++ over made from (end - middle)) (let e : middle ≡ start + (middle - start) = omega only (bounds.0) in e)
     ∙ over_append made start (middle - start) (end - middle)
     ∙ ap (over made start) (let e : (middle - start) + (end - middle) ≡ end - start = omega only (bounds.0, bounds.1) in e)
+
+-- ---- Parts that may start threads themselves
+
+one_back : {A : Type 0} (f : ℕ → A) (place step count : ℕ) (firsts others : List ℕ) (all : List A) (is_first : Bool) (next : ℕ) →
+  specs.woven next step count (map f firsts) (map f others) ≡ all →
+  (let ones = map f (cond is_first (place ∷ firsts) firsts) in
+   let rest = map f (cond is_first others (place ∷ others)) in
+   cond is_first (take 1 ones ++ specs.woven next step count (drop 1 ones) rest) (take 1 rest ++ specs.woven next step count ones (drop 1 rest)))
+    ≡ f place ∷ all
+one_back f place step count firsts others all true next back = ap (λ l. f place ∷ l) back
+one_back f place step count firsts others all false next back = ap (λ l. f place ∷ l) back
+
+-- What was dealt out comes back in the old order.
+woven_back : {A : Type 0} (f : ℕ → A) (wait step : ℕ) (places : List ℕ) →
+  specs.woven wait step (length places) (map f (specs.firsts wait step places)) (map f (specs.others wait step places)) ≡ map f places
+woven_back f wait step [] = refl
+woven_back f wait step (place ∷ places) =
+  one_back f place step (length places) (specs.firsts (specs.after wait step) step places) (specs.others (specs.after wait step) step places) (map f places)
+    (eqb wait 0) (specs.after wait step) (woven_back f (specs.after wait step) step places)
+
+map_over : {A : Type 0} (f : ℕ → A) (start count : ℕ) → map f (specs.over (λ i. i) start count) ≡ specs.over f start count
+map_over f start zero = refl
+map_over f start (suc count) = ap (λ l. f start ∷ l) (map_over f (start + 1) count)
+
+pub tasks_split-returns {𝓁} : tasks_split-returns-goal {𝓁}
+tasks_split-returns generics known =
+  let made = generics.T-Task.made known.args.task.now in
+  let (front, back) = known.join-ones.ensures.value in
+  let step : ℕ = known.args.threads in
+  let places : List ℕ = known.args.places.now in
+  known.woven.ensures.value
+    ∙ (λ i. specs.woven 0 step (known.len-2.ensures.value i)
+        ((front.lower.self-returns ∙ front.lower.tasks_here.ensures ∙ ap (map made) (known.deref-first.ensures.value ∙ known.dealt.ensures.value)) i)
+        ((back.lower.self-returns ∙ back.lower.tasks_split.ensures ∙ ap (map made) (known.deref-rest.ensures.value ∙ known.dealt-2.ensures.value)) i))
+    ∙ woven_back made 0 step places
+
+pub tasks_split-join-ones-allowed {𝓁} : tasks_split-join-ones-allowed-goal {𝓁}
+tasks_split-join-ones-allowed generics known (inl (call, front)) = inl (_, front.lower.0, front.lower.1)
+tasks_split-join-ones-allowed generics known (inr back) = back.lower
+
+pub run_tasks-returns {𝓁} : run_tasks-returns-goal {𝓁}
+run_tasks-returns generics known =
+  let made = generics.T-Task.made known.args.task.now in
+  known.tasks_split.ensures.value
+    ∙ ap (map made) (known.deref.ensures.value
+        ∙ sym (table_done (λ (i : ℕ). i) known.loop-i.places known.loop-i.i known.args.count (omega only known.loop-i-test.is)) ∙ known.loop-i.invariant)
+    ∙ map_over made 0 known.args.count
+
+pub run_tasks-loop-i-preserved {𝓁} : run_tasks-loop-i-preserved-goal {𝓁}
+run_tasks-loop-i-preserved generics known =
+  table_push (λ (i : ℕ). i) known.loop-i.places known.borrow-push.new known.loop-i.i known.i.result known.args.count
+    known.loop-i.i known.loop-i-test.is known.i.is known.push.ensures.value refl known.loop-i.invariant
+
+-- ---- Lines of parts
+
+from_line : {A : Type 0} (f : ℕ → ℕ → A) (width i j count : ℕ) → j + count ≤ width →
+  specs.over (specs.cell f width) (i * width + j) count ≡ specs.over (f i) j count
+from_line f width i j zero inside = refl
+from_line f width i j (suc count) inside =
+  let some : 0 < width = omega only (inside) in
+  let line : (i * width + j) / width ≡ i = mul-add-div_right some i j ∙ ap (λ n. i + n) (div-eq_of_lt (omega only (inside))) ∙ omega in
+  let place : (i * width + j) % width ≡ j =
+    mod-eq-sub-div-mul (i * width + j) width ∙ ap (λ n. (i * width + j) - n * width) line ∙ omega in
+  (λ k. f (line k) (place k) ∷ specs.over (specs.cell f width) (i * width + j + 1) count)
+    ∙ ap (λ l. f i j ∷ l) (ap (λ from. specs.over (specs.cell f width) from count) (let e : i * width + j + 1 ≡ i * width + (j + 1) = omega in e)
+        ∙ from_line f width i (j + 1) count (omega only (inside)))
+
+-- The lines of a table that was made part by part.
+cut_grid : {A : Type 0} (f : ℕ → ℕ → A) (width i count : ℕ) →
+  specs.cut width count (specs.over (specs.cell f width) (i * width) (count * width)) ≡ specs.over (λ line. specs.table (f line) width) i count
+cut_grid f width i zero = refl
+cut_grid f width i (suc count) =
+  let cell = specs.cell f width in
+  let first : List _ = specs.over cell (i * width) width in
+  let later : List _ = specs.over cell (i * width + width) (count * width) in
+  let split : specs.over cell (i * width) (suc count * width) ≡ first ++ later =
+    ap (specs.over cell (i * width)) (let e : suc count * width ≡ width + count * width = omega in e) ∙ sym (over_append cell (i * width) width (count * width)) in
+  let size : length first ≡ width = length-over cell (i * width) width in
+  let line : first ≡ specs.table (f i) width =
+    ap (λ from. specs.over cell from width) (let e : i * width ≡ i * width + 0 = omega in e) ∙ from_line f width i 0 width (omega) in
+  let next : later ≡ specs.over cell (suc i * width) (count * width) =
+    ap (λ from. specs.over cell from (count * width)) (let e : i * width + width ≡ suc i * width = omega in e) in
+  let taken : take width (first ++ later) ≡ first = ap (λ n. take n (first ++ later)) (sym size) ∙ take_left first later in
+  let dropped : drop width (first ++ later) ≡ later = ap (λ n. drop n (first ++ later)) (sym size) ∙ drop_left first later in
+  ap (specs.cut width (suc count)) split
+    ∙ (λ k. (taken ∙ line) k ∷ specs.cut width count ((dropped ∙ next) k))
+    ∙ ap (λ l. specs.table (f i) width ∷ l) (cut_grid f width (suc i) count ∙ ap (λ from. specs.over (λ line. specs.table (f line) width) from count) (let e : suc i ≡ i + 1 = omega in e))
+
+pub run_grid-returns {𝓁} : run_grid-returns-goal {𝓁}
+run_grid-returns generics known =
+  let made = generics.G-Grid.made known.args.grid.now in
+  let height : ℕ = known.args.height in
+  let width : ℕ = known.args.width in
+  known.lines.ensures.value
+    ∙ (λ i. specs.cut width height (known.run_tasks.ensures.value i))
+    ∙ ap (λ n. specs.cut width height (specs.over (specs.cell made width) 0 n))
+        (let e : known.in-Some.field-0 ≡ height * width = grind only (known.checked_mul-count.ensures.value, known.in-Some.is) in e)
+    ∙ ap (λ from. specs.cut width height (specs.over (specs.cell made width) from (height * width))) (let e : 0 ≡ 0 * width = omega in e)
+    ∙ cut_grid made width 0 height
+
+-- ---- Several tasks at once
+
+-- Each task's parts, found by its place.
+lines_kept : {T A : Type 0} (made : T → ℕ → A) (tasks : List T) (count : ℕ) →
+  map specs.kept (specs.grid (λ line place. specs.mapped (λ task. made task place) (get_elem? tasks line)) (length tasks) count)
+    ≡ map (λ task. specs.table (made task) count) tasks
+lines_kept {T} {A} made tasks count =
+  let line : Option T → List A = λ found. specs.kept (specs.table (λ place. specs.mapped (λ task. made task place) found) count) in
+  map_table specs.kept (λ line. specs.table (λ place. specs.mapped (λ task. made task place) (get_elem? tasks line)) count) 0 (length tasks)
+    ∙ table_items line tasks ∙ (λ i. map (λ task. kept_table (made task) 0 count i) tasks)
+
+pub run_all-returns {𝓁} : run_all-returns-goal {𝓁}
+run_all-returns generics known =
+  let made = generics.T-Task.made in
+  let tasks = known.args.tasks.now in
+  let count : ℕ = known.args.count in
+  let all : known.loop-line.out ≡ map specs.kept (specs.grid (λ line place. specs.mapped (λ task. made task place) (get_elem? tasks line)) (length tasks) count) =
+    grind only (known.loop-line.invariant, known.in-None.is, known.next.ensures.value, append-nil known.loop-line.out) in
+  all
+    ∙ lines_kept made tasks count
+
+pub impl-Grid-for-Every-T-make-returns {𝓁} : impl-Grid-for-Every-T-make-returns-goal {𝓁}
+impl-Grid-for-Every-T-make-returns generics known = elim known.match-get.branch [
+    inl way ↦
+      let found : get_elem? known.args.self.now.tasks.now known.args.line ≡ None = grind only (known.get.ensures.value, way.in-None.is, get_elem?-eq-none) in
+      way.value-is ∙ sym (ap (specs.mapped (λ task. generics.T-Task.made task known.args.place)) found)
+  | inr way ↦
+      let found : get_elem? known.args.self.now.tasks.now known.args.line ≡ Some way.in-Some.field-0.now = grind only (known.get.ensures.value, way.in-Some.is) in
+      way.value-is ∙ ap Some way.make.ensures.value ∙ sym (ap (specs.mapped (λ task. generics.T-Task.made task known.args.place)) found)
+  ]
+
+pub impl-Grid-for-Every-T-make-make-allowed {𝓁} : impl-Grid-for-Every-T-make-make-allowed-goal {𝓁}
+impl-Grid-for-Every-T-make-make-allowed generics known allowed = (_, _, allowed)
+
+pub run_all-run_grid-allowed {𝓁} : run_all-run_grid-allowed-goal {𝓁}
+run_all-run_grid-allowed generics known (inl (call, line, place, allowed)) = inl (call, allowed.lower.0, allowed.lower.1, allowed.lower.2)
+run_all-run_grid-allowed generics known (inr (call, Some out, allowed)) = inr (call, out, allowed)
+run_all-run_grid-allowed generics known (inr (call, None, allowed)) = absurd allowed.lower
+
+
+pub run_beside-make-allowed {𝓁} : run_beside-make-allowed-goal {𝓁}
+run_beside-make-allowed generics known panics = (known.this-call, inr (inl (inl (_, (0, panics)))))
+
+pub run_beside-run_tasks-allowed {𝓁} : run_beside-run_tasks-allowed-goal {𝓁}
+run_beside-run_tasks-allowed generics known (inl (call, i, panics)) = (call, inr (inr (inr (inl (inl (_, (i, panics)))))))
+run_beside-run_tasks-allowed generics known (inr (call, out, panics)) = (call, inr (inr (inl (inl (out, panics)))))
+
+pub run_beside-loop-pair-init {𝓁} : run_beside-loop-pair-init-goal {𝓁}
+run_beside-loop-pair-init generics known =
+  let count : ℕ = known.args.count in
+  let part = generics.B-Task.made known.args.parts.now in
+  let pair = specs.beside (generics.A-Task.made known.args.one.now 0) part in
+  let all : known.in-Some.field-0 ≡ suc count = grind only (known.checked_add-all.ensures.value, known.in-Some.is) in
+  let listed : known.into_iter-found.result ≡ pair 0 ∷ specs.over pair 1 count =
+    known.into_iter-found.ensures.value ∙ known.run_tasks-2.ensures.value ∙ ap (specs.table pair) all in
+  let left : known.borrow-next.new ≡ specs.over pair 1 count = grind only (known.next.ensures.value, listed) in
+  ap (λ l. l ++ specs.kept (map (λ (p : Option generics.A-Out.Value × Option generics.B-Out.Value). p.1) known.borrow-next.new)) known.with_capacity-rest.ensures.value
+    ∙ seconds_left pair part count known.borrow-next.new (λ i. refl) left

@@ -1,0 +1,139 @@
+-- Curves made of kernels.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.algebra.specs use line, times
+from Rattle.kernel_regression.types use FittedProcess, GaussianProcess, KernelRidge, KernelSum
+from Rattle.kernels.specs use line_with, own, value
+pub from Rattle.kernels.specs use fronts
+from Rattle.kernels.types use Kernel
+from Rattle.linear.specs use front
+from Rattle.math.specs use count, dot, item, ln, mean, one, variance, zero
+from Rattle.math.specs.Tables use table
+from Rattle.triangles.specs use front_of, log_size, solve
+from Rattle.triangles.types use Solved
+from Rattle.weighing.specs use usable
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, fin
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length, take
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub tolerance : Float
+tolerance = fin false 7737125245533627 (negsuc 85)
+
+abbrev pub scale : (by x : Float) → Float
+scale by x = mul binary64 x by
+
+abbrev pub size_to : (i size : ℕ) → ℕ
+size_to i size = cond (ltb i size) (i + 1) size
+
+abbrev pub kernel_line : Kernel → (height : Float) → (rows : List (List Float)) → (owns : List Float) → ℕ → List Float
+kernel_line kernel height rows owns i =
+  map (scale height) (line_with kernel (take (size_to i (length rows)) rows) owns (line i rows) (item i owns))
+
+abbrev pub kernel_lines : Kernel → (height : Float) → (rows : List (List Float)) → (owns : List Float) → List (List Float)
+kernel_lines kernel height rows owns = table (kernel_line kernel height rows owns) (length rows)
+
+abbrev pub is_usable : (rows targets : ℕ) → (ridge : Float) → Bool
+is_usable rows targets ridge = (eqb rows targets && ltb 0 rows) && le zero ridge
+
+-- ---- Ridge regression
+
+abbrev pub sum_by : KernelRidge → (rows : List (List Float)) → (width : ℕ) → (weights : List Float) → KernelSum
+sum_by it rows width weights =
+  record { kernel = it.kernel; rows = rows; owns = map own rows; weights = weights; width = width; threads = it.threads }
+
+abbrev pub if_solved : KernelRidge → (rows : List (List Float)) → (width : ℕ) → Option Solved → Option KernelSum
+if_solved it rows width none = none
+if_solved it rows width (some found) = some (sum_by it rows width found.weights)
+
+abbrev pub ridge_fit : KernelRidge → (rows : List (List Float)) → (targets : List Float) → (width : ℕ) → Option KernelSum
+ridge_fit it rows targets width =
+  cond (is_usable (length rows) (length targets) it.ridge)
+    (if_solved it rows width (solve (kernel_lines it.kernel one rows (map own rows)) it.ridge targets tolerance)) none
+
+abbrev pub weighed_from : (by : List Float) → (i : ℕ) → (lines : List (List Float)) → List (List Float)
+weighed_from by i [] = []
+weighed_from by i (those ∷ lines) = map (scale (item i by)) (times those by) ∷ weighed_from by (i + 1) lines
+
+abbrev pub if_weighed : KernelRidge → (rows : List (List Float)) → (width : ℕ) → (by : List Float) → Option Solved → Option KernelSum
+if_weighed it rows width by none = none
+if_weighed it rows width by (some found) = some (sum_by it rows width (times found.weights by))
+
+abbrev pub weighed_by : KernelRidge → (rows : List (List Float)) → (targets by : List Float) → (width : ℕ) → Option KernelSum
+weighed_by it rows targets by width =
+  if_weighed it rows width by (solve (weighed_from by 0 (kernel_lines it.kernel one rows (map own rows))) it.ridge (times targets by) tolerance)
+
+abbrev pub weighed_fit : KernelRidge → (rows : List (List Float)) → (targets weights : List Float) → (width : ℕ) → Option KernelSum
+weighed_fit it rows targets weights width =
+  cond (is_usable (length rows) (length targets) it.ridge && usable weights (length targets)) (weighed_by it rows targets (map (sqrt binary64) weights) width) none
+
+abbrev pub point_line : Kernel → (rows : List (List Float)) → (owns point : List Float) → List Float
+point_line kernel rows owns point = line_with kernel rows owns point (dot point point)
+
+abbrev pub summed : KernelSum → (row : List Float) → Float
+summed it row = dot (point_line it.kernel it.rows it.owns (front row it.width)) it.weights
+
+-- ---- Gaussian processes
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub minus_half : Float
+minus_half = fin true 1 (negsuc 0)
+
+abbrev pub two_pi : Float
+two_pi = fin false 884279719003555 (negsuc 46)
+
+abbrev pub not_none : Float → Float
+not_none spread = cond (eq spread zero) one spread
+
+abbrev pub standard : (targets : List Float) → (normalize : Bool) → Float × Float
+standard targets normalize = cond normalize (mean targets, not_none (sqrt binary64 (variance targets))) (zero, one)
+
+abbrev pub standardize : (middle spread y : Float) → Float
+standardize middle spread y = div binary64 (sub binary64 y middle) spread
+
+abbrev pub likelihood : (targets weights : List Float) → (lower : List (List Float)) → Float
+likelihood targets weights lower =
+  sub binary64 (sub binary64 (mul binary64 minus_half (dot targets weights)) (log_size lower))
+    (mul binary64 (mul binary64 (count (length targets)) half) (ln two_pi))
+
+abbrev pub if_likely : GaussianProcess → (rows : List (List Float)) → (targets : List Float) → (middle spread : Float) → (width : ℕ) → Option Solved → Option FittedProcess
+if_likely it rows targets middle spread width none = none
+if_likely it rows targets middle spread width (some found) = some (record {
+  kernel = it.kernel; height = it.height; rows = rows; owns = map own rows; lower = found.lower; weights = found.weights;
+  likelihood = likelihood targets found.weights found.lower; middle = middle; spread = spread; width = width; threads = it.threads;
+})
+
+abbrev pub process_by : GaussianProcess → (rows : List (List Float)) → (targets : List Float) → (middle spread : Float) → (width : ℕ) → Option FittedProcess
+process_by it rows targets middle spread width =
+  if_likely it rows targets middle spread width (solve (kernel_lines it.kernel it.height rows (map own rows)) it.noise targets tolerance)
+
+abbrev pub process_from : GaussianProcess → (rows : List (List Float)) → (targets : List Float) → (standard : Float × Float) → (width : ℕ) → Option FittedProcess
+process_from it rows targets by width = process_by it rows (map (standardize by.0 by.1) targets) by.0 by.1 width
+
+abbrev pub process_fit : GaussianProcess → (rows : List (List Float)) → (targets : List Float) → (width : ℕ) → Option FittedProcess
+process_fit it rows targets width =
+  cond (is_usable (length rows) (length targets) it.noise) (process_from it rows targets (standard targets it.normalize) width) none
+
+abbrev pub process_line : FittedProcess → (row : List Float) → List Float
+process_line it row = map (scale it.height) (point_line it.kernel it.rows it.owns (front row it.width))
+
+abbrev pub curve : FittedProcess → (row : List Float) → Float
+curve it row = add binary64 (mul binary64 it.spread (dot (process_line it row) it.weights)) it.middle
+
+abbrev pub not_less : (spread rest : Float) → Float
+not_less spread rest = cond (lt rest zero) zero (mul binary64 spread (sqrt binary64 rest))
+
+abbrev pub deviation_of : FittedProcess → (row seen : List Float) → Float
+deviation_of it row seen =
+  not_less it.spread
+    (sub binary64 (mul binary64 (value it.kernel (own (front row it.width)) (own (front row it.width)) (own (front row it.width))) it.height) (dot seen seen))
+
+abbrev pub deviation : FittedProcess → (row : List Float) → Float
+deviation it row = deviation_of it row (front_of it.lower (process_line it row))

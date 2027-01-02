@@ -1,0 +1,63 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ
+from Rattle.baselines.crate.needs use by_share-loop-j-preserved-goal, place_below-loop-i-preserved-goal, place_below-returns-then-not-goes_on-goal
+use Rattle.baselines.specs as specs
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.math.specs use item
+from Rattle.neighbors.specs use label_at
+from Rattle.random.specs use step, uniform
+from RattleGenerated.Prelude use false, length, true, ◌+◌, ◌-◌, ◌<◌, ◌≡◌
+from RattleIeee.Arithmetic use div, sub
+from RattleIeee.Float use Float, binary64
+from std.List use List, append-nil, append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+place_next : (at : Float) (i size : ℕ) → i < size → specs.goes_on at i ≡ true →
+  specs.place_from at (i + 1) (size - (i + 1)) ≡ specs.place_from at i (size - i)
+place_next at i size inside goes =
+  let left : size - i ≡ suc (size - (i + 1)) = omega in
+  sym (ap (specs.place_from at i) left ∙ grind (goes))
+
+place_stop : (at : Float) (i size : ℕ) → i < size → specs.goes_on at i ≡ false → i ≡ specs.place_from at i (size - i)
+place_stop at i size inside stops =
+  let left : size - i ≡ suc (size - (i + 1)) = omega in
+  sym (ap (specs.place_from at i) left ∙ grind (stops))
+
+pub place_below-returns-then-not-goes_on {𝓁} : place_below-returns-then-not-goes_on-goal {𝓁}
+place_below-returns-then-not-goes_on known =
+  place_stop known.args.at known.loop-i.i known.args.size (omega only (known.loop-i-test.is)) (sym known.goes_on.ensures.value ∙ known.if-not-goes_on.is) ∙ known.loop-i.invariant.1
+
+pub place_below-loop-i-preserved {𝓁} : place_below-loop-i-preserved-goal {𝓁}
+place_below-loop-i-preserved known =
+  let inside : known.loop-i.i < known.args.size = omega only (known.loop-i-test.is) in
+  (omega only (inside, known.i.is),
+   (λ k. specs.place_from known.args.at (known.i.is k) (known.args.size - known.i.is k))
+     ∙ place_next known.args.at known.loop-i.i known.args.size inside (sym known.goes_on.ensures.value ∙ known.if-not-goes_on.is) ∙ known.loop-i.invariant.1)
+
+share_next : (places : List ℕ) (shares : List Float) (left : Float) (j last : ℕ) (random : List ℕ) → j < last →
+  specs.happens (div binary64 (item (label_at j places) shares) left) (uniform random) ≡ false →
+  specs.by_share_from places shares (sub binary64 left (item (label_at j places) shares)) (j + 1) (last - (j + 1)) (step (step random))
+    ≡ specs.by_share_from places shares left j (last - j) random
+share_next places shares left j last random inside not_this =
+  let count : last - j ≡ suc (last - (j + 1)) = omega in
+  sym (ap (λ n. specs.by_share_from places shares left j n random) count ∙ grind (not_this))
+
+pub by_share-loop-j-preserved {𝓁} : by_share-loop-j-preserved-goal {𝓁}
+by_share-loop-j-preserved known =
+  let places : List ℕ = known.args.places.now in
+  let shares : List Float = known.args.shares.now in
+  let j : ℕ = known.loop-j.j in
+  let last : ℕ = length places - 1 in
+  let left : Float = known.loop-j.left in
+  let random = known.loop-j.random in
+  let share : known.item-share.result ≡ item (label_at j places) shares = known.item-share.ensures.value ∙ ap (λ i. item i shares) known.label_at.ensures.value in
+  let inside : j < last = omega only (known.loop-j-test.is, known.saturating_sub.ensures.value, known.len.ensures.value) in
+  let missed : specs.happens (div binary64 (item (label_at j places) shares) left) (uniform random) ≡ false =
+    (λ k. specs.happens (div binary64 (sym share k) left) (sym known.uniform-drawn.ensures.value k)) ∙ sym known.happens.ensures.value ∙ known.if-happens.is in
+  (omega only (inside, known.j.is),
+   (λ k. specs.by_share_from places shares ((known.left.is ∙ ap (sub binary64 left) share) k) (known.j.is k) (last - known.j.is k) (known.uniform-drawn.ensures.rest k))
+     ∙ share_next places shares left j last random inside missed ∙ known.loop-j.invariant.1)

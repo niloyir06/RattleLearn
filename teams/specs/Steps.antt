@@ -3,10 +3,14 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from Rattle.algebra.specs use line
 from Rattle.math.specs.Tables use over, over_shift, table
-from Rattle.teams.specs use after, all_say, all_there, joined_lines
+from Rattle.selection.specs use picked
+from Rattle.teams.specs use
+    Weighed, about_fold, about_weighted, after, all_say, all_there, fold_advice, fold_advice_weighted, fold_said, fold_said_weighted, joined, joined_lines,
+    joined_weighted, together, together_weighted, unseen_from, weighted_from
 from RattleIeee.Float use Float
 from Rattle.model.specs use map_twice
 from native.List use length
+from std.Bool use false, true
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
@@ -48,3 +52,36 @@ side_by_side changed models (row ∷ rows) =
     ∙ ap (λ rest. all_say changed models row ∷ rest)
         (table_same (λ i. lines (suc i)) (λ i. joined_lines i (map (λ model. map (changed model) rows) models)) (λ i. lines_shift changed row rows i models) 0 (length rows)
           ∙ side_by_side changed models rows)
+
+-- Going from fold to fold finds what the folds find by themselves.
+joined_is : {Item Target M : Type 0} (changed : M → List Item → List Float) (rows : List (List Item)) (targets : List Target) (folds : List ℕ) (fold : ℕ)
+  (model : Option M) (rest : Option (List (List Float) × List Target)) →
+  joined (fold_said changed rows targets folds fold model) rest ≡ about_fold changed rows targets folds fold model rest
+joined_is changed rows targets folds fold none rest = refl
+joined_is changed rows targets folds fold (some model) rest = refl
+
+pub together_is : {Item Target M : Type 0} (taught : List (List Item) → List Target → ℕ → Option M) (changed : M → List Item → List Float)
+  (rows : List (List Item)) (targets : List Target) (width : ℕ) (folds : List ℕ) (fold left : ℕ) →
+  together (over (fold_advice taught changed rows targets width folds) fold left) ≡ unseen_from taught changed rows targets width folds fold left
+together_is taught changed rows targets width folds fold zero = refl
+together_is taught changed rows targets width folds fold (suc left) =
+  let model = taught (picked fold false folds rows) (picked fold false folds targets) width in
+  ap (joined (fold_said changed rows targets folds fold model)) (together_is taught changed rows targets width folds (fold + 1) left)
+    ∙ joined_is changed rows targets folds fold model (unseen_from taught changed rows targets width folds (fold + 1) left)
+
+joined_weighted_is : {Item Target M : Type 0} (changed : M → List Item → List Float) (rows : List (List Item)) (targets : List Target) (weights : List Float)
+  (folds : List ℕ) (fold : ℕ) (model : Option M) (rest : Option (Weighed Target)) →
+  joined_weighted (fold_said_weighted changed rows targets weights folds fold model) rest ≡ about_weighted changed rows targets weights folds fold model rest
+joined_weighted_is changed rows targets weights folds fold none rest = refl
+joined_weighted_is changed rows targets weights folds fold (some model) rest = refl
+
+pub together_weighted_is : {Item Target M : Type 0} (taught : List (List Item) → List Target → List Float → ℕ → Option M) (changed : M → List Item → List Float)
+  (rows : List (List Item)) (targets : List Target) (weights : List Float) (width : ℕ) (folds : List ℕ) (fold left : ℕ) →
+  together_weighted (over (fold_advice_weighted taught changed rows targets weights width folds) fold left)
+    ≡ weighted_from taught changed rows targets weights width folds fold left
+together_weighted_is taught changed rows targets weights width folds fold zero = refl
+together_weighted_is taught changed rows targets weights width folds fold (suc left) =
+  let model = taught (picked fold false folds rows) (picked fold false folds targets) (picked fold false folds weights) width in
+  ap (joined_weighted (fold_said_weighted changed rows targets weights folds fold model))
+      (together_weighted_is taught changed rows targets weights width folds (fold + 1) left)
+    ∙ joined_weighted_is changed rows targets weights folds fold model (weighted_from taught changed rows targets weights width folds (fold + 1) left)

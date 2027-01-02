@@ -1,0 +1,133 @@
+//! Draws rows with repeats, where a row that weighs twice as much comes twice as often. This is what `np.random.choice` does with
+//! `p`, and what the forests and the bagging of scikit-learn 1.9 do for rows with weights.
+//!
+//! The weights are whole numbers, so all sums are exact. `forest::draw_weights` makes them of other weights.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use random::Random;
+use scores::below;
+
+/// 2⁶⁴.
+const WORD: u128 = 18446744073709551616;
+
+/// What the rows up to each one weigh, with that row. A sum that doesn't fit is 2⁶⁴ - 1.
+fn sums(weights: &[u64]) -> Vec<u64>
+    ensures { result ≡ specs.sums 0 weights.now }
+{
+    let mut out = Vec::with_capacity(weights.len());
+    let mut total: u64 = 0;
+    for &weight in weights {
+        total = total.saturating_add(weight);
+        out.push(total);
+    }
+    out
+}
+
+/// A row by the `sums` of the weights, each as often as it weighs. A row that weighs nothing never comes. If no row weighs
+/// anything, the answer is the number of rows.
+fn place(sums: &[u64], random: &mut Random) -> usize
+    ensures value { (weights : List ℕ) → sums.now ≡ specs.sums 0 weights → result ≡ (specs.place sums.now random.old).0 }
+    ensures rest { random.new ≡ (specs.place sums.now random.old).1 }
+    ensures bound { result ≤ length sums.now }
+{
+    let total = if sums.len() == 0 { 0 } else { sums[sums.len() - 1] };
+    let high = random.next() as u128;
+    let word = high * 4294967296 + random.next() as u128;
+    below(sums, (word * total as u128 / WORD) as u64, true)
+}
+
+/// How often each of `size` rows is drawn, if as many are drawn, each as often as it weighs.
+pub fn counts(weights: &[u64], size: usize, seed: u32) -> Vec<u64>
+    ensures { result ≡ specs.counts size (specs.sums 0 weights.now) (specs.seeded seed) (specs.nones size) }
+{
+    let sums = sums(weights);
+    let mut random = Random::new(seed);
+    let mut counts: Vec<u64> = Vec::with_capacity(size);
+    let mut i = 0;
+    while i < size {
+        counts.push(0);
+        i += 1;
+    }
+    let mut left = size;
+    while 0 < left {
+        let at = place(&sums, &mut random);
+        if at < counts.len() {
+            counts[at] = counts[at].wrapping_add(1);
+        }
+        left -= 1;
+    }
+    counts
+}
+
+/// This many rows, one after the other, each as often as it weighs. If no row weighs anything, all are the number of rows.
+pub fn places(weights: &[u64], count: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.places count (specs.sums 0 weights.now) random.old).0 }
+    ensures rest { random.new ≡ (specs.places count (specs.sums 0 weights.now) random.old).1 }
+{
+    let sums = sums(weights);
+    let mut out = Vec::with_capacity(count);
+    let mut left = count;
+    while 0 < left {
+        out.push(place(&sums, random));
+        left -= 1;
+    }
+    out
+}
+
+/// The places that still weigh something, each once. From then on they weigh nothing.
+fn fresh(places: &[usize], left: &mut [u64]) -> Vec<usize>
+    ensures value { result ≡ (specs.fresh places.now left.old).0 }
+    ensures rest { left.new ≡ (specs.fresh places.now left.old).1 }
+{
+    let mut out = Vec::with_capacity(places.len());
+    for &at in places {
+        if at < left.len() {
+            if left[at] != 0 {
+                left[at] = 0;
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
+/// This many rows, none of them twice, one after the other. Each time a row comes as often as it weighs among those that are left.
+/// If fewer rows weigh anything, only those come.
+///
+/// This is `np.random.choice` with `p` and `replace=False`. It draws as many rows as are missing, drops those that it has, and goes on.
+pub fn unrepeated(weights: &[u64], count: usize, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.unrepeated count count weights.now random.old).0 }
+    ensures rest { random.new ≡ (specs.unrepeated count count weights.now random.old).1 }
+{
+    let mut left = weights.to_vec();
+    let mut out: Vec<usize> = Vec::with_capacity(count);
+    let mut rounds = count;
+    let mut wanted = count;
+    while (0 < rounds) && (0 < wanted) {
+        let drawn = places(&left, wanted, random);
+        let mut found = fresh(&drawn, &mut left);
+        if found.len() == 0 {
+            return out;
+        }
+        wanted = wanted.saturating_sub(found.len());
+        out.append(&mut found);
+        rounds -= 1;
+    }
+    out
+}
+
+/// Whether all rows weigh the same.
+pub fn alike(weights: &[u64]) -> bool
+    ensures { result ≡ specs.alike weights.now }
+{
+    let mut i = 1;
+    while i < weights.len() {
+        if weights[i] != weights[0] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}

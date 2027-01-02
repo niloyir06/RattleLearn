@@ -1,0 +1,105 @@
+//! Tells apart shapes that are drawn on small, noisy pictures. It compares a baseline, lines and a neural network, asks whether more
+//! pictures would help, and reports what the network gets wrong.
+
+#![dialect(Rust)]
+
+use baselines::{DummyClassifier, Strategy};
+use discriminant::LinearDiscriminantAnalysis;
+use learning::{learning_curve, mean_curve, sizes_of};
+use math::F;
+use model::{Accuracy, Estimator, Pipeline, Predictor};
+use networks::{MLPClassifier, Settings};
+use random::Random;
+use reporting::classification_report;
+
+const NAMES: [&str; 4] = ["ring", "cross", "square", "stripes"];
+const SIDE: usize = 10;
+
+fn shown(x: F) -> f64 {
+    f64::from_bits(x.to_bits())
+}
+
+/// The mean score over the folds that have a model.
+fn mean_of(scores: Vec<Option<F>>) -> f64 {
+    let known: Vec<F> = scores.into_iter().flatten().collect();
+    shown(math::mean(&known))
+}
+
+/// Whether a shape of this radius has ink so many places right of its middle and below it.
+fn has_ink(shape: usize, right: i32, down: i32, radius: i32) -> bool {
+    let (x, y) = (right.abs(), down.abs());
+    if radius < x || radius < y {
+        return false;
+    }
+    match shape {
+        0 => {
+            let square = x * x + y * y;
+            (radius - 1) * (radius - 1) < square && square <= radius * radius + 1
+        }
+        1 => x == 0 || y == 0,
+        2 => x == radius || y == radius,
+        _ => down.rem_euclid(2) == 0,
+    }
+}
+
+/// Pictures of 10 by 10 pixels with one shape each, somewhere near the middle.
+fn pictures(count: usize, random: &mut Random) -> (Vec<Vec<F>>, Vec<usize>) {
+    let mut rows = Vec::new();
+    let mut labels = Vec::new();
+    for i in 0..count {
+        let shape = i % NAMES.len();
+        let radius = 3 + random.below(2) as i32;
+        let (middle_x, middle_y) = (4 + random.below(2) as i32, 4 + random.below(2) as i32);
+        let mut row = Vec::new();
+        for place in 0..SIDE * SIDE {
+            let (x, y) = ((place % SIDE) as i32, (place / SIDE) as i32);
+            let ink = if has_ink(shape, x - middle_x, y - middle_y, radius) { F::new(0.6) } else { F::new(0.0) };
+            row.push(ink + random.uniform() * F::new(0.9));
+        }
+        rows.push(row);
+        labels.push(shape);
+    }
+    (rows, labels)
+}
+
+fn main() {
+    let mut random = Random::new(11);
+    let (rows, labels) = pictures(600, &mut random);
+    let width = SIDE * SIDE;
+    println!("{} pictures of {} pixels, {} shapes", rows.len(), width, NAMES.len());
+
+    let classes = NAMES.len();
+    let baseline = DummyClassifier { classes, strategy: Strategy::MostFrequent };
+    let lines = LinearDiscriminantAnalysis { classes, shrinkage: F::new(0.1), tolerance: F::new(1e-4), threads: 4 };
+    let network = MLPClassifier { classes, settings: Settings { rounds: 60, batch: 32, alpha: F::new(0.01), ..Settings::new(&[40]) } };
+    let network = Pipeline { transformer: estimators::Standardize, estimator: network };
+
+    let folds = selection::shuffled_stratified_folds(&labels, 5, &mut random);
+    println!("accuracy on unseen pictures");
+    println!("  always the same shape  {:.3}", mean_of(selection::cross_val_score(&baseline, &Accuracy, &rows, &labels, width, &folds, 5)));
+    println!("  discriminant analysis  {:.3}", mean_of(selection::cross_val_score(&lines, &Accuracy, &rows, &labels, width, &folds, 5)));
+    println!("  neural network         {:.3}", mean_of(selection::cross_val_score(&network, &Accuracy, &rows, &labels, width, &folds, 5)));
+
+    let splits = splits::from_folds(&folds, 5);
+    let Some(sizes) = sizes_of(&[F::new(0.1), F::new(0.3), F::new(0.6), F::new(1.0)], splits[0].train.len()) else {
+        println!("no such sizes");
+        return;
+    };
+    println!("the network with fewer pictures, on those it learned from and on others");
+    for (size, (learned, tested)) in sizes.iter().zip(mean_curve(&learning_curve(&network, &Accuracy, &rows, &labels, width, &splits, &sizes))) {
+        println!("  {:3}  {:.3}  {:.3}", size, shown(learned), shown(tested));
+    }
+
+    let Some(model) = network.fit(&rows, &labels, width) else {
+        println!("no network");
+        return;
+    };
+    let (new_rows, new_labels) = pictures(400, &mut random);
+    let guesses = model.predict_all(&new_rows);
+    let Some(report) = classification_report(&new_labels, &guesses, classes) else {
+        println!("no report");
+        return;
+    };
+    let names: Vec<Vec<u8>> = NAMES.iter().map(|name| name.as_bytes().to_vec()).collect();
+    print!("{}", String::from_utf8_lossy(&report.text(&names, 2)));
+}

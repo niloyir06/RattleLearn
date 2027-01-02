@@ -1,0 +1,137 @@
+-- Cholesky's decomposition, and equations with a symmetric matrix.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.algebra.specs use line, product, scale_all, zeros
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use dot, fused, item, ln, maximum, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.triangles.types use Solved
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Option use none as nothing
+
+abbrev pub next_item : (row out above : List Float) → ℕ → Float
+next_item row out above j = div binary64 (sub binary64 (item j row) (dot out above)) (item j above)
+
+-- `out` with the items for the lines of `done`, the first of which has the number `j`.
+abbrev pub front_from : (row : List Float) → (j : ℕ) → (out : List Float) → (done : List (List Float)) → List Float
+front_from row j out [] = out
+front_from row j out (above ∷ done) = front_from row (j + 1) (out ++ [ next_item row out above j ]) done
+
+abbrev pub rest_of : (ridge : Float) → (row front : List Float) → Float
+rest_of ridge row front = sub binary64 (add binary64 (item (length front) row) ridge) (dot front front)
+
+abbrev pub ended : (ridge : Float) → (row front : List Float) → List Float
+ended ridge row front = front ++ [ sqrt binary64 (rest_of ridge row front) ]
+
+abbrev pub front_of : (done : List (List Float)) → (row : List Float) → List Float
+front_of done row = front_from row 0 [] done
+
+abbrev pub lower_from : (ridge : Float) → (done rows : List (List Float)) → Option (List (List Float))
+lower_from ridge done [] = some done
+lower_from ridge done (row ∷ rows) =
+  cond (lt zero (rest_of ridge row (front_of done row))) (lower_from ridge (done ++ [ ended ridge row (front_of done row) ]) rows) nothing
+
+abbrev pub lower : (ridge : Float) → (square : List (List Float)) → Option (List (List Float))
+lower ridge square = lower_from ridge [] square
+
+-- What there is after some more lines, if there are any.
+abbrev pub after : (done : List (List Float)) → Option (List (List Float)) → Option (List (List Float))
+after done nothing = nothing
+after done (some lines) = some (done ++ lines)
+
+abbrev pub down : (lower : List (List Float)) → (targets : List Float) → List Float
+down lower targets = front_of lower targets
+
+abbrev pub without_one : (xs : List Float) → (factor : Float) → (line : List Float) → ℕ → Float
+without_one xs factor line j = fused (sub binary64 zero factor) (item j line) (item j xs)
+
+abbrev pub without : (xs : List Float) → (factor : Float) → (line : List Float) → ℕ → List Float
+without xs factor line size = table (without_one xs factor line) size
+
+abbrev pub back_from : ℕ → List Float → List Float
+back_from none xs = []
+back_from (suc i) xs = item i xs ∷ back_from i xs
+
+abbrev pub turned_back : List Float → List Float
+turned_back xs = back_from (length xs) xs
+
+abbrev pub up_item : (lower : List (List Float)) → (left : List Float) → ℕ → Float
+up_item lower left i = div binary64 (item i left) (item i (line i lower))
+
+abbrev pub up_from : (lower : List (List Float)) → (count : ℕ) → (left : List Float) → List Float
+up_from lower none left = []
+up_from lower (suc i) left = up_item lower left i ∷ up_from lower i (without left (up_item lower left i) (line i lower) i)
+
+abbrev pub up : (lower : List (List Float)) → (targets : List Float) → List Float
+up lower targets = turned_back (up_from lower (length lower) targets)
+
+abbrev pub diagonal_item : List (List Float) → ℕ → Float
+diagonal_item lines i = item i (line i lines)
+
+abbrev pub diagonal : List (List Float) → List Float
+diagonal lines = table (diagonal_item lines) (length lines)
+
+abbrev pub log_size : List (List Float) → Float
+log_size lower = sum (map ln (diagonal lower))
+
+abbrev pub unit : (i j : ℕ) → Float
+unit i j = cond (eqb i j) one zero
+
+abbrev pub inverse_item : (sums : List Float) → (size : Float) → (i j : ℕ) → Float
+inverse_item sums size i j = div binary64 (sub binary64 (unit i j) (item j sums)) size
+
+abbrev pub inverse_line : (sums : List Float) → (size : Float) → ℕ → List Float
+inverse_line sums size i = table (inverse_item sums size i) (length sums)
+
+abbrev pub next_inverse : (width : ℕ) → (done : List (List Float)) → (row : List Float) → List Float
+next_inverse width done row = inverse_line (scale_all (zeros width) row done) (item (length done) row) (length done)
+
+abbrev pub inverse_from : (width : ℕ) → (done lower : List (List Float)) → List (List Float)
+inverse_from width done [] = done
+inverse_from width done (row ∷ lower) = inverse_from width (done ++ [ next_inverse width done row ]) lower
+
+abbrev pub inverse : List (List Float) → List (List Float)
+inverse lower = inverse_from (length lower) [] lower
+
+-- ---- Equations
+
+abbrev pub mirrored_item : (lines : List (List Float)) → (ridge : Float) → (xs left right : List Float) → ℕ → Float
+mirrored_item lines ridge xs left right i =
+  add binary64 (add binary64 (item i left) (item i right)) (mul binary64 (sub binary64 ridge (diagonal_item lines i)) (item i xs))
+
+abbrev pub mirrored_product : (lines : List (List Float)) → (ridge : Float) → (xs : List Float) → List Float
+mirrored_product lines ridge xs =
+  table (mirrored_item lines ridge xs (product lines xs) (scale_all (zeros (length lines)) xs lines)) (length lines)
+
+abbrev pub is_near_from : (xs ys : List Float) → (most : Float) → (i left : ℕ) → Bool
+is_near_from xs ys most i none = true
+is_near_from xs ys most i (suc left) = cond (le (abs (sub binary64 (item i xs) (item i ys))) most) (is_near_from xs ys most (i + 1) left) false
+
+abbrev pub is_near : (xs ys : List Float) → (most : Float) → Bool
+is_near xs ys most = is_near_from xs ys most 0 (length ys)
+
+abbrev pub slack : (lines : List (List Float)) → (ridge : Float) → (xs targets : List Float) → (tolerance : Float) → Float
+slack lines ridge xs targets tolerance =
+  mul binary64 tolerance
+    (add binary64 (mul binary64 (add binary64 (maximum (map abs (diagonal lines))) ridge) (sum (map abs xs))) (maximum (map abs targets)))
+
+abbrev pub is_solution : (lines : List (List Float)) → (ridge : Float) → (xs targets : List Float) → (tolerance : Float) → Bool
+is_solution lines ridge xs targets tolerance = is_near (mirrored_product lines ridge xs) targets (slack lines ridge xs targets tolerance)
+
+abbrev pub checked : (lines : List (List Float)) → (ridge : Float) → (targets : List Float) → (tolerance : Float) → (lower : List (List Float)) → (weights : List Float) → Option Solved
+checked lines ridge targets tolerance lower weights =
+  cond (is_solution lines ridge weights targets tolerance) (some (record { lower = lower; weights = weights })) nothing
+
+abbrev pub solved_by : (lines : List (List Float)) → (ridge : Float) → (targets : List Float) → (tolerance : Float) → Option (List (List Float)) → Option Solved
+solved_by lines ridge targets tolerance nothing = nothing
+solved_by lines ridge targets tolerance (some lower) = checked lines ridge targets tolerance lower (up lower (down lower targets))
+
+abbrev pub solve : (lines : List (List Float)) → (ridge : Float) → (targets : List Float) → (tolerance : Float) → Option Solved
+solve lines ridge targets tolerance = solved_by lines ridge targets tolerance (lower ridge lines)

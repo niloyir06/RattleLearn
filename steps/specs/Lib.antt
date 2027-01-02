@@ -1,0 +1,69 @@
+-- Steps down a slope.
+
+from Rattle.bends.specs use all_joined, all_tripled, joined, tripled
+from Rattle.math.specs use one
+from Rattle.passes.types use Layer
+from Rattle.steps.types use Adam, Descent, Moving
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Float use Float, binary64
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+abbrev pub layer_joined : (Float → Float → Float) → (layer other : Layer) → Layer
+layer_joined f layer other = record { weights = all_joined f layer.weights other.weights; bases = joined f layer.bases other.bases; }
+
+abbrev pub layer_tripled : (Float → Float → Float → Float) → (layer other more : Layer) → Layer
+layer_tripled f layer other more = record {
+  weights = all_tripled f layer.weights other.weights more.weights;
+  bases = tripled f layer.bases other.bases more.bases;
+}
+
+abbrev pub layers_joined : (Float → Float → Float) → (layers others : List Layer) → List Layer
+layers_joined f [] _ = []
+layers_joined f (_ ∷ _) [] = []
+layers_joined f (layer ∷ layers) (other ∷ others) = layer_joined f layer other ∷ layers_joined f layers others
+
+abbrev pub layers_tripled : (Float → Float → Float → Float) → (layers others more : List Layer) → List Layer
+layers_tripled f [] _ _ = []
+layers_tripled f (_ ∷ _) [] _ = []
+layers_tripled f (_ ∷ _) (_ ∷ _) [] = []
+layers_tripled f (layer ∷ layers) (other ∷ others) (third ∷ more) = layer_tripled f layer other third ∷ layers_tripled f layers others more
+
+-- ---- One weight's step, where `slope` is that of the loss by it
+
+abbrev pub mean_step : (keep old slope : Float) → Float
+mean_step keep old slope = add binary64 (mul binary64 keep old) (mul binary64 (sub binary64 one keep) slope)
+
+abbrev pub square_step : (keep old slope : Float) → Float
+square_step keep old slope = add binary64 (mul binary64 keep old) (mul binary64 (sub binary64 one keep) (mul binary64 slope slope))
+
+abbrev pub moved : (rate epsilon weight mean square : Float) → Float
+moved rate epsilon weight mean square = sub binary64 weight (div binary64 (mul binary64 rate mean) (add binary64 (sqrt binary64 square) epsilon))
+
+abbrev pub speed : (momentum rate old slope : Float) → Float
+speed momentum rate old slope = sub binary64 (mul binary64 momentum old) (mul binary64 rate slope)
+
+abbrev pub plus : (weight step : Float) → Float
+plus weight step = add binary64 weight step
+
+abbrev pub ahead : (momentum rate weight old slope : Float) → Float
+ahead momentum rate weight old slope = add binary64 weight (speed momentum rate old slope)
+
+-- ---- All of them
+
+abbrev pub adam : Adam → Moving → (slopes : List Layer) → Moving
+adam by now slopes =
+  let power_1 = mul binary64 now.power_1 by.beta_1 in
+  let power_2 = mul binary64 now.power_2 by.beta_2 in
+  let rate = div binary64 (mul binary64 by.rate (sqrt binary64 (sub binary64 one power_2))) (sub binary64 one power_1) in
+  let first = layers_joined (mean_step by.beta_1) now.first slopes in
+  let second = layers_joined (square_step by.beta_2) now.second slopes in
+  record { layers = layers_tripled (moved rate by.epsilon) now.layers first second; first = first; second = second; power_1 = power_1; power_2 = power_2; }
+
+abbrev pub descent : Descent → (rate : Float) → Moving → (slopes : List Layer) → Moving
+descent by rate now slopes =
+  let first = layers_joined (speed by.momentum rate) now.first slopes in
+  record {
+    layers = cond by.nesterov (layers_tripled (ahead by.momentum rate) now.layers first slopes) (layers_joined plus now.layers first);
+    first = first; second = now.second; power_1 = now.power_1; power_2 = now.power_2;
+  }

@@ -1,0 +1,358 @@
+//! Whether a model needs more rows or other settings.
+//!
+//! `learning_curve` lets a model learn from more and more rows, and `validation_curve` tries out settings. Both score each model on
+//! the rows it learned from and on others. If both scores are bad, the model is too simple. If only the second is, it has learned
+//! the rows by heart, and more rows or a simpler model may help. These are numbers, for any program that draws.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from native.List use take };
+ghost { from std.List use map };
+
+use binning::in_order;
+use fixed::whole;
+use math::{F, count};
+use model::{Estimator, Predictor, Score, Weighted};
+use selection::classes_of;
+use splits::{Split, gathered, gathered_rows};
+use tuning::mean_score;
+
+/// How good a model is on the rows that it learned from, and on those that it was tested on. Both are `None` if there is no good model.
+#[derive(Clone, Copy)]
+pub struct Scores {
+    pub learned: Option<F>,
+    pub tested: Option<F>,
+}
+
+/// The sizes that are these shares of `most` rows, from the least to the greatest and each once. A share of a few rows is at
+/// least one row.
+///
+/// It is `None` if a share isn't above 0 and at most 1, or if there are no rows. `learning_curve` in scikit-learn takes such
+/// shares of the rows that the first split learns from.
+pub fn sizes_of(shares: &[F], most: usize) -> Option<Vec<usize>>
+    ensures { result ≡ specs.sizes_of shares.now most }
+{
+    if most == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(shares.len());
+    for &share in shares {
+        if !(F::new(0.0) < share && share <= F::new(1.0)) {
+            return None;
+        }
+        out.push(size_at(share, most));
+    }
+    Some(classes_of(&in_order(out)))
+}
+
+/// A share of some rows, without what is behind the point.
+fn size_at(share: F, most: usize) -> usize
+    ensures { result ≡ specs.size_at most share }
+{
+    let size = whole(share, count(most)) as usize;
+    if size < 1 {
+        1
+    } else if size < most {
+        size
+    } else {
+        most
+    }
+}
+
+/// The first items, so many or as many as there are.
+fn first(items: &[usize], size: usize) -> &[usize]
+    ensures { result.now ≡ take size items.now }
+{
+    if size < items.len() { items.split_at(size).0 } else { items }
+}
+
+/// The scores of a model on the rows that it learned from and on those of the split to test on.
+fn scores_of<M: Predictor + Drop, S: Score<M::Answer>>(
+    model: Option<M>,
+    score: &S,
+    near: (&[Vec<M::Item>], &[M::Answer]),
+    far: (&[Vec<M::Item>], &[M::Answer]),
+) -> Scores
+    ensures { result ≡ specs.scores_of M-Predictor.answer (S-Score.worth score.now) near.0.now near.1.now far.0.now far.1.now model }
+{
+    match model {
+        None => Scores { learned: None, tested: None },
+        Some(model) => {
+            let learned = score.score(near.1, &model.predict_all(near.0));
+            let tested = score.score(far.1, &model.predict_all(far.0));
+            Scores { learned: Some(learned), tested: Some(tested) }
+        }
+    }
+}
+
+/// Both scores for a split, where the model learns from the rows at `places`.
+fn scores_at<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    places: &[usize],
+    test: &[usize],
+) -> Scores
+    ensures {
+        result
+          ≡ specs.scores_at (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now width places.now test.now
+    }
+{
+    let (near, own) = (gathered_rows(rows, places), gathered(targets, places));
+    let (far, others) = (gathered_rows(rows, test), gathered(targets, test));
+    let model = estimator.fit(&near, &own, width);
+    scores_of(model, score, (&near, &own), (&far, &others))
+}
+
+/// The scores of models that learn from only the first rows of each split, for each of these sizes and each split. This is
+/// `learning_curve`.
+///
+/// If the rows are in some order, then the folds should be shuffled first. A size above that of a split takes all its rows.
+pub fn learning_curve<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+    sizes: &[usize],
+) -> Vec<Vec<Scores>>
+    ensures {
+        result
+          ≡ map
+              (specs.scores_with (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now width splits.now)
+              sizes.now
+    }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        out.push(scores_with(estimator, score, rows, targets, width, splits, size));
+    }
+    out
+}
+
+fn scores_with<E: Estimator, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+    size: usize,
+) -> Vec<Scores>
+    ensures {
+        result
+          ≡ specs.scores_with (E-Estimator.learned estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now width splits.now size
+    }
+{
+    let mut out = Vec::with_capacity(splits.len());
+    for split in splits {
+        out.push(scores_at(estimator, score, rows, targets, width, first(&split.train, size), &split.test));
+    }
+    out
+}
+
+/// The scores of each candidate on each split. This is `validation_curve`. The candidates can differ in any setting.
+pub fn validation_curve<E: Estimator, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+) -> Vec<Vec<Scores>>
+    ensures {
+        result
+          ≡ map
+              (specs.scores_by E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width splits.now)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(scores_by(candidate, score, rows, targets, width, splits));
+    }
+    out
+}
+
+fn scores_by<E: Estimator, S: Score<E::Target>>(
+    candidate: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    width: usize,
+    splits: &[Split],
+) -> Vec<Scores>
+    ensures {
+        result
+          ≡ specs.scores_by E-Estimator.learned E-Model-Predictor.answer (S-Score.worth score.now) rows.now targets.now width splits.now
+              candidate.now
+    }
+{
+    let mut out = Vec::with_capacity(splits.len());
+    for split in splits {
+        out.push(scores_at(candidate, score, rows, targets, width, &split.train, &split.test));
+    }
+    out
+}
+
+// ---- The same with weights. The models learn from them, and the scores count each row alike, as in scikit-learn.
+
+fn scores_at_weighted<E: Weighted, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    places: &[usize],
+    test: &[usize],
+) -> Scores
+    ensures {
+        result
+          ≡ specs.scores_at_weighted (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now weights.now width places.now test.now
+    }
+{
+    let (near, own) = (gathered_rows(rows, places), gathered(targets, places));
+    let (far, others) = (gathered_rows(rows, test), gathered(targets, test));
+    let model = estimator.fit_weighted(&near, &own, &gathered(weights, places), width);
+    scores_of(model, score, (&near, &own), (&far, &others))
+}
+
+/// `learning_curve`, where each row counts for the models as much as its weight says. A model whose rows don't have usable
+/// weights has no scores.
+pub fn learning_curve_weighted<E: Weighted, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    splits: &[Split],
+    sizes: &[usize],
+) -> Vec<Vec<Scores>>
+    ensures {
+        result
+          ≡ map
+              (specs.scores_with_weighted (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width splits.now)
+              sizes.now
+    }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        out.push(scores_with_weighted(estimator, score, rows, targets, weights, width, splits, size));
+    }
+    out
+}
+
+fn scores_with_weighted<E: Weighted, S: Score<E::Target>>(
+    estimator: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    splits: &[Split],
+    size: usize,
+) -> Vec<Scores>
+    ensures {
+        result
+          ≡ specs.scores_with_weighted (E-Weighted.learned_weighted estimator.now) E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now weights.now width splits.now size
+    }
+{
+    let mut out = Vec::with_capacity(splits.len());
+    for split in splits {
+        out.push(scores_at_weighted(estimator, score, rows, targets, weights, width, first(&split.train, size), &split.test));
+    }
+    out
+}
+
+/// `validation_curve`, where each row counts for the models as much as its weight says.
+pub fn validation_curve_weighted<E: Weighted, S: Score<E::Target>>(
+    candidates: &[E],
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    splits: &[Split],
+) -> Vec<Vec<Scores>>
+    ensures {
+        result
+          ≡ map
+              (specs.scores_by_weighted E-Weighted.learned_weighted E-Model-Predictor.answer (S-Score.worth score.now)
+                rows.now targets.now weights.now width splits.now)
+              candidates.now
+    }
+{
+    let mut out = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        out.push(scores_by_weighted(candidate, score, rows, targets, weights, width, splits));
+    }
+    out
+}
+
+fn scores_by_weighted<E: Weighted, S: Score<E::Target>>(
+    candidate: &E,
+    score: &S,
+    rows: &[Vec<E::Item>],
+    targets: &[E::Target],
+    weights: &[F],
+    width: usize,
+    splits: &[Split],
+) -> Vec<Scores>
+    ensures {
+        result
+          ≡ specs.scores_by_weighted E-Weighted.learned_weighted E-Model-Predictor.answer (S-Score.worth score.now)
+              rows.now targets.now weights.now width splits.now candidate.now
+    }
+{
+    let mut out = Vec::with_capacity(splits.len());
+    for split in splits {
+        out.push(scores_at_weighted(candidate, score, rows, targets, weights, width, &split.train, &split.test));
+    }
+    out
+}
+
+// ---- One number for each point of a curve
+
+fn learned_ones(scores: &[Scores]) -> Vec<Option<F>>
+    ensures { result ≡ map specs.learned_one scores.now }
+{
+    let mut out = Vec::with_capacity(scores.len());
+    for &some in scores {
+        out.push(some.learned);
+    }
+    out
+}
+
+fn tested_ones(scores: &[Scores]) -> Vec<Option<F>>
+    ensures { result ≡ map specs.tested_one scores.now }
+{
+    let mut out = Vec::with_capacity(scores.len());
+    for &some in scores {
+        out.push(some.tested);
+    }
+    out
+}
+
+/// The means of both scores over the splits, for each point of a curve. A mean is a NaN if there was no good model for a split.
+pub fn mean_curve(curve: &[Vec<Scores>]) -> Vec<(F, F)>
+    ensures { result ≡ map specs.mean_point curve.now }
+{
+    let mut out = Vec::with_capacity(curve.len());
+    for scores in curve {
+        out.push((mean_score(&learned_ones(scores)), mean_score(&tested_ones(scores))));
+    }
+    out
+}

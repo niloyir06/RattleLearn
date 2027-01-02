@@ -1,0 +1,425 @@
+//! Neural networks of fully connected layers, as `MLPClassifier` and `MLPRegressor` of scikit-learn.
+//!
+//! The same seed gives the same first weights and the same order of the rows as there. So the weights are the same too, up to rounding,
+//! however many rounds there are.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+ghost { use Rattle.weighing.specs as of_weighing };
+
+use algebra::{columns, copied};
+use bends::Activation;
+use chances::{Chances, both};
+use layers::all_answers;
+use math::{F, item};
+use model::{Estimator, Predictor, Weighted};
+use parallel::Rowwise;
+use passes::{Layer, Output};
+use signals::Signals;
+use steps::Adam;
+use tiles::repeated;
+use training::{Plan, Rows, Solver, guess, trained};
+use weighing::usable;
+
+/// How many rows go through a network at a time.
+const BLOCK: usize = 128;
+
+/// How to build and train a network.
+#[derive(Clone, Copy)]
+pub struct Settings<'a> {
+    /// How many units each hidden layer has, `hidden_layer_sizes` in scikit-learn. There may be no such layer.
+    pub hidden: &'a [usize],
+    pub activation: Activation,
+    pub solver: Solver,
+    /// How strongly large weights are held down.
+    pub alpha: F,
+    /// How many rows go into a step, `batch_size` in scikit-learn.
+    pub batch: usize,
+    /// How many times the training goes through all rows at most, `max_iter` in scikit-learn. A run that ends there has a model too, whose
+    /// `converged` is false.
+    pub rounds: usize,
+    /// By how much a round has to be better than the best one so far.
+    pub tolerance: F,
+    /// After more rounds in a row than this that were no better, the training stops, `n_iter_no_change` in scikit-learn.
+    pub patience: usize,
+    /// Whether each round takes the rows in a new random order.
+    pub shuffle: bool,
+    /// For early stopping: one of so many rows is held out, and the score on these is watched instead of the loss. The best network by
+    /// that score is the result. 10 is as scikit-learn's `validation_fraction` of 0.1. With 0, no row is held out.
+    pub one_held_of: usize,
+    pub seed: u32,
+    /// How many threads predictions may use, and L-BFGS. The other solvers train on one, since a batch is too small to share.
+    pub threads: usize,
+}
+
+impl<'a> Settings<'a> {
+    /// scikit-learn's own choice of settings, for hidden layers of these sizes. It has one of 100 units.
+    pub fn new(hidden: &'a [usize]) -> Settings<'a>
+        ensures { result ≡ specs.defaults hidden }
+    {
+        Settings {
+            hidden,
+            activation: Activation::Relu,
+            solver: Solver::Adam(Adam { rate: 0.001, beta_1: 0.9, beta_2: 0.999, epsilon: 0.00000001 }),
+            alpha: 0.0001,
+            batch: 200,
+            rounds: 200,
+            tolerance: 0.0001,
+            patience: 10,
+            shuffle: true,
+            one_held_of: 0,
+            seed: 0,
+            threads: 1,
+        }
+    }
+}
+
+/// A trained network.
+#[derive(Drop)]
+pub struct Network {
+    pub activation: Activation,
+    pub output: Output,
+    /// All layers but the numbers that come in, so the last one is that of the answers.
+    pub layers: Vec<Layer>,
+    pub width: usize,
+    /// The mean loss of each round, `loss_curve_` in scikit-learn. So there are as many as there were rounds, `n_iter_`.
+    pub losses: Vec<F>,
+    /// The score after each round on the rows held out, if there are any, `validation_scores_` in scikit-learn.
+    pub scores: Vec<F>,
+    /// Whether the training stopped since it got no better. If not, more rounds may give a better network.
+    pub converged: bool,
+    pub threads: usize,
+}
+
+#[derive(Drop)]
+struct Answering<'a> {
+    network: &'a Network,
+}
+
+impl Rowwise for Answering<'_> {
+    type Out = Vec<F>;
+
+    ghost answered = { λ it row. specs.answers it.network.now row };
+
+    #[partial]
+    fn answer_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>> {
+        let mut out = Vec::with_capacity(rows.len());
+        let mut rest = rows;
+        while 0 < rest.len() {
+            let (some, later) = rest.split_at(if BLOCK < rest.len() { BLOCK } else { rest.len() });
+            let network = self.network;
+            let mut found = all_answers(network.activation, network.output, &network.layers, some, network.width);
+            out.append(&mut found);
+            rest = later;
+        }
+        out
+    }
+}
+
+impl Network {
+    /// The answers of the last layer for each row: numbers, the chance of class 1 alone, or the chances of all classes.
+    pub fn answers_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        ensures { result ≡ map (specs.answers self.now) rows.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        parallel::each(&Answering { network: self }, rows, self.threads)
+    }
+}
+
+/// Whether a solver takes all rows for each step. It holds none out then.
+fn takes_all(solver: Solver) -> bool
+    ensures { result ≡ specs.takes_all solver }
+{
+    match solver {
+        Solver::Lbfgs(_) => true,
+        _ => false,
+    }
+}
+
+/// Trains a network that gives these answers. `goals` holds a line for each answer, and `shares` the weight of each row.
+fn fit_network(settings: &Settings, output: Output, rows: &[Vec<F>], goals: Vec<Vec<F>>, shares: Vec<F>, width: usize) -> Option<Network>
+    ensures { result ≡ specs.fit_network settings.now output rows.now goals shares width }
+    total_if { 2 < this-call.lock_limit }
+{
+    let plan = Plan {
+        act: settings.activation,
+        output,
+        solver: settings.solver,
+        alpha: settings.alpha,
+        batch: settings.batch,
+        rounds: settings.rounds,
+        tolerance: settings.tolerance,
+        patience: settings.patience,
+        shuffle: settings.shuffle,
+        threads: settings.threads,
+    };
+    let held = if (settings.one_held_of == 0) | takes_all(settings.solver) { 0 } else { shares.len().div_ceil(settings.one_held_of) };
+    let all = Rows { units: columns(rows, width), goals, shares };
+    match trained(&plan, settings.hidden, &all, held, settings.seed) {
+        None => None,
+        Some(it) => Some(Network {
+            activation: settings.activation,
+            output,
+            layers: it.layers,
+            width,
+            losses: it.losses,
+            scores: it.scores,
+            converged: it.converged,
+            threads: settings.threads,
+        }),
+    }
+}
+
+/// Trains a network that gives `count` numbers for each row. Of a target that is too short, the missing numbers count as 0.
+///
+/// There is no model if there isn't a target for each row, a layer would have no units, too few rows are held out or left, or the weights
+/// end up not finite, as they do if a number of the rows or targets isn't.
+pub fn fit_numbers(settings: &Settings, rows: &[Vec<F>], targets: &[Vec<F>], width: usize, count: usize) -> Option<Network>
+    ensures { result ≡ specs.fit_numbers settings.now rows.now targets.now width count }
+    total_if { 2 < this-call.lock_limit }
+{
+    if rows.len() != targets.len() {
+        return None;
+    }
+    fit_network(settings, Output::Numbers, rows, columns(targets, count), repeated(1.0, rows.len()), width)
+}
+
+// ---- Classes
+
+/// `MLPClassifier`. The classes are 0 to `classes - 1`.
+///
+/// There is no model if a label is no such class, there are fewer than two classes, there isn't a label for each row, a hidden layer has no
+/// units, too few rows are held out or left, or the weights end up not finite, as they do if a number of the rows isn't.
+#[derive(Clone, Copy)]
+pub struct MLPClassifier<'a> {
+    pub classes: usize,
+    pub settings: Settings<'a>,
+}
+
+/// What `MLPClassifier` learns.
+#[derive(Drop)]
+pub struct ClassNetwork {
+    pub network: Network,
+}
+
+/// 1 for each row of a class, and 0 for all others.
+fn marks(labels: &[usize], class: usize) -> Vec<F>
+    ensures { result ≡ map (specs.mark class) labels.now }
+{
+    let mut out = Vec::with_capacity(labels.len());
+    for &label in labels {
+        out.push(if label == class { F::new(1.0) } else { F::new(0.0) });
+    }
+    out
+}
+
+/// The marks of each class, or just of class 1 if there are two.
+fn all_marks(labels: &[usize], classes: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.all_marks labels.now classes }
+{
+    let mut out = Vec::with_capacity(classes);
+    if classes == 2 {
+        out.push(marks(labels, 1));
+        return out;
+    }
+    let mut class = 0;
+    while class < classes {
+        out.push(marks(labels, class));
+        class += 1;
+    }
+    out
+}
+
+fn all_below(labels: &[usize], classes: usize) -> bool
+    ensures { result ≡ specs.all_below classes labels.now }
+{
+    for &label in labels {
+        if classes <= label {
+            return false;
+        }
+    }
+    true
+}
+
+impl MLPClassifier<'_> {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[usize], shares: Vec<F>, width: usize) -> Option<ClassNetwork>
+        ensures { result ≡ specs.class_network self.now rows.now targets.now shares width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if (self.classes < 2) | (rows.len() != targets.len()) | !all_below(targets, self.classes) {
+            return None;
+        }
+        let output = if self.classes == 2 { Output::Chance } else { Output::Chances };
+        match fit_network(&self.settings, output, rows, all_marks(targets, self.classes), shares, width) {
+            None => None,
+            Some(network) => Some(ClassNetwork { network }),
+        }
+    }
+}
+
+impl Estimator for MLPClassifier<'_> {
+    type Item = F;
+    type Target = usize;
+    type Model = ClassNetwork;
+
+    ghost learned = { λ it rows targets width. specs.class_network it rows targets (specs.same (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[usize], width: usize) -> Option<ClassNetwork>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, repeated(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for MLPClassifier<'_> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets)) (specs.class_network it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<ClassNetwork>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, copied(weights), width)
+    }
+}
+
+impl Predictor for ClassNetwork {
+    type Item = F;
+    type Answer = usize;
+
+    ghost answer = { λ it row. specs.class_of it row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<usize>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let found = self.network.answers_all(rows);
+        let mut out = Vec::with_capacity(found.len());
+        for answers in &found {
+            out.push(guess(self.network.output, answers));
+        }
+        out
+    }
+}
+
+impl Chances for ClassNetwork {
+    type Item = F;
+
+    ghost chances = { λ it row. specs.chances it row };
+
+    fn chances_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let found = self.network.answers_all(rows);
+        match self.network.output {
+            Output::Chance => both(&firsts(&found)),
+            _ => found,
+        }
+    }
+}
+
+/// The first number of each row.
+fn firsts(rows: &[Vec<F>]) -> Vec<F>
+    ensures { result ≡ map (specs.item 0) rows.now }
+{
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(item(row, 0));
+    }
+    out
+}
+
+/// These are the chances, as scikit-learn takes them for calibration.
+impl Signals for ClassNetwork {
+    type Item = F;
+
+    ghost signals = { λ it row. specs.chances it row };
+
+    fn signals_all(&self, rows: &[Vec<F>]) -> Vec<Vec<F>>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.chances_all(rows)
+    }
+}
+
+// ---- Numbers
+
+/// `MLPRegressor` for one number for each row. `fit_numbers` is for several.
+///
+/// There is no model in the cases of `MLPClassifier`, and if a target isn't finite.
+#[derive(Clone, Copy)]
+pub struct MLPRegressor<'a> {
+    pub settings: Settings<'a>,
+}
+
+/// What `MLPRegressor` learns.
+#[derive(Drop)]
+pub struct NumberNetwork {
+    pub network: Network,
+}
+
+impl MLPRegressor<'_> {
+    fn fit_by(&self, rows: &[Vec<F>], targets: &[F], shares: Vec<F>, width: usize) -> Option<NumberNetwork>
+        ensures { result ≡ specs.number_network self.now rows.now targets.now shares width }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if rows.len() != targets.len() {
+            return None;
+        }
+        let mut goals = Vec::with_capacity(1);
+        goals.push(copied(targets));
+        match fit_network(&self.settings, Output::Numbers, rows, goals, shares, width) {
+            None => None,
+            Some(network) => Some(NumberNetwork { network }),
+        }
+    }
+}
+
+impl Estimator for MLPRegressor<'_> {
+    type Item = F;
+    type Target = F;
+    type Model = NumberNetwork;
+
+    ghost learned = { λ it rows targets width. specs.number_network it rows targets (specs.same (length targets)) width };
+
+    fn fit(&self, rows: &[Vec<F>], targets: &[F], width: usize) -> Option<NumberNetwork>
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.fit_by(rows, targets, repeated(1.0, targets.len()), width)
+    }
+}
+
+impl Weighted for MLPRegressor<'_> {
+    ghost learned_weighted = {
+        λ it rows targets weights width.
+          cond (of_weighing.usable weights (length targets)) (specs.number_network it rows targets weights width) None
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<NumberNetwork>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        self.fit_by(rows, targets, copied(weights), width)
+    }
+}
+
+impl Predictor for NumberNetwork {
+    type Item = F;
+    type Answer = F;
+
+    ghost answer = { λ it row. specs.number_of it row };
+
+    fn predict_all(&self, rows: &[Vec<F>]) -> Vec<F>
+        total_if { 2 < this-call.lock_limit }
+    {
+        firsts(&self.network.answers_all(rows))
+    }
+}

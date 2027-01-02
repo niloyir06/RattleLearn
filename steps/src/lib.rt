@@ -1,0 +1,201 @@
+//! Steps down a slope for the weights of a neural network: Adam's, and those of gradient descent with momentum.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from std.List use map };
+
+use bends::{Pair, Triple, all_joined, all_tripled, joined, tripled};
+use math::F;
+use passes::Layer;
+
+/// The function of each weight and base and the one at its place in another layer, where a missing one is a 0.
+fn layer_joined<P: Pair>(by: &P, layer: Layer, other: &Layer) -> Layer
+    ensures { result ≡ specs.layer_joined (P-Pair.of by.now) layer other.now }
+{
+    let Layer { weights, bases } = layer;
+    Layer { weights: all_joined(by, weights, &other.weights), bases: joined(by, bases, &other.bases) }
+}
+
+fn layer_tripled<T: Triple>(by: &T, layer: Layer, other: &Layer, more: &Layer) -> Layer
+    ensures { result ≡ specs.layer_tripled (T-Triple.of by.now) layer other.now more.now }
+{
+    let Layer { weights, bases } = layer;
+    Layer { weights: all_tripled(by, weights, &other.weights, &more.weights), bases: tripled(by, bases, &other.bases, &more.bases) }
+}
+
+/// The same for each layer and the one at its place in a list, for as many as both have.
+pub fn layers_joined<P: Pair>(by: &P, layers: Vec<Layer>, others: &[Layer]) -> Vec<Layer>
+    ensures { result ≡ specs.layers_joined (P-Pair.of by.now) layers others.now }
+{
+    let mut out = Vec::with_capacity(layers.len());
+    let mut rest = others;
+    for layer in layers {
+        let Some((other, later)) = rest.split_first() else {
+            return out;
+        };
+        out.push(layer_joined(by, layer, other));
+        rest = later;
+    }
+    out
+}
+
+pub fn layers_tripled<T: Triple>(by: &T, layers: Vec<Layer>, others: &[Layer], more: &[Layer]) -> Vec<Layer>
+    ensures { result ≡ specs.layers_tripled (T-Triple.of by.now) layers others.now more.now }
+{
+    let mut out = Vec::with_capacity(layers.len());
+    let mut rest = others;
+    let mut last = more;
+    for layer in layers {
+        let Some((other, later)) = rest.split_first() else {
+            return out;
+        };
+        let Some((third, final_ones)) = last.split_first() else {
+            return out;
+        };
+        out.push(layer_tripled(by, layer, other, third));
+        rest = later;
+        last = final_ones;
+    }
+    out
+}
+
+/// Adam's settings.
+#[derive(Clone, Copy)]
+pub struct Adam {
+    /// How far a step goes at first, `learning_rate_init` in scikit-learn.
+    pub rate: F,
+    /// How much of the slopes' running mean stays at each step.
+    pub beta_1: F,
+    /// The same for the running mean of their squares.
+    pub beta_2: F,
+    pub epsilon: F,
+}
+
+/// The settings of stochastic gradient descent.
+#[derive(Clone, Copy)]
+pub struct Descent {
+    /// How much of a step is repeated in the next one.
+    pub momentum: F,
+    /// Whether to look ahead by the momentum, as Nesterov does.
+    pub nesterov: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Mean {
+    keep: F,
+}
+
+impl Pair for Mean {
+    ghost of = { λ self old slope. specs.mean_step self.keep old slope };
+
+    fn of(&self, old: F, slope: F) -> F {
+        self.keep * old + (F::new(1.0) - self.keep) * slope
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Square {
+    keep: F,
+}
+
+impl Pair for Square {
+    ghost of = { λ self old slope. specs.square_step self.keep old slope };
+
+    fn of(&self, old: F, slope: F) -> F {
+        self.keep * old + (F::new(1.0) - self.keep) * (slope * slope)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Moved {
+    rate: F,
+    epsilon: F,
+}
+
+impl Triple for Moved {
+    ghost of = { λ self weight mean square. specs.moved self.rate self.epsilon weight mean square };
+
+    fn of(&self, weight: F, mean: F, square: F) -> F {
+        weight - self.rate * mean / (square.sqrt() + self.epsilon)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Speed {
+    momentum: F,
+    rate: F,
+}
+
+impl Pair for Speed {
+    ghost of = { λ self old slope. specs.speed self.momentum self.rate old slope };
+
+    fn of(&self, old: F, slope: F) -> F {
+        self.momentum * old - self.rate * slope
+    }
+}
+
+struct Plus;
+
+impl Pair for Plus {
+    ghost of = { λ _ weight step. specs.plus weight step };
+
+    fn of(&self, weight: F, step: F) -> F {
+        weight + step
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ahead {
+    momentum: F,
+    rate: F,
+}
+
+impl Triple for Ahead {
+    ghost of = { λ self weight speed slope. specs.ahead self.momentum self.rate weight speed slope };
+
+    fn of(&self, weight: F, speed: F, slope: F) -> F {
+        weight + (self.momentum * speed - self.rate * slope)
+    }
+}
+
+/// Some layers, and what the steps so far left behind.
+#[derive(Drop)]
+pub struct Moving {
+    pub layers: Vec<Layer>,
+    /// The running means of the slopes for Adam, and the last step for gradient descent.
+    pub first: Vec<Layer>,
+    /// The running means of the squares of the slopes, for Adam.
+    pub second: Vec<Layer>,
+    /// `beta_1` and `beta_2` to the power of the number of steps.
+    pub power_1: F,
+    pub power_2: F,
+}
+
+/// One step of Adam.
+pub fn adam(by: Adam, now: Moving, slopes: &[Layer]) -> Moving
+    ensures { result ≡ specs.adam by now slopes.now }
+{
+    let Moving { layers, first, second, power_1, power_2 } = now;
+    let power_1 = power_1 * by.beta_1;
+    let power_2 = power_2 * by.beta_2;
+    let rate = by.rate * (F::new(1.0) - power_2).sqrt() / (F::new(1.0) - power_1);
+    let first = layers_joined(&Mean { keep: by.beta_1 }, first, slopes);
+    let second = layers_joined(&Square { keep: by.beta_2 }, second, slopes);
+    let layers = layers_tripled(&Moved { rate, epsilon: by.epsilon }, layers, &first, &second);
+    Moving { layers, first, second, power_1, power_2 }
+}
+
+/// One step of gradient descent.
+pub fn descent(by: Descent, rate: F, now: Moving, slopes: &[Layer]) -> Moving
+    ensures { result ≡ specs.descent by rate now slopes.now }
+{
+    let Moving { layers, first, second, power_1, power_2 } = now;
+    let first = layers_joined(&Speed { momentum: by.momentum, rate }, first, slopes);
+    let layers = if by.nesterov {
+        layers_tripled(&Ahead { momentum: by.momentum, rate }, layers, &first, slopes)
+    } else {
+        layers_joined(&Plus, layers, &first)
+    };
+    Moving { layers, first, second, power_1, power_2 }
+}

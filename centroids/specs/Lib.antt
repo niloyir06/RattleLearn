@@ -1,0 +1,144 @@
+-- The class with the nearest center.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.algebra.specs use columns, line, zeros
+from Rattle.baselines.specs use all_finite, is_usable
+from Rattle.bayes.specs use all_means, all_variances, extra, priors
+from Rattle.centroids.types use ClassCenters, Settled
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.estimators.types use Softmaxed
+from Rattle.linear.specs use constant, means
+from Rattle.linear.types use Linear
+from Rattle.math.specs use count, item, ln, one, sum, zero
+from Rattle.math.specs.Tables use table
+from Rattle.preparing.specs use median, ordered
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use pos
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub part : (share variance : Float) → Float
+part share variance = cond (lt zero share) (mul binary64 share variance) zero
+
+abbrev pub part_at : (shares : List Float) → (variances : List (List Float)) → (j class : ℕ) → Float
+part_at shares variances j class = part (item class shares) (item j (line class variances))
+
+abbrev pub pooled : (shares : List Float) → (variances : List (List Float)) → (j : ℕ) → Float
+pooled shares variances j = sum (table (part_at shares variances j) (length shares))
+
+abbrev pub is_there : Float → Float
+is_there share = cond (lt zero share) one zero
+
+abbrev pub present : (shares : List Float) → Float
+present shares = sum (map is_there shares)
+
+abbrev pub correction : (size classes : Float) → Float
+correction size classes = cond (lt classes size) (div binary64 size (sub binary64 size classes)) zero
+
+abbrev pub spread_at : (shares : List Float) → (variances : List (List Float)) → (more : Float) → (j : ℕ) → Float
+spread_at shares variances more j = sqrt binary64 (mul binary64 (pooled shares variances j) more)
+
+abbrev pub spreads : (shares : List Float) → (variances : List (List Float)) → (size : Float) → (width : ℕ) → List Float
+spreads shares variances size width = table (spread_at shares variances (correction size (present shares))) width
+
+abbrev pub drawn : (own all room : Float) → Float
+drawn own all room =
+  cond (eq room zero) own
+    (cond (le (abs (sub binary64 own all)) room) all
+      (cond (lt zero (sub binary64 own all)) (sub binary64 own room) (add binary64 own room)))
+
+abbrev pub room_of : (spread least by : Float) → Float
+room_of spread least by = mul binary64 by (add binary64 spread least)
+
+abbrev pub drawn_from : (all spreads : List Float) → (least by : Float) → (j : ℕ) → (own : List Float) → List Float
+drawn_from all spreads least by j [] = []
+drawn_from all spreads least by j (x ∷ xs) =
+  drawn x (item j all) (room_of (item j spreads) least by) ∷ drawn_from all spreads least by (j + 1) xs
+
+abbrev pub drawn_center : (own all spreads : List Float) → (least by : Float) → List Float
+drawn_center own all spreads least by = drawn_from all spreads least by 0 own
+
+abbrev pub by_chance : (share size : Float) → Float
+by_chance share size = sqrt binary64 (sub binary64 (div binary64 one (mul binary64 share size)) (div binary64 one size))
+
+abbrev pub center : (own all spreads : List Float) → (least share size shrink : Float) → List Float
+center own all spreads least share size shrink =
+  cond (lt zero share)
+    (cond (eq shrink zero) own (drawn_center own all spreads least (mul binary64 shrink (by_chance share size))))
+    (constant (inf false) (length all))
+
+abbrev pub center_at : (own : List (List Float)) → (all spreads shares : List Float) → (least size shrink : Float) → (class : ℕ) → List Float
+center_at own all spreads shares least size shrink class = center (line class own) all spreads least (item class shares) size shrink
+
+abbrev pub centers : (own : List (List Float)) → (all spreads shares : List Float) → (size shrink : Float) → List (List Float)
+centers own all spreads shares size shrink =
+  table (center_at own all spreads shares (median (ordered spreads)) size shrink) (length shares)
+
+abbrev pub is_shrink : Float → Bool
+is_shrink shrink = le zero shrink && lt shrink (inf false)
+
+abbrev pub settled : (own : List (List Float)) → (all spreads shares : List Float) → (size shrink : Float) → Option Settled
+settled own all spreads shares size shrink =
+  cond (all_finite all && all_finite spreads)
+    (some (record { centers = centers own all spreads shares size shrink; all = all; spreads = spreads; shares = shares })) none
+
+abbrev pub variances_of : List (List Float) → List ℕ → (width classes : ℕ) → List (List Float)
+variances_of rows labels width classes = all_variances (columns rows width) labels (extra zero (columns rows width)) classes
+
+abbrev pub settle : List (List Float) → List ℕ → (width classes : ℕ) → (shrink : Float) → Option Settled
+settle rows labels width classes shrink =
+  cond ((is_usable (length rows) labels classes && ltb 0 width) && is_shrink shrink)
+    (settled (all_means (columns rows width) labels classes) (means rows width)
+      (spreads (priors labels classes) (variances_of rows labels width classes) (count (length rows)) width)
+      (priors labels classes) (count (length rows)) shrink)
+    none
+
+abbrev pub nearest : (threads : ℕ) → Option Settled → Option ClassCenters
+nearest threads none = none
+nearest threads (some found) = some (record { centers = found.centers; threads = threads })
+
+-- ---- With chances
+
+abbrev pub two : Float
+two = fin false 1 (pos 1)
+
+abbrev pub scale : Float → Float
+scale spread = cond (eq spread zero) one spread
+
+abbrev pub slope : (center all spread : Float) → Float
+slope center all spread = div binary64 (mul binary64 two (div binary64 (sub binary64 center all) (scale spread))) (scale spread)
+
+abbrev pub slopes : (center all spreads : List Float) → List Float
+slopes center all spreads = table (λ j. slope (item j center) (item j all) (item j spreads)) (length all)
+
+abbrev pub fall : (center all spread : Float) → Float
+fall center all spread = mul binary64 (div binary64 (sub binary64 center all) (scale spread)) (div binary64 (add binary64 center all) (scale spread))
+
+abbrev pub falls : (center all spreads : List Float) → List Float
+falls center all spreads = table (λ j. fall (item j center) (item j all) (item j spreads)) (length all)
+
+abbrev pub class_line : (center all spreads : List Float) → (share : Float) → (even : Bool) → Linear
+class_line center all spreads share even =
+  cond (lt zero share)
+    (record {
+      weights = slopes center all spreads;
+      intercept = sub binary64 (cond even zero (mul binary64 two (ln share))) (sum (falls center all spreads));
+    })
+    (record { weights = zeros (length all); intercept = inf true })
+
+abbrev pub lines_from : (all spreads shares : List Float) → (even : Bool) → (class : ℕ) → (centers : List (List Float)) → List Linear
+lines_from all spreads shares even class [] = []
+lines_from all spreads shares even class (own ∷ others) =
+  class_line own all spreads (item class shares) even ∷ lines_from all spreads shares even (class + 1) others
+
+abbrev pub class_lines : (centers : List (List Float)) → (all spreads shares : List Float) → (even : Bool) → List Linear
+class_lines middles all spreads shares even = lines_from all spreads shares even 0 middles
+
+abbrev pub likeliest : (even : Bool) → (threads : ℕ) → Option Settled → Option Softmaxed
+likeliest even threads none = none
+likeliest even threads (some found) = some (record { highest = record { lines = class_lines found.centers found.all found.spreads found.shares even; threads = threads } })

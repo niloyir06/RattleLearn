@@ -5,11 +5,16 @@
 //!
 //! A tree doesn't keep what its rows were. So this lets the rows that it learned from go down once more. It must be given
 //! the same rows, targets and weights. For a forest that draws rows, the seed says which ones each tree got.
+//!
+//! `fit_gains` is for those who know before the fit that they want the numbers. It keeps what each cut gains while the trees grow,
+//! which is much faster.
 
 #![targets("x86_64-linux")]
 #![total]
 
 ghost { from RattleIeee.Float use Float };
+ghost { use Rattle.forest.specs as of_forest };
+ghost { use Rattle.extra_trees.specs as of_extra };
 
 use algebra::{column_sums, zeros};
 use choosing::{Ranker, class_sums};
@@ -18,12 +23,13 @@ use estimators::{
     RandomForestClassifier, RandomForestRegressor,
 };
 use flat::{Flat, Node, ends, flatten};
-use forest::{drawn_counts, pulls, tree_key};
+use forest::{counts_by, draw_weights, fit_classes_and_gains, fit_numbers_and_gains, kept_weights, pulls, tree_key};
 use linear::constant;
 use math::{F, count, item, sum, weighed_mean};
-use model::Estimator;
+use model::{Estimator, Weighted};
 use neighbors::label_at;
 use parallel::Job;
+use weighing::usable;
 
 // ---- One tree
 
@@ -211,6 +217,8 @@ struct Gaining<'a> {
     kinds: &'a [usize],
     pulls: &'a [F],
     weights: &'a [F],
+    /// How often each row is drawn, by `forest::draw_weights`.
+    heavies: &'a [u64],
     width: usize,
     drawn: Option<u32>,
 }
@@ -219,7 +227,7 @@ impl Job for Gaining<'_> {
     type Out = Vec<F>;
 
     ghost made = {
-        λ it i. specs.gains_of it.trees.now it.rows.now it.kinds.now it.pulls.now it.weights.now it.width it.drawn i
+        λ it i. specs.gains_of it.trees.now it.rows.now it.kinds.now it.pulls.now it.weights.now it.heavies.now it.width it.drawn i
     };
 
     #[partial]
@@ -231,7 +239,7 @@ impl Job for Gaining<'_> {
         match self.drawn {
             None => tree_gains(tree, self.rows, self.kinds, self.pulls, self.weights, self.width),
             Some(seed) => {
-                let counts = drawn_counts(self.pulls.len(), (tree_key(seed, i) % 4294967296) as u32);
+                let counts = counts_by(self.heavies, self.pulls.len(), tree_key(seed, i));
                 let (pulls, weights) = (repeated(self.pulls, &counts), repeated(self.weights, &counts));
                 tree_gains(tree, self.rows, self.kinds, &pulls, &weights, self.width)
             }
@@ -239,21 +247,23 @@ impl Job for Gaining<'_> {
     }
 }
 
-/// `tree_gains` for all trees together. `drawn` is the seed if the trees drew their rows.
+/// `tree_gains` for all trees together. `drawn` is the seed if the trees drew their rows, by `heavies`
+/// as `forest::draw_weights` gives them.
 pub fn forest_gains(
     trees: &[Flat],
     rows: &[Vec<F>],
     kinds: &[usize],
     pulls: &[F],
     weights: &[F],
+    heavies: &[u64],
     width: usize,
     drawn: Option<u32>,
     threads: usize,
 ) -> Vec<F>
-    ensures { result ≡ specs.forest_gains trees.now rows.now kinds.now pulls.now weights.now width drawn }
+    ensures { result ≡ specs.forest_gains trees.now rows.now kinds.now pulls.now weights.now heavies.now width drawn }
     total_if { 2 < this-call.lock_limit }
 {
-    let each = parallel::run(&Gaining { trees, rows, kinds, pulls, weights, width, drawn }, trees.len(), threads);
+    let each = parallel::run(&Gaining { trees, rows, kinds, pulls, weights, heavies, width, drawn }, trees.len(), threads);
     shares_of(&column_sums(&each, width))
 }
 
@@ -301,35 +311,45 @@ impl Grows for DecisionTreeRegressor {
 impl Grows for RandomForestClassifier {
     ghost gained = {
         λ it model rows labels weights width.
-          specs.forest_gains model.forest.trees rows labels weights weights width (specs.seed_if it.plan.bootstrap it.plan.seed)
+          let heavies = specs.draw_weights it.plan.bootstrap weights in
+          let kept = specs.kept_weights heavies weights in
+          specs.forest_gains model.forest.trees rows labels kept kept heavies width (specs.seed_if it.plan.bootstrap it.plan.seed)
     };
 
     fn gains(&self, model: &ClassForest, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Vec<F>
         total_if { 2 < this-call.lock_limit }
     {
         let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
-        forest_gains(&model.forest.trees, rows, targets, weights, weights, width, drawn, self.threads)
+        let heavies = draw_weights(self.plan.bootstrap, weights);
+        let kept = kept_weights(&heavies, weights);
+        forest_gains(&model.forest.trees, rows, targets, &kept, &kept, &heavies, width, drawn, self.threads)
     }
 }
 
 impl Grows for ExtraTreesClassifier {
     ghost gained = {
         λ it model rows labels weights width.
-          specs.forest_gains model.forest.trees rows labels weights weights width (specs.seed_if it.plan.bootstrap it.plan.seed)
+          let heavies = specs.draw_weights it.plan.bootstrap weights in
+          let kept = specs.kept_weights heavies weights in
+          specs.forest_gains model.forest.trees rows labels kept kept heavies width (specs.seed_if it.plan.bootstrap it.plan.seed)
     };
 
     fn gains(&self, model: &ClassForest, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Vec<F>
         total_if { 2 < this-call.lock_limit }
     {
         let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
-        forest_gains(&model.forest.trees, rows, targets, weights, weights, width, drawn, self.threads)
+        let heavies = draw_weights(self.plan.bootstrap, weights);
+        let kept = kept_weights(&heavies, weights);
+        forest_gains(&model.forest.trees, rows, targets, &kept, &kept, &heavies, width, drawn, self.threads)
     }
 }
 
 impl Grows for RandomForestRegressor {
     ghost gained = {
         λ it model rows targets weights width.
-          specs.forest_gains model.forest.trees rows [] (specs.pulls 0 targets weights model.forest.base) weights width
+          let heavies = specs.draw_weights it.plan.bootstrap weights in
+          let kept = specs.kept_weights heavies weights in
+          specs.forest_gains model.forest.trees rows [] (specs.pulls 0 targets kept model.forest.base) kept heavies width
             (specs.seed_if it.plan.bootstrap it.plan.seed)
     };
 
@@ -337,15 +357,19 @@ impl Grows for RandomForestRegressor {
         total_if { 2 < this-call.lock_limit }
     {
         let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
-        let pulls = pulls(targets, weights, model.forest.base);
-        forest_gains(&model.forest.trees, rows, &[], &pulls, weights, width, drawn, self.threads)
+        let heavies = draw_weights(self.plan.bootstrap, weights);
+        let kept = kept_weights(&heavies, weights);
+        let pulls = pulls(targets, &kept, model.forest.base);
+        forest_gains(&model.forest.trees, rows, &[], &pulls, &kept, &heavies, width, drawn, self.threads)
     }
 }
 
 impl Grows for ExtraTreesRegressor {
     ghost gained = {
         λ it model rows targets weights width.
-          specs.forest_gains model.forest.trees rows [] (specs.pulls 0 targets weights model.forest.base) weights width
+          let heavies = specs.draw_weights it.plan.bootstrap weights in
+          let kept = specs.kept_weights heavies weights in
+          specs.forest_gains model.forest.trees rows [] (specs.pulls 0 targets kept model.forest.base) kept heavies width
             (specs.seed_if it.plan.bootstrap it.plan.seed)
     };
 
@@ -353,8 +377,118 @@ impl Grows for ExtraTreesRegressor {
         total_if { 2 < this-call.lock_limit }
     {
         let drawn = seed_if(self.plan.bootstrap, self.plan.seed);
-        let pulls = pulls(targets, weights, model.forest.base);
-        forest_gains(&model.forest.trees, rows, &[], &pulls, weights, width, drawn, self.threads)
+        let heavies = draw_weights(self.plan.bootstrap, weights);
+        let kept = kept_weights(&heavies, weights);
+        let pulls = pulls(targets, &kept, model.forest.base);
+        forest_gains(&model.forest.trees, rows, &[], &pulls, &kept, &heavies, width, drawn, self.threads)
+    }
+}
+
+// ---- While a forest grows
+
+/// The shares of all trees together, from what the cuts at each column gain in each.
+fn all_shares(gains: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ specs.all_shares gains.now width }
+{
+    let mut each = Vec::with_capacity(gains.len());
+    for one in gains {
+        each.push(shares_of(one));
+    }
+    shares_of(&column_sums(&each, width))
+}
+
+/// An estimator that knows how much each column helps as soon as it has learned. `Grows::gains` finds out later, from the rows, and
+/// that takes far longer if there are many. The numbers are the same but for rounding.
+pub trait LearnsGains: Grows + Weighted {
+    ghost learned_gains: { Self → List (List Float) → List Self-Target → (weights : List Float) → ℕ → List Float };
+
+    /// What the estimator learns, and how much each column helps it. There is no model if a weight can't be used.
+    fn fit_gains(&self, rows: &[Vec<F>], targets: &[Self::Target], weights: &[F], width: usize) -> Option<(Self::Model, Vec<F>)>
+        ensures {
+            result
+              ≡ specs.with_other (learned_gains self.now rows.now targets.now weights.now width)
+                  (Self-Weighted.learned_weighted self.now rows.now targets.now weights.now width)
+        };
+}
+
+impl LearnsGains for RandomForestClassifier {
+    ghost learned_gains = { λ it rows labels weights width. specs.all_shares (of_forest.class_gains rows labels weights width it.classes it.plan) width };
+
+    fn fit_gains(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<(ClassForest, Vec<F>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let (forest, gains) = fit_classes_and_gains(rows, targets, weights, width, self.classes, self.plan, self.threads);
+        Some((ClassForest { forest, threads: self.threads }, all_shares(&gains, width)))
+    }
+}
+
+impl LearnsGains for RandomForestRegressor {
+    ghost learned_gains = { λ it rows targets weights width. specs.all_shares (of_forest.number_gains rows targets weights width it.plan) width };
+
+    fn fit_gains(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<(NumberForest, Vec<F>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let (forest, gains) = fit_numbers_and_gains(rows, targets, weights, width, self.plan, self.threads);
+        Some((NumberForest { forest, threads: self.threads }, all_shares(&gains, width)))
+    }
+}
+
+impl LearnsGains for ExtraTreesClassifier {
+    ghost learned_gains = { λ it rows labels weights width. specs.all_shares (of_extra.class_gains rows labels weights width it.classes it.plan) width };
+
+    fn fit_gains(&self, rows: &[Vec<F>], targets: &[usize], weights: &[F], width: usize) -> Option<(ClassForest, Vec<F>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let (forest, gains) = extra_trees::fit_classes_and_gains(rows, targets, weights, width, self.classes, self.plan, self.threads);
+        Some((ClassForest { forest, threads: self.threads }, all_shares(&gains, width)))
+    }
+}
+
+impl LearnsGains for ExtraTreesRegressor {
+    ghost learned_gains = { λ it rows targets weights width. specs.all_shares (of_extra.number_gains rows targets weights width it.plan) width };
+
+    fn fit_gains(&self, rows: &[Vec<F>], targets: &[F], weights: &[F], width: usize) -> Option<(NumberForest, Vec<F>)>
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let (forest, gains) = extra_trees::fit_numbers_and_gains(rows, targets, weights, width, self.plan, self.threads);
+        Some((NumberForest { forest, threads: self.threads }, all_shares(&gains, width)))
+    }
+}
+
+/// Grows trees, and goes by how much each column helps them, as `ByGains` does, but takes the numbers while the trees grow. That is much
+/// faster.
+#[derive(Clone, Copy, Drop)]
+pub struct ByLearnedGains<E: Drop> {
+    pub estimator: E,
+}
+
+impl<E: LearnsGains + Drop> Ranker for ByLearnedGains<E> {
+    type Target = E::Target;
+
+    ghost ranks = {
+        λ it rows targets width.
+          specs.other_of
+            (specs.with_other (E-LearnsGains.learned_gains it.estimator rows targets (specs.constant specs.one (length targets)) width)
+              (E-Weighted.learned_weighted it.estimator rows targets (specs.constant specs.one (length targets)) width))
+    };
+
+    fn scores(&self, rows: &[Vec<F>], targets: &[E::Target], width: usize) -> Option<Vec<F>> {
+        match self.estimator.fit_gains(rows, targets, &constant(F::new(1.0), targets.len()), width) {
+            None => None,
+            Some((_, gains)) => Some(gains),
+        }
     }
 }
 

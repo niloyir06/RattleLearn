@@ -14,16 +14,21 @@
 #![total]
 
 ghost { from RattleIeee.Float use Float };
+ghost { from native.List use get_elem? as item_at };
 ghost { from std.List use map };
+ghost { use Rattle.parallel.specs as of_parallel };
 ghost { use Rattle.selection.specs as of_selection };
 ghost { use Rattle.weighing.specs as of_weighing };
 
 use chances::Chances;
 use columns::beside;
+use forest::draw_weights;
 use math::{F, argmax, item};
 use model::{Estimator, Piped, Predictor, Transform, Weighted};
+use parallel::Task;
 use random::Random;
 use selection::{folds, picked, picked_rows, stratified_folds};
+use sharing::{SharesFits, SharesWeightedFits, Threads};
 use splits::{gathered, gathered_rows};
 use weighing::usable;
 
@@ -458,6 +463,66 @@ pub fn samples(rows: usize, count: usize, size: usize, repeats: bool, seed: u32)
     out
 }
 
+/// The rows of one sample, where a row comes as often as it weighs among those that are left.
+fn heavy_sample(heavies: &[u64], size: usize, repeats: bool, random: &mut Random) -> Vec<usize>
+    ensures value { result ≡ (specs.heavy_sample heavies.now size repeats random.old).0 }
+    ensures rest { random.new ≡ (specs.heavy_sample heavies.now size repeats random.old).1 }
+{
+    if repeats { heavy_draws::places(heavies, size, random) } else { heavy_draws::unrepeated(heavies, size, random) }
+}
+
+/// Whether each sample has so many rows.
+fn all_full(all: &[Vec<usize>], size: usize) -> bool
+    ensures { result ≡ specs.all_full size all.now }
+{
+    for places in all {
+        if places.len() != size {
+            return false;
+        }
+    }
+    true
+}
+
+/// `samples` for rows with weights: a row that weighs twice as much comes twice as often. If all weigh the same, these are the
+/// samples of rows without weights. It is `None` if a sample without repeats needs more rows than weigh anything.
+pub fn heavy_samples(weights: &[F], count: usize, size: usize, repeats: bool, seed: u32) -> Option<Vec<Vec<usize>>>
+    ensures { result ≡ specs.heavy_samples weights.now count size repeats seed }
+{
+    let heavies = draw_weights(true, weights);
+    if heavies.len() == 0 {
+        return Some(samples(weights.len(), count, size, repeats, seed));
+    }
+    let mut random = Random::new(seed);
+    let size = if size == 0 { weights.len() } else { size };
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(heavy_sample(&heavies, size, repeats, &mut random));
+        i += 1;
+    }
+    if all_full(&out, size) { Some(out) } else { None }
+}
+
+/// What an adviser learns from each of these samples.
+fn fit_each<A: Adviser>(
+    member: &A,
+    all: &[Vec<usize>],
+    rows: &[Vec<A::Item>],
+    targets: &[A::Target],
+    width: usize,
+) -> Option<Vec<A::Model>>
+    ensures { result ≡ specs.all_there (map (specs.taught_on (A-Adviser.taught member.now) rows.now targets.now width) all.now) }
+{
+    let mut models = Vec::with_capacity(all.len());
+    for places in all {
+        match member.fit(&gathered_rows(rows, places), &gathered(targets, places), width) {
+            None => return None,
+            Some(model) => models.push(model),
+        }
+    }
+    Some(models)
+}
+
 impl<A: Adviser + Drop> Adviser for Bagged<A> {
     type Item = A::Item;
     type Target = A::Target;
@@ -470,15 +535,10 @@ impl<A: Adviser + Drop> Adviser for Bagged<A> {
     };
 
     fn fit(&self, rows: &[Vec<A::Item>], targets: &[A::Target], width: usize) -> Option<All<A::Model>> {
-        let all = samples(rows.len(), self.count, self.size, self.repeats, self.seed);
-        let mut models = Vec::with_capacity(all.len());
-        for places in &all {
-            match self.member.fit(&gathered_rows(rows, places), &gathered(targets, places), width) {
-                None => return None,
-                Some(model) => models.push(model),
-            }
+        match fit_each(&self.member, &samples(rows.len(), self.count, self.size, self.repeats, self.seed), rows, targets, width) {
+            None => None,
+            Some(models) => Some(All { models }),
         }
-        Some(All { models })
     }
 }
 
@@ -855,6 +915,29 @@ impl<A: WeightedAdviser + Drop> WeightedAdviser for Several<A> {
     }
 }
 
+/// Rows that weigh more are drawn more often, and then all count the same, as in scikit-learn from 1.9 on. So the member needs no
+/// weights of its own.
+impl<A: Adviser + Drop> WeightedAdviser for Bagged<A> {
+    ghost taught_weighted = {
+        λ it rows targets weights width.
+          specs.taught_heavy (A-Adviser.taught it.member) (λ models. record { models = models }) rows targets weights width
+            it.count it.size it.repeats it.seed
+    };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], targets: &[A::Target], weights: &[F], width: usize) -> Option<All<A::Model>> {
+        if !usable(weights, rows.len()) {
+            return None;
+        }
+        match heavy_samples(weights, self.count, self.size, self.repeats, self.seed) {
+            None => None,
+            Some(all) => match fit_each(&self.member, &all, rows, targets, width) {
+                None => None,
+                Some(models) => Some(All { models }),
+            },
+        }
+    }
+}
+
 /// Each member learns from the weighted rows. A row's weight has nothing to do with the weights of the members.
 impl<A: WeightedAdviser<Target = usize> + Drop> Weighted for Voting<A> {
     ghost learned_weighted = {
@@ -960,5 +1043,665 @@ where
                 },
             },
         }
+    }
+}
+
+// ---- On several threads
+
+/// An adviser that is made of many fits, which several threads can share. `Threads { of: adviser, threads: 4 }` is the same adviser on up to
+/// 4 threads. So `BaggingClassifier` with `n_jobs=4` is `Voting` over the `Threads` of a `Bagged`.
+pub trait SharesAdvice: Adviser {
+    /// `fit` on at most this many threads.
+    fn fit_with(&self, rows: &[Vec<Self::Item>], targets: &[Self::Target], width: usize, threads: usize) -> Option<Self::Model>
+        ensures { result ≡ Self-Adviser.taught self.now rows.now targets.now width };
+}
+
+/// The same for rows that count more than others.
+pub trait SharesWeightedAdvice: WeightedAdviser {
+    /// `fit_weighted` on at most this many threads.
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<Self::Item>],
+        targets: &[Self::Target],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<Self::Model>
+        ensures { result ≡ Self-WeightedAdviser.taught_weighted self.now rows.now targets.now weights.now width };
+}
+
+impl<A: SharesAdvice + Drop> Adviser for Threads<A> {
+    type Item = A::Item;
+    type Target = A::Target;
+    type Model = A::Model;
+    ghost taught = { λ it. A-Adviser.taught it.of };
+
+    fn fit(&self, rows: &[Vec<A::Item>], targets: &[A::Target], width: usize) -> Option<A::Model> {
+        self.of.fit_with(rows, targets, width, self.threads)
+    }
+}
+
+impl<A: SharesAdvice + SharesWeightedAdvice + Drop> WeightedAdviser for Threads<A> {
+    ghost taught_weighted = { λ it. A-WeightedAdviser.taught_weighted it.of };
+
+    fn fit_weighted(&self, rows: &[Vec<A::Item>], targets: &[A::Target], weights: &[F], width: usize) -> Option<A::Model> {
+        self.of.fit_weighted_with(rows, targets, weights, width, self.threads)
+    }
+}
+
+/// All models, or nothing if one is missing.
+pub fn all_there<M: Drop>(models: Vec<Option<M>>) -> Option<Vec<M>>
+    ensures { result ≡ specs.all_there models }
+{
+    let mut out = Vec::with_capacity(models.len());
+    for one in models {
+        match one {
+            None => return None,
+            Some(model) => out.push(model),
+        }
+    }
+    Some(out)
+}
+
+/// One adviser on all rows.
+struct Alone<'a, A, I, T> {
+    adviser: &'a A,
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    width: usize,
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for Alone<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: Adviser> Task for Alone<'_, A, A::Item, A::Target>
+where
+    A::Model: Send,
+{
+    type Out = Option<A::Model>;
+
+    ghost made = {
+        λ it i. A-Adviser.taught it.adviser.now it.rows.now it.targets.now it.width
+    };
+
+    fn make(&self, i: usize) -> Option<A::Model> {
+        self.adviser.fit(self.rows, self.targets, self.width)
+    }
+}
+
+/// Each adviser of a list on all rows.
+struct Members<'a, A, I, T> {
+    members: &'a [A],
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    width: usize,
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for Members<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: Adviser> Task for Members<'_, A, A::Item, A::Target>
+where
+    A::Model: Send,
+{
+    type Out = Option<A::Model>;
+
+    ghost made = {
+        λ it i. of_parallel.if_there (λ member. A-Adviser.taught member it.rows.now it.targets.now it.width)
+          (item_at it.members.now i)
+    };
+
+    fn make(&self, i: usize) -> Option<A::Model> {
+        match self.members.get(i) {
+            None => None,
+            Some(member) => member.fit(self.rows, self.targets, self.width),
+        }
+    }
+}
+
+/// One adviser on each sample of the rows.
+struct Sampled<'a, A, I, T> {
+    adviser: &'a A,
+    all: &'a [Vec<usize>],
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    width: usize,
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for Sampled<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: Adviser> Task for Sampled<'_, A, A::Item, A::Target>
+where
+    A::Model: Send,
+{
+    type Out = Option<A::Model>;
+
+    ghost made = {
+        λ it i. of_parallel.if_there (specs.taught_on (A-Adviser.taught it.adviser.now) it.rows.now it.targets.now it.width)
+          (item_at it.all.now i)
+    };
+
+    fn make(&self, i: usize) -> Option<A::Model> {
+        match self.all.get(i) {
+            None => None,
+            Some(places) => self.adviser.fit(&gathered_rows(self.rows, places), &gathered(self.targets, places), self.width),
+        }
+    }
+}
+
+/// Both sides at the same time, so there is work for two threads. A side that is made of many fits can have `Threads` of its own.
+impl<A: Adviser + Sync + Drop, B: Adviser<Item = A::Item, Target = A::Target> + Sync + Drop> SharesAdvice for And<A, B>
+where
+    A::Item: Sync,
+    A::Target: Sync,
+    A::Model: Send,
+    B::Model: Send,
+{
+    fn fit_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        width: usize,
+        threads: usize,
+    ) -> Option<Both<A::Model, B::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let first = Alone { adviser: &self.first, rows, targets, width };
+        let second = Alone { adviser: &self.second, rows, targets, width };
+        match parallel::run_both(&first, &second, threads) {
+            (Some(first), Some(second)) => Some(Both { first, second }),
+            _ => None,
+        }
+    }
+}
+
+/// Each member is work for one of the threads.
+impl<A: Adviser + Sync + Drop> SharesAdvice for Several<A>
+where
+    A::Item: Sync,
+    A::Target: Sync,
+    A::Model: Send,
+{
+    fn fit_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        width: usize,
+        threads: usize,
+    ) -> Option<All<A::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let members = Members { members: &self.members, rows, targets, width };
+        match all_there(parallel::run_tasks(&members, self.members.len(), threads)) {
+            None => None,
+            Some(models) => Some(All { models }),
+        }
+    }
+}
+
+/// Each sample is work for one of the threads.
+impl<A: Adviser + Sync + Drop> SharesAdvice for Bagged<A>
+where
+    A::Item: Sync,
+    A::Target: Sync,
+    A::Model: Send,
+{
+    fn fit_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        width: usize,
+        threads: usize,
+    ) -> Option<All<A::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let all = samples(rows.len(), self.count, self.size, self.repeats, self.seed);
+        let members = Sampled { adviser: &self.member, all: &all, rows, targets, width };
+        match all_there(parallel::run_tasks(&members, all.len(), threads)) {
+            None => None,
+            Some(models) => Some(All { models }),
+        }
+    }
+}
+
+impl<A: Adviser + Sync + Drop> SharesWeightedAdvice for Bagged<A>
+where
+    A::Item: Sync,
+    A::Target: Sync,
+    A::Model: Send,
+{
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<All<A::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        if !usable(weights, rows.len()) {
+            return None;
+        }
+        match heavy_samples(weights, self.count, self.size, self.repeats, self.seed) {
+            None => None,
+            Some(all) => {
+                let members = Sampled { adviser: &self.member, all: &all, rows, targets, width };
+                match all_there(parallel::run_tasks(&members, all.len(), threads)) {
+                    None => None,
+                    Some(models) => Some(All { models }),
+                }
+            }
+        }
+    }
+}
+
+/// One adviser on all rows, with their weights.
+struct WeightedAlone<'a, A, I, T> {
+    adviser: &'a A,
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    weights: &'a [F],
+    width: usize,
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for WeightedAlone<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: WeightedAdviser> Task for WeightedAlone<'_, A, A::Item, A::Target>
+where
+    A::Model: Send,
+{
+    type Out = Option<A::Model>;
+
+    ghost made = {
+        λ it i. A-WeightedAdviser.taught_weighted it.adviser.now it.rows.now it.targets.now it.weights.now it.width
+    };
+
+    fn make(&self, i: usize) -> Option<A::Model> {
+        self.adviser.fit_weighted(self.rows, self.targets, self.weights, self.width)
+    }
+}
+
+/// Each adviser of a list on all rows, with their weights.
+struct WeightedMembers<'a, A, I, T> {
+    members: &'a [A],
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    weights: &'a [F],
+    width: usize,
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for WeightedMembers<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: WeightedAdviser> Task for WeightedMembers<'_, A, A::Item, A::Target>
+where
+    A::Model: Send,
+{
+    type Out = Option<A::Model>;
+
+    ghost made = {
+        λ it i. of_parallel.if_there (λ member. A-WeightedAdviser.taught_weighted member it.rows.now it.targets.now it.weights.now it.width)
+          (item_at it.members.now i)
+    };
+
+    fn make(&self, i: usize) -> Option<A::Model> {
+        match self.members.get(i) {
+            None => None,
+            Some(member) => member.fit_weighted(self.rows, self.targets, self.weights, self.width),
+        }
+    }
+}
+
+/// Both sides at the same time, so there is work for two threads. A side that is made of many fits can have `Threads` of its own.
+impl<A: WeightedAdviser + Sync + Drop, B: WeightedAdviser<Item = A::Item, Target = A::Target> + Sync + Drop> SharesWeightedAdvice for And<A, B>
+where
+    A::Item: Sync,
+    A::Target: Sync,
+    A::Model: Send,
+    B::Model: Send,
+{
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<Both<A::Model, B::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let first = WeightedAlone { adviser: &self.first, rows, targets, weights, width };
+        let second = WeightedAlone { adviser: &self.second, rows, targets, weights, width };
+        match parallel::run_both(&first, &second, threads) {
+            (Some(first), Some(second)) => Some(Both { first, second }),
+            _ => None,
+        }
+    }
+}
+
+/// Each member is work for one of the threads.
+impl<A: WeightedAdviser + Sync + Drop> SharesWeightedAdvice for Several<A>
+where
+    A::Item: Sync,
+    A::Target: Sync,
+    A::Model: Send,
+{
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<All<A::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let members = WeightedMembers { members: &self.members, rows, targets, weights, width };
+        match all_there(parallel::run_tasks(&members, self.members.len(), threads)) {
+            None => None,
+            Some(models) => Some(All { models }),
+        }
+    }
+}
+
+/// What an adviser says about the rows of a fold when it has learned from all others, with the targets of these rows.
+fn fold_advice<A: Adviser>(
+    adviser: &A,
+    rows: &[Vec<A::Item>],
+    targets: &[A::Target],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<(Vec<Vec<F>>, Vec<A::Target>)>
+    ensures {
+        result ≡ specs.fold_advice (A-Adviser.taught adviser.now) A-Model-Transform.changed rows.now targets.now width folds.now fold
+    }
+{
+    match adviser.fit(&picked_rows(rows, folds, fold, false), &picked(targets, folds, fold, false), width) {
+        None => None,
+        Some(model) => {
+            let said = model.transform_all(&picked_rows(rows, folds, fold, true));
+            Some((said, picked(targets, folds, fold, true)))
+        }
+    }
+}
+
+/// The advice of all folds, or nothing if that of one is missing.
+fn together<T: Copy>(parts: Vec<Option<(Vec<Vec<F>>, Vec<T>)>>) -> Option<(Vec<Vec<F>>, Vec<T>)>
+    ensures { result ≡ specs.together parts }
+{
+    let mut advice = Vec::new();
+    let mut truth = Vec::new();
+    for part in parts {
+        match part {
+            None => return None,
+            Some((mut said, mut held)) => {
+                advice.append(&mut said);
+                truth.append(&mut held);
+            }
+        }
+    }
+    Some((advice, truth))
+}
+
+/// `fold_advice` for each fold, as the parts of a task.
+struct Unseen<'a, A, I, T> {
+    adviser: &'a A,
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    width: usize,
+    folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for Unseen<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: Adviser> Task for Unseen<'_, A, A::Item, A::Target>
+where
+    A::Target: Send,
+{
+    type Out = Option<(Vec<Vec<F>>, Vec<A::Target>)>;
+
+    ghost made = {
+        λ it. specs.fold_advice (A-Adviser.taught it.adviser.now) A-Model-Transform.changed it.rows.now it.targets.now it.width it.folds.now
+    };
+
+    fn make(&self, fold: usize) -> Option<(Vec<Vec<F>>, Vec<A::Target>)> {
+        fold_advice(self.adviser, self.rows, self.targets, self.width, self.folds, fold)
+    }
+}
+
+/// Lets the last model learn from the advice, if there is any.
+fn topped<A: Adviser + Sync + Drop, E: Estimator<Item = F, Target = A::Target> + Drop>(
+    last: &E,
+    advice: Option<(Vec<Vec<F>>, Vec<A::Target>)>,
+    transform: Option<A::Model>,
+    width: usize,
+) -> Option<Piped<A::Model, E::Model>>
+where
+    A::Target: Dealt,
+    A::Item: Sync,
+    A::Target: Sync + Send,
+    A::Model: Send,
+    ensures {
+        result
+          ≡ specs.last_learned (λ transform model. record { transform = transform; model = model }) A-Model-Transform.new_width
+              (E-Estimator.learned last.now) width advice transform
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    match advice {
+        None => None,
+        Some((advice, truth)) => match transform {
+            None => None,
+            Some(transform) => match last.fit(&advice, &truth, transform.width_after(width)) {
+                None => None,
+                Some(model) => Some(Piped { transform, model }),
+            },
+        },
+    }
+}
+
+/// The adviser learns once from all rows and once for each fold. All of that is shared out. The last model learns on one thread.
+impl<A: Adviser + Sync + Drop, E: Estimator<Item = F, Target = A::Target> + Drop> SharesFits for Stacking<A, E>
+where
+    A::Target: Dealt,
+    A::Item: Sync,
+    A::Target: Sync + Send,
+    A::Model: Send,
+{
+    fn fit_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        width: usize,
+        threads: usize,
+    ) -> Option<Piped<A::Model, E::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        let folds = <A::Target as Dealt>::deal(targets, self.count);
+        let whole = Alone { adviser: &self.adviser, rows, targets, width };
+        let unseen = Unseen { adviser: &self.adviser, rows, targets, width, folds: &folds };
+        let (transform, parts) = parallel::run_beside(&whole, &unseen, self.count, threads);
+        topped::<A, E>(&self.last, together(parts), transform, width)
+    }
+}
+
+/// What an adviser says about the rows of a fold when it has learned from all others, with the targets and the weights of these rows.
+fn fold_advice_weighted<A: WeightedAdviser>(
+    adviser: &A,
+    rows: &[Vec<A::Item>],
+    targets: &[A::Target],
+    weights: &[F],
+    width: usize,
+    folds: &[usize],
+    fold: usize,
+) -> Option<(Vec<Vec<F>>, (Vec<A::Target>, Vec<F>))>
+    ensures {
+        result ≡ specs.fold_advice_weighted (A-WeightedAdviser.taught_weighted adviser.now) A-Model-Transform.changed rows.now targets.now weights.now width folds.now fold
+    }
+{
+    let own = picked(weights, folds, fold, false);
+    match adviser.fit_weighted(&picked_rows(rows, folds, fold, false), &picked(targets, folds, fold, false), &own, width) {
+        None => None,
+        Some(model) => {
+            let said = model.transform_all(&picked_rows(rows, folds, fold, true));
+            Some((said, (picked(targets, folds, fold, true), picked(weights, folds, fold, true))))
+        }
+    }
+}
+
+/// The advice of all folds, or nothing if that of one is missing.
+fn together_weighted<T: Copy>(parts: Vec<Option<(Vec<Vec<F>>, (Vec<T>, Vec<F>))>>) -> Option<(Vec<Vec<F>>, (Vec<T>, Vec<F>))>
+    ensures { result ≡ specs.together_weighted parts }
+{
+    let mut advice = Vec::new();
+    let mut truth = Vec::new();
+    let mut heavy = Vec::new();
+    for part in parts {
+        match part {
+            None => return None,
+            Some((mut said, (mut held, mut held_weights))) => {
+                advice.append(&mut said);
+                truth.append(&mut held);
+                heavy.append(&mut held_weights);
+            }
+        }
+    }
+    Some((advice, (truth, heavy)))
+}
+
+/// `fold_advice_weighted` for each fold, as the parts of a task.
+struct WeightedUnseen<'a, A, I, T> {
+    adviser: &'a A,
+    rows: &'a [Vec<I>],
+    targets: &'a [T],
+    weights: &'a [F],
+    width: usize,
+    folds: &'a [usize],
+}
+
+/// It only borrows.
+impl<A, I, T> Drop for WeightedUnseen<'_, A, I, T> {
+    fn drop(&mut self);
+}
+
+impl<A: WeightedAdviser> Task for WeightedUnseen<'_, A, A::Item, A::Target>
+where
+    A::Target: Send,
+{
+    type Out = Option<(Vec<Vec<F>>, (Vec<A::Target>, Vec<F>))>;
+
+    ghost made = {
+        λ it. specs.fold_advice_weighted (A-WeightedAdviser.taught_weighted it.adviser.now) A-Model-Transform.changed it.rows.now it.targets.now it.weights.now it.width it.folds.now
+    };
+
+    fn make(&self, fold: usize) -> Option<(Vec<Vec<F>>, (Vec<A::Target>, Vec<F>))> {
+        fold_advice_weighted(self.adviser, self.rows, self.targets, self.weights, self.width, self.folds, fold)
+    }
+}
+
+/// Lets the last model learn from the advice, if there is any.
+fn topped_weighted<A: WeightedAdviser + Sync + Drop, E: Weighted<Item = F, Target = A::Target> + Drop>(
+    last: &E,
+    advice: Option<(Vec<Vec<F>>, (Vec<A::Target>, Vec<F>))>,
+    transform: Option<A::Model>,
+    width: usize,
+) -> Option<Piped<A::Model, E::Model>>
+where
+    A::Target: Dealt,
+    A::Item: Sync,
+    A::Target: Sync + Send,
+    A::Model: Send,
+    ensures {
+        result
+          ≡ specs.last_weighted (λ transform model. record { transform = transform; model = model }) A-Model-Transform.new_width
+              (E-Weighted.learned_weighted last.now) width advice transform
+    }
+    spec {
+        λ run. total_if (λ call _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+          (λ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+    }
+{
+    match advice {
+        None => None,
+        Some((advice, (truth, heavy))) => match transform {
+            None => None,
+            Some(transform) => match last.fit_weighted(&advice, &truth, &heavy, transform.width_after(width)) {
+                None => None,
+                Some(model) => Some(Piped { transform, model }),
+            },
+        },
+    }
+}
+
+/// The adviser learns once from all rows and once for each fold. All of that is shared out. The last model learns on one thread.
+impl<A: WeightedAdviser + Sync + Drop, E: Weighted<Item = F, Target = A::Target> + Drop> SharesWeightedFits for Stacking<A, E>
+where
+    A::Target: Dealt,
+    A::Item: Sync,
+    A::Target: Sync + Send,
+    A::Model: Send,
+{
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<A::Item>],
+        targets: &[A::Target],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<Piped<A::Model, E::Model>>
+        spec {
+            λ run. total_if (λ call _ _ _ _ _ _. of_parallel.EndsOnAll (λ call. bounds-end call) call)
+              (λ _ _ _ _ _ _ _. panics_only_if (of_parallel.AnyPanics λ call. bounds-panic call)) requires run ensures
+        }
+    {
+        if !usable(weights, targets.len()) {
+            return None;
+        }
+        let folds = <A::Target as Dealt>::deal(targets, self.count);
+        let whole = WeightedAlone { adviser: &self.adviser, rows, targets, weights, width };
+        let unseen = WeightedUnseen { adviser: &self.adviser, rows, targets, weights, width, folds: &folds };
+        let (transform, parts) = parallel::run_beside(&whole, &unseen, self.count, threads);
+        topped_weighted::<A, E>(&self.last, together_weighted(parts), transform, width)
     }
 }

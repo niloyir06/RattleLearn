@@ -1,9 +1,9 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.binning.specs use of_key
+from Rattle.binning.specs use key_of
 from Rattle.core.specs.Numbers.F64 use abs
-from Rattle.math.specs use count, dot, item
+from Rattle.math.specs use count, dot, item, sum, sum_from
 from Rattle.math.specs.Tables use over
 use Rattle.measures.crate.given as given
 use Rattle.measures.specs as specs
@@ -11,7 +11,7 @@ from Rattle.metrics.specs use tally
 from Rattle.neighbors.specs use label_at
 from RattleGenerated.Prelude use Some, drop, length, ◌+◌, ◌++◌, ◌-◌, ◌≡◌, ℕ
 from RattleIeee.Arithmetic use sub
-from RattleIeee.Float use binary64
+from RattleIeee.Float use Float, binary64
 from native.List use get_elem?
 from std.List use map
 
@@ -67,11 +67,25 @@ gaps = record {
   loop-i-measure = λ now. now.size - now.i;
 }
 
-abbrev pub sizes {𝓁} : given.sizes-given {𝓁, _}
-sizes = record { loop-x = λ now. now.out ++ map abs now.x-iterator ≡ map abs now.xs.now }
+abbrev pub distances {𝓁} : given.distances-given {𝓁, _}
+distances = record {
+  loop-i = λ now. now.out ++ over (λ i. abs (sub binary64 (item i now.truth.now) (item i now.guess.now))) now.i (now.size - now.i)
+    ≡ over (λ i. abs (sub binary64 (item i now.truth.now) (item i now.guess.now))) 0 now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
 
-abbrev pub in_order {𝓁} : given.in_order-given {𝓁, _}
-in_order = record { loop-key = λ now. now.out ++ map of_key now.key-iterator ≡ map of_key now.keys }
+abbrev pub greatest_key {𝓁} : given.greatest_key-given {𝓁, _}
+greatest_key = record { loop-key = λ now. specs.greatest_key now.most now.key-iterator ≡ specs.greatest_key now.args.most now.keys.now }
+
+abbrev pub median {𝓁} : given.median-given {𝓁, _}
+median = record { loop-x = λ now. now.keys ++ map key_of now.x-iterator ≡ map key_of now.xs.now }
+
+abbrev pub median_absolute_error {𝓁} : given.median_absolute_error-given {𝓁, _}
+median_absolute_error = record {
+  loop-i = λ now. now.keys ++ over (λ i. key_of (abs (sub binary64 (item i now.truth.now) (item i now.guess.now)))) now.i (now.size - now.i)
+    ≡ over (λ i. key_of (abs (sub binary64 (item i now.truth.now) (item i now.guess.now)))) 0 now.size;
+  loop-i-measure = λ now. now.size - now.i;
+}
 
 abbrev pub relative {𝓁} : given.relative-given {𝓁, _}
 relative = record {
@@ -79,8 +93,12 @@ relative = record {
   loop-i-measure = λ now. now.size - now.i;
 }
 
-abbrev pub pinballs {𝓁} : given.pinballs-given {𝓁, _}
-pinballs = record { loop-gap = λ now. now.out ++ map (specs.pinball now.share) now.gap-iterator ≡ map (specs.pinball now.share) now.gaps.now }
+abbrev pub mean_pinball_loss {𝓁} : given.mean_pinball_loss-given {𝓁, _}
+mean_pinball_loss = record {
+  loop-i = λ now. let cost : ℕ → Float = λ i. specs.pinball now.share (sub binary64 (item i now.truth.now) (item i now.guess.now)) in
+    sum_from now.total (over cost now.i (now.size - now.i)) ≡ sum (over cost 0 now.size);
+  loop-i-measure = λ now. now.size - now.i;
+}
 
 abbrev pub logarithms {𝓁} : given.logarithms-given {𝓁, _}
 logarithms = record { loop-x = λ now. now.out ++ map specs.logarithm now.x-iterator ≡ map specs.logarithm now.xs.now }

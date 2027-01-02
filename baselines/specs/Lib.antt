@@ -1,0 +1,187 @@
+-- Models that have the same answer for each row, and classes at random.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌-◌
+from Rattle.baselines.types use AlwaysClass, AlwaysNumber, ByShare, Constant, Draw, DummyClassifier, Evenly, Mean, Median, Middle, MostFrequent, Prior, Quantile, Strategy
+from Rattle.binning.specs use key_at, key_of, levels, of_key, sorted
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.discriminant.specs use are_labels
+from Rattle.isotonic.specs use totals
+from Rattle.kinds.specs use places
+from Rattle.linear.specs use constant
+from Rattle.math.specs use argmax, count, item, mean, one, sum, weighed_mean
+pub from Rattle.math.specs use zero
+from Rattle.neighbors.specs use label_at
+from Rattle.math.specs.Tables use table
+from Rattle.preparing.specs use median, ordered
+from Rattle.random.specs use below, seeded, step, uniform
+from RattleIeee.Arithmetic use add, div, mul, sub
+from RattleIeee.Compare use eq, le, lt
+from RattleIeee.Float use Float, binary64, fin, inf
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌∷◌
+from std.Option use Option, some
+from std.Option use none as nothing
+
+-- The same answer for each row.
+abbrev pub same : {A : Type 0} → A → List Float → A
+same x row = x
+
+-- ---- Classes
+
+abbrev pub over : (all total : Float) → Float
+over all total = div binary64 total all
+
+abbrev pub shares : List ℕ → (weights : List Float) → (classes : ℕ) → List Float
+shares labels weights classes = map (over (sum weights)) (totals labels weights classes)
+
+abbrev pub mark_at : (place i : ℕ) → Float
+mark_at place i = cond (eqb i place) one zero
+
+abbrev pub mark : (place size : ℕ) → List Float
+mark place size = table (mark_at place) size
+
+abbrev pub has : (class : ℕ) → List ℕ → Bool
+has class [] = false
+has class (label ∷ labels) = cond (eqb label class) true (has class labels)
+
+abbrev pub is_usable : (rows : ℕ) → List ℕ → (classes : ℕ) → Bool
+is_usable rows labels classes = (eqb rows (length labels) && ltb 0 rows) && are_labels classes labels
+
+abbrev pub said : Strategy → (classes : ℕ) → List ℕ → (shares : List Float) → Option AlwaysClass
+said MostFrequent classes labels shares = some (record { class = argmax shares; chances = mark (argmax shares) classes })
+said Prior classes labels shares = some (record { class = argmax shares; chances = shares })
+said (Constant class) classes labels shares = cond (has class labels) (some (record { class = class; chances = mark class classes })) nothing
+
+abbrev pub say : DummyClassifier → List ℕ → (weights : List Float) → Option AlwaysClass
+say it labels weights = said it.strategy it.classes labels (shares labels weights it.classes)
+
+abbrev pub ones : ℕ → List Float
+ones size = constant one size
+
+abbrev pub classifier : DummyClassifier → (rows : ℕ) → List ℕ → (weights : List Float) → Option AlwaysClass
+classifier it rows labels weights = cond (is_usable rows labels it.classes) (say it labels weights) nothing
+
+-- ---- Random classes
+
+abbrev pub present_from : (totals : List Float) → (class left : ℕ) → List ℕ
+present_from totals class none = []
+present_from totals class (suc left) =
+  cond (lt zero (item class totals)) (class ∷ present_from totals (class + 1) left) (present_from totals (class + 1) left)
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub happens : (chance drawn : Float) → Bool
+happens chance drawn = cond (le chance half) (lt (sub binary64 one chance) drawn) (le drawn chance)
+
+-- `count` classes are left to be tried, from the one at the place `j` on.
+abbrev pub by_share_from : (places : List ℕ) → (shares : List Float) → (left : Float) → (j count : ℕ) → (random : List ℕ) → ℕ × List ℕ
+by_share_from places shares left j none random = (label_at j places, random)
+by_share_from places shares left j (suc count) random =
+  cond (happens (div binary64 (item (label_at j places) shares) left) (uniform random)) (label_at j places, step (step random))
+    (by_share_from places shares (sub binary64 left (item (label_at j places) shares)) (j + 1) count (step (step random)))
+
+abbrev pub by_share : (places : List ℕ) → (shares : List Float) → (random : List ℕ) → ℕ × List ℕ
+by_share places shares random = by_share_from places shares one 0 (length places - 1) random
+
+abbrev pub guess : Draw → (places : List ℕ) → (shares : List Float) → (random : List ℕ) → ℕ × List ℕ
+guess Evenly places shares random = (label_at (below (length places) random).0 places, (below (length places) random).1)
+guess ByShare places shares random = by_share places shares random
+
+abbrev pub guesses : Draw → (places : List ℕ) → (shares : List Float) → (size : ℕ) → (random : List ℕ) → List ℕ
+guesses draw places shares none random = []
+guesses draw places shares (suc size) random =
+  let next = guess draw places shares random in next.0 ∷ guesses draw places shares size next.1
+
+abbrev pub guesses_by : Draw → (shares : List Float) → (size seed : ℕ) → List ℕ
+guesses_by draw shares size seed = guesses draw (present_from shares 0 (length shares)) shares size (seeded seed)
+
+abbrev pub random_guesses : Draw → List ℕ → (classes size seed : ℕ) → Option (List ℕ)
+random_guesses draw labels classes size seed =
+  cond (is_usable (length labels) labels classes) (some (guesses_by draw (shares labels (ones (length labels)) classes) size seed)) nothing
+
+-- ---- Numbers
+
+abbrev pub all_finite : List Float → Bool
+all_finite [] = true
+all_finite (x ∷ xs) = cond (lt (abs x) (inf false)) (all_finite xs) false
+
+abbrev pub hundred : Float
+hundred = fin false 25 (pos 2)
+
+abbrev pub part : Float → Float
+part share = div binary64 (mul binary64 share hundred) hundred
+
+abbrev pub goes_on : (at : Float) → ℕ → Bool
+goes_on at i = le (add binary64 (count i) one) at
+
+abbrev pub place_from : (at : Float) → (i left : ℕ) → ℕ
+place_from at i none = i
+place_from at i (suc left) = cond (goes_on at i) (place_from at (i + 1) left) i
+
+abbrev pub place_below : (at : Float) → (size : ℕ) → ℕ
+place_below at size = place_from at 0 size
+
+abbrev pub between : (low high part : Float) → Float
+between low high part = cond (lt part half) (add binary64 low (mul binary64 (sub binary64 high low) part))
+  (sub binary64 high (mul binary64 (sub binary64 high low) (sub binary64 one part)))
+
+abbrev pub next_to : (i last : ℕ) → ℕ
+next_to i last = cond (ltb i last) (i + 1) i
+
+abbrev pub quantile_at : (xs : List Float) → (at : Float) → (i last : ℕ) → Float
+quantile_at xs at i last = between (item i xs) (item (next_to i last) xs) (sub binary64 at (count i))
+
+abbrev pub quantile_by : (xs : List Float) → (at : Float) → (last : ℕ) → Float
+quantile_by xs at last = quantile_at xs at (place_below at last) last
+
+abbrev pub quantile : (xs : List Float) → (share : Float) → Float
+quantile xs share = quantile_by xs (mul binary64 (part share) (count (length xs - 1))) (length xs - 1)
+
+abbrev pub level_from : (least sofar : Float) → (i : ℕ) → (weights : List Float) → ℕ
+level_from least sofar i [] = i - 1
+level_from least sofar i (weight ∷ weights) =
+  cond (le least (add binary64 sofar weight)) i (level_from least (add binary64 sofar weight) (i + 1) weights)
+
+abbrev pub above_none : Float → Float
+above_none least = cond (eq least zero) (fin false 1 (negsuc 1073)) least
+
+abbrev pub weighed_quantile_by : (keys : List ℕ) → (heavy : List Float) → (share : Float) → Float
+weighed_quantile_by keys heavy share = of_key (key_at (level_from (above_none (mul binary64 (part share) (sum heavy))) zero 0 heavy) keys)
+
+abbrev pub weighed_quantile : (xs weights : List Float) → (share : Float) → Float
+weighed_quantile xs weights share =
+  weighed_quantile_by (levels (sorted (map key_of xs))) (totals (places (map key_of xs)) weights (length (levels (sorted (map key_of xs))))) share
+
+abbrev pub is_share : Float → Bool
+is_share share = le zero share && le share one
+
+abbrev pub value : Middle → (targets : List Float) → Float
+value Mean targets = mean targets
+value Median targets = median (ordered targets)
+value (Quantile share) targets = quantile (ordered targets) share
+value (Constant number) targets = number
+
+abbrev pub weighed_value : Middle → (targets weights : List Float) → Float
+weighed_value Mean targets weights = weighed_mean weights targets
+weighed_value Median targets weights = weighed_quantile targets weights half
+weighed_value (Quantile share) targets weights = weighed_quantile targets weights share
+weighed_value (Constant number) targets weights = number
+
+abbrev pub share_of : Middle → Float
+share_of Mean = zero
+share_of Median = zero
+share_of (Quantile share) = share
+share_of (Constant _) = zero
+
+abbrev pub is_fit_for : Middle → (rows : ℕ) → (targets : List Float) → Bool
+is_fit_for middle rows targets = ((eqb rows (length targets) && ltb 0 rows) && is_share (share_of middle)) && all_finite targets
+
+abbrev pub regressor : Middle → (rows : ℕ) → (targets : List Float) → Option AlwaysNumber
+regressor middle rows targets = cond (is_fit_for middle rows targets) (some (record { value = value middle targets })) nothing
+
+abbrev pub weighed_regressor : Middle → (rows : ℕ) → (targets weights : List Float) → Option AlwaysNumber
+weighed_regressor middle rows targets weights = cond (is_fit_for middle rows targets) (some (record { value = weighed_value middle targets weights })) nothing

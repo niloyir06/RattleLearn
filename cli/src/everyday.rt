@@ -1,0 +1,143 @@
+//! Discriminant analysis, baselines, and other everyday models.
+
+use super::vectors::kernel;
+use super::choosing::{foretold, foretold_by_weight, told, told_by_weight};
+use super::{Words, show, show_all, show_counts, show_rows};
+use baselines::{Draw, DummyClassifier, DummyRegressor, Middle, Strategy, random_guesses};
+use category_bayes::{BernoulliNB, CategoricalNB};
+use centroids::{CentroidChances, NearestCentroid};
+use discriminant::{DiscriminantDirections, LinearDiscriminantAnalysis, QuadraticDiscriminantAnalysis};
+use guided::GuidedTransformer;
+use kernel_regression::{GaussianProcess, KernelRidge};
+use math::F;
+use model::{Estimator, Predictor, Transform};
+
+/// What a request asks for whose name starts with `every-`.
+pub fn answer(name: &str, words: &mut Words) -> String {
+    match name {
+        "every-linear" => {
+            let (classes, shrinkage, tolerance, threads, width) = (words.count(), words.float(), words.float(), words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            told(&LinearDiscriminantAnalysis { classes, shrinkage, tolerance, threads }, &rows, &labels, width, &points)
+        }
+        "every-quadratic" => {
+            let (classes, shrinkage, tolerance, threads, width) = (words.count(), words.float(), words.float(), words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            told(&QuadraticDiscriminantAnalysis { classes, shrinkage, tolerance, threads }, &rows, &labels, width, &points)
+        }
+        // The parts of the variance, the rows changed at the fit, and other rows.
+        "every-directions" => {
+            let (classes, count, shrinkage) = (words.count(), words.count(), words.float());
+            let (tolerance, threads, width) = (words.float(), words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            match (DiscriminantDirections { classes, count, shrinkage, tolerance, threads }).fit_transform(&rows, &labels, width) {
+                None => "none".to_string(),
+                Some((model, first)) => {
+                    let later = model.transform_all(&points);
+                    format!("{} | {} | {}", show_all(&model.parts), show_all(&first.concat()), show_all(&later.concat()))
+                }
+            }
+        }
+        // Baselines. The weights may be missing: then there are none.
+        "every-class" => {
+            let (classes, width) = (words.count(), words.count());
+            let strategy = match words.text() {
+                "most_frequent" => Strategy::MostFrequent,
+                "prior" => Strategy::Prior,
+                _ => Strategy::Constant(words.count()),
+            };
+            let (rows, labels, weights, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let model = DummyClassifier { classes, strategy };
+            if weights.is_empty() {
+                told(&model, &rows, &labels, width, &points)
+            } else {
+                told_by_weight(&model, &rows, &labels, &weights, width, &points)
+            }
+        }
+        "every-guess" => {
+            let draw = if words.text() == "uniform" { Draw::Evenly } else { Draw::ByShare };
+            let (classes, size, seed, labels) = (words.count(), words.count(), words.count() as u32, words.counts());
+            match random_guesses(draw, &labels, classes, size, seed) {
+                None => "none".to_string(),
+                Some(guesses) => show_counts(&guesses),
+            }
+        }
+        "every-number" => {
+            let width = words.count();
+            let middle = match words.text() {
+                "mean" => Middle::Mean,
+                "median" => Middle::Median,
+                "quantile" => Middle::Quantile(words.float()),
+                _ => Middle::Constant(words.float()),
+            };
+            let (rows, targets, weights, points) = (words.matrix(), words.floats(), words.floats(), words.matrix());
+            let model = DummyRegressor { middle };
+            if weights.is_empty() {
+                foretold(&model, &rows, &targets, width, &points)
+            } else {
+                foretold_by_weight(&model, &rows, &targets, &weights, width, &points)
+            }
+        }
+        // Naive Bayes. The weights may be missing here too.
+        "every-yes-no" => {
+            let (classes, alpha, limit, even) = (words.count(), words.float(), words.float(), words.count() != 0);
+            let (threads, width) = (words.count(), words.count());
+            let (rows, labels, weights, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let model = BernoulliNB { classes, alpha, limit, even, threads };
+            if weights.is_empty() {
+                told(&model, &rows, &labels, width, &points)
+            } else {
+                told_by_weight(&model, &rows, &labels, &weights, width, &points)
+            }
+        }
+        "every-category" => {
+            let (classes, alpha, least, even) = (words.count(), words.float(), words.count(), words.count() != 0);
+            let (threads, width) = (words.count(), words.count());
+            let (rows, labels, weights, points) = (words.matrix(), words.counts(), words.floats(), words.matrix());
+            let model = CategoricalNB { classes, alpha, least, even, threads };
+            if weights.is_empty() {
+                told(&model, &rows, &labels, width, &points)
+            } else {
+                told_by_weight(&model, &rows, &labels, &weights, width, &points)
+            }
+        }
+        "every-center" => {
+            let (classes, shrink, threads, width) = (words.count(), words.float(), words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            match (NearestCentroid { classes, shrink, threads }).fit(&rows, &labels, width) {
+                None => "none".to_string(),
+                Some(model) => format!("{} | {}", show_counts(&model.predict_all(&points)), show_rows(&model.centers)),
+            }
+        }
+        "every-cloud" => {
+            let (classes, shrink, even) = (words.count(), words.float(), words.count() != 0);
+            let (threads, width) = (words.count(), words.count());
+            let (rows, labels, points) = (words.matrix(), words.counts(), words.matrix());
+            told(&CentroidChances { classes, shrink, even, threads }, &rows, &labels, width, &points)
+        }
+        // Curves of kernels.
+        "every-ridge" => {
+            let (kernel, ridge, threads, width) = (kernel(words), words.float(), words.count(), words.count());
+            let (rows, targets, weights, points) = (words.matrix(), words.floats(), words.floats(), words.matrix());
+            let model = KernelRidge { kernel, ridge, threads };
+            if weights.is_empty() {
+                foretold(&model, &rows, &targets, width, &points)
+            } else {
+                foretold_by_weight(&model, &rows, &targets, &weights, width, &points)
+            }
+        }
+        "every-process" => {
+            let (kernel, height, noise) = (kernel(words), words.float(), words.float());
+            let (normalize, threads, width) = (words.count() != 0, words.count(), words.count());
+            let (rows, targets, points) = (words.matrix(), words.floats(), words.matrix());
+            match (GaussianProcess { kernel, height, noise, normalize, threads }).fit(&rows, &targets, width) {
+                None => "none".to_string(),
+                Some(model) => {
+                    let (answers, deviations) = (model.predict_all(&points), model.deviations(&points));
+                    format!("{} | {} | {}", show(model.likelihood), show_all(&answers), show_all(&deviations))
+                }
+            }
+        }
+        _ => format!("unknown {name}"),
+    }
+}

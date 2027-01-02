@@ -1,0 +1,268 @@
+//! Whole fits on several threads. With 0 threads, a request gets the answers of the functions that know nothing of threads.
+
+use calibration::{CalibratedClassifier, Method};
+use chances::{AreaUnder, Chances, LogLoss};
+use drawing::Halving;
+use estimators::{GaussianNB, KNeighborsClassifier, Ridge};
+use math::F;
+use model::{Accuracy, Estimator, MeanSquaredError, Predictor, Weighted};
+use random::Random;
+use sharing::{SharesFits, SharesWeightedFits, Threads};
+use teams::{Adviser, And, Averaging, Bagged, SaysChance, SaysChances, SaysNumber, Several, SharesAdvice, SharesWeightedAdvice, Stacking, Voting, WeightedAdviser};
+use tuning::Found;
+
+use super::{Words, show, show_all, show_counts};
+
+struct Table {
+    threads: usize,
+    count: usize,
+    width: usize,
+    classes: usize,
+    seed: u32,
+    rows: Vec<Vec<F>>,
+    labels: Vec<usize>,
+    targets: Vec<F>,
+    weights: Vec<F>,
+    folds: Vec<usize>,
+    order: Vec<usize>,
+}
+
+fn scores(all: &[Option<F>]) -> String {
+    all.iter().map(|one| one.map_or("none".to_string(), show)).collect::<Vec<String>>().join(" ")
+}
+
+fn found<M: Predictor<Item = F>>(it: &Found<M>, rows: &[Vec<F>], answers: impl Fn(&[M::Answer]) -> String) -> String {
+    let model = it.model.as_ref().map_or("none".to_string(), |model| answers(&model.predict_all(rows)));
+    format!("{} {} {}", it.best, show_all(&it.means), model)
+}
+
+fn told<M: Predictor<Item = F, Answer = usize> + Chances<Item = F>>(model: Option<M>, rows: &[Vec<F>]) -> String {
+    model.map_or("none".to_string(), |model| format!("{} {}", show_counts(&model.predict_all(rows)), show_all(&model.chances_all(rows).concat())))
+}
+
+fn foretold<M: Predictor<Item = F, Answer = F>>(model: Option<M>, rows: &[Vec<F>]) -> String {
+    model.map_or("none".to_string(), |model| show_all(&model.predict_all(rows)))
+}
+
+fn bayes(classes: usize, smoothing: f64) -> GaussianNB {
+    GaussianNB { classes, smoothing: F::new(smoothing) }
+}
+
+fn close_ones(classes: usize, k: usize) -> KNeighborsClassifier {
+    KNeighborsClassifier { classes, k, by_distance: false, threads: 1 }
+}
+
+fn ridge(alpha: f64) -> Ridge {
+    Ridge { alpha: F::new(alpha), tolerance: F::new(1e-9), threads: 1 }
+}
+
+fn cross(it: &Table) -> Vec<String> {
+    let (model, line) = (bayes(it.classes, 1e-9), ridge(1.0));
+    let Table { threads, count, width, rows, labels, targets, weights, folds, .. } = it;
+    let (threads, count, width) = (*threads, *count, *width);
+    if threads == 0 {
+        return vec![
+            scores(&selection::cross_val_score(&model, &Accuracy, rows, labels, width, folds, count)),
+            scores(&selection::cross_val_score(&line, &MeanSquaredError, rows, targets, width, folds, count)),
+            scores(&selection::cross_val_score_weighted(&line, &MeanSquaredError, rows, targets, weights, width, folds, count)),
+            scores(&selection::cross_val_score_by_weight(&line, &MeanSquaredError, rows, targets, weights, width, folds, count)),
+            scores(&chances::cross_val_score(&model, &LogLoss, rows, labels, width, folds, count)),
+            scores(&chances::cross_val_score_weighted(&model, &AreaUnder, rows, labels, weights, width, folds, count)),
+            scores(&chances::cross_val_score_by_weight(&model, &LogLoss, rows, labels, weights, width, folds, count)),
+        ];
+    }
+    vec![
+        scores(&selection::cross_val_score_with(&model, &Accuracy, rows, labels, width, folds, count, threads)),
+        scores(&selection::cross_val_score_with(&line, &MeanSquaredError, rows, targets, width, folds, count, threads)),
+        scores(&selection::cross_val_score_weighted_with(&line, &MeanSquaredError, rows, targets, weights, width, folds, count, threads)),
+        scores(&selection::cross_val_score_by_weight_with(&line, &MeanSquaredError, rows, targets, weights, width, folds, count, threads)),
+        scores(&chances::cross_val_score_with(&model, &LogLoss, rows, labels, width, folds, count, threads)),
+        scores(&chances::cross_val_score_weighted_with(&model, &AreaUnder, rows, labels, weights, width, folds, count, threads)),
+        scores(&chances::cross_val_score_by_weight_with(&model, &LogLoss, rows, labels, weights, width, folds, count, threads)),
+    ]
+}
+
+fn searches(it: &Table) -> Vec<String> {
+    let lines: Vec<Ridge> = [0.01, 1.0, 100.0, 10.0, 1e4].iter().map(|&alpha| ridge(alpha)).collect();
+    let bells: Vec<GaussianNB> = [1e-9, 1e-2, 1.0].iter().map(|&smoothing| bayes(it.classes, smoothing)).collect();
+    let Table { threads, count, width, rows, labels, targets, weights, folds, .. } = it;
+    let (threads, count, width) = (*threads, *count, *width);
+    if threads == 0 {
+        return vec![
+            found(&tuning::grid_search(&lines, &MeanSquaredError, rows, targets, width, folds, count), rows, show_all),
+            found(&tuning::grid_search_weighted(&lines, &MeanSquaredError, rows, targets, weights, width, folds, count), rows, show_all),
+            found(&tuning::grid_search_by_weight(&lines, &MeanSquaredError, rows, targets, weights, width, folds, count), rows, show_all),
+            found(&chances::grid_search(&bells, &LogLoss, rows, labels, width, folds, count), rows, show_counts),
+            found(&chances::grid_search_weighted(&bells, &LogLoss, rows, labels, weights, width, folds, count), rows, show_counts),
+            found(&chances::grid_search_by_weight(&bells, &LogLoss, rows, labels, weights, width, folds, count), rows, show_counts),
+        ];
+    }
+    vec![
+        found(&tuning::grid_search_with(&lines, &MeanSquaredError, rows, targets, width, folds, count, threads), rows, show_all),
+        found(&tuning::grid_search_weighted_with(&lines, &MeanSquaredError, rows, targets, weights, width, folds, count, threads), rows, show_all),
+        found(&tuning::grid_search_by_weight_with(&lines, &MeanSquaredError, rows, targets, weights, width, folds, count, threads), rows, show_all),
+        found(&chances::grid_search_with(&bells, &LogLoss, rows, labels, width, folds, count, threads), rows, show_counts),
+        found(&chances::grid_search_weighted_with(&bells, &LogLoss, rows, labels, weights, width, folds, count, threads), rows, show_counts),
+        found(&chances::grid_search_by_weight_with(&bells, &LogLoss, rows, labels, weights, width, folds, count, threads), rows, show_counts),
+    ]
+}
+
+fn on_splits(it: &Table) -> Vec<String> {
+    let lines: Vec<Ridge> = [0.01, 1.0, 100.0, 10.0, 1e4].iter().map(|&alpha| ridge(alpha)).collect();
+    let bells: Vec<GaussianNB> = [1e-9, 1e-2, 1.0].iter().map(|&smoothing| bayes(it.classes, smoothing)).collect();
+    let Table { threads, width, rows, labels, targets, .. } = it;
+    let (threads, width) = (*threads, *width);
+    let splits = splits::from_folds(&it.folds, it.count);
+    if threads == 0 {
+        return vec![
+            scores(&splits::cross_val_score(&lines[1], &MeanSquaredError, rows, targets, width, &splits)),
+            scores(&splits::cross_val_score_by_chances(&bells[0], &LogLoss, rows, labels, width, &splits)),
+            found(&splits::grid_search(&lines, &MeanSquaredError, rows, targets, width, &splits), rows, show_all),
+            found(&splits::grid_search_by_chances(&bells, &LogLoss, rows, labels, width, &splits), rows, show_counts),
+        ];
+    }
+    vec![
+        scores(&splits::cross_val_score_with(&lines[1], &MeanSquaredError, rows, targets, width, &splits, threads)),
+        scores(&splits::cross_val_score_by_chances_with(&bells[0], &LogLoss, rows, labels, width, &splits, threads)),
+        found(&splits::grid_search_with(&lines, &MeanSquaredError, rows, targets, width, &splits, threads), rows, show_all),
+        found(&splits::grid_search_by_chances_with(&bells, &LogLoss, rows, labels, width, &splits, threads), rows, show_counts),
+    ]
+}
+
+fn drawn(it: &Table) -> Vec<String> {
+    let lines: Vec<Ridge> = (0..9).map(|i| ridge(10f64.powi(i - 3))).collect();
+    let Table { threads, count, width, rows, targets, folds, order, .. } = it;
+    let (threads, count, width) = (*threads, *count, *width);
+    let mut random = Random::new(it.seed);
+    let plan = Halving { least: 20, factor: 2 };
+    let score = &MeanSquaredError;
+    let (some, halved) = if threads == 0 {
+        (
+            drawing::random_search(&lines, 6, score, rows, targets, width, folds, count, &mut random),
+            drawing::halving_search(&lines, score, rows, targets, width, folds, count, order, plan),
+        )
+    } else {
+        (
+            drawing::random_search_with(&lines, 6, score, rows, targets, width, folds, count, &mut random, threads),
+            drawing::halving_search_with(&lines, score, rows, targets, width, folds, count, order, plan, threads),
+        )
+    };
+    let mut out = vec![show_counts(&some.places), found(&some.found, rows, show_all), random.next().to_string(), foretold(halved.model, rows)];
+    out.push(halved.best.to_string());
+    for round in &halved.rounds {
+        out.push(format!("{} {} {}", round.size, show_counts(&round.places), show_all(&round.means)));
+    }
+    out
+}
+
+fn importance(it: &Table) -> Vec<String> {
+    let Some(model) = ridge(1.0).fit(&it.rows, &it.targets, it.width) else {
+        return vec!["none".to_string()];
+    };
+    let all = if it.threads == 0 {
+        inspecting::permutation_importance(&model, &MeanSquaredError, &it.rows, &it.targets, it.width, 3, it.seed)
+    } else {
+        inspecting::permutation_importance_with(&model, &MeanSquaredError, &it.rows, &it.targets, it.width, 3, it.seed, it.threads)
+    };
+    all.iter().map(|line| show_all(line)).collect()
+}
+
+/// The same adviser by itself, by `fit_with`, and as `Threads`. The last two have to agree.
+fn advised<A: SharesAdvice + SharesWeightedAdvice + Drop>(adviser: A, it: &Table, heavy: bool) -> Option<A::Model>
+where
+    A: Adviser<Item = F, Target = usize> + WeightedAdviser,
+{
+    let (rows, labels, weights, width) = (&it.rows, &it.labels, &it.weights, it.width);
+    match (it.threads, heavy) {
+        (0, false) => adviser.fit(rows, labels, width),
+        (0, true) => adviser.fit_weighted(rows, labels, weights, width),
+        (threads, false) => adviser.fit_with(rows, labels, width, threads),
+        (threads, true) => adviser.fit_weighted_with(rows, labels, weights, width, threads),
+    }
+}
+
+/// What an estimator that shares its fits answers, with and without weights.
+fn shared<E>(estimator: E, it: &Table) -> Vec<String>
+where
+    E: Estimator<Item = F, Target = usize> + Weighted + SharesFits + SharesWeightedFits + Drop,
+    E::Model: Chances<Item = F>,
+{
+    let (rows, labels, weights, width) = (&it.rows, &it.labels, &it.weights, it.width);
+    if it.threads == 0 {
+        return vec![told(estimator.fit(rows, labels, width), rows), told(estimator.fit_weighted(rows, labels, weights, width), rows)];
+    }
+    let direct = vec![
+        told(estimator.fit_with(rows, labels, width, it.threads), rows),
+        told(estimator.fit_weighted_with(rows, labels, weights, width, it.threads), rows),
+    ];
+    let wrapped = Threads { of: estimator, threads: it.threads };
+    let again = vec![told(wrapped.fit(rows, labels, width), rows), told(wrapped.fit_weighted(rows, labels, weights, width), rows)];
+    assert!(direct == again);
+    direct
+}
+
+fn team(it: &Table) -> Vec<String> {
+    let classes = it.classes;
+    let near = |k| SaysChances { estimator: close_ones(classes, k), classes };
+    let bell = |smoothing| SaysChances { estimator: bayes(classes, smoothing), classes };
+    let several = || Several { members: vec![bell(1e-9), bell(1e-3), bell(1e-1), bell(1.0), bell(10.0)] };
+    let one = |smoothing| SaysChance { estimator: bayes(classes, smoothing), class: 0 };
+    let mut out = Vec::new();
+    for heavy in [false, true] {
+        let said = advised(several(), it, heavy);
+        out.push(said.map_or("none".to_string(), |all| show_all(&model::Transform::transform_all(&all, &it.rows).concat())));
+        for (size, repeats) in [(0, true), (5, false)] {
+            let said = advised(Bagged { member: bell(1e-9), count: 7, size, repeats, seed: it.seed }, it, heavy);
+            out.push(said.map_or("none".to_string(), |all| show_all(&model::Transform::transform_all(&all, &it.rows).concat())));
+        }
+        let said = advised(And { first: one(1e-9), second: one(1.0) }, it, heavy);
+        out.push(said.map_or("none".to_string(), |all| show_all(&model::Transform::transform_all(&all, &it.rows).concat())));
+    }
+    let bagged = Bagged { member: And { first: near(3), second: bell(1e-9) }, count: 7, size: 0, repeats: true, seed: it.seed };
+    let (rows, labels, targets) = (&it.rows, &it.labels, &it.targets);
+    if it.threads == 0 {
+        out.push(told(Voting { adviser: bagged, classes, weights: Vec::new() }.fit(rows, labels, it.width), rows));
+        let member = SaysNumber { estimator: ridge(1.0) };
+        let adviser = Bagged { member, count: 5, size: 30, repeats: false, seed: it.seed };
+        out.push(foretold(Averaging { adviser, weights: Vec::new() }.fit(rows, targets, it.width), rows));
+    } else {
+        // Each member has two threads of its own here.
+        let Bagged { member, count, size, repeats, seed } = bagged;
+        let bagged = Bagged { member: Threads { of: member, threads: 2 }, count, size, repeats, seed };
+        let adviser = Threads { of: bagged, threads: it.threads };
+        out.push(told(Voting { adviser, classes, weights: Vec::new() }.fit(rows, labels, it.width), rows));
+        let member = SaysNumber { estimator: ridge(1.0) };
+        let adviser = Threads { of: Bagged { member, count: 5, size: 30, repeats: false, seed: it.seed }, threads: it.threads };
+        out.push(foretold(Averaging { adviser, weights: Vec::new() }.fit(rows, targets, it.width), rows));
+    }
+    out.append(&mut shared(Stacking { adviser: several(), last: bayes(classes, 1e-9), count: it.count }, it));
+    out.append(&mut shared(CalibratedClassifier { estimator: bayes(classes, 1e-9), method: Method::Sigmoid, classes, count: it.count }, it));
+    out.append(&mut shared(CalibratedClassifier { estimator: bayes(classes, 1.0), method: Method::Isotonic, classes, count: it.count }, it));
+    out
+}
+
+pub fn answer(words: &mut Words<'_>) -> String {
+    let kind = words.text().to_string();
+    let it = Table {
+        threads: words.count(),
+        count: words.count(),
+        width: words.count(),
+        classes: words.count(),
+        seed: words.count() as u32,
+        rows: words.matrix(),
+        labels: words.counts(),
+        targets: words.floats(),
+        weights: words.floats(),
+        folds: words.counts(),
+        order: words.counts(),
+    };
+    let out = match kind.as_str() {
+        "cross" => cross(&it),
+        "searches" => searches(&it),
+        "splits" => on_splits(&it),
+        "drawn" => drawn(&it),
+        "importance" => importance(&it),
+        _ => team(&it),
+    };
+    out.join(" | ")
+}

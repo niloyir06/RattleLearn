@@ -5,6 +5,7 @@ how good both are on real data.
 """
 
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -40,12 +41,6 @@ def numbers_of(line, points):
             trees.append(tree_of(words, 1))
         except StopIteration:
             return answers, trees
-
-
-def drawn(seed, tree, size):
-    """How often a tree with a bootstrap gets each row."""
-    random = np.random.RandomState(plain.tree_key(seed, tree) % 2**32)
-    return np.bincount([random.randint(size) for _ in range(size)], minlength=size)
 
 
 # ---- By its definition
@@ -153,8 +148,11 @@ def their_trees(kind, count, x, answers, weights, options, use):
     options, random, trees = dict(options), np.random.default_rng(7), []
     bootstrap = options.pop("bootstrap")
     for seed in range(count):
-        times = np.bincount(random.integers(len(x), size=len(x)), minlength=len(x)) if bootstrap else np.ones(len(x))
-        trees.append(use(kind(random_state=seed, **options).fit(x, answers, sample_weight=times if weights is None else times * weights)))
+        own = weights
+        if bootstrap:
+            chances = None if weights is None else weights / weights.sum()
+            own = np.bincount(random.choice(len(x), len(x), p=chances), minlength=len(x))
+        trees.append(use(kind(random_state=seed, **options).fit(x, answers, sample_weight=own)))
     return np.array(trees)
 
 
@@ -167,9 +165,8 @@ def test_the_average_of_many_trees_against_scikit_learn(tries, depth, split, boo
 
     Two features are constant, and one has two values. Each average may be off by five times its own error.
 
-    Since version 1.9, scikit-learn draws the rows of a tree in proportion to their weights. Here all rows are as likely, and the
-    weights count afterwards. So their trees are made one by one. The weights are whole, so that all sums are exact. Otherwise
-    scikit-learn's rounding chooses among cuts that are equally good.
+    Their trees are made one by one, with rows that are drawn by their weights, as the forests of scikit-learn 1.9 do. The weights
+    are whole, so that all sums are exact. Otherwise scikit-learn's rounding chooses among cuts that are equally good.
     """
     rng = np.random.default_rng(4)
     x = np.column_stack([rng.normal(size=80), np.exp(rng.normal(size=80)), np.full(80, 3.0), rng.integers(0, 2, 80), np.zeros(80), rng.random(80)])
@@ -193,11 +190,50 @@ def test_the_average_of_many_trees_against_scikit_learn(tries, depth, split, boo
 # ---- Where the drawn values change nothing
 
 
+def tidiness(times, classes):
+    """How well the classes are apart on one side of a cut, as an exact number."""
+    return Fraction(sum(int(times[classes == one].sum()) ** 2 for one in range(3)), int(times.sum()))
+
+
+def takes_best_cuts(tree, x, labels, times, depth, least, split):
+    """Whether each cut of a tree for three classes is as good as any other, and whether it only stops where it has to.
+
+    Each feature has two values, and the rows count in whole numbers. So this is exact, also if several cuts are equally good.
+    `tree` gives a node's cut, or `None` for a leaf, and the nodes below. The result is how many cuts there are.
+    """
+    cut, low, high = tree
+    allowed = {}
+    if depth > 0 and len(x) >= split and len(set(labels)) > 1:
+        for feature in range(x.shape[1]):
+            side = x[:, feature] <= x[:, feature].min()
+            if min(side.sum(), (~side).sum()) >= max(least, 1):
+                allowed[feature] = tidiness(times[side], labels[side]) + tidiness(times[~side], labels[~side])
+    if cut is None:
+        assert not allowed
+        return 0
+    feature, at = cut
+    assert allowed[feature] == max(allowed.values())
+    side = x[:, feature] <= at
+    assert (side == (x[:, feature] <= x[:, feature].min())).all()
+    return 1 + sum(
+        takes_best_cuts(below(), x[rows], labels[rows], times[rows], depth - 1, least, split) for below, rows in ((low, side), (high, ~side)))
+
+
+def our_node(tree):
+    return ((tree[0], tree[1]), lambda: our_node(tree[2]), lambda: our_node(tree[3])) if isinstance(tree, tuple) else (None, None, None)
+
+
+def their_node(tree, i=0):
+    if tree.children_left[i] < 0:
+        return None, None, None
+    return (tree.feature[i], tree.threshold[i]), lambda: their_node(tree, tree.children_left[i]), lambda: their_node(tree, tree.children_right[i])
+
+
 @pytest.mark.parametrize("weighted", [False, True])
 @pytest.mark.parametrize("bootstrap", [False, True])
 @pytest.mark.parametrize("least, split", [(1, 2), (0, 0), (2, 2), (5, 2), (1, 7), (4, 30), (1, 251)])
 def test_features_of_two_values_against_scikit_learn(least, split, bootstrap, weighted):
-    """Any value between two others cuts in the same way. The weights are drawn, so that no two cuts are equally good."""
+    """Any value between two others cuts in the same way. Random weights and targets see to it that no two cuts are equally good."""
     rng = np.random.default_rng([least, split, bootstrap, weighted])
     for seed, depth in enumerate((1, 3, 6, 100)):
         x = np.where(rng.random((250, 9)) < rng.random(9) * 0.6 + 0.2, rng.normal(size=9), rng.normal(size=9) + 5)
@@ -207,15 +243,29 @@ def test_features_of_two_values_against_scikit_learn(least, split, bootstrap, we
         if weighted:
             weights[rng.random(250) < 0.3] = 0.0
         plan = dict(PLAN, trees=1, depth=depth, least=least, split=split, tries=9, seed=seed, bootstrap=bootstrap)
-        times = drawn(seed, 0, 250) if bootstrap else np.ones(250)
-        here = times * weights > 0
+        own = plain.tree_weights(weights, plan, 0)
+        here = own > 0
         options = dict(
             n_estimators=1, max_depth=depth, min_samples_leaf=max(least, 1), min_samples_split=max(split, 2), max_features=None, random_state=0)
         lines = run([request("numbers", plan, 1, x, y, x, 1, weights), request("classes", plan, 3, x, labels, x, 1, weights)])
-        theirs = ExtraTreesRegressor(**options).fit(x, y, sample_weight=times * weights)
+        theirs = ExtraTreesRegressor(**options).fit(x, y, sample_weight=own)
         close(floats(" ".join(lines[0].split()[:250]))[here], theirs.predict(x)[here], rtol=1e-8, atol=1e-8)
-        theirs = ExtraTreesClassifier(**options).fit(x, labels, sample_weight=times * weights)
-        close(floats(" ".join(lines[1].split()[250:1000])).reshape(250, 3)[here], theirs.predict_proba(x)[here], rtol=1e-8, atol=1e-8)
+        theirs = ExtraTreesClassifier(**options).fit(x, labels, sample_weight=own)
+        chances, others = floats(" ".join(lines[1].split()[250:1000])).reshape(250, 3)[here], theirs.predict_proba(x)[here]
+        if not bootstrap:
+            close(chances, others, rtol=1e-8, atol=1e-8)
+            continue
+        # Rows that were drawn count in whole numbers, so two cuts can be equally good. Then either one may win.
+        words = iter(lines[1].split()[1000:])
+        tree, those = tree_of(words, 3), (x[here], labels[here], own[here].astype(int), depth, least, split)
+        assert next(words, None) is None
+        cuts = takes_best_cuts(our_node(tree), *those)
+        assert (takes_best_cuts(their_node(theirs.estimators_[0].tree_), *those) > 0) == (cuts > 0) == (here.sum() >= split)
+        for row, share in zip(x[here], chances):
+            same_bits(share, plain.leaf_of(tree, row))
+        for leaf in leaves_of(tree, np.arange(here.sum()), x[here]):
+            times = np.bincount(labels[here][leaf], own[here][leaf], minlength=3)
+            close(chances[leaf], np.tile(times / times.sum(), (len(leaf), 1)), rtol=1e-12, atol=1e-15)
 
 
 @pytest.mark.parametrize("kind", ["ordinary", "wide", "tiny", "large"])

@@ -3,9 +3,11 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.algebra.specs use add_to, line, quotients
+from Rattle.binning.specs use bin_all
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
 from Rattle.forest.crate.needs use
+    feature_gains-loop-gain-preserved-goal, grow_and_gain-returns-clause-gains-goal, grow_and_gain-returns-clause-trees-goal,
     drawn_counts-loop-left-init-goal, drawn_counts-loop-left-preserved-goal, impl-Rowwise-for-Classes-answer_all-returns-goal,
     impl-Rowwise-for-Numbers-answer_all-returns-goal, impl-Rowwise-for-Shares-answer_all-returns-goal, pile-loop-i-preserved-goal,
     pile-returns-goal, sampled-loop-place-preserved-goal, sums_of-loop-i-preserved-goal, sums_of-loop-tree-preserved-goal,
@@ -15,7 +17,7 @@ from Rattle.forest.specs use leaf_of
 from Rattle.flat.specs use end_of, values_at
 from Rattle.forest.specs.Lemmas use all_items, all_lines, fill_skip, get_or_at, get_or_past, inside_of, item_at, item_in, line_at, length-mapped, line_in, mapped_at, mapped_twice, piled_is, piled_rows, piled_step, same_for_all, set_same, shared_is, shared_rows, shared_step, when_false, when_true
 from Rattle.forest.types use Mark
-from Rattle.grower.types use Sample
+from Rattle.grower.types use Gain, Sample
 from Rattle.math.specs use argmax, count, item, zero as none
 from Rattle.math.specs.Tables use Filled, fill_done, fill_length, fill_next, fill_reads, length-over, over, over_same, over_shift, table, table_same
 from Rattle.flat.types use Flat
@@ -30,6 +32,54 @@ from std.Path use ap, refl, subst, sym, ◌∙◌
 pub ruleset default_tactic = (auto, append-nil, append_assoc)
 
 -- ---- The code
+
+map_over : {A B : Type 0} (g : A → B) (f : ℕ → A) (start count : ℕ) → map g (over f start count) ≡ over (λ i. g (f i)) start count
+map_over g f start zero = refl
+map_over g f start (suc count) = ap (λ rest. g (f start) ∷ rest) (map_over g f (start + 1) count)
+
+pub feature_gains-loop-gain-preserved {𝓁} : feature_gains-loop-gain-preserved-goal {𝓁}
+feature_gains-loop-gain-preserved known =
+  let gain : Gain = known.in-Some.field-0.now in
+  let sums : List Float = known.loop-gain.sums in
+  let feature : ℕ = gain.feature in
+  let next : known.loop-gain.gain-iterator ≡ gain ∷ known.borrow-next.new = grind_qf only (known.next.ensures.value, known.in-Some.is) in
+  let more : List Float = set sums feature (add binary64 (item feature sums) gain.worth) in
+  let added : known.if-feature-len.sums ≡ cond (ltb feature (length sums)) more sums = elim known.if-feature-len.branch [
+      inl way ↦
+        let inside : ltb feature (length sums) ≡ true = grind only (way.if-feature-len.is, known.len.ensures.value) in
+        let before : way.deref_mut.result.old ≡ sums = way.deref_mut.ensures.before in
+        let first : way.element-value.value ≡ item feature sums =
+          sym (item_at sums feature way.element-value.value (sym (ap (λ l. get_elem? l feature) way.deref.ensures.value) ∙ way.element-value.is)) in
+        way.sums-is ∙ sym way.deref_mut.ensures.after ∙ way.end-value ∙ (λ k. set (before k) feature (add binary64 (first k) gain.worth))
+          ∙ sym (ap (λ t. cond t more sums) inside)
+    | inr way ↦ way.sums-is ∙ sym (ap (λ t. cond t more sums) (let e : ltb feature (length sums) ≡ false = grind only (way.if-feature-len.is, known.len.ensures.value) in e))
+    ] in
+  ap (λ l. specs.gain_sums l known.borrow-next.new) added ∙ sym (ap (specs.gain_sums sums) next) ∙ known.loop-gain.invariant
+
+pub grow_and_gain-returns-clause-trees {𝓁} : grow_and_gain-returns-clause-trees-goal {𝓁}
+grow_and_gain-returns-clause-trees known =
+  let plan = known.args.plan in
+  let bins = bin_all known.args.rows.now known.args.width plan.bins in
+  let codes : known.deref.result.now ≡ map (λ column. column.codes) bins = grind_qf only (known.deref.ensures.value) ∙ known.parted-cuts.ensures.codes ∙ ap (map (λ column. column.codes)) known.bin_all.ensures.value in
+  let limits = known.limits_for-limits.ensures.value in
+  let cuts : known.deref-2.result.now ≡ map (λ column. column.cuts) bins = grind_qf only (known.deref-2.ensures.value) ∙ known.parted-cuts.ensures.cuts ∙ ap (map (λ column. column.cuts)) known.bin_all.ensures.value in
+  known.unzipped.ensures.firsts ∙ ap (map (λ pair. pair.0)) known.run.ensures.value
+    ∙ map_over (λ pair. pair.0) (λ i.
+        (specs.flat_tree known.deref.result.now known.deref-2.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan i,
+         specs.tree_gains known.deref.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan known.args.width i)) 0 plan.trees
+    ∙ (λ k. table (specs.flat_tree (codes k) (cuts k) known.args.slots (limits k) known.args.marks.now known.args.heavies.now plan) plan.trees)
+
+pub grow_and_gain-returns-clause-gains {𝓁} : grow_and_gain-returns-clause-gains-goal {𝓁}
+grow_and_gain-returns-clause-gains known =
+  let plan = known.args.plan in
+  let bins = bin_all known.args.rows.now known.args.width plan.bins in
+  let codes : known.deref.result.now ≡ map (λ column. column.codes) bins = grind_qf only (known.deref.ensures.value) ∙ known.parted-cuts.ensures.codes ∙ ap (map (λ column. column.codes)) known.bin_all.ensures.value in
+  let limits = known.limits_for-limits.ensures.value in
+  known.unzipped.ensures.seconds ∙ ap (map (λ pair. pair.1)) known.run.ensures.value
+    ∙ map_over (λ pair. pair.1) (λ i.
+        (specs.flat_tree known.deref.result.now known.deref-2.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan i,
+         specs.tree_gains known.deref.result.now known.args.slots known.limits_for-limits.result known.args.marks.now known.args.heavies.now plan known.args.width i)) 0 plan.trees
+    ∙ (λ k. table (specs.tree_gains (codes k) known.args.slots (limits k) known.args.marks.now known.args.heavies.now plan known.args.width) plan.trees)
 
 pub drawn_counts-loop-left-init {𝓁} : drawn_counts-loop-left-init-goal {𝓁}
 drawn_counts-loop-left-init known =

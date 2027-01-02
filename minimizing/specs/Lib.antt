@@ -1,0 +1,175 @@
+-- L-BFGS.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌-◌, ◌<◌
+from Rattle.bends.specs use joined
+from Rattle.core.specs.Numbers.F64 use abs
+from Rattle.math.specs use dot, fused, one, two, zero
+from Rattle.minimizing.types use Lbfgs, Spot, Step, Walk
+from RattleIeee.Arithmetic use add, div, mul, sqrt, sub
+from RattleIeee.Compare use le, lt
+from RattleIeee.Float use Float, binary64, fin, inf, neg
+from RattleIntegers.Integer use negsuc, pos
+from native.Bool use eqb
+from native.List use length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none as nothing, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- 10 steps, and 2.2e-9
+abbrev pub usual : Lbfgs
+usual = record { memory = 10; least = fin false 78125 (negsuc 44); }
+
+abbrev pub spot_at : (height : List Float → Float) (slopes : List Float → List Float) → (place : List Float) → Spot
+spot_at height slopes place = record { place = place; height = height place; slopes = slopes place; }
+
+abbrev pub plus : (factor x y : Float) → Float
+plus factor x y = fused factor y x
+
+-- `xs + factor * ys`.
+abbrev pub added : (factor : Float) → (xs ys : List Float) → List Float
+added factor = joined (plus factor)
+
+abbrev pub multiplied : (factor x : Float) → Float
+multiplied factor x = mul binary64 factor x
+
+abbrev pub times : (factor : Float) → List Float → List Float
+times factor = map (multiplied factor)
+
+-- The two loops of L-BFGS, as one recursion: the way in goes through the first loop, and the way out through the second one.
+abbrev pub direction : (steps : List Step) (scale : Float) (slopes : List Float) → List Float
+direction [] scale slopes = times scale slopes
+direction (step ∷ steps) scale slopes =
+  let part = mul binary64 step.share (dot step.moved slopes) in
+  let rest = direction steps scale (added (neg part) slopes step.turned) in
+  added (sub binary64 part (mul binary64 step.share (dot step.turned rest))) rest step.moved
+
+-- 0.0001, 0.9 and a half
+abbrev pub little : Float
+little = fin false 7378697629483821 (negsuc 65)
+
+abbrev pub most : Float
+most = fin false 8106479329266893 (negsuc 52)
+
+abbrev pub half : Float
+half = fin false 1 (negsuc 0)
+
+abbrev pub between : (low high : Float) → Float
+between low high = mul binary64 half (add binary64 low high)
+
+-- Is a place low enough, after `length` times the line's way?
+abbrev pub is_low : (before fall length after : Float) → Bool
+is_low before fall length after = le after (add binary64 before (mul binary64 (mul binary64 little length) fall))
+
+-- Halves the lengths that are left, or doubles the length as long as none was too long.
+abbrev pub search : (height : List Float → Float) (slopes : List Float → List Float) → Spot → (down : List Float) → (fall low high length : Float) → (left : ℕ) → Option Spot
+search height slopes from_spot down fall low high length none = nothing
+search height slopes from_spot down fall low high length (suc left) =
+  let next = spot_at height slopes (added length from_spot.place down) in
+  cond (not (is_low from_spot.height fall length next.height)) (search height slopes from_spot down fall low length (between low length) left)
+    (cond (lt (dot next.slopes down) (mul binary64 most fall))
+      (search height slopes from_spot down fall length high (cond (lt high (inf false)) (between length high) (mul binary64 two length)) left)
+      (some next))
+
+abbrev pub all_small : (limit : Float) → List Float → Bool
+all_small limit [] = true
+all_small limit (x ∷ xs) = le (abs x) limit && all_small limit xs
+
+abbrev pub first_length : List Step → (slopes : List Float) → Float
+first_length [] slopes = cond (lt one (sqrt binary64 (dot slopes slopes))) (div binary64 one (sqrt binary64 (dot slopes slopes))) one
+first_length (_ ∷ _) slopes = one
+
+abbrev pub scale_of : List Step → Float
+scale_of [] = one
+scale_of (step ∷ _) = div binary64 one (mul binary64 step.share (dot step.turned step.turned))
+
+abbrev pub greater : (x y : Float) → Float
+greater x y = cond (lt x y) y x
+
+abbrev pub minus_one : Float
+minus_one = fin true 1 (pos 0)
+
+abbrev pub less_all : (xs ys : List Float) → List Float
+less_all = added minus_one
+
+abbrev pub step_to : (next before : Spot) → Step
+step_to next before =
+  let moved = less_all next.place before.place in
+  let turned = less_all next.slopes before.slopes in
+  record { moved = moved; turned = turned; share = div binary64 one (dot moved turned); }
+
+-- Was the round's way down hardly worth it?
+abbrev pub is_level : (least before after : Float) → Bool
+is_level least before after = le (sub binary64 before after) (mul binary64 least (let size = greater (abs before) (abs after) in cond (lt size one) one size))
+
+abbrev pub went : Lbfgs → (next : Spot) → Walk → Walk
+went by next walk = record {
+  spot = next;
+  steps = take by.memory (step_to next walk.spot ∷ walk.steps);
+  heights = walk.heights ++ [ next.height ];
+  converged = is_level by.least walk.spot.height next.height;
+  stopped = is_level by.least walk.spot.height next.height;
+}
+
+abbrev pub is_empty : List Step → Bool
+is_empty [] = true
+is_empty (_ ∷ _) = false
+
+-- What a round does with the lower place it found, or with none.
+abbrev pub ended : Lbfgs → Walk → Option Spot → Walk
+ended by walk (some next) = went by next walk
+ended by walk nothing = record { spot = walk.spot; steps = []; heights = walk.heights; converged = false; stopped = is_empty walk.steps; }
+
+-- A lower place along the line of a round, if there is one.
+abbrev pub lower : (height : List Float → Float) (slopes : List Float → List Float) → (steepest : Float) → Walk → Option Spot
+lower height slopes steepest walk =
+  let down = direction walk.steps (scale_of walk.steps) (times minus_one walk.spot.slopes) in
+  let fall = dot walk.spot.slopes down in
+  cond (lt fall zero) (search height slopes walk.spot down fall zero (inf false) (first_length walk.steps walk.spot.slopes) 40) nothing
+
+abbrev pub round : (height : List Float → Float) (slopes : List Float → List Float) → Lbfgs → (steepest : Float) → Walk → Walk
+round height slopes by steepest walk =
+  cond (all_small steepest walk.spot.slopes)
+    (record { spot = walk.spot; steps = walk.steps; heights = walk.heights; converged = true; stopped = true; })
+    (ended by walk (lower height slopes steepest walk))
+
+abbrev pub rounds : (height : List Float → Float) (slopes : List Float → List Float) → Lbfgs → (steepest : Float) → (left : ℕ) → Walk → Walk
+rounds height slopes by steepest none walk = walk
+rounds height slopes by steepest (suc left) walk = cond walk.stopped walk (rounds height slopes by steepest left (round height slopes by steepest walk))
+
+abbrev pub minimized : (height : List Float → Float) (slopes : List Float → List Float) → Lbfgs → (steepest : Float) → (count : ℕ) → (start : List Float) → Walk
+minimized height slopes by steepest count start =
+  rounds height slopes by steepest count (record { spot = spot_at height slopes start; steps = []; heights = []; converged = false; stopped = false; })
+
+-- ---- One round of a loop
+
+pub if_true : {A : Type 0} (x y : A) {b : Bool} → b ≡ true → x ≡ cond b x y
+if_true x y is = ap (λ b. cond b x y) (sym is)
+
+pub if_false : {A : Type 0} (x y : A) {b : Bool} → b ≡ false → y ≡ cond b x y
+if_false x y is = ap (λ b. cond b x y) (sym is)
+
+pub search_found : (height : List Float → Float) (slopes : List Float → List Float) (from_spot : Spot) (down : List Float) (fall low high length : Float) (left : ℕ) (next : Spot) →
+  0 < left → next ≡ spot_at height slopes (added length from_spot.place down) → is_low from_spot.height fall length next.height ≡ true →
+  lt (dot next.slopes down) (mul binary64 most fall) ≡ false → some next ≡ search height slopes from_spot down fall low high length left
+search_found height slopes from_spot down fall low high length none next some_left is lower flat = absurd omega
+search_found height slopes from_spot down fall low high length (suc left) next some_left is lower flat =
+  ap some is
+    ∙ if_false _ _ (ap (λ spot. lt (dot spot.slopes down) (mul binary64 most fall)) (sym is) ∙ flat)
+    ∙ if_false _ _ (ap (λ spot. not (is_low from_spot.height fall length spot.height)) (sym is) ∙ ap not lower)
+
+pub rounds_stopped : (height : List Float → Float) (slopes : List Float → List Float) (by : Lbfgs) (steepest : Float) (left : ℕ) (walk : Walk) →
+  walk.stopped ≡ true → rounds height slopes by steepest left walk ≡ walk
+rounds_stopped height slopes by steepest none walk is = refl
+rounds_stopped height slopes by steepest (suc left) walk is = sym (if_true walk (rounds height slopes by steepest left (round height slopes by steepest walk)) is)
+
+pub rounds_next : (height : List Float → Float) (slopes : List Float → List Float) (by : Lbfgs) (steepest : Float) (left next : ℕ) (walk : Walk) →
+  0 < left → next ≡ left - 1 → walk.stopped ≡ false → rounds height slopes by steepest next (round height slopes by steepest walk) ≡ rounds height slopes by steepest left walk
+rounds_next height slopes by steepest none next walk some_left step is = absurd omega
+rounds_next height slopes by steepest (suc left) next walk some_left step is =
+  ap (λ n. rounds height slopes by steepest n (round height slopes by steepest walk)) (let e : next ≡ left = omega in e)
+    ∙ if_false walk (rounds height slopes by steepest left (round height slopes by steepest walk)) is
+
+pub none_left : (steps : List Step) (count : ℕ) → count ≡ length steps → eqb count 0 ≡ is_empty steps
+none_left [] count is = ap (λ n. eqb n 0) is
+none_left (step ∷ steps) count is = let some : eqb count 0 ≡ false = grind_qf only (is) in some

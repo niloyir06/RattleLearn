@@ -1,0 +1,83 @@
+-- Curves and their slopes.
+
+from Prim.Native.Nat use suc, zero as none, ℕ, ◌+◌, ◌<◌
+pub from Rattle.algebra.specs use line
+from Rattle.bends.types use Activation
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.linear.specs use sigmoid
+from Rattle.math.specs use item, one, zero
+from Rattle.math.specs.Tables use over_shift, table
+use Rattle.core.specs.Numbers.Elementary.Faithful.Model as Model
+from RattleIeee.Arithmetic use mul, sub
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary64, canonical_nan, is_nan
+from native.List use drop, get_elem?, length
+from std.Bool use cond
+from std.List use List, [], map, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub joined : (Float → Float → Float) → (xs ys : List Float) → List Float
+joined f xs ys = table (λ i. f (item i xs) (item i ys)) (length xs)
+
+abbrev pub tripled : (Float → Float → Float → Float) → (xs ys zs : List Float) → List Float
+tripled f xs ys zs = table (λ i. f (item i xs) (item i ys) (item i zs)) (length xs)
+
+-- The same for each line of a matrix.
+abbrev pub all_joined : (Float → Float → Float) → (lines others : List (List Float)) → List (List Float)
+all_joined f lines others = table (λ i. joined f (line i lines) (line i others)) (length lines)
+
+abbrev pub all_tripled : (Float → Float → Float → Float) → (lines others more : List (List Float)) → List (List Float)
+all_tripled f lines others more = table (λ i. tripled f (line i lines) (line i others) (line i more)) (length lines)
+
+abbrev pub tanh : Float → Float
+tanh x = cond (is_nan x) canonical_nan (Model.tanh binary64 x)
+
+abbrev pub relu : Float → Float
+relu x = cond (lt x zero) zero x
+
+abbrev pub bent : Activation → (sum : Float) → Float
+bent Activation.Identity sum = sum
+bent Activation.Logistic sum = sigmoid sum
+bent Activation.Tanh sum = tanh sum
+bent Activation.Relu sum = relu sum
+
+-- The slope of each curve, times an error, where `value` is the curve's height.
+abbrev pub logistic_slope : (error value : Float) → Float
+logistic_slope error value = mul binary64 (mul binary64 error value) (sub binary64 one value)
+
+abbrev pub tanh_slope : (error value : Float) → Float
+tanh_slope error value = mul binary64 error (sub binary64 one (mul binary64 value value))
+
+abbrev pub relu_slope : (error value : Float) → Float
+relu_slope error value = cond (eq value zero) zero error
+
+abbrev pub steep : Activation → (error value : Float) → Float
+steep Activation.Identity error value = error
+steep Activation.Logistic error value = logistic_slope error value
+steep Activation.Tanh error value = tanh_slope error value
+steep Activation.Relu error value = relu_slope error value
+
+pub table_each : (f : Float → Float) (xs : List Float) → table (λ i. f (item i xs)) (length xs) ≡ map f xs
+table_each f [] = refl
+table_each f (x ∷ xs) = ap (λ l. f x ∷ l) (over_shift (λ i. f (item i (x ∷ xs))) 0 (length xs) ∙ table_each f xs)
+
+pub map_nothing : (xs : List Float) → map (λ x. x) xs ≡ xs
+map_nothing [] = refl
+map_nothing (x ∷ xs) = ap (λ l. x ∷ l) (map_nothing xs)
+
+-- What a loop over a list's items has left, with the number of the next one.
+pub left_first : {A : Type 0} (xs rest : List A) (i : ℕ) {x : A} → x ∷ rest ≡ drop i xs → get_elem? xs i ≡ some x
+left_first [] rest none is = absurd (grind_qf only (is))
+left_first [] rest (suc i) is = absurd (grind_qf only (is))
+left_first (y ∷ xs) rest none is = grind_qf only (is)
+left_first (y ∷ xs) rest (suc i) is = left_first xs rest i is
+
+pub left_next : {A : Type 0} (xs rest : List A) (i next : ℕ) {x : A} → x ∷ rest ≡ drop i xs → next ≡ i + 1 → rest ≡ drop next xs
+left_next xs rest i next is step = ap (drop 1) (is ∙ drop_next xs i (left_first xs rest i is)) ∙ ap (λ n. drop n xs) (sym step)
+
+pub left_inside : {A : Type 0} (xs rest : List A) (i : ℕ) {x : A} → x ∷ rest ≡ drop i xs → i < length xs
+left_inside [] rest none is = absurd (grind_qf only (is))
+left_inside [] rest (suc i) is = absurd (grind_qf only (is))
+left_inside (y ∷ xs) rest none is = omega
+left_inside (y ∷ xs) rest (suc i) is = let next = left_inside xs rest i is in omega only (next)

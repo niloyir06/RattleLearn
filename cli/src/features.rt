@@ -8,7 +8,7 @@ use estimators::{
     ClassForest, DecisionTree, DecisionTreeRegressor, ExtraTreesClassifier, ExtraTreesRegressor, GaussianNB, Grown, Logistic, Multinomial,
     NumberForest, NumberTree, RandomForestClassifier, RandomForestRegressor, Rescale, Ridge, Standardize,
 };
-use gains::{ByGains, Grows};
+use gains::{ByGains, ByLearnedGains, Grows, LearnsGains};
 use generalized::{Family, HuberRegressor, LogLine, LogRegressor, Steady};
 use guided::{Guided, GuidedTransformer};
 use linear::Linear;
@@ -118,6 +118,27 @@ where
     format!("{} {}", found, shape(&model))
 }
 
+/// The same while the model learns, which has to give the same model.
+fn learned_gains<E>(estimator: E, targets: &[E::Target], rows: &[Vec<F>], weights: &[F], width: usize, shape: impl Fn(&E::Model) -> String) -> String
+where
+    E: LearnsGains + Copy + Drop,
+{
+    let model = estimator.fit_weighted(rows, targets, weights, width);
+    match estimator.fit_gains(rows, targets, weights, width) {
+        None => {
+            assert!(model.is_none());
+            "none".to_string()
+        }
+        Some((same, found)) => {
+            assert!(model.is_some_and(|model| shape(&model) == shape(&same)));
+            if weights.iter().all(|&weight| weight == F::new(1.0)) {
+                assert!(show_all(&found) == some_numbers(ByLearnedGains { estimator }.scores(rows, targets, width)));
+            }
+            format!("{} {}", show_all(&found), shape(&same))
+        }
+    }
+}
+
 fn gains_of(words: &mut Words<'_>) -> String {
     let kind = words.text().to_string();
     let (classes, threads, width) = (words.count(), words.count(), words.count());
@@ -130,6 +151,22 @@ fn gains_of(words: &mut Words<'_>) -> String {
         "tree-mean" => {
             let shape = |model: &NumberTree| show_tree(&model.tree);
             gained(DecisionTreeRegressor { plan: tree_plan(words) }, &targets, &rows, &weights, width, shape)
+        }
+        "forest-kept" | "extra-kept" => {
+            let shape = |model: &ClassForest| show_trees(&model.forest.trees);
+            if kind == "forest-kept" {
+                learned_gains(RandomForestClassifier { classes, plan: forest_plan(words), threads }, &labels, &rows, &weights, width, shape)
+            } else {
+                learned_gains(ExtraTreesClassifier { classes, plan: extra_plan(words), threads }, &labels, &rows, &weights, width, shape)
+            }
+        }
+        "forest-mean-kept" | "extra-mean-kept" => {
+            let shape = |model: &NumberForest| show_trees(&model.forest.trees);
+            if kind == "forest-mean-kept" {
+                learned_gains(RandomForestRegressor { plan: forest_plan(words), threads }, &targets, &rows, &weights, width, shape)
+            } else {
+                learned_gains(ExtraTreesRegressor { plan: extra_plan(words), threads }, &targets, &rows, &weights, width, shape)
+            }
         }
         "forest" | "extra" => {
             let shape = |model: &ClassForest| show_trees(&model.forest.trees);

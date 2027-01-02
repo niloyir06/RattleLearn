@@ -1,0 +1,377 @@
+//! How well a classifier finds each class, as numbers and as a text for people to read. This is `classification_report`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+ghost { from std.List use map };
+
+use algebra::line;
+use baselines::is_usable;
+use math::{F, column, dot, item, mean, plain, sum};
+use measures::{Counts, Rate, counts_of, rates};
+use weighed_scores::confusion_matrix;
+use weighing::usable;
+
+// ---- The numbers
+
+/// The means of the three rates over all classes.
+#[derive(Clone, Copy)]
+pub struct Averages {
+    pub precision: F,
+    pub recall: F,
+    pub f1: F,
+}
+
+#[derive(Drop)]
+pub struct Report {
+    /// Of what was taken for the class, how much is of it. The rates are 0 if they would be shares of nothing.
+    pub precision: Vec<F>,
+    /// Of what is of the class, how much was taken for it.
+    pub recall: Vec<F>,
+    /// The harmonic mean of the two.
+    pub f1: Vec<F>,
+    /// How many samples are of the class, or how much these weigh.
+    pub support: Vec<F>,
+    /// How much of all samples was taken for the right class.
+    pub accuracy: F,
+    /// Here each class counts the same (`macro avg`).
+    pub plain: Averages,
+    /// Here each class counts as much as its samples (`weighted avg`).
+    pub weighted: Averages,
+    /// How many samples there are, or how much all of them weigh.
+    pub total: F,
+}
+
+fn averages(precision: F, recall: F, f1: F) -> Averages
+    ensures { result ≡ record { precision = precision; recall = recall; f1 = f1 } }
+{
+    Averages { precision, recall, f1 }
+}
+
+/// A share, or 0 of nothing.
+fn share(part: F, whole: F) -> F
+    ensures { result ≡ specs.share part whole }
+{
+    if whole == F::new(0.0) { 0.0 } else { part / whole }
+}
+
+/// The report for some counts.
+fn report_of(counts: Counts) -> Report
+    ensures { result ≡ specs.report_of counts }
+{
+    let precision = rates(Rate::Precision, &counts);
+    let recall = rates(Rate::Recall, &counts);
+    let f1 = rates(Rate::Fbeta(F::new(1.0)), &counts);
+    let support = counts.actual;
+    let total = sum(&support);
+    let accuracy = share(sum(&counts.hits), total);
+    let plain = averages(mean(&precision), mean(&recall), mean(&f1));
+    let weighted = averages(share(dot(&support, &precision), total), share(dot(&support, &recall), total), share(dot(&support, &f1), total));
+    Report { precision, recall, f1, support, accuracy, plain, weighted, total }
+}
+
+/// The report for the answers of a model, over all classes from 0 to before `classes`. A class that never occurs has the
+/// rates 0, and counts for `plain` as any other does.
+///
+/// It is `None` without samples, if there isn't one answer for each, or if one of them isn't of these classes.
+pub fn classification_report(truth: &[usize], guess: &[usize], classes: usize) -> Option<Report>
+    ensures { result ≡ specs.classification_report truth.now guess.now classes }
+{
+    if !is_usable(truth.len(), truth, classes) || !is_usable(truth.len(), guess, classes) {
+        return None;
+    }
+    Some(report_of(counts_of(truth, guess, classes)))
+}
+
+/// What the samples weigh that are of each class and were taken for it, that were taken for it, and that are of it.
+fn weighed_counts(cells: &[Vec<F>]) -> Counts
+    ensures { result ≡ specs.weighed_counts cells.now }
+{
+    let mut hits = Vec::with_capacity(cells.len());
+    let mut taken = Vec::with_capacity(cells.len());
+    let mut actual = Vec::with_capacity(cells.len());
+    let mut class = 0;
+    while class < cells.len() {
+        hits.push(item(line(cells, class), class));
+        taken.push(sum(&column(cells, class)));
+        actual.push(sum(line(cells, class)));
+        class += 1;
+    }
+    Counts { hits, taken, actual }
+}
+
+/// `classification_report` where each sample counts as much as its weight says. It is also `None` if the weights aren't usable.
+pub fn classification_report_weighted(truth: &[usize], guess: &[usize], weights: &[F], classes: usize) -> Option<Report>
+    ensures { result ≡ specs.classification_report_weighted truth.now guess.now weights.now classes }
+{
+    if !is_usable(truth.len(), truth, classes) || !is_usable(truth.len(), guess, classes) || !usable(weights, truth.len()) {
+        return None;
+    }
+    Some(report_of(weighed_counts(&confusion_matrix(truth, guess, weights, classes))))
+}
+
+// ---- Numbers as texts
+
+/// `base` times itself, so many times. It stays at the greatest number that there is place for.
+fn power(base: u128, times: usize) -> u128
+    ensures { result ≡ specs.power base times }
+{
+    let mut out: u128 = 1;
+    let mut i = 0;
+    while i < times {
+        out = out.saturating_mul(base);
+        i += 1;
+    }
+    out
+}
+
+/// A byte for a digit.
+fn digit(n: u128) -> u8
+    ensures { result ≡ specs.digit n }
+{
+    (48 + n % 10) as u8
+}
+
+/// The last `places` digits of a number.
+fn last_digits(n: u128, places: usize) -> Vec<u8>
+    ensures { result ≡ specs.last_digits n places }
+{
+    if places == 0 {
+        return Vec::new();
+    }
+    let mut out = last_digits(n / 10, places - 1);
+    out.push(digit(n));
+    out
+}
+
+/// All digits of a number that has at most `most`.
+fn digits(n: u128, most: usize) -> Vec<u8>
+    ensures { result ≡ specs.digits n most }
+{
+    if most == 0 {
+        return Vec::new();
+    }
+    let mut out = if n < 10 { Vec::new() } else { digits(n / 10, most - 1) };
+    out.push(digit(n));
+    out
+}
+
+/// How often one number goes into another, and what is left.
+fn divided(all: u128, by: u128) -> (u128, u128)
+    ensures { result ≡ specs.divided all by }
+{
+    if by == 0 { (0, 0) } else { (all / by, all % by) }
+}
+
+/// A number divided by a power of two, to the nearest whole number. Of two that are as near it is the even one.
+fn halved(all: u128, times: usize) -> u128
+    ensures { result ≡ specs.halved all times }
+{
+    let unit = power(2, times);
+    let (whole, rest) = divided(all, unit);
+    let other = unit.saturating_sub(rest);
+    if other < rest || (other == rest && whole % 2 == 1) { whole.saturating_add(1) } else { whole }
+}
+
+/// A copy of a text.
+fn copied(text: &[u8]) -> Vec<u8>
+    ensures { result ≡ text.now }
+{
+    let mut out = Vec::with_capacity(text.len());
+    out.extend_from_slice(text);
+    out
+}
+
+/// A whole number and an exponent. The size of a number is the first times two to the power of the second less 1075.
+fn parts(x: F) -> (u128, usize)
+    ensures { result ≡ specs.parts x }
+{
+    if x.is_nan() {
+        return (0, 2047);
+    }
+    let bits = plain(x).to_bits() % 9223372036854775808;
+    let (high, low) = (bits / 4503599627370496, bits % 4503599627370496);
+    if high == 0 { (low as u128, 1) } else { ((low + 4503599627370496) as u128, high as usize) }
+}
+
+/// How many digits after the point a number can have here. With more, what it takes to find them wouldn't fit.
+const MOST: usize = 22;
+
+/// The digits of `all`, the last `places` of which come after the point.
+fn pointed(whole: u128, part: u128, places: usize) -> Vec<u8>
+    ensures { result ≡ specs.pointed whole part places }
+{
+    let mut out = digits(whole, 39);
+    if 0 < places {
+        out.push(b'.');
+        out.append(&mut last_digits(part, places));
+    }
+    out
+}
+
+/// The size of a number, without its sign, with so many digits after the point, but at most 22. It is rounded as Python does
+/// it: from the exact value, and to the even digit if two are as near.
+///
+/// A NaN gives `nan`, and what is 2¹²⁷ or more gives `huge`.
+pub fn decimal(x: F, places: usize) -> Vec<u8>
+    ensures { result ≡ specs.decimal x places }
+{
+    if x.is_nan() {
+        return copied(b"nan");
+    }
+    let places = if places < MOST { places } else { MOST };
+    let (size, high) = parts(x);
+    if 1149 < high {
+        return copied(b"huge");
+    }
+    if 1075 <= high {
+        return pointed(size.saturating_mul(power(2, high - 1075)), 0, places);
+    }
+    let unit = power(10, places);
+    let (whole, part) = divided(halved(size.saturating_mul(unit), 1075 - high), unit);
+    pointed(whole, part, places)
+}
+
+/// Whether nothing comes after the point.
+fn is_whole(x: F) -> bool
+    ensures { result ≡ specs.is_whole x }
+{
+    let (size, high) = parts(x);
+    1075 <= high || divided(size, power(2, 1075 - high)).1 == 0
+}
+
+/// A whole number as such, and any other with so many digits after the point.
+fn tidy(x: F, places: usize) -> Vec<u8>
+    ensures { result ≡ specs.tidy x places }
+{
+    if is_whole(x) { decimal(x, 0) } else { decimal(x, places) }
+}
+
+// ---- The table
+
+/// How many letters a text has. In UTF-8, the bytes from 128 to 191 only go on with a letter.
+fn letters(text: &[u8]) -> usize
+    ensures { result ≡ specs.letters text.now }
+{
+    let mut out: usize = 0;
+    for &byte in text {
+        if byte < 128 || 191 < byte {
+            out = out.saturating_add(1);
+        }
+    }
+    out
+}
+
+fn spaces(count: usize) -> Vec<u8>
+    ensures { result ≡ specs.spaces count }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut i = 0;
+    while i < count {
+        out.push(b' ');
+        i += 1;
+    }
+    out
+}
+
+/// A text with spaces before it, so that it fills a column.
+fn right(text: &[u8], width: usize) -> Vec<u8>
+    ensures { result ≡ specs.right text.now width }
+{
+    let mut out = spaces(width.saturating_sub(letters(text)));
+    out.extend_from_slice(text);
+    out
+}
+
+/// What a class is called. One without a name has its number.
+fn name_of(names: &[Vec<u8>], class: usize) -> Vec<u8>
+    ensures { result ≡ specs.name_of names.now class }
+{
+    if class < names.len() { copied(&names[class]) } else { digits(class as u128, 39) }
+}
+
+/// How many letters the longest name of the classes has, but at least `least`.
+fn widest(names: &[Vec<u8>], supports: &[F], least: usize) -> usize
+    ensures { result ≡ specs.widest names.now least 0 supports.now }
+{
+    let mut out = least;
+    let mut class = 0;
+    for &_support in supports {
+        let size = letters(&name_of(names, class));
+        out = if out < size { size } else { out };
+        class += 1;
+    }
+    out
+}
+
+/// Another cell of a line.
+fn with_cell(line: Vec<u8>, text: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.with_cell line text.now }
+{
+    let mut out = line;
+    out.push(b' ');
+    out.append(&mut right(text, 9));
+    out
+}
+
+/// A line of the table: a name and four cells.
+fn row(width: usize, name: &[u8], one: &[u8], two: &[u8], three: &[u8], four: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.row width name.now one.now two.now three.now four.now }
+{
+    let mut start = right(name, width);
+    start.push(b' ');
+    let mut out = with_cell(with_cell(with_cell(with_cell(start, one), two), three), four);
+    out.push(b'\n');
+    out
+}
+
+/// A line for three rates and how many samples these are about.
+fn rate_row(width: usize, name: &[u8], rates: Averages, support: F, places: usize) -> Vec<u8>
+    ensures { result ≡ specs.rate_row width name.now rates support places }
+{
+    let (one, two, three) = (decimal(rates.precision, places), decimal(rates.recall, places), decimal(rates.f1, places));
+    row(width, name, &one, &two, &three, &tidy(support, places))
+}
+
+impl Report {
+    /// The lines for the classes.
+    fn class_rows(&self, names: &[Vec<u8>], width: usize, places: usize) -> Vec<u8>
+        ensures { result ≡ specs.class_rows self.now names.now width places 0 self.now.support }
+    {
+        let mut out = Vec::new();
+        let mut class = 0;
+        for &support in &self.support {
+            let rates = averages(item(&self.precision, class), item(&self.recall, class), item(&self.f1, class));
+            out.append(&mut rate_row(width, &name_of(names, class), rates, support, places));
+            class += 1;
+        }
+        out
+    }
+
+    /// The table for columns of this width.
+    fn table(&self, names: &[Vec<u8>], width: usize, places: usize) -> Vec<u8>
+        ensures { result ≡ specs.table_of self.now names.now width places }
+    {
+        let mut out = row(width, b"", b"precision", b"recall", b"f1-score", b"support");
+        out.push(b'\n');
+        out.append(&mut self.class_rows(names, width, places));
+        out.push(b'\n');
+        out.append(&mut row(width, b"accuracy", b"", b"", &decimal(self.accuracy, places), &tidy(self.total, places)));
+        out.append(&mut rate_row(width, b"macro avg", self.plain, self.total, places));
+        out.append(&mut rate_row(width, b"weighted avg", self.weighted, self.total, places));
+        out
+    }
+
+    /// The report as a table, as scikit-learn prints it, with so many digits after the point, but at most 22.
+    ///
+    /// The names of the classes are texts in UTF-8. A class without one has its number. A sum of weights that isn't a whole
+    /// number has as many digits as the rates do.
+    pub fn text(&self, names: &[Vec<u8>], places: usize) -> Vec<u8>
+        ensures { result ≡ specs.text self.now names.now places }
+    {
+        let places = if places < MOST { places } else { MOST };
+        let width = widest(names, &self.support, if places < 12 { 12 } else { places });
+        self.table(names, width, places)
+    }
+}

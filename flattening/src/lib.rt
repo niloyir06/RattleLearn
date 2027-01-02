@@ -1,0 +1,82 @@
+//! All weights of a network as one list of numbers, and back.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use drop, take };
+
+use algebra::copied;
+use math::F;
+use passes::Layer;
+
+/// Layer by layer: the weights of each unit, and then all bases.
+pub fn packed(layers: &[Layer]) -> Vec<F>
+    ensures { result ≡ specs.packed layers.now }
+{
+    let mut out = Vec::new();
+    for layer in layers {
+        for line in &layer.weights {
+            out.extend_from_slice(line);
+        }
+        out.extend_from_slice(&layer.bases);
+    }
+    out
+}
+
+/// The first `count` numbers, or all if there are fewer.
+fn front(xs: &[F], count: usize) -> &[F]
+    ensures { result.now ≡ take count xs.now }
+{
+    if count < xs.len() { &xs[..count] } else { xs }
+}
+
+/// Those after them.
+fn past(xs: &[F], count: usize) -> &[F]
+    ensures { result.now ≡ drop count xs.now }
+{
+    if count < xs.len() { &xs[count..] } else { &[] }
+}
+
+/// So many lines of `width` numbers each, from the front.
+fn lines(xs: &[F], width: usize, count: usize) -> Vec<Vec<F>>
+    ensures { result ≡ specs.lines xs.now width count }
+{
+    let mut out = Vec::with_capacity(count);
+    let mut rest = xs;
+    let mut left = count;
+    while 0 < left {
+        out.push(copied(front(rest, width)));
+        rest = past(rest, width);
+        left -= 1;
+    }
+    out
+}
+
+/// What is left after so many lines.
+fn after_lines(xs: &[F], width: usize, count: usize) -> &[F]
+    ensures { result.now ≡ specs.after_lines xs.now width count }
+{
+    let mut rest = xs;
+    let mut left = count;
+    while 0 < left {
+        rest = past(rest, width);
+        left -= 1;
+    }
+    rest
+}
+
+/// The layers with these numbers of units, where `width` numbers come into the first one.
+pub fn unpacked(xs: &[F], width: usize, sizes: &[usize]) -> Vec<Layer>
+    ensures { result ≡ specs.unpacked xs.now width sizes.now }
+{
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut rest = xs;
+    let mut before = width;
+    for &size in sizes {
+        let bases = after_lines(rest, before, size);
+        out.push(Layer { weights: lines(rest, before, size), bases: copied(front(bases, size)) });
+        rest = past(bases, size);
+        before = size;
+    }
+    out
+}

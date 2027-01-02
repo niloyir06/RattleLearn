@@ -1,0 +1,62 @@
+//! Models that are made of many fits, on several threads.
+//!
+//! `Threads { of: model, threads: 4 }` is the same model, and works wherever the model does, but up to 4 threads share its fits. This is
+//! `n_jobs`. What comes out is the same for any number of threads, since the contracts of `fit_with` and `fit` are the same.
+//!
+//! An estimator that can do that has to implement `SharesFits`, as `Stacking` and `CalibratedClassifier` do. For the advisers of `teams`
+//! there is `teams::SharesAdvice`, and the same wrapper. Searches and cross-validation are functions, and those with threads end in `_with`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from RattleIeee.Float use Float };
+
+use math::F;
+use model::{Estimator, Weighted};
+
+/// An estimator that is made of many fits, which several threads can share.
+pub trait SharesFits: Estimator {
+    /// `fit` on at most this many threads.
+    fn fit_with(&self, rows: &[Vec<Self::Item>], targets: &[Self::Target], width: usize, threads: usize) -> Option<Self::Model>
+        ensures { result ≡ Self-Estimator.learned self.now rows.now targets.now width };
+}
+
+/// The same for rows that count more than others.
+pub trait SharesWeightedFits: Weighted {
+    /// `fit_weighted` on at most this many threads.
+    fn fit_weighted_with(
+        &self,
+        rows: &[Vec<Self::Item>],
+        targets: &[Self::Target],
+        weights: &[F],
+        width: usize,
+        threads: usize,
+    ) -> Option<Self::Model>
+        ensures { result ≡ Self-Weighted.learned_weighted self.now rows.now targets.now weights.now width };
+}
+
+/// The same model, fitted on at most this many threads.
+#[derive(Clone, Copy, Drop)]
+pub struct Threads<E: Drop> {
+    pub of: E,
+    pub threads: usize,
+}
+
+impl<E: SharesFits + Drop> Estimator for Threads<E> {
+    type Item = E::Item;
+    type Target = E::Target;
+    type Model = E::Model;
+    ghost learned = { λ it. E-Estimator.learned it.of };
+
+    fn fit(&self, rows: &[Vec<E::Item>], targets: &[E::Target], width: usize) -> Option<E::Model> {
+        self.of.fit_with(rows, targets, width, self.threads)
+    }
+}
+
+impl<E: SharesFits + SharesWeightedFits + Drop> Weighted for Threads<E> {
+    ghost learned_weighted = { λ it. E-Weighted.learned_weighted it.of };
+
+    fn fit_weighted(&self, rows: &[Vec<E::Item>], targets: &[E::Target], weights: &[F], width: usize) -> Option<E::Model> {
+        self.of.fit_weighted_with(rows, targets, weights, width, self.threads)
+    }
+}

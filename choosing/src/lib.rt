@@ -8,19 +8,23 @@
 #![total]
 
 ghost { from RattleIeee.Float use Float };
-ghost { from RattleIeee.Arithmetic use mul };
+ghost { from RattleIeee.Arithmetic use add, mul };
 ghost { from RattleIeee.Float use binary64 };
 ghost { from native.List use length };
+ghost { from std.List use map };
+ghost { from Rattle.math.specs use fused, item as item_of };
+ghost { from Rattle.math.specs.Tables use over, table };
+ghost { use Rattle.math.specs as of_math };
 ghost { use Rattle.inspecting.specs as of_inspecting };
 
-use algebra::{columns, line, plus_scaled, zeros};
+use algebra::{columns, line, plus_scaled, quotients, zeros};
 use binning::{in_order, key_of};
 use columns::picked_columns;
 use estimators::{Highest, Regression, Side, Softmaxed};
 use guided::GuidedTransformer;
 use inspecting::permutation_importance;
 use linear::{Linear, lowered};
-use math::{F, count, dot, item, maximum, mean, minimum, sum, variance};
+use math::{F, count, dot, fused, item, maximum, mean, minimum, part, sum, variance};
 use metrics::tally;
 use model::{Estimator, Predictor, Score, Transform, Transformer};
 use neighbors::label_at;
@@ -317,28 +321,244 @@ impl Ranker for ByClasses {
     }
 }
 
+// The F values of all lines at once. This goes through the rows three times and copies no column. The sums have to be those of
+// `line_ratio`, where a product of two columns adds up every eighth row first. So there are eight sums for each column.
+
+/// Adds how far each item of a row is from that of the first row.
+fn add_rises(sums: &mut [F], row: &[F], first: &[F])
+    ensures { sums.new ≡ table (λ j. add binary64 (item_of j sums.old) (specs.rise first.now row.now j)) (length sums.old) }
+{
+    let size = sums.len();
+    let mut j = 0;
+    if (row.len() < size) | (first.len() < size) {
+        'short: while j < size {
+            sums[j] = sums[j] + (item(row, j) - item(first, j));
+            j += 1;
+        }
+        return;
+    }
+    'long: while j < size {
+        sums[j] = sums[j] + (row[j] - first[j]);
+        j += 1;
+    }
+}
+
+/// Some columns that stand next to each other. The sums of each are the same whatever others there are.
+#[derive(Clone, Copy)]
+struct Strip {
+    from: usize,
+    to: usize,
+}
+
+impl Strip {
+    fn width(self) -> usize
+        ensures { result ≡ specs.strip_width self }
+    {
+        self.to.saturating_sub(self.from)
+    }
+
+    /// What a row has there.
+    fn of(self, row: &[F]) -> &[F]
+        ensures { result.now ≡ specs.strip self row.now }
+    {
+        part(row, self.from, self.to)
+    }
+}
+
+/// The mean of each column, less what the first row has there.
+fn mean_rises(rows: &[Vec<F>], strip: Strip) -> Vec<F>
+    ensures { result ≡ table (λ j. of_math.mean (specs.rises rows.now strip j)) (specs.strip_width strip) }
+{
+    let (width, first) = (strip.width(), strip.of(line(rows, 0)));
+    let mut sums = zeros(width);
+    for row in rows {
+        add_rises(&mut sums, strip.of(row), first);
+    }
+    quotients(&sums, rows.len())
+}
+
+/// Adds the product of each centered item with itself to one sum, and that with the row's target to the other.
+fn add_products(own: &mut [F], both: &mut [F], row: &[F], first: &[F], means: &[F], aim: F)
+    ensures own { own.new ≡ table (λ j. fused (specs.off first.now means.now row.now j) (specs.off first.now means.now row.now j) (item_of j own.old)) (length own.old) }
+    ensures both {
+        length both.old ≡ length own.old →
+          both.new ≡ table (λ j. fused (specs.off first.now means.now row.now j) aim (item_of j both.old)) (length both.old)
+    }
+{
+    let size = own.len();
+    let mut j = 0;
+    if (row.len() < size) | (first.len() < size) | (means.len() < size) | (both.len() < size) {
+        'short: while j < size {
+            let x = item(row, j) - item(first, j) - item(means, j);
+            own[j] = fused(x, x, own[j]);
+            if j < both.len() {
+                both[j] = fused(x, aim, both[j]);
+            }
+            j += 1;
+        }
+        return;
+    }
+    'long: while j < size {
+        let x = row[j] - first[j] - means[j];
+        own[j] = fused(x, x, own[j]);
+        both[j] = fused(x, aim, both[j]);
+        j += 1;
+    }
+}
+
+/// Adds the square of what each line leaves of the row's target.
+fn add_misses(sums: &mut [F], row: &[F], first: &[F], means: &[F], slopes: &[F], aim: F)
+    ensures {
+        sums.new
+          ≡ table (λ j. fused (specs.miss first.now means.now slopes.now aim row.now j) (specs.miss first.now means.now slopes.now aim row.now j) (item_of j sums.old))
+              (length sums.old)
+    }
+{
+    let size = sums.len();
+    let mut j = 0;
+    if (row.len() < size) | (first.len() < size) | (means.len() < size) | (slopes.len() < size) {
+        'short: while j < size {
+            let miss = fused(F::new(0.0) - item(slopes, j), item(row, j) - item(first, j) - item(means, j), aim);
+            sums[j] = fused(miss, miss, sums[j]);
+            j += 1;
+        }
+        return;
+    }
+    'long: while j < size {
+        let miss = fused(F::new(0.0) - slopes[j], row[j] - first[j] - means[j], aim);
+        sums[j] = fused(miss, miss, sums[j]);
+        j += 1;
+    }
+}
+
+/// Eight lines of zeros.
+fn eight_lines(width: usize) -> Vec<Vec<F>>
+    ensures { result ≡ table (λ _. specs.zeros width) 8 }
+{
+    let mut out = Vec::with_capacity(8);
+    let mut r: usize = 0;
+    while r < 8 {
+        out.push(zeros(width));
+        r += 1;
+    }
+    out
+}
+
+/// The eight sums of each column together, by halves.
+fn eight_together(sums: &[Vec<F>], width: usize) -> Vec<F>
+    ensures { result ≡ table (λ j. of_math.gathered (λ r. item_of j (specs.line r sums.now))) width }
+{
+    let (a, b, c, d) = (line(sums, 0), line(sums, 1), line(sums, 2), line(sums, 3));
+    let (e, f, g, h) = (line(sums, 4), line(sums, 5), line(sums, 6), line(sums, 7));
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        let even = (item(a, j) + item(e, j)) + (item(c, j) + item(g, j));
+        let odd = (item(b, j) + item(f, j)) + (item(d, j) + item(h, j));
+        out.push(even + odd);
+        j += 1;
+    }
+    out
+}
+
+/// The product of each centered column with itself, and that with the targets.
+fn column_products(rows: &[Vec<F>], strip: Strip, means: &[F], aims: &[F]) -> (Vec<F>, Vec<F>)
+    ensures own { result.0 ≡ table (λ j. of_math.dot (specs.offs rows.now strip means.now j) (specs.offs rows.now strip means.now j)) (specs.strip_width strip) }
+    ensures both {
+        length rows.now ≡ length aims.now → result.1 ≡ table (λ j. of_math.dot (specs.offs rows.now strip means.now j) aims.now) (specs.strip_width strip)
+    }
+{
+    let (width, first) = (strip.width(), strip.of(line(rows, 0)));
+    let (mut owns, mut boths) = (eight_lines(width), eight_lines(width));
+    let whole = rows.len() / 8 * 8;
+    let mut i = 0;
+    'eights: while i < whole {
+        let r = i % 8;
+        add_products(&mut owns[r], &mut boths[r], strip.of(&rows[i]), first, means, item(aims, i));
+        i += 1;
+    }
+    let (mut own, mut both) = (eight_together(&owns, width), eight_together(&boths, width));
+    'rest: while i < rows.len() {
+        add_products(&mut own, &mut both, strip.of(&rows[i]), first, means, item(aims, i));
+        i += 1;
+    }
+    (own, both)
+}
+
+/// The sum of the squares of what the line along each column leaves of the targets.
+fn column_misses(rows: &[Vec<F>], strip: Strip, means: &[F], slopes: &[F], aims: &[F]) -> Vec<F>
+    ensures {
+        length rows.now ≡ length aims.now →
+          result ≡ table (λ j. specs.square_length (specs.left_by aims.now (specs.offs rows.now strip means.now j) (item_of j slopes.now))) (specs.strip_width strip)
+    }
+{
+    let (width, first) = (strip.width(), strip.of(line(rows, 0)));
+    let mut lines = eight_lines(width);
+    let whole = rows.len() / 8 * 8;
+    let mut i = 0;
+    'eights: while i < whole {
+        let r = i % 8;
+        add_misses(&mut lines[r], strip.of(&rows[i]), first, means, slopes, item(aims, i));
+        i += 1;
+    }
+    let mut sums = eight_together(&lines, width);
+    'rest: while i < rows.len() {
+        add_misses(&mut sums, strip.of(&rows[i]), first, means, slopes, item(aims, i));
+        i += 1;
+    }
+    sums
+}
+
+/// `line_ratio` for each centered column of a strip.
+fn strip_ratios(rows: &[Vec<F>], aims: &[F], strip: Strip) -> Vec<F>
+    ensures {
+        length rows.now ≡ length aims.now →
+          result ≡ over (λ j. specs.line_ratio aims.now (specs.centered (specs.column j rows.now))) strip.from (specs.strip_width strip)
+    }
+{
+    let width = strip.width();
+    let means = mean_rises(rows, strip);
+    let (own, both) = column_products(rows, strip, &means, aims);
+    let slopes = over_each(&both, &own);
+    let misses = column_misses(rows, strip, &means, &slopes, aims);
+    let free = count(aims.len()) - F::new(2.0);
+    let mut out = Vec::with_capacity(width);
+    let mut j = 0;
+    while j < width {
+        out.push((item(&slopes, j) * item(&both, j)) / (item(&misses, j) / free));
+        j += 1;
+    }
+    out
+}
+
+/// The same with a strip for each thread.
+fn all_ratios(rows: &[Vec<F>], aims: &[F], strip: Strip, threads: usize) -> Vec<F>
+    ensures {
+        length rows.now ≡ length aims.now →
+          result ≡ over (λ j. specs.line_ratio aims.now (specs.centered (specs.column j rows.now))) strip.from (specs.strip_width strip)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if threads < 2 {
+        return strip_ratios(rows, aims, strip);
+    }
+    let middle = strip.from + strip.width() / threads;
+    let (front, back) = (Strip { from: strip.from, to: middle }, Strip { from: middle, to: strip.to });
+    let others = threads - 1;
+    let (mut first, mut last) = std::thread::join(
+        move || strip_ratios(rows, aims, front),
+        move || total_if { 2 < this-call.lock_limit } { all_ratios(rows, aims, back, others) },
+    );
+    first.append(&mut last);
+    first
+}
+
 /// `f_regression`: how well a line along one column fits the targets, by its F value.
 #[derive(Clone, Copy)]
 pub struct ByLines {
     pub threads: usize,
 }
 
-#[derive(Drop)]
-struct Lining<'a> {
-    cols: &'a [Vec<F>],
-    aims: &'a [F],
-}
-
-impl Job for Lining<'_> {
-    type Out = F;
-
-    ghost made = { λ it j. specs.line_ratio it.aims.now (specs.centered (specs.line j it.cols.now)) };
-
-    #[partial]
-    fn make(&self, j: usize) -> F {
-        line_ratio(&centered(line(self.cols, j)), self.aims)
-    }
-}
 
 impl Ranker for ByLines {
     type Target = F;
@@ -351,9 +571,7 @@ impl Ranker for ByLines {
         if rows.len() != targets.len() {
             return None;
         }
-        let cols = columns(rows, width);
-        let aims = centered(targets);
-        Some(parallel::run(&Lining { cols: &cols, aims: &aims }, width, self.threads))
+        Some(all_ratios(rows, &centered(targets), Strip { from: 0, to: width }, self.threads))
     }
 }
 
